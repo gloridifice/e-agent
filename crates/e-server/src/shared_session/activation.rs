@@ -102,9 +102,7 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    prompts
-                        .compose(backend, false)
-                        .map_err(anyhow::Error::msg)?,
+                    prompts.for_backend(backend),
                 )
                 .await?;
                 Ok((Self::Cursor(plan), worker))
@@ -116,9 +114,7 @@ impl Plan {
                     executable,
                     route,
                     binding,
-                    prompts
-                        .compose(backend, false)
-                        .map_err(anyhow::Error::msg)?,
+                    prompts.for_backend(backend),
                 )
                 .await?;
                 Ok((Self::Claude(plan), worker))
@@ -197,25 +193,41 @@ impl Plan {
                     .await?;
                 Ok((log, notice, bridge, None))
             }
-            Self::Cursor(plan) => {
+            Self::Cursor(mut plan) => {
                 anyhow::ensure!(
                     continuation.is_none(),
                     "Unexpected Cursor continuation event"
                 );
+                let bridge = plan.bridge.try_recv()?;
                 let (log, notice) = plan
-                    .commit(lease, attached, current, shared_route, input)
+                    .commit(
+                        lease,
+                        attached,
+                        current,
+                        shared_route,
+                        input,
+                        bridge.is_some(),
+                    )
                     .await?;
-                Ok((log, notice, None, None))
+                Ok((log, notice, bridge, None))
             }
-            Self::Claude(plan) => {
+            Self::Claude(mut plan) => {
                 anyhow::ensure!(
                     continuation.is_none(),
                     "Unexpected Claude continuation event"
                 );
+                let bridge = plan.bridge.try_recv()?;
                 let (log, notice) = plan
-                    .commit(lease, attached, current, shared_route, input)
+                    .commit(
+                        lease,
+                        attached,
+                        current,
+                        shared_route,
+                        input,
+                        bridge.is_some(),
+                    )
                     .await?;
-                Ok((log, notice, None, None))
+                Ok((log, notice, bridge, None))
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");

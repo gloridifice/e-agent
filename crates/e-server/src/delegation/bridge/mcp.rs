@@ -5,12 +5,25 @@ use tokio::{net::TcpStream, sync::mpsc};
 
 use super::{dispatch, Action, Caller, Request, Response, Scope, Targets};
 
+#[derive(Default)]
+pub(super) struct Inventory {
+    initialized: std::sync::atomic::AtomicBool,
+    listed: std::sync::atomic::AtomicBool,
+}
+
+impl Inventory {
+    pub(super) fn confirmed(&self) -> bool {
+        self.listed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 pub(super) async fn request(
     socket: &mut TcpStream,
     send: &mpsc::Sender<Request>,
     body: &[u8],
     targets: Targets,
     scope: Scope,
+    inventory: &Inventory,
 ) -> Option<Response> {
     let Ok(packet) = serde_json::from_slice::<Value>(body) else {
         return Some(rpc_error(Value::Null, -32700, "Parse error"));
@@ -30,6 +43,11 @@ pub(super) async fn request(
     };
     let result = match method {
         "initialize" => {
+            if !id.is_null() && packet["params"]["protocolVersion"].is_string() {
+                inventory
+                    .initialized
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let version = packet["params"]["protocolVersion"]
                 .as_str()
                 .filter(|version| matches!(*version, "2025-11-25" | "2025-06-18" | "2025-03-26"))
@@ -37,7 +55,18 @@ pub(super) async fn request(
             json!({"protocolVersion": version, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "e-agent", "version": env!("CARGO_PKG_VERSION")}})
         }
-        "tools/list" => json!({"tools": tools(targets,scope)}),
+        "tools/list" => {
+            if !id.is_null()
+                && inventory
+                    .initialized
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                inventory
+                    .listed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            json!({"tools": tools(targets,scope)})
+        }
         "tools/call" => match tool_call(&packet["params"], id, scope) {
             Ok(action) => {
                 let response = dispatch(socket, send, Caller::Mcp, action).await?;
@@ -159,7 +188,7 @@ fn launch_action(
     serde_json::from_value(args).map_err(|_| invalid)
 }
 
-fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
+pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     let tool = |name, description, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {
             "type": "object", "additionalProperties": false, "properties": properties, "required": required

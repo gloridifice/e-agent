@@ -25,6 +25,105 @@ async fn send_exact(client: &mut Client, text: &str) {
     assert_eq!(client.reply(id).await, None);
 }
 
+async fn application_tools(client: &mut Client) {
+    use e_runtime::{agent::ActivityState, shared_session::BtwState};
+    fn fact(message: ServerMessage) -> Option<TimelineFact> {
+        let AgentEvent::Timeline(TimelineEvent::Append(row)) = agent(message)? else {
+            return None;
+        };
+        Some(match row.fact {
+            TimelineFact::ToolSnapshot { fact, .. } => *fact,
+            fact => fact,
+        })
+    }
+    send_exact(client, "loopback application tools").await;
+    let mut stale = None;
+    for (tool, name) in [
+        ("toolu_denied", "e_capabilities"),
+        ("toolu_caps", "e_capabilities"),
+        ("toolu_search", "e_history_search"),
+        ("toolu_read", "e_history_read"),
+        ("toolu_page", "e_history_read"),
+    ] {
+        if name == "e_capabilities" {
+            let call = find(&mut client.connection, |m| match fact(m)? {
+                TimelineFact::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .await;
+            assert_eq!(call.id, tool);
+            assert!(call.label.contains(name));
+        }
+        let review = client.review().await;
+        assert!(review.fields.iter().any(|f| f.value == name));
+        let denied = tool == "toolu_denied";
+        if let Some(key) = stale.take() {
+            let id = client
+                .action(Action::DecideApproval {
+                    key,
+                    decision: ApprovalDecision::Approve,
+                })
+                .await;
+            assert!(client.reply(id).await.is_some());
+        }
+        if denied {
+            stale = Some(review.key.clone());
+        }
+        let id = client
+            .action(Action::DecideApproval {
+                key: review.key,
+                decision: if denied {
+                    ApprovalDecision::Deny
+                } else {
+                    ApprovalDecision::Approve
+                },
+            })
+            .await;
+        assert_eq!(client.reply(id).await, None);
+        if name != "e_capabilities" {
+            continue;
+        }
+        let state = find(&mut client.connection, |m| match fact(m)? {
+            TimelineFact::ToolResult {
+                activity_id,
+                state,
+                output,
+                ..
+            } => {
+                assert_eq!(activity_id, tool);
+                assert!(!output.contains("session_targets"));
+                Some(state)
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(
+            state,
+            if denied {
+                ActivityState::Failure
+            } else {
+                ActivityState::Success
+            }
+        );
+    }
+    client.turn(Some("loopback output 13"), false).await;
+    let id = client
+        .action(Action::Btw {
+            question: "loopback isolated side".into(),
+        })
+        .await;
+    assert_eq!(client.reply(id).await, None);
+    let answer = find(&mut client.connection, |m| match m {
+        ServerMessage::Update {
+            update: Update::Btw { exchange, .. },
+            ..
+        } if exchange.state != BtwState::Pending => Some(exchange.state),
+        _ => None,
+    })
+    .await;
+    assert_eq!(answer, BtwState::Answered("loopback output 14".into()));
+}
+
 pub(super) async fn run(executable: &Path, remote: bool) {
     #[cfg(not(windows))]
     assert!(!remote);
@@ -57,15 +156,16 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         getrandom::fill(&mut random).unwrap();
         let placeholder: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = with_gateway(&gateway);
-        let requests = &mut gateway.requests;
-        command.env("ANTHROPIC_API_KEY", placeholder);
+        command.env("ANTHROPIC_API_KEY", &placeholder);
         #[cfg(windows)]
         if remote {
             command.env("EAGENT_CLAUDE_EXECUTABLE", executable);
             fs::write(root.join("config/config.toml"), format!("permissions.auto_approve = false\nstartup_model = {{agent='claude', provider='claude', model='{SECOND_MODEL}'}}\n")).unwrap();
             let mut server_process = command.spawn().unwrap();
             let connection = connect(&endpoint, &mut server_process).await;
-            lan::run(connection, &cwd, &write, requests).await.unwrap();
+            lan::run(connection, &cwd, &write, &mut gateway.requests)
+                .await
+                .unwrap();
             assert!(timeout(WAIT, server_process.wait())
                 .await
                 .unwrap()
@@ -79,7 +179,7 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         let connection = connect(&endpoint, &mut server_process).await;
         let mut client = Client::attach(connection, target(&cwd, executable.into(), None)).await;
         assert!(client.binding.is_none());
-        assert!(requests.try_recv().is_err());
+        assert!(gateway.requests.try_recv().is_err());
         client.send("loopback native review").await;
         client.bind().await;
         let review = client.review().await;
@@ -109,20 +209,50 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         client.turn(None, true).await;
         send_exact(&mut client, "loopback continue successfully").await;
         client.turn(Some("loopback output 5"), false).await;
+        let mut version = isolated(executable, root);
+        gateway.configure(&mut version);
+        let version = version.arg("--version").output().await.unwrap();
+        let qualified = version.stdout.starts_with(b"2.1.185 ");
+        if qualified {
+            application_tools(&mut client).await;
+            println!("Claude Code 2.1.185: e-tool consent, capabilities, paged history and isolated side passed");
+        }
         let mut observations = Vec::new();
-        while let Ok(observation) = requests.try_recv() {
+        while let Ok(observation) = gateway.requests.try_recv() {
             observations.push(observation);
         }
-        assert_eq!(
-            observations,
-            [(1, false), (2, true), (3, true), (4, true), (5, true)]
-        );
+        let mut expected = vec![(1, false), (2, true), (3, true), (4, true), (5, true)];
+        if qualified {
+            expected.extend((8..=13).map(|step| (step, true)));
+            expected.push((14, false));
+        }
+        assert_eq!(observations, expected);
         drop(client);
         assert!(timeout(WAIT, server_process.wait())
             .await
             .unwrap()
             .unwrap()
             .success());
+        if qualified {
+            let mut disabled = with_gateway(&gateway)
+                .env("ANTHROPIC_API_KEY", placeholder)
+                .env("CLAUDE_CODE_DISABLE_MCP", "1")
+                .spawn()
+                .unwrap();
+            let connection = connect(&endpoint, &mut disabled).await;
+            let mut client =
+                Client::attach(connection, target(&cwd, executable.into(), None)).await;
+            send_exact(&mut client, "loopback disabled MCP").await;
+            client.bind().await;
+            client.turn(Some("loopback output 15"), false).await;
+            assert_eq!(gateway.requests.try_recv().unwrap(), (15, false));
+            drop(client);
+            assert!(timeout(WAIT, disabled.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success());
+        }
     }
     let mut server_process = with_gateway(&gateway).spawn().unwrap();
     let connection = connect(&endpoint, &mut server_process).await;

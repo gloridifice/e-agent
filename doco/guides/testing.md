@@ -191,7 +191,7 @@ cargo test --locked -p e-agent --no-default-features --test claude_native
 cargo test --locked -p e-agent --no-default-features --test claude_native -- --real-claude <absolute-path-to-claude>
 ```
 
-The first command launches the actual local service and a deterministic stdio peer. The second runs a [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
+The first command launches the actual local service and a deterministic stdio peer. The second runs a [qualified native CLI](../specs/runtime-and-adapters.md#claude-code-native-binding) through the same service with an isolated home, workspace and loopback Anthropic Messages fixture. It checks context, streamed text, a native write review, interruption and unauthenticated diagnostics. On 2.1.185 it also checks one-time application tool denial and approval, capabilities, paged history retrieval and a separate side worker without application tools. Neither command needs a real credential or verifies hosted responses. Use the native executable (`.exe` on Windows), not a shell wrapper. Never send real prompts or credentials to the fixture.
 
 On Windows, run the remote checks with the same isolated Messages fixture and a qualified Claude Code executable. Build the sibling service in the same Cargo profile as the Desktop test. Set the executable path for this test shell only.
 

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn exercise(descriptor: &Value) {
+pub(super) fn http(descriptor: &Value) -> impl Fn(u64, &str, Value) -> Value {
     assert_eq!(descriptor["type"], "http");
     let address: std::net::SocketAddr = descriptor["url"]
         .as_str()
@@ -29,7 +29,7 @@ pub(super) fn exercise(descriptor: &Value) {
         .strip_prefix("Bearer ")
         .unwrap()
         .into();
-    let rpc = |id: u64, method: &str, params: Value| {
+    move |id: u64, method: &str, params: Value| {
         let (status, packet) = bridge.http(
             "mcp",
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
@@ -37,7 +37,10 @@ pub(super) fn exercise(descriptor: &Value) {
         assert_eq!(status, 200);
         assert_eq!(packet["id"], id);
         packet["result"].clone()
-    };
+    }
+}
+
+pub(super) fn exercise(rpc: &dyn Fn(u64, &str, Value) -> Value) {
     let inventory = rpc(1, "tools/list", json!({}));
     let tools = inventory["tools"].as_array().unwrap();
     assert!(tools

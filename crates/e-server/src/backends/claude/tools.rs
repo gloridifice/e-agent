@@ -40,7 +40,12 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
             hunks: vec![],
         },
         "Glob" | "Grep" => ToolCall::search(None, path("path")),
-        _ => return None,
+        _ => ToolCall::custom(
+            Some("mcp"),
+            Some(tool.strip_prefix("mcp__e-agent__")?),
+            Some("e-agent"),
+            None,
+        ),
     };
     Some(call.invoke(id, ActivityState::Running).project())
 }
@@ -97,6 +102,21 @@ pub(super) async fn review(
     }
     let input = request.get("input")?;
     let object = input.as_object()?;
+    if let Some(name) = tool.strip_prefix("mcp__e-agent__") {
+        let review = ApprovalReview {
+            automation: None,
+            key,
+            action: ApprovalAction::Permission,
+            scope: ApprovalScope::Once,
+            fields: vec![
+                field("Application tool", name),
+                field("Arguments", &input.to_string()),
+            ],
+            reason: None,
+            child_task: None,
+        };
+        return review.is_reviewable(tool).then_some(review);
+    }
     let file = text(input, "file_path")?;
     if file.is_empty() || file.contains(['\n', '\r']) || file.len() > 4096 {
         return None;

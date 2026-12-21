@@ -477,6 +477,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
         .create_temporary(None, route(None))
         .await?;
     let mut service = Service::start(root, &std::env::current_exe()?)?;
+    fs::write(cwd.join("ignore-http-mcp"), [])?;
     let mut peer = service.connect(existing(id.as_str())).await?;
     peer.until(|m| matches!(m, ServerMessage::History { .. }))
         .await;
@@ -1185,6 +1186,8 @@ fn fixture(trust: bool) {
         .spawn()
         .unwrap();
     fs::write(cwd.join("descendant-pid"), descendant.id().to_string()).unwrap();
+    let http = cwd.join("ignore-http-mcp").exists() || cwd.join("auth").exists();
+    let mut ignored = None;
     let mut current = "fixture-default";
     let mut prompt = None;
     let mut memory = false;
@@ -1200,11 +1203,30 @@ fn fixture(trust: bool) {
                 assert_eq!(p["clientCapabilities"], json!({}));
                 result(
                     id,
-                    json!({"protocolVersion":if cwd.join("version").exists() { 99 } else { 1 }, "agentCapabilities":{"loadSession":true}, "authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}),
+                    json!({"protocolVersion":if cwd.join("version").exists() { 99 } else { 1 }, "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":http}}, "authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}),
                 );
             }
             Some("session/new") => {
-                assert_eq!(p["mcpServers"], json!([]));
+                if http {
+                    assert!(ignored.is_none(), "refused MCP was retried");
+                    let [server] = p["mcpServers"].as_array().unwrap().as_slice() else {
+                        panic!("expected one server")
+                    };
+                    assert_eq!(server["type"], "http");
+                    assert_eq!(server["name"], "e-agent");
+                    let port = server["url"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("http://127.0.0.1:")
+                        .unwrap()
+                        .strip_suffix("/mcp")
+                        .unwrap()
+                        .parse::<u16>()
+                        .unwrap();
+                    ignored = Some(port);
+                } else {
+                    assert_eq!(p["mcpServers"], json!([]));
+                }
                 assert_eq!(
                     Path::new(p["cwd"].as_str().unwrap())
                         .canonicalize()
@@ -1266,6 +1288,17 @@ fn fixture(trust: bool) {
                     "input sent before native cancellation reply"
                 );
                 let text = p["prompt"][0]["text"].as_str().unwrap();
+                if let Some(port) = ignored.take() {
+                    assert!(
+                        !text.contains("e_history_search") && !text.contains("e_spawn_session")
+                    );
+                    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                    assert!(
+                        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200))
+                            .is_err(),
+                        "unconfirmed MCP endpoint remained live"
+                    );
+                }
                 let input = [
                     "require explicit recovery",
                     "return to Cursor",

@@ -160,7 +160,89 @@ async fn respond(
         .iter()
         .any(|message| message["role"] == "assistant");
     let text = messages.last().unwrap()["content"].to_string();
-    let step = if text.contains("loopback native review") {
+    let mut application = None;
+    let last = &messages.last().unwrap()["content"];
+    let result = last
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == "tool_result"));
+    let step = if text.contains("loopback isolated side") || text.contains("loopback disabled MCP")
+    {
+        assert!(request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| !t["name"].as_str().unwrap().starts_with("mcp__")));
+        assert!(!request["system"].to_string().contains("e_history_search"));
+        if text.contains("loopback isolated side") {
+            14
+        } else {
+            15
+        }
+    } else if text.contains("loopback application tools") {
+        assert!(request["system"].to_string().contains("e_history_search"));
+        assert!(!request.to_string().contains("EAGENT_MCP_STDIO"));
+        application = Some(("toolu_denied", "mcp__e-agent__e_capabilities", json!({})));
+        8
+    } else if let Some(block) = result
+        .filter(|b| b["tool_use_id"] != "toolu_e_native" && b["tool_use_id"] != "toolu_e_image")
+    {
+        let id = block["tool_use_id"].as_str().unwrap();
+        let content = &block["content"];
+        let body = content
+            .as_str()
+            .or_else(|| content[0]["text"].as_str())
+            .unwrap();
+        if id == "toolu_denied" {
+            assert_eq!(block["is_error"], true);
+            application = Some(("toolu_caps", "mcp__e-agent__e_capabilities", json!({})));
+            9
+        } else {
+            assert_ne!(block["is_error"], true, "failed application tool {id}");
+            let value: Value = serde_json::from_str(body).expect("expected structured tool result");
+            match id {
+                "toolu_caps" => {
+                    assert_eq!(value["session_targets"], json!(["pi", "codex"]));
+                    assert!(value.get("commands").is_none());
+                    application = Some((
+                        "toolu_search",
+                        "mcp__e-agent__e_history_search",
+                        json!({"kind":"user","keyword":"loopback keep prior turn"}),
+                    ));
+                    10
+                }
+                "toolu_search" => {
+                    let record = &value["records"][0];
+                    assert!(!record.is_null() && record.get("body").is_none());
+                    application = Some((
+                        "toolu_read",
+                        "mcp__e-agent__e_history_read",
+                        json!({"id":record["id"],"bytes":8}),
+                    ));
+                    11
+                }
+                "toolu_read" => {
+                    assert_eq!(value["message"]["text"], "loopback");
+                    let read = messages
+                        .iter()
+                        .filter_map(|m| m["content"].as_array())
+                        .flatten()
+                        .find(|b| b["id"] == "toolu_read")
+                        .unwrap();
+                    application = Some((
+                        "toolu_page",
+                        "mcp__e-agent__e_history_read",
+                        json!({"id":read["input"]["id"],"offset":value["message"]["next_offset"]}),
+                    ));
+                    12
+                }
+                "toolu_page" => {
+                    assert_eq!(value["message"]["text"], " keep prior turn");
+                    13
+                }
+                _ => panic!("unknown application tool result"),
+            }
+        }
+    } else if text.contains("loopback native review") {
         if text.contains("review [#1]") {
             assert!(text.contains("Attachments:") && text.contains("attachment-"));
             assert!(!text.contains("desktop paste sentinel"));
@@ -216,9 +298,16 @@ async fn respond(
         std::future::pending::<()>().await;
     }
     sse(&mut socket, "content_block_stop", json!({"index":0})).await?;
-    let tool = matches!(step, 1 | 6);
+    let tool = application.is_some() || matches!(step, 1 | 6);
     if tool {
-        let (id, name, input) = if step == 1 {
+        let (id, name, input) = if let Some(call) = application {
+            assert!(request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == call.1));
+            call
+        } else if step == 1 {
             (
                 "toolu_e_native",
                 "Write",

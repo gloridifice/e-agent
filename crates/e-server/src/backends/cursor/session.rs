@@ -33,9 +33,10 @@ const TOOL_LIMIT: usize = 256;
 
 pub(super) async fn run(
     executable: Option<PathBuf>,
-    launch: LaunchRequest,
+    mut launch: LaunchRequest,
     review: oneshot::Sender<Retry>,
     mut endpoint: RuntimeEndpoint,
+    parent: Option<super::super::ParentMcp>,
 ) -> Result<(), RuntimeError> {
     let mut shutdown = endpoint.shutdown.clone();
     let (launcher, target) = tokio::select! {
@@ -49,7 +50,7 @@ pub(super) async fn run(
     let result = tokio::select! {
         biased;
         _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
-        result = create_session(&mut transport, &wire_workspace) => result,
+        result = create_session(&mut transport, &wire_workspace, parent.as_ref()) => result,
     };
     let mut guards = None;
     let result = match (result, target) {
@@ -77,17 +78,24 @@ pub(super) async fn run(
             tokio::select! {
                 biased;
                 _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
-                result = create_session(&mut transport, &wire_workspace) => result,
+                result = create_session(&mut transport, &wire_workspace, parent.as_ref()) => result,
             }
         }
         (result, _) => result,
     };
     drop(guards);
     let result = match result.and_then(|result| result.map_err(setup_error)) {
-        Ok(result) => tokio::select! {
+        Ok((result, bridge)) => tokio::select! {
             biased;
             _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-            result = connected(&mut transport, &launch, &mut endpoint, workspace, result) => result,
+            result = async {
+                let managed = bridge.is_some();
+                if let Some(parent) = parent {
+                    launch.system_guidance = parent.guidance(managed)?;
+                    parent.confirm(bridge)?;
+                }
+                connected(&mut transport, &launch, &mut endpoint, result, managed).await
+            } => result,
         },
         Err(error) => Err(error),
     };
@@ -98,7 +106,8 @@ pub(super) async fn run(
 async fn create_session(
     transport: &mut Transport,
     wire_workspace: &str,
-) -> Result<Result<Value, RpcError>, RuntimeError> {
+    parent: Option<&super::super::ParentMcp>,
+) -> Result<Result<(Value, Option<crate::delegation::Bridge>), RpcError>, RuntimeError> {
     let result = exchange(transport, "initialize", json!({
         "protocolVersion":1, "clientCapabilities":{}, "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
     })).await?;
@@ -114,23 +123,35 @@ async fn create_session(
     {
         return Err(error(Kind::Unsupported, "ACP launcher did not identify itself as the supported Cursor Agent CLI; do not use Cursor IDE or Grok CLI"));
     }
-    transport
+    let bridge = match parent {
+        Some(parent) if result["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
+            Some(parent.candidate().await?)
+        }
+        _ => None,
+    };
+    let servers: Vec<_> = bridge
+        .iter()
+        .map(|b| super::super::http_mcp(&b.host_mcp()))
+        .collect();
+    let created = transport
         .exchange(
             "session/new",
-            json!({"cwd":wire_workspace,"mcpServers":[]}),
+            json!({"cwd":wire_workspace,"mcpServers":servers}),
             CONTROL,
             |_, _| Ok(()),
             refuse,
         )
-        .await
+        .await?;
+    // An accepted ACP session alone is not proof Cursor used the server.
+    Ok(created.map(|result| (result, bridge.filter(|b| b.listed()))))
 }
 
 async fn connected(
     transport: &mut Transport,
     launch: &LaunchRequest,
     endpoint: &mut RuntimeEndpoint,
-    workspace: &str,
     result: Value,
+    managed: bool,
 ) -> Result<(), RuntimeError> {
     let id = result["sessionId"]
         .as_str()
@@ -167,7 +188,7 @@ async fn connected(
             model: model.map(|m| m.model),
             mode: None,
             title: None,
-            workspace: Some(workspace.into()),
+            workspace: Some(launch.cwd.to_string_lossy().into_owned()),
         })),
     )
     .await?;
@@ -177,6 +198,13 @@ async fn connected(
         .send(
             None,
             RuntimeEventKind::Ready(Capabilities {
+                host_tools: if managed {
+                    Support::Available {
+                        constraints: vec![],
+                    }
+                } else {
+                    Support::Unsupported
+                },
                 approvals: Support::Available {
                     constraints: vec![
                         "Reviewable one-time command and file decisions during an owned turn"

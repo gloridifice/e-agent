@@ -158,6 +158,7 @@ pub struct Bridge {
     scope: Scope,
     pub(crate) targets: Targets,
     task_epoch: u64,
+    inventory: std::sync::Arc<mcp::Inventory>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -180,7 +181,7 @@ impl Bridge {
 
     pub(crate) async fn shared_mcp(backend: e_runtime::BackendId) -> io::Result<Self> {
         use e_runtime::BackendId::*;
-        if !matches!(backend, Codex | Antigravity | Dsh) {
+        if !matches!(backend, Codex | Antigravity | Dsh | Claude | Cursor) {
             return Err(io::Error::other("No qualified application MCP transport"));
         }
         Self::open(Scope::SharedMcp(backend)).await
@@ -207,13 +208,15 @@ impl Bridge {
         let (send, requests) = mpsc::channel(CONNECTIONS);
         let auth = format!("Bearer {token}");
         let targets = Targets;
+        let inventory = std::sync::Arc::new(mcp::Inventory::default());
+        let observed = inventory.clone();
         let server = tokio::spawn(async move {
             let mut sockets = JoinSet::new();
             loop {
                 tokio::select! {
                     result = listener.accept(), if sockets.len() < CONNECTIONS => {
                         let Ok((socket, _)) = result else { break };
-                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope, targets));
+                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope, targets, observed.clone()));
                     }
                     _ = sockets.join_next(), if !sockets.is_empty() => {}
                 }
@@ -228,7 +231,18 @@ impl Bridge {
             scope,
             targets,
             task_epoch,
+            inventory,
         })
+    }
+
+    pub(crate) fn listed(&self) -> bool {
+        self.inventory.confirmed()
+    }
+
+    pub(crate) fn tool_names(&self) -> impl Iterator<Item = String> {
+        mcp::tools(self.targets, self.scope)
+            .into_iter()
+            .map(|tool| tool["name"].as_str().expect("MCP tool name").to_owned())
     }
 
     pub(crate) fn task_epoch(&self) -> u64 {
@@ -301,6 +315,7 @@ async fn serve(
     auth: String,
     scope: Scope,
     targets: Targets,
+    inventory: std::sync::Arc<mcp::Inventory>,
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
         Ok(Ok((Route::Tasks, _))) if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi) => {
@@ -329,7 +344,7 @@ async fn serve(
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {
-            match mcp::request(&mut socket, &send, &body, targets, scope).await {
+            match mcp::request(&mut socket, &send, &body, targets, scope, &inventory).await {
                 Some(response) => response,
                 None => return,
             }

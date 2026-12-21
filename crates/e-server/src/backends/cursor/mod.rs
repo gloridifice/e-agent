@@ -32,6 +32,14 @@ pub(crate) fn open(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    open_with_parent(executable, launch, None)
+}
+
+pub(crate) fn open_with_parent(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+    parent: Option<super::ParentMcp>,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
     if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
         return Err(error(
             RuntimeErrorKind::Rejected,
@@ -63,7 +71,7 @@ pub(crate) fn open(
     let executable = configured_launcher(executable)?;
     let (review, retry) = oneshot::channel();
     let worker = spawn_runtime(launch.binding, |endpoint| {
-        session::run(executable, launch, review, endpoint)
+        session::run(executable, launch, review, endpoint, parent)
     });
     Ok((worker, retry))
 }

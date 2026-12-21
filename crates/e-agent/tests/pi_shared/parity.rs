@@ -9,7 +9,7 @@ const PRIVATE_THINKING: &str = "private";
 mod peer;
 
 pub(super) fn claude(args: &[String]) {
-    peer::run(args);
+    peer::run_with_tools(args, mcp::exercise);
 }
 
 pub(super) async fn check() {
@@ -31,7 +31,11 @@ async fn run(backend: BackendId) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join(backend.name());
     fs::create_dir(&dir).unwrap();
-    if backend == BackendId::Dsh {
+    let managed = matches!(
+        backend,
+        BackendId::Dsh | BackendId::Claude | BackendId::Cursor
+    );
+    if managed {
         fs::create_dir(dir.join("codex")).unwrap();
         fs::write(dir.join("codex/parity-codex"), []).unwrap();
         fs::create_dir(root.path().join("config")).unwrap();
@@ -50,6 +54,10 @@ model_marks = [{ letter = "q", provider = "test", model = "fixture-model" }]
         .arg(endpoint.state_dir())
         .env("EAGENT_CONFIG_DIR", root.path().join("config"))
         .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
+        .env(
+            "EAGENT_DSH_ACP_EXECUTABLE",
+            std::env::current_exe().unwrap(),
+        )
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -185,7 +193,7 @@ model_marks = [{ letter = "q", provider = "test", model = "fixture-model" }]
         );
         settle(&mut client, &mut binding).await;
         assert_ne!(Some(parent), binding);
-        if backend == BackendId::Dsh {
+        if managed {
             settle(&mut client, &mut binding).await;
             settle(&mut client, &mut binding).await;
             assert!(dir.join("cancelled").is_file());
@@ -304,8 +312,8 @@ pub(super) async fn answer(client: &mut Connection) -> BtwState {
 
 pub(super) fn acp() {
     let cwd = std::env::current_dir().unwrap();
-    let cursor = cwd.ends_with(BackendId::Cursor.name());
-    let dsh = cwd.ends_with(BackendId::Dsh.name());
+    let dsh = std::env::args().nth(1).as_deref() == Some("--profile");
+    let cursor = !dsh && cwd.ends_with(BackendId::Cursor.name());
     let session = format!("peer-{}", std::process::id());
     let mut descriptor = Value::Null;
     let mut wire = io::stdin().lock().lines();
@@ -326,6 +334,15 @@ pub(super) fn acp() {
                 }
                 descriptor = p["mcpServers"][0].clone();
                 if cursor {
+                    if !descriptor.is_null() {
+                        let rpc = mcp::http(&descriptor);
+                        assert_eq!(
+                            rpc(0, "initialize", json!({"protocolVersion":"2025-06-18"}))
+                                ["serverInfo"]["name"],
+                            "e-agent"
+                        );
+                        assert!(rpc(1, "tools/list", json!({}))["tools"].is_array());
+                    }
                     let model = if cwd.join("wrong-model").exists() {
                         "other"
                     } else {
@@ -382,7 +399,7 @@ pub(super) fn acp() {
                                 && text.contains("first ordinary turn")
                         );
                     } else {
-                        assert_eq!(managed, dsh);
+                        assert_eq!(managed, dsh || cursor);
                     }
                 }
                 let parts = if child && !callback {
@@ -397,9 +414,9 @@ pub(super) fn acp() {
                         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":part}}}}),
                     );
                 }
-                if dsh && managed && text.contains("after compact") && !callback {
+                if managed && text.contains("after compact") && !callback {
                     assert!(text.contains("e_history_search") && text.contains("e_spawn_session"));
-                    mcp::exercise(&descriptor);
+                    mcp::exercise(&mcp::http(&descriptor));
                 }
                 if child && text.contains("child check cancel") {
                     fs::write("child-started", []).unwrap();

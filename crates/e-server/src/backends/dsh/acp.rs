@@ -181,10 +181,7 @@ async fn drive(
     }
     let mcp = match &host_mcp {
         Some(mcp) if initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
-            vec![json!({
-                "type":"http", "name":mcp.name, "url":mcp.url,
-                "headers":[{"name":"Authorization","value":format!("Bearer {}", mcp.bearer_token)}]
-            })]
+            vec![crate::backends::http_mcp(mcp)]
         }
         Some(_) => return Err(err("DSH ACP did not advertise HTTP MCP support")),
         None => Vec::new(),

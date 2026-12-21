@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::ensure;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection},
-    BackendId, Binding, LaunchRequest, RuntimeFactory, RuntimeHandle,
+    BackendId, Binding, LaunchRequest, RuntimeHandle,
 };
 
 use crate::{
@@ -17,6 +17,7 @@ pub(super) struct Plan {
     cwd: PathBuf,
     route: Option<ModelSelection>,
     watermark: Watermark,
+    pub(super) bridge: tokio::sync::oneshot::Receiver<Option<crate::delegation::Bridge>>,
 }
 
 impl Plan {
@@ -26,26 +27,34 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        guidance: Vec<String>,
+        guidance: crate::backends::Guidance,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let worker = ClaudeFactory { executable }.open(LaunchRequest {
-            binding,
-            cwd: cwd.clone(),
-            continuation: None,
-            initial_route: route.clone(),
-            execution: e_runtime::ExecutionBoundary::Native,
-            policy: crate::permissions::registry::launch(BackendId::Claude, lease.id().as_str()),
-            host_tools: Vec::new(),
-            host_mcp: None,
-            system_guidance: guidance,
-        })?;
+        let (parent, bridge) = crate::backends::ParentMcp::new(BackendId::Claude, guidance);
+        let worker = ClaudeFactory { executable }.open_with_parent(
+            LaunchRequest {
+                binding,
+                cwd: cwd.clone(),
+                continuation: None,
+                initial_route: route.clone(),
+                execution: e_runtime::ExecutionBoundary::Native,
+                policy: crate::permissions::registry::launch(
+                    BackendId::Claude,
+                    lease.id().as_str(),
+                ),
+                host_tools: Vec::new(),
+                host_mcp: None,
+                system_guidance: Vec::new(),
+            },
+            Some(parent),
+        )?;
         Ok((
             Self {
                 cwd,
                 route,
                 watermark,
+                bridge,
             },
             worker,
         ))
@@ -58,6 +67,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         shared_route: Option<String>,
         input: history::context::Input<'_>,
+        retrieval: bool,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             attached.status == AgentStatus::Idle
@@ -77,12 +87,13 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = history::context::prepare(
+        let context = history::context::prepare_for(
             lease,
             BackendId::Claude,
             Watermark::default(),
             self.watermark,
             input,
+            retrieval,
         )
         .await?
         .map(ContextReference::new);

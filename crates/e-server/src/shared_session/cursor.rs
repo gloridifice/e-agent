@@ -19,6 +19,7 @@ pub(super) struct Plan {
     cwd: PathBuf,
     route: Option<ModelSelection>,
     watermark: Watermark,
+    pub(super) bridge: tokio::sync::oneshot::Receiver<Option<crate::delegation::Bridge>>,
     review: tokio::sync::oneshot::Receiver<Retry>,
     retry: Option<Retry>,
 }
@@ -30,11 +31,12 @@ impl Plan {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
         binding: Binding,
-        guidance: Vec<String>,
+        guidance: crate::backends::Guidance,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
-        let (worker, review) = cursor::open(
+        let (parent, bridge) = crate::backends::ParentMcp::new(BackendId::Cursor, guidance);
+        let (worker, review) = cursor::open_with_parent(
             executable,
             LaunchRequest {
                 binding,
@@ -48,14 +50,16 @@ impl Plan {
                 ),
                 host_tools: Vec::new(),
                 host_mcp: None,
-                system_guidance: guidance,
+                system_guidance: Vec::new(),
             },
+            Some(parent),
         )?;
         Ok((
             Self {
                 cwd,
                 route,
                 watermark,
+                bridge,
                 review,
                 retry: None,
             },
@@ -90,6 +94,7 @@ impl Plan {
         current: Option<&ModelSelection>,
         shared_route: Option<String>,
         input: history::context::Input<'_>,
+        retrieval: bool,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
         ensure!(
             attached.status == AgentStatus::Idle
@@ -110,12 +115,13 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let context = history::context::prepare(
+        let context = history::context::prepare_for(
             lease,
             BackendId::Cursor,
             Watermark::default(),
             self.watermark,
             input,
+            retrieval,
         )
         .await?
         .map(ContextReference::new);

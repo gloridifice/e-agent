@@ -132,6 +132,7 @@ pub(super) async fn run(
     mut endpoint: RuntimeEndpoint,
     launch: LaunchRequest,
     explicit: Option<PathBuf>,
+    parent: Option<crate::backends::ParentMcp>,
 ) -> Result<()> {
     let exe = transport::locate(explicit)?;
     if *endpoint.shutdown.borrow() {
@@ -155,7 +156,7 @@ pub(super) async fn run(
     let outcome = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-        outcome = serve(&mut pipe, &mut endpoint, launch, session, version) => outcome,
+        outcome = serve(&mut pipe, &mut endpoint, launch, session, version, parent) => outcome,
     };
     pipe.close().await?;
     outcome
@@ -174,14 +175,94 @@ async fn initialize(pipe: &mut Transport, session: &str, guidance: &str) -> Resu
     current_model(pipe, session).await
 }
 
+async fn register(
+    pipe: &mut Transport,
+    session: &str,
+    bridge: &crate::delegation::Bridge,
+) -> Result<HashSet<String>> {
+    let rejected = || {
+        error(
+            RuntimeErrorKind::Rejected,
+            "Claude Code did not confirm the isolated application tool server; nothing was sent",
+        )
+    };
+    let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
+    if status["mcpServers"] != json!([]) {
+        return Err(rejected());
+    }
+    let host = bridge.host_mcp();
+    let descriptor = crate::delegation::mcp_stdio::claude(&host).map_err(|_| rejected())?;
+    let response = control(
+        pipe,
+        session,
+        json!({"subtype":"mcp_set_servers", "servers":{(host.name.clone()):descriptor}}),
+    )
+    .await?;
+    if response["added"] != json!([host.name])
+        || response["removed"] != json!([])
+        || response["errors"] != json!({})
+    {
+        return Err(rejected());
+    }
+    let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
+    let [server] = status["mcpServers"]
+        .as_array()
+        .ok_or_else(rejected)?
+        .as_slice()
+    else {
+        return Err(rejected());
+    };
+    let mut expected: HashSet<_> = bridge.tool_names().collect();
+    let tools = server["tools"].as_array().ok_or_else(rejected)?;
+    if !bridge.listed()
+        || server["name"] != host.name
+        || server["status"] != "connected"
+        || server["scope"] != "dynamic"
+        || server["serverInfo"]["name"] != host.name
+        || server["serverInfo"]["version"] != env!("CARGO_PKG_VERSION")
+        || server["config"]["type"] != "stdio"
+        || server["config"]["command"] != descriptor["command"]
+        || server["config"]["args"] != descriptor["args"]
+        || !tools
+            .iter()
+            .all(|tool| text(tool, "name").is_some_and(|name| expected.remove(name)))
+        || !expected.is_empty()
+    {
+        return Err(rejected());
+    }
+    Ok(bridge
+        .tool_names()
+        .map(|name| format!("mcp__{}__{name}", host.name))
+        .collect())
+}
+
 async fn serve(
     pipe: &mut Transport,
     endpoint: &mut RuntimeEndpoint,
     launch: LaunchRequest,
     session: String,
     version: &'static str,
+    parent: Option<crate::backends::ParentMcp>,
 ) -> Result<()> {
-    let model = initialize(pipe, &session, &launch.system_guidance.join("\n\n")).await?;
+    let managed = parent.is_some()
+        && version == "2.1.185"
+        && std::env::var_os("CLAUDE_CODE_DISABLE_MCP").is_none();
+    let guidance = match &parent {
+        Some(parent) => parent.guidance(managed)?,
+        None => launch.system_guidance,
+    };
+    let model = initialize(pipe, &session, &guidance.join("\n\n")).await?;
+    let mut application = HashSet::new();
+    if let Some(parent) = parent {
+        let bridge = if managed {
+            let bridge = parent.candidate().await?;
+            application = register(pipe, &session, &bridge).await?;
+            Some(bridge)
+        } else {
+            None
+        };
+        parent.confirm(bridge)?;
+    }
     if launch
         .initial_route
         .as_ref()
@@ -192,6 +273,7 @@ async fn serve(
     let mut state = Session {
         events: endpoint.events.clone(),
         allowed: allowed_tools(launch.execution),
+        application,
         cwd: launch.cwd,
         session,
         model,
@@ -227,6 +309,11 @@ async fn serve(
             RuntimeEventKind::Ready(Capabilities {
                 execution: launch.execution,
                 handoff: available(),
+                host_tools: if managed {
+                    available()
+                } else {
+                    Support::Unsupported
+                },
                 approvals: if launch.execution == e_runtime::ExecutionBoundary::Native {
                     available()
                 } else {
@@ -328,6 +415,7 @@ async fn current_model(pipe: &mut Transport, session: &str) -> Result<String> {
 
 struct Session {
     allowed: &'static str,
+    application: HashSet<String>,
     events: RuntimeEventSender,
     cwd: PathBuf,
     session: String,
@@ -368,6 +456,7 @@ struct Message {
 struct Tool {
     name: String,
     input: [u8; 32],
+    reviewed: bool,
     finished: bool,
 }
 struct Pending {
@@ -509,7 +598,7 @@ impl Session {
                 self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
                 self.publish_front().await?;
                 if decision == ApprovalDecision::Approve && !allowed {
-                    self.emit(None, AgentEvent::Interaction(crate::backends::review_declined("the Claude Code file target could not be revalidated"))).await?;
+                    self.emit(None, AgentEvent::Interaction(crate::backends::review_declined("the Claude Code tool request could not be revalidated"))).await?;
                 }
                 Ok(())
             }
@@ -526,7 +615,7 @@ impl Session {
                 self.catalog(Some(op)).await
             }
             _ => self.reject(op, error(RuntimeErrorKind::Unsupported,
-                "Unsupported Claude Code operation; use ordinary shared text, one-time file reviews or interrupt")).await,
+                "Unsupported Claude Code operation; use ordinary shared text, one-time tool reviews or interrupt")).await,
         }
     }
 
@@ -611,7 +700,16 @@ impl Session {
             }
             "user" => self.tool_results(&frame).await,
             "stream_event" => stream(&self.events, active, &frame["event"]).await,
-            "assistant" => assistant(&self.events, active, &frame, self.allowed).await,
+            "assistant" => {
+                assistant(
+                    &self.events,
+                    active,
+                    &frame,
+                    self.allowed,
+                    &self.application,
+                )
+                .await
+            }
             "result" => {
                 let end = match (
                     text(&frame, "subtype"),
@@ -660,10 +758,19 @@ impl Session {
                 {
                     return Err(invalid());
                 }
+                let mut application = self.application.clone();
+                let servers = if application.is_empty() {
+                    json!([])
+                } else {
+                    json!([{"name":"e-agent","status":"connected"}])
+                };
                 if !tools.iter().all(|tool| {
-                    tool.as_str()
-                        .is_some_and(|name| self.allowed.split(',').any(|allowed| name == allowed))
-                }) || !frame["mcp_servers"].as_array().is_some_and(Vec::is_empty)
+                    tool.as_str().is_some_and(|name| {
+                        self.allowed.split(',').any(|allowed| name == allowed)
+                            || application.remove(name)
+                    })
+                }) || !application.is_empty()
+                    || frame["mcp_servers"] != servers
                 {
                     return Err(error(RuntimeErrorKind::Transport, "Claude Code exposed tools outside the requested profile; native work was not retried"));
                 }
@@ -717,16 +824,22 @@ impl Session {
         let request = &frame["request"];
         let pending = self
             .active
-            .as_ref()
+            .as_mut()
             .filter(|a| {
-                a.admitted
+                frame.get("session_id").is_none_or(|id| id == &self.session)
+                    && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
+                    && a.admitted
                     && a.interrupted.is_none()
                     && a.terminal.is_none()
                     && a.reviews.len() < 32
             })
             .and_then(|active| {
                 let tool_id = text(request, "tool_use_id")?;
-                let tool = active.tools.get(tool_id).filter(|tool| !tool.finished)?;
+                let tool = active
+                    .tools
+                    .get_mut(tool_id)
+                    .filter(|tool| !tool.finished && !tool.reviewed)?;
+                tool.reviewed = true;
                 (text(request, "subtype") == Some("can_use_tool")
                     && text(request, "tool_name") == Some(&tool.name)
                     && tools::fingerprint(request.get("input")?) == Some(tool.input))
@@ -755,12 +868,15 @@ impl Session {
                 .emit(
                     Some(op),
                     AgentEvent::Interaction(crate::backends::review_declined(
-                        "Claude Code did not provide a safe, complete in-workspace file review",
+                        "Claude Code did not provide a safe, complete one-time tool review",
                     )),
                 )
                 .await;
         };
-        let capability = if tool == "Edit" {
+        let application = self.application.contains(tool);
+        let capability = if application {
+            e_runtime::agent::ToolCapability::Generic
+        } else if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
         } else {
             e_runtime::agent::ToolCapability::Create
@@ -775,7 +891,12 @@ impl Session {
                 id: id.into(),
                 capability,
                 label,
-                reason: "One-time native file permission".into(),
+                reason: if application {
+                    "One-time application tool permission"
+                } else {
+                    "One-time native file permission"
+                }
+                .into(),
                 review: Some(review),
             },
         });
@@ -956,6 +1077,7 @@ async fn assistant(
     active: &mut Active,
     frame: &Value,
     allowed: &str,
+    application: &HashSet<String>,
 ) -> Result<()> {
     if let Some(err) = text(frame, "error") {
         active.auth_error |= err == "authentication_failed";
@@ -998,7 +1120,9 @@ async fn assistant(
                     .filter(|id| valid_id(id))
                     .ok_or_else(invalid)?;
                 let name = text(block, "name")
-                    .filter(|name| allowed.split(',').any(|tool| tool == *name))
+                    .filter(|name| {
+                        allowed.split(',').any(|tool| tool == *name) || application.contains(*name)
+                    })
                     .ok_or_else(invalid)?;
                 let input = block
                     .get("input")
@@ -1013,6 +1137,7 @@ async fn assistant(
                             Tool {
                                 name: name.into(),
                                 input: tools::fingerprint(input).ok_or_else(invalid)?,
+                                reviewed: false,
                                 finished: false,
                             },
                         )

@@ -1065,6 +1065,8 @@ async fn failure_cases() {
         "missing",
         "model",
         "usage-only-version",
+        "refused-mcp",
+        "extra-mcp",
         "version-mismatch",
         "wrong-echo",
         "unknown-system",
@@ -1114,6 +1116,9 @@ async fn failure_cases() {
                 "missing" => "executable not found",
                 "model" => "did not confirm the exact model",
                 "usage-only-version" => "Unsupported Claude Code CLI",
+                "refused-mcp" | "extra-mcp" => {
+                    "did not confirm the isolated application tool server"
+                }
                 "auth" => "authentication failed",
                 "process-loss" => "closed or stopped responding",
                 _ => "unexpected streaming message",
@@ -1129,7 +1134,10 @@ async fn failure_cases() {
                 .unwrap_or_default()
                 .lines()
                 .count(),
-            if matches!(case, "missing" | "model" | "usage-only-version") {
+            if matches!(
+                case,
+                "missing" | "model" | "usage-only-version" | "refused-mcp" | "extra-mcp"
+            ) {
                 0
             } else {
                 1

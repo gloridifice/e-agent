@@ -13,16 +13,22 @@ pub(crate) const ARG: &str = "--internal-mcp-stdio";
 const URL_ENV: &str = "EAGENT_MCP_STDIO_URL";
 const TOKEN_ENV: &str = "EAGENT_MCP_STDIO_TOKEN";
 
-pub(crate) fn descriptor(mcp: &e_runtime::HostMcpServer) -> io::Result<Value> {
-    let command = env::current_exe()?
+fn command() -> io::Result<String> {
+    env::current_exe()?
         .into_os_string()
         .into_string()
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "MCP helper path must be UTF-8")
-        })?;
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "MCP helper path must be UTF-8"))
+}
+
+pub(crate) fn claude(mcp: &e_runtime::HostMcpServer) -> io::Result<Value> {
+    Ok(json!({"type":"stdio", "command":command()?, "args":[ARG],
+        "env":{(URL_ENV):mcp.url, (TOKEN_ENV):mcp.bearer_token}}))
+}
+
+pub(crate) fn descriptor(mcp: &e_runtime::HostMcpServer) -> io::Result<Value> {
     Ok(json!({
         "name": mcp.name,
-        "command": command,
+        "command": command()?,
         "args": [ARG],
         "env": [
             {"name": URL_ENV, "value": mcp.url},
@@ -76,7 +82,15 @@ pub(crate) async fn run() -> io::Result<()> {
         let reply = if packet["method"] == "server/discover" && packet["jsonrpc"] == "2.0" {
             id.map(|id| json!({"jsonrpc":"2.0", "id":id, "result":{}}))
         } else {
-            match timeout(IO_LIMIT, post(address, &token, &line)).await {
+            // A raw history page can wait for an independent controller review.
+            let limit = if packet["method"] == "tools/call"
+                && packet["params"]["name"] == "e_history_read"
+            {
+                std::time::Duration::from_secs(60)
+            } else {
+                IO_LIMIT
+            };
+            match timeout(limit, post(address, &token, &line)).await {
                 Ok(Ok(reply)) => reply,
                 _ => id.map(|id| {
                     json!({"jsonrpc":"2.0", "id":id,

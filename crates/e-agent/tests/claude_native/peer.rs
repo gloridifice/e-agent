@@ -16,6 +16,12 @@ pub(super) fn descendant() -> ! {
 }
 
 pub(super) fn run(args: &[String]) {
+    run_with_tools(args, |_| unreachable!());
+}
+
+type Rpc<'a> = dyn Fn(u64, &str, Value) -> Value + 'a;
+
+pub(super) fn run_with_tools(args: &[String], exercise: fn(&Rpc<'_>)) {
     if args == ["--version"] {
         let version = env::var("CLAUDE_FIXTURE_VERSION").unwrap_or_else(|_| "2.1.185".into());
         println!("{version} (Claude Code)");
@@ -69,6 +75,8 @@ pub(super) fn run(args: &[String]) {
             json!({"type":"result", "subtype":if success {"success"} else {"error_during_execution"},"is_error":!success,"terminal_reason":terminal}),
         )
     };
+    let mut servers = json!([]);
+    let mut mcp = None;
     let mut turn = 0;
     let mut checks = 0;
     let mut delayed_echo = None;
@@ -113,6 +121,69 @@ pub(super) fn run(args: &[String]) {
                     assert_eq!(text.matches("_FIXTURE").count(), 2);
                 }
                 response(&msg["request_id"], json!({"models":[]}))
+            }
+            ("control_request", Some("mcp_status")) => {
+                response(&msg["request_id"], json!({"mcpServers":servers}));
+            }
+            ("control_request", Some("mcp_set_servers")) => {
+                assert!(
+                    args.iter().any(|a| a == "--strict-mcp-config")
+                        && args.iter().any(|a| a == "--safe-mode")
+                );
+                assert!(mcp.is_none());
+                if scenario == "refused-mcp" {
+                    response(
+                        &msg["request_id"],
+                        json!({"added":[],"removed":[],"errors":{"e-agent":"foreign provider payload"}}),
+                    );
+                    continue;
+                }
+                let mut config = msg["request"]["servers"]["e-agent"].clone();
+                let env = config.as_object_mut().unwrap().remove("env").unwrap();
+                assert_eq!(config["args"], json!(["--internal-mcp-stdio"]));
+                let mut helper = Command::new(config["command"].as_str().unwrap())
+                    .arg("--internal-mcp-stdio")
+                    .envs(
+                        env.as_object()
+                            .unwrap()
+                            .iter()
+                            .map(|(k, v)| (k, v.as_str().unwrap())),
+                    )
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let input = std::cell::RefCell::new(helper.stdin.take().unwrap());
+                let output = std::cell::RefCell::new(
+                    io::BufReader::new(helper.stdout.take().unwrap()).lines(),
+                );
+                let rpc = move |id: u64, method: &str, params: Value| {
+                    writeln!(
+                        input.borrow_mut(),
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+                    )
+                    .unwrap();
+                    let packet: Value =
+                        serde_json::from_str(&output.borrow_mut().next().unwrap().unwrap())
+                            .unwrap();
+                    assert_eq!(packet["id"], id);
+                    packet["result"].clone()
+                };
+                let info = rpc(1, "initialize", json!({"protocolVersion":"2025-06-18"}));
+                let tools = rpc(2, "tools/list", json!({}));
+                servers = json!([{"name":"e-agent","status":"connected","scope":"dynamic","serverInfo":info["serverInfo"],"config":config,"tools":tools["tools"]}]);
+                if scenario == "extra-mcp" {
+                    servers[0]["tools"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"e_command"}));
+                }
+                mcp = Some((helper, rpc));
+                response(
+                    &msg["request_id"],
+                    json!({"added":["e-agent"],"removed":[],"errors":{}}),
+                );
             }
             ("control_request", Some("get_context_usage")) => {
                 response(&msg["request_id"], json!({"model":model}))
@@ -176,7 +247,9 @@ pub(super) fn run(args: &[String]) {
                     .write_all(b"+\n")
                     .unwrap();
                 let input = msg["message"]["content"].as_str().unwrap();
-                if scenario == "claude" {
+                let callback = input.contains("<e_task_result>\n{");
+                if scenario == "claude" && !callback {
+                    assert_eq!(mcp.is_some(), !input.contains("private question"));
                     writeln!(
                         fs::OpenOptions::new()
                             .create(true)
@@ -202,9 +275,19 @@ pub(super) fn run(args: &[String]) {
                 } else {
                     "2.1.185"
                 };
+                let mut tools = vec!["Read".to_owned(), "Glob".into(), "Grep".into()];
+                if scenario != "read-only" {
+                    tools.extend(["Edit".into(), "Write".into()]);
+                }
+                if let Some(list) = servers[0]["tools"].as_array() {
+                    tools.extend(
+                        list.iter()
+                            .map(|t| format!("mcp__e-agent__{}", t["name"].as_str().unwrap())),
+                    );
+                }
                 emit(
                     json!({"type":"system", "subtype":"init", "claude_code_version":version, "model":model,
-                    "cwd":cwd,"tools":if scenario == "read-only" { json!(["Read","Glob","Grep"]) } else { json!(["Read","Glob","Grep","Edit","Write"]) },"mcp_servers":[]}),
+                    "cwd":cwd,"tools":tools,"mcp_servers":if mcp.is_some() {json!([{"name":"e-agent","status":"connected"}])} else {json!([])}}),
                 );
                 if scenario == "bad-frame" {
                     println!("{{\"type\":");
@@ -246,6 +329,16 @@ pub(super) fn run(args: &[String]) {
                     continue;
                 }
                 emit(echo);
+                if scenario == "claude" && callback {
+                    if input.contains("delegated answer") {
+                        fs::write("callback", "received").unwrap();
+                    } else {
+                        assert!(input.to_lowercase().contains("cancelled"));
+                        fs::write("cancelled", []).unwrap();
+                    }
+                } else if scenario == "claude" && input.contains("after compact") {
+                    exercise(&mcp.as_ref().unwrap().1);
+                }
                 if scenario == "auth" {
                     emit(
                         json!({"type":"assistant", "error":"authentication_failed","message":{"content":[{"type":"text","text":"foreign provider payload"}]}}),
@@ -307,6 +400,10 @@ pub(super) fn run(args: &[String]) {
             }
             _ => panic!("unexpected adapter request"),
         }
+    }
+    if let Some((mut helper, rpc)) = mcp {
+        drop(rpc);
+        let _ = helper.wait();
     }
     if let Some(mut child) = child {
         let _ = child.kill();

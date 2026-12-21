@@ -35,12 +35,23 @@ impl RuntimeFactory for ClaudeFactory {
         BackendId::Claude
     }
 
-    fn open(&self, mut launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        self.open_with_parent(launch, None)
+    }
+}
+
+impl ClaudeFactory {
+    pub(crate) fn open_with_parent(
+        &self,
+        mut launch: LaunchRequest,
+        parent: Option<super::ParentMcp>,
+    ) -> Result<RuntimeHandle, RuntimeError> {
         if launch.execution.enforcement(self.backend()).is_none()
             || (launch.execution == e_runtime::ExecutionBoundary::Native
                 && !matches!(launch.policy, LaunchPolicy::NativeDefault))
             || launch.continuation.is_some()
             || launch.host_mcp.is_some()
+            || (parent.is_some() && launch.execution != e_runtime::ExecutionBoundary::Native)
             || !launch.host_tools.is_empty()
         {
             return Err(error(
@@ -63,7 +74,7 @@ impl RuntimeFactory for ClaudeFactory {
         })?;
         let explicit = executable(self.executable.clone())?;
         Ok(spawn_runtime(launch.binding, |endpoint| {
-            session::run(endpoint, launch, explicit)
+            session::run(endpoint, launch, explicit, parent)
         }))
     }
 }
