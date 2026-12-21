@@ -1,7 +1,8 @@
 # Delivery
 
-- [ ] 1.1 Align Cursor model and effort discovery with ACP activation.
+- [x] 1.1 Align Cursor model and effort discovery with ACP activation.
   - Acceptance: Check Luna identity and effort handling against native evidence and verify rejection before dispatch for an unavailable route.
+  - Verification: Cursor service and unauthenticated checks passed on the adapter branch. On Windows `90741b3e` with installed 2026.12.15-99da7c2, compatibility found 57 matching picker and session entries. The native session confirmed `gpt-6-luna` at `none` and then `medium` without a prompt or new trust.
 - [ ] 1.2 Enable DSH catalog discovery and selection.
   - Acceptance: Exercise a multi-model directory, exact route confirmation and native default behavior without creating a conversation at startup.
 - [x] 1.3 Qualify Claude Code 2.1.330 discovery and activation.

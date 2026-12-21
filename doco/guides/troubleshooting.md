@@ -15,6 +15,12 @@ Run `e history pending <conversation-id>` from another terminal. If the session 
 
 If the worker failed and the service verified cleanup, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. If prompted, press **Y** to start a fresh native session with the existing history and resume queued work. **N** or **Esc** keeps the draft and leaves the queue on hold. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
 
+## A model is listed by the native CLI but Desktop cannot select it
+
+Refresh the agent in Desktop before changing credentials. Cursor uses the ACP catalog, not the combined aliases printed by `--list-models`. If a saved route or mark uses `gpt-6-luna-none`, reselect `gpt-6-luna`, set the reasoning level to `none`, and update the mark or startup default. Leaving effort unset uses native settings; it does not mean `none`.
+
+Claude Code can show several role labels for one resolved model. Desktop lists that identity once and keeps distinct context variants such as `[1m]`. If discovery reports an unsupported CLI, check which executable Desktop resolves and compare its version with the [qualified releases](../specs/runtime-and-adapters.md#claude-code-native-binding). To diagnose a version or mapping change without a conversation prompt, run the [model compatibility check](testing.md#model-compatibility).
+
 ## DSH refuses to start or stop
 
 Make sure the service can find a compatible CLI with the `acp` profile; see [DSH ACP installation](dsh-integration.md). If startup fails after a send is accepted, inspect the failed submission before sending a new prompt. The service does not retry it.
