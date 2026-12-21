@@ -1,10 +1,17 @@
 use super::{Item, foldable_file};
 use std::{collections::HashMap, ops::Range};
 
-const EDGE: usize = 3;
+use e_native_ui::content::activity::{Block, Group, folded_middle, group_len};
 
-fn groups_with_files(item: &Item) -> bool {
-    matches!(item, Item::Tool { label, detail, .. } if detail.skill_read.is_none() && foldable_file(label))
+fn grouping(item: &Item) -> Group {
+    if !item.read_images().is_empty() || item.remote_image().is_some() {
+        Group::Pictures
+    } else if matches!(item, Item::Tool { label, detail, .. } if detail.skill_read.is_none() && foldable_file(label))
+    {
+        Group::Files
+    } else {
+        Group::Single
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,19 +55,16 @@ impl MessageKind {
         })
     }
 
-    fn margin(self) -> u8 {
+    fn block(self) -> Block {
         match self {
-            Self::Activity(_) | Self::Emphasis => 16,
-            Self::Markdown | Self::User => 22,
+            Self::Activity(_) => Block::Activity,
+            Self::Emphasis => Block::Emphasis,
+            Self::Markdown | Self::User => Block::Message,
         }
     }
 
     pub(super) fn gap_after(self, previous: Option<&Row>) -> f32 {
-        match previous {
-            None => 0.,
-            Some(row) if row.is_activity() && matches!(self, Self::Activity(_)) => 0.,
-            Some(row) => self.margin().max(row.kind.margin()).into(),
-        }
+        self.block().gap_after(previous.map(|row| row.kind.block()))
     }
 }
 
@@ -116,20 +120,14 @@ impl ActivityGroup {
             if live {
                 return;
             }
-            let n = group.iter().filter(|row| work(row)).count();
-            if n <= EDGE * 2 {
-                return;
-            }
-            let mut indices = group
+            let indices = group
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| work(row))
-                .map(|(i, _)| i);
-            (
-                indices.nth(EDGE).unwrap(),
-                indices.rev().nth(EDGE - 1).unwrap(),
-                Fold::Middle(n - EDGE * 2),
-            )
+                .filter_map(|(i, row)| work(row).then_some(i));
+            let Some((hidden, count)) = folded_middle(indices) else {
+                return;
+            };
+            (hidden.start, hidden.end, Fold::Middle(count))
         };
         let key = group[at].items.start;
         let open = expanded
@@ -170,27 +168,10 @@ pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> V
     while i < items.len() {
         let first = i;
         let item = &items[i];
-        i += 1;
+        i += group_len(&items[first..], grouping);
         let Some(kind) = MessageKind::classify(item) else {
             continue;
         };
-        let has_images =
-            |item: &Item| !item.read_images().is_empty() || item.remote_image().is_some();
-        let pictures = has_images(item);
-        if pictures || groups_with_files(item) {
-            // Bound the work per virtualized row even for a long series of reads.
-            while i - first < 32
-                && items.get(i).is_some_and(|next| {
-                    if pictures {
-                        has_images(next)
-                    } else {
-                        !has_images(next) && groups_with_files(next)
-                    }
-                })
-            {
-                i += 1;
-            }
-        }
         match kind {
             MessageKind::Activity(Activity::Work) => group.count += i - first,
             MessageKind::Activity(_) => {}

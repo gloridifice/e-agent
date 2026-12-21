@@ -17,7 +17,7 @@ Xcode 16.2, fresh iPhone 16 simulator, iOS 18.2: linked the simulator build into
 
 Call the blocking loader off the UI and async loops. The iOS path argument does not namespace identities; keep the default app-private access group and no Keychain sharing. No host support, visitor admission, device-lock behavior or physical device acceptance demonstrated.
 
-## iOS device target (build only)
+## iOS device libraries (build only)
 
 With Xcode 16.2 and the iPhoneOS 18.2 SDK, the direct client and native UI also built for physical-device ARM64. The Rust 1.99.1 standard library for `aarch64-apple-ios` was staged outside the checkout and checked against the local toolchain manifest. With that target installed, the equivalent command is:
 
@@ -25,4 +25,8 @@ With Xcode 16.2 and the iPhoneOS 18.2 SDK, the direct client and native UI also 
 IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked -p e-client -p e-native-ui --no-default-features --features e-client/direct --target aarch64-apple-ios
 ```
 
-`vtool -show-build` on an arm64 object from each of `e-client`, `e-runtime` and `e-native-ui` reported platform `IOS` and minimum OS 17.0, not the simulator. This is library evidence only. `xcrun devicectl list devices` reported no devices; signing, installation and physical interaction remain unverified.
+`vtool -show-build` on an arm64 object from each of `e-client`, `e-runtime` and `e-native-ui` reported platform `IOS` and minimum OS 17.0, not the simulator. This is library evidence only. No device was connected during that check.
+
+## Physical iPhone (4.1, partial)
+
+With `e4e9d272`, `python3 tools/mobile/ios.py --xcode` generated a local signing project. The unsigned Xcode build preserved the Rust binary, icon and license files byte for byte. With the owner-selected team, Xcode built a provisioned app and `codesign --verify --strict` passed. CoreDevice installed e Mobile 0.2.1 on the paired iPhone 15 Pro and confirmed its private test bundle. The first launch was denied (CoreDevice 10002). After the owner confirmed developer trust, CoreDevice launched the signed app and a separate filtered process check found one running e Mobile executable. Launch alone does not verify the screen, Keychain behavior or a live network session.

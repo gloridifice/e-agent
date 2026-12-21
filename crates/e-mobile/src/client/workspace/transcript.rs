@@ -11,6 +11,7 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub controller: bool,
+    pub busy: bool,
     pub older: bool,
     pub queue: Vec<Submission>,
     pub review: Option<ChildReview>,
@@ -46,6 +47,7 @@ impl Projection {
     }
     pub fn publish(&mut self, older: bool, reset: bool) -> (Box<Chat>, Batch) {
         self.chat.older = older && self.transcript.has_older;
+        self.chat.busy = self.transcript.busy();
         self.chat.queue.clone_from(&self.transcript.queue);
         (
             Box::new(self.chat.clone()),
