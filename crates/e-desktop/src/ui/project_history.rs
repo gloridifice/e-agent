@@ -620,16 +620,27 @@ impl Desktop {
                                 .on_click(move |_, w, cx| restore(&from, w, cx)),
                             )
                             .child(
-                                div()
+                                row()
                                     .id("history-title")
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .child(title.clone())
+                                    .gap(px(8.))
+                                    .child(div().min_w_0().truncate().child(title.clone()))
                                     .when_some(target.path(), |title, path| {
-                                        title.tooltip(e_native_ui::components::tooltip(
-                                            path.display().to_string(),
-                                        ))
+                                        let path = path.display().to_string();
+                                        title
+                                            .tooltip(e_native_ui::components::tooltip(path.clone()))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_ellipsis_start()
+                                                    .text_size(mono(cx, 10.))
+                                                    .font(mono_font(cx))
+                                                    .text_color(rgb(colors.text_muted))
+                                                    .child(path),
+                                            )
                                     }),
                             )
                             .child(
