@@ -14,7 +14,7 @@ use e_runtime::{
 use serde::Deserialize;
 use tokio::{io::AsyncReadExt, time::timeout};
 
-use crate::native_process::OwnedProcess;
+use crate::native_acp::OwnedProcess;
 
 use super::{
     acp,

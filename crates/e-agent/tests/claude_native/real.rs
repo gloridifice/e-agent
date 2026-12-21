@@ -1,5 +1,5 @@
 use super::*;
-use gateway::{Gateway, CUSTOM_DEFAULT, CUSTOM_MODEL, LONG_CUSTOM_MODEL, SECOND_MODEL};
+use gateway::{Gateway, CUSTOM_MODEL, SECOND_MODEL};
 #[cfg(windows)]
 use tokio::sync::mpsc;
 
@@ -213,6 +213,8 @@ async fn custom_routes(
 ) {
     use e_runtime::local_catalog::{Reply, Request};
 
+    const LONG_CUSTOM_MODEL: &str = "fixture-pro[1m]";
+    const CUSTOM_DEFAULT: &str = "fixture-flash[1m]";
     let state = root.join("custom-model-test");
     fs::create_dir(&state).unwrap();
     let endpoint = Endpoint::new(state.join("state")).unwrap();

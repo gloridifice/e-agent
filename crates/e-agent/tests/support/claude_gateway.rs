@@ -19,8 +19,6 @@ const WAIT: Duration = Duration::from_secs(25);
 pub const MODEL: &str = "claude-sonnet-4-6";
 pub const SECOND_MODEL: &str = "claude-sonnet-4-5";
 pub const CUSTOM_MODEL: &str = "fixture-pro";
-pub const LONG_CUSTOM_MODEL: &str = "fixture-pro[1m]";
-pub const CUSTOM_DEFAULT: &str = "fixture-flash[1m]";
 
 pub fn isolated(executable: &Path, root: &Path) -> Command {
     let mut command = Command::new(executable);

@@ -1106,8 +1106,7 @@ fn server_production_modules_are_acyclic_and_isolated() {
                     || target == "permissions::handlers"
                     || (matches!(provider, "antigravity" | "codex" | "claude")
                         && target == "usage::window")
-                    || ((provider == "claude" || module == "backends::cursor::discovery")
-                        && belongs_to(target, "native_process")),
+                    || (provider == "claude" && belongs_to(target, "native_process")),
                 "backend module {module} must not depend on {target}"
             );
         }
