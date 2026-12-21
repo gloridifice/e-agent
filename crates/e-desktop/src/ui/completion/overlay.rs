@@ -335,6 +335,7 @@ impl Suggestion {
                 "/settings" => Glyph::Settings,
                 "/new" => Glyph::Plus,
                 "/resume" => Glyph::Search,
+                "/history" => Glyph::ChartNoAxesColumn,
                 "/model" => Glyph::Bot,
                 "/effort" => Glyph::Cpu,
                 "/copy" => Glyph::Copy,

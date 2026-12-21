@@ -14,6 +14,11 @@ const LOCAL: &[(&str, &str, &str)] = &[
     ),
     ("/new", "在当前项目新建会话", "New session in this project"),
     ("/resume", "搜索会话", "Search sessions"),
+    (
+        "/history",
+        "打开会话使用统计",
+        "Open conversation usage statistics",
+    ),
     ("/model", "选择模型", "Choose a model"),
     ("/effort", "选择推理强度", "Choose reasoning effort"),
     (
@@ -133,6 +138,16 @@ impl Desktop {
         if QUIT.contains(&name) && chat.blocks_shortcuts() {
             return true;
         }
+        if name == "/history" && chat.remote.is_some() {
+            self.input_error(
+                k,
+                tr(
+                    "会话使用统计仅适用于本地会话",
+                    "Usage statistics are only available for local conversations",
+                ),
+            );
+            return true;
+        }
         chat.set_feedback(None);
         match name {
             _ if QUIT.contains(&name) => {
@@ -157,6 +172,7 @@ impl Desktop {
                     return true;
                 }
             }
+            "/history" => self.open_statistics(Some(k), w, cx),
             "/model" => self.open_picker(Menu::Models(k), w, cx),
             "/effort" => self.open_picker(Menu::Effort(k), w, cx),
             "/resume" => {

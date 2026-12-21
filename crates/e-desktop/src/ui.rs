@@ -434,16 +434,27 @@ impl Desktop {
         let head = head.when(e_runtime::lan::SUPPORTED || self.demo, |row| {
             row.child(self.device_globe(w, cx))
         });
-        let head = head.child(
-            sidebar_tool(
-                w,
-                cx,
-                "add-project",
-                Glyph::Folder,
-                tr("添加项目文件夹", "Add project folder"),
+        let head = head
+            .child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    "project-usage-statistics",
+                    Glyph::ChartNoAxesColumn,
+                    tr("历史", "History"),
+                )
+                .on_click(click(cx, |s, w, cx| s.open_statistics(None, w, cx))),
             )
-            .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
-        );
+            .child(
+                sidebar_tool(
+                    w,
+                    cx,
+                    "add-project",
+                    Glyph::Folder,
+                    tr("添加项目文件夹", "Add project folder"),
+                )
+                .on_click(click(cx, |s, w, cx| s.choose(None, w, cx))),
+            );
         let list = column()
             .flex_1()
             .id("projects")
@@ -669,14 +680,6 @@ impl Desktop {
                 )
             }))
             .children(self.usage.footer(width, w, cx))
-            .child(
-                row().justify_center().pb(px(5.)).child(
-                    ghost_button(w, cx, "project-usage-statistics")
-                        .child(glyph(Glyph::ChartNoAxesColumn, 15.))
-                        .child(tr("使用统计", "Usage statistics"))
-                        .on_click(click(cx, |s, w, cx| s.open_statistics(None, w, cx))),
-                ),
-            )
     }
     fn project_header(
         &self,
