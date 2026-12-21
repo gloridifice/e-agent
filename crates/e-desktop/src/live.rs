@@ -996,7 +996,6 @@ impl Client {
                 .send(Event::SessionPermissions(key, attachment.permissions))
                 .await?;
             client.origin = origin;
-            client.transcript.replay_possible = true;
             if client.session.worktree_count != worktree_count {
                 client.session.worktree_count = worktree_count;
                 client
@@ -1168,6 +1167,7 @@ impl Client {
                     if let Some(owner) = &delivery.request {
                         anyhow::ensure!(self.pending.as_ref().is_some_and(|request| &request.key == owner), "unmatched desktop reply");
                     }
+                    self.transcript.replaying = delivery.replayed;
                     self.inbound(delivery.message).await?;
                     subscription.commit(delivery.token)?;
                 },
@@ -1655,8 +1655,6 @@ impl Client {
             }
             ServerMessage::Reply { error, .. } => {
                 let request = self.pending.take().context("missing desktop request")?;
-                // A private reply follows all updates queued before attach.
-                self.transcript.replay_possible = false;
                 if request.deciding && error.is_some() {
                     self.decisions.changed = true;
                 }

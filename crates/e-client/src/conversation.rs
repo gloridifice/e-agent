@@ -4,9 +4,9 @@
 //! For a visitor snapshot use [`Transcript::remote`], then `history(page.entries,
 //! page.before.is_some())`, set `restoring`, feed snapshot timeline records via
 //! `append`, call `submissions` and `finish_restore`. On a validated continuation
-//! (no page) keep the projector and set `replay_possible` again. Clear it on a
-//! private reply. Feed live timeline appends, submission echoes, queue updates,
-//! binding changes and older pages before committing the session delivery.
+//! (no page) keep the projector. Set `replaying` from each session delivery before
+//! applying it. Feed timeline appends, submission echoes, queue updates, binding
+//! changes and older pages before committing the delivery.
 //!
 //! Send `publish(Vec::new(), false)` batches in order to one [`Index`] and
 //! `Vec<Item>`. On [`Applied::Resync`] return `publish(Vec::new(), true)` from

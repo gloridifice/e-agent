@@ -15,6 +15,7 @@ fn header(mode: AttachMode) -> ServerMessage {
         stream: "S".into(),
         mode,
         sequence: 0,
+        replay_through: 0,
         control: Control {
             controller: true,
             generation: 7,

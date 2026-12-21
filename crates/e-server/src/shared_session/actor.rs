@@ -767,6 +767,7 @@ impl Actor {
         let Join {
             stream,
             sequence,
+            replay_through,
             control,
             start,
         } = self.update_subscriptions(|peers| {
@@ -859,6 +860,7 @@ impl Actor {
             stream,
             mode,
             sequence,
+            replay_through,
             control,
             binding,
             before: before.map(Watermark::sequence),

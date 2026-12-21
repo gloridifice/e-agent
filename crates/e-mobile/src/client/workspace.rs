@@ -178,7 +178,7 @@ impl Open {
                     if matches!(delivery.message, ServerMessage::RecoveryRequired{..}) && pending.is_some() && pending==delivery.request {
                         self.emit(Signal::Confirm(pending.take().unwrap())).await?;
                     }
-                    chat.apply(delivery.message);
+                    chat.apply(delivery.message, delivery.replayed);
                     session.commit(delivery.token)?;
                 }
                 Some(staged) = uploads.join_next() => {

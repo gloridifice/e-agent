@@ -174,6 +174,7 @@ fn replacement_snapshot_keeps_binding_count_and_cursor_without_local_seed_or_pat
             state_events: 4,
         },
         sequence: 20,
+        replay_through: 20,
         control: Control {
             generation: 3,
             controller: false,

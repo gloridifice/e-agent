@@ -54,12 +54,12 @@ impl Projection {
             self.transcript.publish(vec![], reset),
         )
     }
-    pub fn apply(&mut self, message: ServerMessage) {
+    pub fn apply(&mut self, message: ServerMessage, replayed: bool) {
+        self.transcript.replaying = replayed;
         match message {
             ServerMessage::History { entries, before } => {
                 self.transcript.history(entries, before.is_some())
             }
-            ServerMessage::Reply { .. } => self.transcript.replay_possible = false,
             ServerMessage::Update { sequence, update } => match update {
                 Update::Title(title) => self.chat.title = title,
                 Update::Control(control) => self.chat.controller = control.controller,

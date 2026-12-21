@@ -90,6 +90,7 @@ pub struct Attachment {
     pub child_tasks: Vec<ChildTaskStatus>,
     pub callbacks_paused: bool,
     pub submissions: Vec<Submission>,
+    replay_through: u64,
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -222,6 +223,7 @@ fn subscribed(
             cursor,
             conversation: attachment.conversation.clone(),
             requests: requests::Requests::new(attachment.control, attachment.binding),
+            replay_through: attachment.replay_through,
             pending: None,
             older: false,
             retired: false,
@@ -244,6 +246,7 @@ async fn preamble(
         stream,
         mode,
         sequence,
+        replay_through,
         control,
         binding,
         before,
@@ -260,6 +263,11 @@ async fn preamble(
     let requested = expected.and_then(|(_, cursor)| cursor);
     if conversation.is_empty() || stream.is_empty() {
         return Err(invalid("missing session identity"));
+    }
+    if replay_through < sequence
+        || matches!(mode, AttachMode::Snapshot { .. }) && replay_through != sequence
+    {
+        return Err(invalid("inconsistent session replay boundary"));
     }
     let mut attachment = Attachment {
         conversation,
@@ -280,6 +288,7 @@ async fn preamble(
         child_tasks: Vec::new(),
         callbacks_paused: false,
         submissions: Vec::new(),
+        replay_through,
     };
     let cursor = Cursor {
         stream,
@@ -354,6 +363,7 @@ pub struct SessionClient {
     cursor: Cursor,
     conversation: String,
     requests: requests::Requests,
+    replay_through: u64,
     pending: Option<(std::sync::Arc<()>, Advance)>,
     older: bool,
     retired: bool,
@@ -361,7 +371,7 @@ pub struct SessionClient {
 
 enum Advance {
     Private,
-    Live(u64),
+    Update(u64),
     History(Option<u64>),
 }
 
@@ -370,6 +380,7 @@ pub struct DeliveryToken(std::sync::Arc<()>);
 pub struct Delivery {
     pub request: Option<RequestKey>,
     pub message: ServerMessage,
+    pub replayed: bool,
     pub token: DeliveryToken,
 }
 
@@ -471,7 +482,7 @@ impl SessionClient {
                 if self.cursor.sequence.checked_add(1) == Some(*sequence) =>
             {
                 self.requests.update(update);
-                Advance::Live(*sequence)
+                Advance::Update(*sequence)
             }
             ServerMessage::History { before, entries } if self.older => {
                 validate_page(entries, *before, self.cursor.before, None)?;
@@ -482,11 +493,14 @@ impl SessionClient {
                 Advance::Private
             }
         };
+        let replayed =
+            matches!(advance, Advance::Update(sequence) if sequence <= self.replay_through);
         let token = DeliveryToken(std::sync::Arc::new(()));
         self.pending = Some((token.0.clone(), advance));
         self.retired = false;
         Ok(Delivery {
             message,
+            replayed,
             token,
             request,
         })
@@ -499,7 +513,7 @@ impl SessionClient {
             .ok_or_else(|| invalid("stale session delivery"))?;
         match advance {
             Advance::Private => (),
-            Advance::Live(sequence) => self.cursor.sequence = sequence,
+            Advance::Update(sequence) => self.cursor.sequence = sequence,
             Advance::History(before) => {
                 self.cursor.before = before;
                 self.older = false;

@@ -95,7 +95,7 @@ pub struct Transcript {
     pending_answer: bool,
     tool_failure: Option<(ActivityState, String)>,
     pub result: crate::conversation::Status,
-    pub replay_possible: bool,
+    pub replaying: bool,
     awaiting_model: bool,
     pub restoring: bool,
     compacting: Option<String>,
@@ -156,7 +156,6 @@ impl Transcript {
     pub fn new(conversation: &str, stream: &str, binding: Option<Binding>) -> Self {
         Self {
             scope: Scope::new(conversation, stream, binding),
-            replay_possible: true,
             ..Self::default()
         }
     }
@@ -505,7 +504,7 @@ impl Transcript {
             && matches!(row.item, Item::Answer(_))
             && let Item::Answer(answer) = row.change()
         {
-            if !self.replay_possible {
+            if !self.replaying {
                 answer.finish((self.presentation.completion_time)());
                 self.result = crate::conversation::Status::Unread;
             }
@@ -2243,6 +2242,7 @@ mod tests {
     fn existing_actor_replay_does_not_stamp_the_client_start_time() {
         let mut t = Transcript::new("chat", "actor", None);
         t.finish_restore();
+        t.replaying = true;
         t.fact(TimelineFact::TurnStart);
         t.assistant(Some(1), None, false, "old reply".into(), true, None);
         t.fact(TimelineFact::TurnEnd {

@@ -223,6 +223,7 @@ async fn open_route<'a>(
             worktree_count: 0,
             permissions: Default::default(),
             sequence: 0,
+            replay_through: 0,
             control: Control {
                 controller: true,
                 generation: 7,
@@ -538,6 +539,7 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
             worktree_count: 0,
             permissions: Default::default(),
             sequence: 1,
+            replay_through: 1,
             control: Control {
                 controller: true,
                 generation: 9,

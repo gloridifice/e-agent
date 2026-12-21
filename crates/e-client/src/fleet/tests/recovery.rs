@@ -437,6 +437,7 @@ async fn attachment(
             seed_draft: None,
             mode: AttachMode::Initial,
             sequence: 0,
+            replay_through: 0,
             control: Control {
                 generation: 1,
                 controller: true,

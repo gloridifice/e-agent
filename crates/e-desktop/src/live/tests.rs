@@ -187,6 +187,115 @@ async fn next(events: &Events) -> Event {
 }
 
 #[tokio::test]
+async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("observer"))?;
+    let mut listener = endpoint.listen()?;
+    let (_commands, rx) = bounded(1);
+    let (out, events) = bounded(16);
+    let (models, _updates) = bounded(1);
+    let peer = tokio::spawn(async move {
+        subscribe(
+            &local_host(endpoint),
+            AttachTarget::Existing {
+                conversation: "chat".into(),
+                cursor: None,
+            },
+            1,
+            &rx,
+            &out,
+            models,
+        )
+        .await
+    });
+    let mut ipc = listener.accept().await?.negotiate().await?;
+    assert!(matches!(
+        ipc.recv().await?,
+        Some(ClientMessage::AttachWithPrompts { .. })
+    ));
+    registration(&mut ipc).await?;
+    ipc.send(&ServerMessage::Attached {
+        conversation: "chat".into(),
+        backend: BackendId::Pi,
+        route: None,
+        cwd: tmp.path().into(),
+        title: "chat".into(),
+        seed_draft: None,
+        stream: "actor".into(),
+        mode: AttachMode::Initial,
+        sequence: 0,
+        replay_through: 3,
+        control: Control {
+            generation: 1,
+            controller: false,
+        },
+        binding: None,
+        before: None,
+        worktree_discovery_us: None,
+        worktree_count: 0,
+        permissions: Default::default(),
+    })
+    .await?;
+    ipc.send(&ServerMessage::History {
+        before: None,
+        entries: vec![],
+    })
+    .await?;
+
+    let mut sequence = 0;
+    for (turn, text, expected) in [
+        (1, "Historical answer", Status::Idle),
+        (2, "New answer", Status::Unread),
+    ] {
+        for fact in [
+            TimelineFact::TurnStart,
+            TimelineFact::AssistantMessage {
+                saved_sequence: None,
+                text: text.into(),
+                reasoning: String::new(),
+                content: vec![],
+                turn: Some(turn),
+                step: Some(1),
+                usage: None,
+            },
+            TimelineFact::TurnEnd {
+                reason: None,
+                error_message: None,
+                error_code: None,
+            },
+        ] {
+            sequence += 1;
+            let record = TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact,
+            };
+            ipc.send(&ServerMessage::Update {
+                sequence,
+                update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+            })
+            .await?;
+        }
+        let mut worked = false;
+        loop {
+            if let Event::State(1, status) = next(&events).await {
+                if status == Status::Working {
+                    worked = true;
+                } else if worked {
+                    assert_eq!(status, expected, "{text}");
+                    break;
+                }
+            }
+        }
+    }
+
+    peer.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
     let (commands, events, _) = crate::demo::start(include_str!("../demo.json"))?;
     let route = Route {
@@ -892,6 +1001,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             state_events: 1,
         },
         sequence: 0,
+        replay_through: 0,
         control: Control {
             generation: 7,
             controller: true,
@@ -1177,6 +1287,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             mode: AttachMode::Resume,
             worktree_count: 0,
             sequence: 2,
+            replay_through: 2,
             control: Control {
                 generation: 9,
                 controller: true,
@@ -1292,6 +1403,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             state_events: 1,
         },
         sequence: 0,
+        replay_through: 0,
         control: Control {
             generation: 8,
             controller: true,
@@ -1508,6 +1620,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             },
             worktree_count: 0,
             sequence: 4,
+            replay_through: 4,
             control: Control {
                 generation: 10,
                 controller: true,

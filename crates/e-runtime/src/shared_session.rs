@@ -423,6 +423,8 @@ pub enum ServerMessage {
         mode: AttachMode,
         /// Exclusive sequence before the contiguous updates in this subscription.
         sequence: u64,
+        /// Inclusive end of the replay queued at attach time.
+        replay_through: u64,
         control: Control,
         binding: Option<Binding>,
         before: Option<u64>,

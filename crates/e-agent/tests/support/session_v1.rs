@@ -103,6 +103,11 @@ async fn open(
         stream: stream.into(),
         mode,
         sequence,
+        replay_through: match at {
+            None => 2,
+            Some(3) => 4,
+            _ => sequence,
+        },
         control: Control {
             controller: at != Some(3),
             generation,

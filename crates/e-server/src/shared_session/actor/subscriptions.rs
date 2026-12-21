@@ -74,6 +74,7 @@ pub(super) enum Start {
 pub(super) struct Join {
     pub stream: String,
     pub sequence: u64,
+    pub replay_through: u64,
     pub control: Control,
     pub start: Start,
 }
@@ -278,6 +279,7 @@ impl SubscriptionSet {
         Ok(Join {
             stream: self.stream.clone(),
             sequence,
+            replay_through: self.sequence,
             control: self.control(client),
             start,
         })
