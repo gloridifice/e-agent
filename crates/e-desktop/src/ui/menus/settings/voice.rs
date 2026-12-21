@@ -3,10 +3,11 @@ mod correction_settings;
 use crate::{
     ui::dictation::size,
     voice::{
-        MODELS,
-        downloads::{Action, Phase, Progress},
+        MODELS, Model,
+        downloads::{Action, Phase, Progress, Resource},
     },
 };
+use e_native_ui::components::surface::ControlSize;
 
 impl Desktop {
     fn engine_tabs(&self, w: &mut Window, cx: &Cx) -> Div {
@@ -28,6 +29,9 @@ impl Desktop {
                     .on_click(click(cx, move |s, _, _| {
                         s.voice.config.cloud = i == 2;
                         s.voice.config.sensevoice = i == 1;
+                        if i == 2 {
+                            s.voice.mirror_expanded = false;
+                        }
                         s.voice.message = None;
                         s.voice.confirm = None;
                     })),
@@ -35,16 +39,83 @@ impl Desktop {
         }
         tabs
     }
-    fn transfer_status(&self, p: &Progress, w: &mut Window, cx: &Cx) -> Div {
+    fn download_control(
+        &self,
+        model: &'static Model,
+        resource: &Resource,
+        transfer: Option<&Progress>,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Option<AnyElement> {
         let c = theme::colors(cx);
-        let mut body = column()
-            .flex_none()
-            .gap(px(7.))
-            .child(div().text_color(p.color(cx)).child(p.label()));
+        let (target, verb) = match transfer {
+            Some(p) if matches!(p.phase, Phase::Failed(_)) => {
+                (p.model, tr("重新下载", "Retry download"))
+            }
+            Some(p) if p.phase == Phase::Paused => (p.model, tr("继续下载", "Resume download")),
+            Some(p) if p.pending() => {
+                let label = if p.running() && (p.total > 0 || p.phase == Phase::Downloading) {
+                    format!("{} {}%", p.label(), p.percent())
+                } else {
+                    p.label().to_owned()
+                };
+                return Some(
+                    row()
+                        .min_h(ControlSize::Default.height())
+                        .text_color(p.color(cx))
+                        .child(label)
+                        .into_any_element(),
+                );
+            }
+            _ if resource.installed => {
+                return Some(
+                    row()
+                        .min_h(ControlSize::Default.height())
+                        .gap(px(6.))
+                        .text_color(rgb(c.success))
+                        .child(glyph(Glyph::Check, 14.))
+                        .child(tr("已下载", "Downloaded"))
+                        .into_any_element(),
+                );
+            }
+            _ if resource.engine_error.is_some() => return None,
+            Some(p) if matches!(p.phase, Phase::Error(_)) => {
+                (model, tr("重新下载", "Retry download"))
+            }
+            _ => (model, tr("下载模型", "Download model")),
+        };
+        let mb = target.size.div_ceil(1_000_000);
+        Some(
+            button_with(w, cx, "voice-download", Variant::Primary)
+                .child(format!("{verb} {mb} MB"))
+                .on_click(click(cx, move |s, _, cx| {
+                    if s.demo {
+                        s.voice.message = Some(
+                            tr("演示模式禁用下载", "Downloads are disabled in demo mode").into(),
+                        );
+                    } else {
+                        s.voice.confirm = None;
+                        s.voice.message = None;
+                        s.voice.downloads.request(
+                            target,
+                            Action::Install,
+                            s.voice.settings(cx).mirror,
+                        );
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn transfer_details(&self, p: &Progress, w: &mut Window, cx: &Cx) -> Div {
+        let c = theme::colors(cx);
+        let mut body = column().flex_none().gap(px(7.));
         if let Phase::Error(ref msg) | Phase::Failed(ref msg) | Phase::CleanupFailed(ref msg) =
             p.phase
         {
-            body = body.child(secondary_label(msg.clone(), cx));
+            body = body.child(div().text_color(p.color(cx)).child(msg.clone()));
+        } else if matches!(p.phase, Phase::Cancelled | Phase::Removed) {
+            body = body.child(div().text_color(p.color(cx)).child(p.label()));
         }
         if !p.pending() {
             return body;
@@ -65,11 +136,11 @@ impl Desktop {
                     row()
                         .flex_wrap()
                         .justify_between()
-                        .child(format!(
-                            "{percent}% · {} / {}",
-                            size(p.bytes),
-                            size(p.total)
-                        ))
+                        .child(if p.running() {
+                            format!("{} / {}", size(p.bytes), size(p.total))
+                        } else {
+                            format!("{percent}% · {} / {}", size(p.bytes), size(p.total))
+                        })
                         .when(p.phase == Phase::Downloading, |r| {
                             r.child(div().text_color(p.color(cx)).child(format!(
                                 "{}/s{}",
@@ -90,15 +161,10 @@ impl Desktop {
                 cx,
             ));
         }
-        let mut controls = row().flex_wrap().gap(px(6.));
+        let mut controls = Vec::new();
         let model = p.model;
         for (show, action, label) in [
             (p.running(), Action::Pause, tr("暂停", "Pause")),
-            (
-                matches!(p.phase, Phase::Paused | Phase::Failed(_)),
-                Action::Install,
-                tr("继续下载", "Resume"),
-            ),
             (
                 p.running() || matches!(p.phase, Phase::Paused | Phase::Failed(_)),
                 Action::Cancel,
@@ -111,7 +177,7 @@ impl Desktop {
             ),
         ] {
             if show {
-                controls = controls.child(button(w, cx, label).child(label).on_click(click(
+                controls.push(button(w, cx, label).child(label).on_click(click(
                     cx,
                     move |s, _, cx| {
                         s.voice
@@ -121,8 +187,55 @@ impl Desktop {
                 )));
             }
         }
-        body.child(controls)
+        body.when(!controls.is_empty(), |el| {
+            el.child(row().flex_wrap().gap(px(6.)).children(controls))
+        })
     }
+
+    fn mirror_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        let field = &self.voice.fields[4];
+        let title = tr("HTTPS 镜像前缀（可选）", "HTTPS mirror prefix (optional)");
+        let expanded = self.voice.mirror_expanded;
+        let configured = !field.read(cx).value().trim().is_empty();
+        let angle = effects::fade("voice-mirror-reveal", expanded, 150., w, cx);
+        let c = theme::colors(cx);
+        column()
+            .flex_none()
+            .gap(px(4.))
+            .child(
+                ghost_button(w, cx, "voice-mirror")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .w_full()
+                    .min_h(ControlSize::Default.height())
+                    .px_0()
+                    .justify_between()
+                    .text_color(rgb(c.text))
+                    .child(row().flex_wrap().min_w_0().gap(px(8.)).child(title).when(
+                        !expanded && configured,
+                        |label| label.child(description(tr("已配置", "Configured"), cx)),
+                    ))
+                    .child(
+                        glyph(Glyph::ChevronRight, 14.)
+                            .text_color(rgb(c.text_secondary))
+                            .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
+                    )
+                    .on_click(click(cx, |s, _, _| {
+                        s.voice.mirror_expanded = !s.voice.mirror_expanded;
+                    })),
+            )
+            .when(expanded, |el| {
+                el.child(input(field, cx).context_menu(text_context(cx, field.clone())))
+                    .child(description(
+                        tr(
+                            "留空使用官方源。镜像前缀后会追加完整的原始 URL。",
+                            "Leave blank for official sources. The full source URL is appended to the prefix.",
+                        ),
+                        cx,
+                    ))
+            })
+    }
+
     fn local_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let m = self.voice.config.selected();
         let info = self.voice.downloads.resource(m);
@@ -158,64 +271,50 @@ impl Desktop {
                     })),
             );
         }
-        body = body.child(models);
-        if self.demo {
-            return body.child(tr(
-                "演示模式禁用下载",
-                "Downloads are disabled in demo mode",
-            ));
+        let transfer = self
+            .voice
+            .downloads
+            .snapshot()
+            .filter(|p| p.model == m || p.pending());
+        body = body.child(
+            row()
+                .flex_wrap()
+                .gap(px(8.))
+                .justify_between()
+                .child(models.min_w_0().max_w_full())
+                .when_some(
+                    self.download_control(m, &info, transfer.as_ref(), w, cx),
+                    |line, control| line.child(div().flex_none().ml_auto().child(control)),
+                ),
+        );
+        if let Some(error) = info.engine_error {
+            body = body.child(div().text_color(rgb(theme::colors(cx).error)).child(error));
         }
-        let installed = info.installed;
-        let usage = info.usage;
-        let available = info.engine_error.is_none();
-        let note = if let Some(error) = &info.engine_error {
-            error.as_str()
-        } else if installed {
-            tr("内置引擎 · 模型已安装", "Built-in engine · Model installed")
-        } else {
-            tr(
-                "内置引擎 · 需要下载模型",
-                "Built-in engine · Model download required",
-            )
-        };
-        body = body.child(row().flex_wrap().gap(px(8.)).child(note.to_owned()).when(
-            usage > 0,
-            |el| {
-                el.child(secondary_label(
-                    format!("{} {}", tr("已占用", "On disk"), size(usage)),
-                    cx,
-                ))
-            },
-        ));
-        if available && !installed {
-            let mb = m.size.div_ceil(1_000_000);
+        if info.usage > 0 {
             body = body.child(secondary_label(
-                format!("{} {mb} MB", tr("预计下载约", "Estimated download:")),
+                format!("{} {}", tr("已占用", "On disk"), size(info.usage)),
                 cx,
             ));
         }
-        let mut busy = false;
-        if let Some(p) = self.voice.downloads.snapshot() {
-            busy = p.pending();
-            if p.model == m || busy {
-                if p.model != m {
-                    body = body.child(p.model.label);
-                }
-                body = body.child(self.transfer_status(&p, w, cx));
+        if let Some(p) = &transfer {
+            if p.model != m {
+                body = body.child(secondary_label(p.model.label, cx));
+            }
+            if p.phase != Phase::Done {
+                body = body.child(self.transfer_details(p, w, cx));
             }
         }
-        if !busy {
+        if !transfer.as_ref().is_some_and(Progress::pending) {
             let mut controls = row().flex_wrap().gap(px(5.));
             let confirm = self.voice.confirm;
             for (show, action, label) in [
                 (
-                    available && !installed,
-                    Action::Install,
-                    tr("下载模型", "Download model"),
+                    info.installed,
+                    Action::Remove,
+                    tr("删除模型", "Remove model"),
                 ),
-                (installed, Action::Remove, tr("删除模型", "Remove model")),
                 (
-                    usage > 0 && (m.id != "sensevoice" || !installed),
+                    info.usage > 0 && (m.id != "sensevoice" || !info.installed),
                     Action::RemoveAll,
                     tr("删除此引擎的全部模型", "Remove all models for this engine"),
                 ),
@@ -223,26 +322,11 @@ impl Desktop {
                 if !show {
                     continue;
                 }
-                let destructive = matches!(action, Action::Remove | Action::RemoveAll);
-                let variant = if destructive {
-                    Variant::Danger
-                } else {
-                    Variant::Primary
-                };
-                controls =
-                    controls.child(button_with(w, cx, label, variant).child(label).on_click(
-                        click(cx, move |s, _, cx| {
-                            if destructive {
-                                s.voice.confirm = Some(action);
-                                return;
-                            }
-                            s.voice.confirm = None;
-                            s.voice.message = None;
-                            s.voice
-                                .downloads
-                                .request(m, action, s.voice.settings(cx).mirror);
-                        }),
-                    ));
+                controls = controls.child(
+                    button_with(w, cx, label, Variant::Danger)
+                        .child(label)
+                        .on_click(click(cx, move |s, _, _| s.voice.confirm = Some(action))),
+                );
             }
             if info.folder {
                 controls = controls.child(
@@ -251,7 +335,9 @@ impl Desktop {
                         .on_click(click(cx, |s, _, cx| cx.open_with_system(&s.voice.dir))),
                 );
             }
-            body = body.child(controls);
+            if info.installed || info.usage > 0 || info.folder {
+                body = body.child(controls);
+            }
             if let Some(action) = confirm {
                 body = body.child(
                     row()
@@ -281,9 +367,7 @@ impl Desktop {
                 );
             }
         }
-        body.child(field(tr("HTTPS 镜像前缀（可选）", "HTTPS mirror prefix (optional)"))
-            .child(input(&self.voice.fields[4], cx).context_menu(text_context(cx,self.voice.fields[4].clone())))
-            .child(description(tr("留空使用官方源。镜像前缀后会追加完整的原始 URL。", "Leave blank for official sources. The full source URL is appended to the prefix."), cx)))
+        body.child(self.mirror_settings(w, cx))
     }
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;

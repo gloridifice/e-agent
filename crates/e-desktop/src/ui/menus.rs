@@ -420,6 +420,7 @@ impl Desktop {
             self.dispatch(Command::ReadPermissions);
             self.shortcut_menu = None;
             self.shortcuts.capture = None;
+            self.voice.mirror_expanded = false;
             self.paste_limit.update(cx, |field, cx| {
                 field.set_value(self.paste_file_bytes.to_string(), w, cx)
             });
@@ -521,6 +522,7 @@ impl Desktop {
     fn select_settings_page(&mut self, page: usize, w: &mut Window, cx: &mut Cx) {
         if page != self.menu_index {
             self.voice.clear_key(w, cx);
+            self.voice.mirror_expanded = false;
         }
         self.menu_index = page;
         self.prompts.discard = false;
