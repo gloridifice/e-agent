@@ -104,8 +104,28 @@ impl Catalog {
         self.0.iter().find(|entry| entry.model.id == model)
     }
 
-    pub(super) fn selector(&self, model: &str) -> Option<&str> {
-        self.entry(model).map(|entry| entry.selector.as_str())
+    pub(super) async fn select(
+        &self,
+        pipe: &mut Transport,
+        session: &str,
+        version: &str,
+        current: &ModelSelection,
+        requested: &ModelSelection,
+    ) -> Result<ModelSelection> {
+        if !self.accepts(requested) {
+            return Err(route_error());
+        }
+        if current.model != requested.model {
+            let selector = self
+                .entry(&requested.model)
+                .map_or(requested.model.as_str(), |entry| &entry.selector);
+            let set =
+                super::transport::set_model(pipe, session, selector, &requested.model).await?;
+            if version == CATALOG_VERSION && text(&set, "model") != Some(&requested.model) {
+                return Err(route_error());
+            }
+        }
+        self.confirm(pipe, session, version, Some(requested)).await
     }
 
     fn supports_effort(&self, model: &str, effort: &str) -> bool {

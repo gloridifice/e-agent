@@ -203,8 +203,9 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 response(&msg["request_id"], json!({}));
             }
             ("control_request", Some("get_settings")) if scenario == "wrong-effort" => {
-                assert!(effort_requested);
-                fs::write("effort-readback", []).unwrap();
+                if effort_requested {
+                    fs::write("effort-readback", []).unwrap();
+                }
                 response(
                     &msg["request_id"],
                     json!({"applied":{"model": model, "effort":"high"}}),

@@ -138,7 +138,12 @@ pub(super) async fn run<T>(
         &exe,
         &launch.cwd,
         &session,
-        launch.initial_route.as_ref().map(|m| m.model.as_str()),
+        // On the SDK catalog release, --model removes the user's custom default from initialize.
+        launch
+            .initial_route
+            .as_ref()
+            .filter(|_| version != CATALOG_VERSION)
+            .map(|m| m.model.as_str()),
         allowed_tools(launch.execution),
     )?;
     let mut shutdown = endpoint.shutdown.clone();
@@ -259,9 +264,20 @@ async fn serve<T>(
     if version == CATALOG_VERSION {
         require_empty_mcp(pipe, &session).await?;
     }
-    let route = catalog
-        .confirm(pipe, &session, version, launch.initial_route.as_ref())
-        .await?;
+    let route = if let Some(target) = launch
+        .initial_route
+        .as_ref()
+        .filter(|_| version == CATALOG_VERSION)
+    {
+        let initial = catalog.confirm(pipe, &session, version, None).await?;
+        catalog
+            .select(pipe, &session, version, &initial, target)
+            .await?
+    } else {
+        catalog
+            .confirm(pipe, &session, version, launch.initial_route.as_ref())
+            .await?
+    };
     let mut application = HashSet::new();
     if let Some((parent, descriptor)) = parent {
         let bridge = if managed {
@@ -543,14 +559,7 @@ impl Session {
                     return self.reject(op, route_error()).await;
                 }
                 // Do not reuse the old route after an ambiguous mutation.
-                if self.route.model != requested.model {
-                    let selector = self.catalog.selector(&requested.model).unwrap_or(&requested.model);
-                    let set = transport::set_model(pipe, &self.session, selector, &requested.model).await?;
-                    if self.version == CATALOG_VERSION && text(&set, "model") != Some(&requested.model) {
-                        return Err(route_error());
-                    }
-                }
-                self.route = self.catalog.confirm(pipe, &self.session, self.version, Some(&requested)).await?;
+                self.route = self.catalog.select(pipe, &self.session, self.version, &self.route, &requested).await?;
                 self.catalog(Some(op)).await
             }
             _ => self.reject(op, error(RuntimeErrorKind::Unsupported,
