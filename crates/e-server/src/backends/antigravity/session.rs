@@ -968,11 +968,7 @@ impl Session {
         operation: OperationId,
         prompt: PromptInput,
     ) -> Result<(), RuntimeError> {
-        if self.uncertain
-            || self.prompt.is_some()
-            || !self.tools.is_empty()
-            || !self.permissions.is_empty()
-        {
+        if self.status() != AgentStatus::Idle {
             return Err(error(
                 RuntimeErrorKind::Rejected,
                 "Antigravity has unsettled work, a pending prompt, or a pending decision",
@@ -1005,6 +1001,10 @@ impl Session {
                     self.native_auto = false;
                 }
             }
+        }
+        // Mode controls can dispatch late notifications from the preceding turn.
+        if self.status() != AgentStatus::Idle {
+            return Err(error(RuntimeErrorKind::Rejected, "Antigravity reported unsettled work while applying permissions; the new prompt was not sent"));
         }
         let mut carries_guidance = false;
         if !display.trim_start().starts_with('/') && !self.guidance_delivered {
@@ -1159,6 +1159,11 @@ impl Session {
         let outcome = match result {
             Ok(value) => {
                 let reply: wire::PromptResult = wire::decode(value, "prompt response")?;
+                if reply.stop_reason == "cancelled"
+                    && self.prompt.as_ref().is_some_and(|p| p.user_text.is_some())
+                {
+                    return Err(error(RuntimeErrorKind::Uncertain, "Antigravity cancelled before confirming prompt admission; input was not replayed"));
+                }
                 self.admit(endpoint).await?;
                 Ok(reply.stop_reason)
             }

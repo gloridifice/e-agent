@@ -41,7 +41,7 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
             mode: Default::default(),
             hunks: vec![],
         },
-        "Glob" | "Grep" => ToolCall::search(None, path("path")),
+        "Glob" | "Grep" => ToolCall::search(text(input, "pattern"), path("path")),
         _ => ToolCall::custom(
             Some("mcp"),
             Some(tool.strip_prefix("mcp__e-agent__")?),

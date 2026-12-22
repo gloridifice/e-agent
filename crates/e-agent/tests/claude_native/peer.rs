@@ -352,6 +352,11 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                     continue;
                 }
                 emit(echo);
+                if input == "continue after interrupt" {
+                    emit(
+                        json!({"type":"rate_limit_event","session_id":session,"rate_limit_info":{"status":"allowed_warning"}}),
+                    );
+                }
                 if scenario == "claude" && callback {
                     if input.contains("delegated answer") {
                         fs::write("callback", "received").unwrap();

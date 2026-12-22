@@ -127,6 +127,7 @@ struct RetryState {
     episode: u64,
     attempt: u64,
     active: bool,
+    deadline: Option<Instant>,
     final_reason: Option<String>,
 }
 
@@ -242,9 +243,15 @@ impl Actor {
                 .into_iter()
                 .chain(self.interrupt.as_ref().map(|i| i.deadline))
                 .chain(self.steer.as_ref().map(|steer| steer.deadline))
+                .chain(
+                    self.active
+                        .as_ref()
+                        .filter(|turn| turn.completed.is_none())
+                        .and_then(|turn| turn.retry.deadline),
+                )
                 .min();
             tokio::select! {
-                _ = wait_deadline(deadline) => return Err(uncertain("Codex did not confirm input, steering consumption or interruption before its deadline; do not replay the input")),
+                _ = wait_deadline(deadline) => return Err(uncertain("Codex did not confirm input, steering, retry progress or interruption before its deadline; do not replay the input")),
                 frame = wire.read() => self.frame(wire, frame?).await?,
                 command = commands.recv() => {
                     let Some(command) = command else { return Ok(()) };
@@ -1480,6 +1487,10 @@ impl Actor {
                         // ErrorNotification has no event ID, attempt number, cap or delay.
                         active.retry.attempt = active.retry.attempt.saturating_add(1);
                         active.retry.active = true;
+                        active
+                            .retry
+                            .deadline
+                            .get_or_insert_with(|| Instant::now() + Duration::from_secs(300));
                         active.retry.final_reason = None;
                         let fact = TimelineFact::RetryStarted {
                             id: active.retry_id(),
@@ -1846,6 +1857,7 @@ impl Actor {
         else {
             return Ok(());
         };
+        active.retry.deadline = None;
         if !std::mem::take(&mut active.retry.active) && reason.is_none() {
             return Ok(());
         }

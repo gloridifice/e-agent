@@ -658,6 +658,7 @@ async fn run(
             runtime.adapter.retry_deadline(),
             runtime.adapter.mcp_deadline(),
             runtime.adapter.extension_deadline(),
+            runtime.adapter.interrupt_deadline(),
             runtime.side.deadline(),
             steering.deadline(),
             (!initialized).then_some(initialization_deadline),
@@ -847,6 +848,9 @@ async fn run(
             }
             _ = retry_config.changed(), if retry_config.has_changed().is_ok() => {}
             _ = e_runtime::wait_for_deadline(deadline) => {
+                if runtime.adapter.interrupt_deadline().is_some_and(|due| Instant::now() >= due) {
+                    return Err("Pi did not confirm cancellation and the subsequent session state; the input was not replayed".into());
+                }
                 if !initialized && Instant::now() >= initialization_deadline {
                     return Err("Pi session initialization timed out before state, history, commands and models were ready".into());
                 }

@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use super::{
-    invalid, route_error,
+    has_sdk_catalog, invalid, route_error,
     transport::{control, text, Transport},
-    valid_id, CATALOG_VERSION, PROVIDER,
+    valid_id, PROVIDER,
 };
 
 type Result<T> = std::result::Result<T, RuntimeError>;
@@ -37,7 +37,7 @@ pub(super) struct Catalog(Vec<Entry>);
 impl Catalog {
     pub(super) fn read(init: &Value, version: &str) -> Result<Self> {
         let rows = init["models"].as_array().ok_or_else(invalid)?;
-        if version != CATALOG_VERSION {
+        if !has_sdk_catalog(version) {
             return Ok(Self::default());
         }
         if text(init, "claude_code_version") != Some(version)
@@ -121,7 +121,7 @@ impl Catalog {
                 .map_or(requested.model.as_str(), |entry| &entry.selector);
             let set =
                 super::transport::set_model(pipe, session, selector, &requested.model).await?;
-            if version == CATALOG_VERSION && text(&set, "model") != Some(&requested.model) {
+            if has_sdk_catalog(version) && text(&set, "model") != Some(&requested.model) {
                 return Err(route_error());
             }
         }
@@ -152,7 +152,7 @@ impl Catalog {
             return Err(route_error());
         }
         let requested_effort = selected.and_then(|route| route.reasoning_effort.as_deref());
-        let (model, effort) = if version == CATALOG_VERSION {
+        let (model, effort) = if has_sdk_catalog(version) {
             if let Some(effort) = requested_effort {
                 control(
                     pipe,

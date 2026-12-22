@@ -15,8 +15,11 @@ mod transport;
 pub(crate) use session::{discover_models, usage};
 pub(crate) use transport::MAX_FRAME as MAX_CONTEXT_FRAME;
 
-const CATALOG_VERSION: &str = "2.1.330";
-const QUALIFIED_VERSIONS: &[&str] = &["2.1.185", "2.1.197", CATALOG_VERSION];
+const QUALIFIED_VERSIONS: &[&str] = &["2.1.185", "2.1.197", "2.1.330", "2.1.354"];
+
+fn has_sdk_catalog(version: &str) -> bool {
+    matches!(version, "2.1.330" | "2.1.354")
+}
 const PROVIDER: &str = "claude";
 const CONTROL_LIMIT: Duration = Duration::from_secs(8);
 

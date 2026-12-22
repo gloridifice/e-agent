@@ -119,6 +119,7 @@ pub struct PiAdapter {
     pending_command_states: HashMap<String, PendingCommandState>,
     pending_prompt_state: Option<(String, u64, String)>,
     pending_interrupt: Option<String>,
+    interrupt_due: Option<std::time::Instant>,
     interrupt_context: Option<(String, u64)>,
     pending_prompt_admissions: HashMap<String, PendingPromptAdmission>,
     pending_skill_prompt: Option<PendingSkillPrompt>,
@@ -234,6 +235,7 @@ impl PiAdapter {
             pending_command_states: HashMap::new(),
             pending_prompt_state: None,
             pending_interrupt: None,
+            interrupt_due: None,
             interrupt_context: None,
             pending_prompt_admissions: HashMap::new(),
             pending_skill_prompt: None,
@@ -276,6 +278,10 @@ impl PiAdapter {
     pub fn with_compaction_model_path(mut self, path: std::path::PathBuf) -> Self {
         self.compaction_model_path = Some(path);
         self
+    }
+
+    pub(super) fn interrupt_deadline(&self) -> Option<std::time::Instant> {
+        self.pending_interrupt.as_ref().and(self.interrupt_due)
     }
 
     pub(super) fn extension_deadline(&self) -> Option<std::time::Instant> {

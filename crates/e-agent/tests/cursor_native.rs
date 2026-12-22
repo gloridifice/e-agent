@@ -1320,6 +1320,7 @@ async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow:
         .await?;
     let request = peer.submit(text, None).await;
     peer.ack(request, true).await;
+    let mut failed_turn = false;
     loop {
         match peer.next().await {
             ServerMessage::Update {
@@ -1333,13 +1334,40 @@ async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow:
                     ),
                     "native diagnostics leaked into assistant text"
                 );
+                if let TimelineFact::TurnEnd {
+                    reason,
+                    error_message,
+                    ..
+                } = record.fact
+                {
+                    assert_eq!(reason.as_deref(), Some("error"));
+                    let message = error_message.unwrap();
+                    assert!(message.contains(failure) && !message.contains("private diagnostic"));
+                    failed_turn = true;
+                }
             }
             ServerMessage::Update {
                 update: Update::Failure(message),
                 ..
             } => {
+                assert_ne!(
+                    text, "native diagnostic",
+                    "a settled diagnostic retired the binding: {message}"
+                );
                 assert!(message.contains(failure) && !message.contains("private diagnostic"));
                 break;
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    })),
+                ..
+            } if text == "native diagnostic" => {
+                assert!(failed_turn);
+                service.process.kill().await?;
+                return Ok(());
             }
             _ => (),
         }

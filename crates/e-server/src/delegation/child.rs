@@ -507,6 +507,8 @@ async fn execute(
     let mut reply_op = INTERRUPT.0;
     let pi = backend == BackendId::Pi;
     let mut pi_run_finished = false;
+    let mut pi_dispatch = None;
+    let mut handled_locally = false;
     let mut pi_decision_ids = HashSet::new();
     let mut pi_retries = HashSet::new();
     let mut observed = crate::storage::tracking::Commands::default();
@@ -519,13 +521,26 @@ async fn execute(
                     RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled | RuntimeErrorKind::CleanupUnconfirmed) => return Ok(Outcome::uncertain(error.message)),
                     RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !dispatched) => return Ok(Outcome::failed(error.message)),
                     RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => activity.set_retry(active),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, session_id, .. }))
                         if event.operation == Some(PROMPT) || (pi && request_id.starts_with("pie-prompt-")) => {
                             dispatched = true;
+                            if pi { pi_dispatch = Some((request_id, session_id)); }
                             if let Some(text) = brief.take() {
                                 let _ = transcript.append(RecordContent::User { text }).await;
                             }
                         },
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission { request_id, session_id, expects_run: false }))
+                        if pi_dispatch.as_ref().is_some_and(|(id, session)| *id == request_id && *session == session_id) => {
+                            handled_locally = true;
+                        }
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { request_id, session_id, confirmed }))
+                        if handled_locally && pi_dispatch.as_ref().is_some_and(|(id, session)| *id == request_id && *session == session_id) => {
+                            return Ok(if confirmed {
+                                Outcome::failed("Pi handled the delegated prompt locally without starting a model turn")
+                            } else {
+                                Outcome::uncertain("Pi did not confirm local prompt settlement")
+                            });
+                        }
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptRejected { .. })) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message }))
                         if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
@@ -585,10 +600,17 @@ async fn execute(
                             activity.set_retry(!pi_retries.is_empty());
                         }
                         TimelineFact::AssistantChunk { text, reasoning, .. } if !pi && (!text.is_empty() || !reasoning.is_empty()) => activity.set_retry(false),
-                        TimelineFact::ToolCall(_) if !pi => activity.set_retry(false),
+                        TimelineFact::ToolCall(_) if !pi => {
+                            if backend == BackendId::Dsh { answer.clear(); }
+                            activity.set_retry(false);
+                        }
                         TimelineFact::AssistantMessage { text, .. } => {
                             if !pi { activity.set_retry(false); }
-                            if !text.trim().is_empty() { answer = truncate(&text, MAX_SUMMARY_BYTES).into(); }
+                            if backend == BackendId::Dsh {
+                                answer.push_str(truncate(&text, MAX_SUMMARY_BYTES - answer.len()));
+                            } else if !text.trim().is_empty() {
+                                answer = truncate(&text, MAX_SUMMARY_BYTES).into();
+                            }
                         },
                         TimelineFact::TurnEnd { reason, .. } => outcome = reason,
                         _ => {}

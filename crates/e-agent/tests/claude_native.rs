@@ -270,7 +270,11 @@ impl Client {
                     update: Update::Submissions(entries),
                     ..
                 } if entries.iter().any(|e| e.phase == SubmissionPhase::Failed) => {
-                    panic!("Claude Code failed to bind")
+                    let failures: Vec<_> = entries
+                        .iter()
+                        .filter_map(|entry| entry.display.as_ref()?.failure.as_deref())
+                        .collect();
+                    panic!("Claude Code failed to bind: {failures:?}")
                 }
                 _ => None,
             })

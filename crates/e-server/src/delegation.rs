@@ -611,6 +611,8 @@ impl Delegation {
 
     pub async fn shutdown(&mut self) {
         self.stop();
+        // The actor no longer drains interactions while it joins the workers.
+        self.events.1.close();
         while self.jobs.join_next().await.is_some() {}
         self.children.clear();
         self.commands.clear();

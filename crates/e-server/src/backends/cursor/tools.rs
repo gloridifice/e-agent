@@ -206,6 +206,10 @@ pub(super) fn unquote(text: &str) -> Option<&str> {
     (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)
 }
 
-pub(super) fn result(id: String, state: ActivityState) -> TimelineFact {
-    e_runtime::tool_observation::ToolResult::default().project(id, state, false)
+pub(super) fn result(id: String, state: ActivityState, exit_code: Option<i64>) -> TimelineFact {
+    e_runtime::tool_observation::ToolResult {
+        exit_code,
+        ..Default::default()
+    }
+    .project(id, state, false)
 }

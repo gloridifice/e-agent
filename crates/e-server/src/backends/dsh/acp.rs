@@ -327,7 +327,7 @@ async fn drive(
                     let update_state = &params["update"];
                     if update_state["sessionUpdate"] == "config_option_update" {
                         let refreshed = Catalog::parse(update_state).flatten().filter(|fresh| {
-                            catalog.as_ref().is_some_and(|confirmed| confirmed.current == fresh.current)
+                            catalog.as_ref().is_none_or(|confirmed| confirmed.current == fresh.current)
                         }).ok_or_else(|| route_uncertain("DSH reported a different or unverified model outside an owned route request"))?;
                         catalog = Some(refreshed);
                         publish_catalog(ep, None, catalog.as_ref()).await?;

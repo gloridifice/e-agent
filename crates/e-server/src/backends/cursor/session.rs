@@ -264,6 +264,7 @@ struct Prompt {
     operation: OperationId,
     deadline: Instant,
     cancel: bool,
+    diagnostic: Option<&'static str>,
     original: Option<String>,
     text: String,
     received: usize,
@@ -285,7 +286,9 @@ impl Session {
             tokio::select! {
                 biased;
                 _ = async { match deadline { Some(deadline) => sleep_until(deadline).await, None => std::future::pending().await } } => {
-                    return Err(error(Kind::Uncertain, "Cursor did not confirm prompt settlement before the deadline; the input was not replayed"));
+                    let message = self.turn.as_ref().and_then(|turn| turn.diagnostic)
+                        .unwrap_or("Cursor did not confirm prompt settlement before the deadline; the input was not replayed");
+                    return Err(error(Kind::Uncertain, message));
                 }
                 frame = transport.recv() => match frame? {
                     Frame::Reply { id, result } => self.reply(transport, out, id, result).await?,
@@ -419,6 +422,7 @@ impl Session {
             operation,
             deadline: Instant::now() + TURN,
             cancel: false,
+            diagnostic: None,
             original: Some(text.into()),
             text: String::new(),
             received: 0,
@@ -503,6 +507,12 @@ impl Session {
             }
             Err(_) => None,
         };
+        if reason.as_deref() == Some("cancelled") && p.original.is_some() {
+            return Err(error(
+                Kind::Uncertain,
+                "Cursor cancelled before confirming prompt admission; input was not replayed",
+            ));
+        }
         let settled = self.decisions.is_empty()
             && p.tools.values().all(|(tool, _)| {
                 !matches!(tool.state, ActivityState::Running | ActivityState::Waiting)
@@ -522,12 +532,19 @@ impl Session {
         self.admit(out).await?;
         let mut p = self.turn.take().expect("correlated prompt");
         p.finish_segment(out).await?;
+        let failure = p
+            .diagnostic
+            .filter(|_| reason.as_deref() != Some("cancelled"));
         timeline(
             out,
             op,
             TimelineFact::TurnEnd {
-                reason,
-                error_message: None,
+                reason: if failure.is_some() {
+                    Some("error".into())
+                } else {
+                    reason
+                },
+                error_message: failure.map(str::to_owned),
                 error_code: None,
             },
         )
@@ -590,7 +607,10 @@ impl Session {
         }
         if method != "session/request_permission"
             || params["sessionId"].as_str() != Some(&self.id)
-            || self.turn.as_ref().is_none_or(|p| p.cancel)
+            || self
+                .turn
+                .as_ref()
+                .is_none_or(|p| p.cancel || p.diagnostic.is_some())
         {
             return transport.send(&refuse(id, method, params)).await;
         }
@@ -826,12 +846,15 @@ impl Session {
                         .filter(|_| update["content"]["type"] == "text")
                     {
                         if let Some(failure) = in_band_failure(text) {
-                            self.turn
-                                .as_mut()
-                                .expect("owned update")
-                                .finish_segment(out)
-                                .await?;
-                            return Err(failure);
+                            let turn = self.turn.as_mut().expect("owned update");
+                            turn.finish_segment(out).await?;
+                            turn.diagnostic.get_or_insert(failure);
+                            turn.deadline = turn.deadline.min(Instant::now() + STOP);
+                            self.withdraw(transport, out, None).await?;
+                            return Ok(());
+                        }
+                        if self.turn.as_ref().is_some_and(|p| p.diagnostic.is_some()) {
+                            return Ok(());
                         }
                         self.admit(out).await?;
                         self.turn
@@ -870,24 +893,20 @@ impl Session {
     }
 }
 
-fn in_band_failure(text: &str) -> Option<RuntimeError> {
+fn in_band_failure(text: &str) -> Option<&'static str> {
     // Cursor emits request failures as a dedicated text chunk and can then
     // return end_turn. Never assemble a diagnostic from separate answer chunks.
     let body = text.strip_prefix("\n\n")?;
     if body == "Please sign in to continue" || body.starts_with("Error: [unauthenticated]") {
-        return Some(error(Kind::Uncertain, AUTH));
+        return Some(AUTH);
     }
-    if body.starts_with("Error: ")
-        || matches!(
-            body,
-            "Upgrade your plan to continue"
-                | "Add a payment method to continue"
-                | "Check your settings to continue"
-        )
-    {
-        return Some(error(Kind::Uncertain, "Cursor reported a native request failure; check the native CLI's account access and settings"));
+    match body {
+        "Upgrade your plan to continue" | "Add a payment method to continue" => Some("Cursor requires a plan or billing change before continuing"),
+        "Check your settings to continue" => Some("Cursor rejected the request; check native CLI settings"),
+        _ if body.starts_with("Error: [resource_exhausted]") => Some("Cursor reported a quota or rate limit; check native account usage"),
+        _ if body.starts_with("Error: ") => Some("Cursor reported a native request failure; check the native CLI's account access and settings"),
+        _ => None,
     }
-    None
 }
 
 impl Prompt {
@@ -1008,7 +1027,7 @@ impl Prompt {
             let fact = if in_flight(state) {
                 tool.clone().fact()
             } else {
-                tools::result(tool.id.clone(), state)
+                tools::result(tool.id.clone(), state, exit_code)
             };
             return timeline(out, self.operation, fact).await;
         }
@@ -1029,7 +1048,7 @@ impl Prompt {
         }
         timeline(out, self.operation, tool.fact()).await?;
         if !in_flight(state) {
-            timeline(out, self.operation, tools::result(id, state)).await?;
+            timeline(out, self.operation, tools::result(id, state, exit_code)).await?;
         }
         Ok(())
     }

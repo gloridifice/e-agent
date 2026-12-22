@@ -312,6 +312,9 @@ async fn custom_routes(
         client
             .turn(Some(&format!("loopback output {step}")), false)
             .await;
+        if step == 26 {
+            assert_eq!(gateway.requests.try_recv().unwrap(), (27, true));
+        }
         assert_eq!(gateway.requests.try_recv().unwrap(), (step, step != 24));
         assert!(gateway.requests.try_recv().is_err());
     }
@@ -323,7 +326,7 @@ async fn custom_routes(
         .success());
     assert_eq!(fs::read(native_settings).unwrap(), native_defaults);
     println!(
-        "Claude Code 2.1.330: detached model identities, deduplicated aliases, context variant and independent effort confirmed by loopback requests"
+        "Claude Code: detached model identities, context variant, independent effort and disabled-tool recovery confirmed by loopback requests"
     );
 }
 
@@ -371,12 +374,14 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         let mut version = isolated(executable, root);
         gateway.configure(&mut version);
         let version = version.arg("--version").output().await.unwrap();
-        if version.stdout.starts_with(b"2.1.330 ") && !remote {
+        let catalog_release =
+            version.stdout.starts_with(b"2.1.330 ") || version.stdout.starts_with(b"2.1.354 ");
+        if catalog_release && !remote {
             custom_routes(root, &cwd, executable, &mut gateway, &placeholder).await;
         }
         let mut command = with_gateway(&gateway);
         command.env("ANTHROPIC_API_KEY", &placeholder);
-        if version.stdout.starts_with(b"2.1.330 ") {
+        if catalog_release {
             command.env("ANTHROPIC_DEFAULT_SONNET_MODEL", SECOND_MODEL);
         }
         #[cfg(windows)]

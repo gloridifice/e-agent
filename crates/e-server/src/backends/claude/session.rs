@@ -16,11 +16,11 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Instant};
 
 use super::{
-    allowed_tools, error, invalid,
+    allowed_tools, error, has_sdk_catalog, invalid,
     models::Catalog,
     request_id, route_error, tools,
     transport::{self, control, text, Transport},
-    valid_id, valid_route, CATALOG_VERSION, CONTROL_LIMIT, PROVIDER,
+    valid_id, valid_route, CONTROL_LIMIT, PROVIDER,
 };
 
 const ADMISSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -40,7 +40,7 @@ pub(crate) async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelPr
     let mut pipe = Transport::open(&exe, cwd, &session, None, "")?;
     let result = timeout(e_runtime::agent::MODEL_DISCOVERY_TIMEOUT, async {
         let catalog = initialize(&mut pipe, &session, "", version).await?;
-        if version == CATALOG_VERSION {
+        if has_sdk_catalog(version) {
             require_empty_mcp(&mut pipe, &session).await?;
         }
         let current = catalog.confirm(&mut pipe, &session, version, None).await?;
@@ -142,7 +142,7 @@ pub(super) async fn run<T>(
         launch
             .initial_route
             .as_ref()
-            .filter(|_| version != CATALOG_VERSION)
+            .filter(|_| !has_sdk_catalog(version))
             .map(|m| m.model.as_str()),
         allowed_tools(launch.execution),
     )?;
@@ -261,13 +261,13 @@ async fn serve<T>(
         None => launch.system_guidance,
     };
     let catalog = initialize(pipe, &session, &guidance.join("\n\n"), version).await?;
-    if version == CATALOG_VERSION {
+    if has_sdk_catalog(version) {
         require_empty_mcp(pipe, &session).await?;
     }
     let route = if let Some(target) = launch
         .initial_route
         .as_ref()
-        .filter(|_| version == CATALOG_VERSION)
+        .filter(|_| has_sdk_catalog(version))
     {
         let initial = catalog.confirm(pipe, &session, version, None).await?;
         catalog
@@ -392,6 +392,7 @@ struct Active {
     terminal: Option<End>,
     native_error: bool,
     auth_error: bool,
+    rate_limited: bool,
     message: Option<Message>,
     step_base: u64,
     display_bytes: usize,
@@ -408,9 +409,13 @@ struct Message {
 }
 struct Tool {
     name: String,
-    input: [u8; 32],
+    authorization: ToolAuthorization,
     reviewed: bool,
     finished: bool,
+}
+enum ToolAuthorization {
+    Available([u8; 32]),
+    AwaitingNonExecution(Instant),
 }
 struct Pending {
     event: InteractionEvent,
@@ -439,6 +444,16 @@ impl Active {
             .into_iter()
             .chain((!self.admitted).then_some(self.admission))
             .chain(self.lifecycle_due)
+            .chain(
+                self.tools
+                    .values()
+                    .filter_map(|tool| match tool.authorization {
+                        ToolAuthorization::AwaitingNonExecution(deadline) if !tool.finished => {
+                            Some(deadline)
+                        }
+                        _ => None,
+                    }),
+            )
             .min()
     }
 
@@ -520,7 +535,7 @@ impl Session {
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
-                    initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false,
+                    initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false, rate_limited: false,
                     message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
                 });
                 Ok(())
@@ -603,7 +618,7 @@ impl Session {
         if kind == "system" {
             return self.system(&frame);
         }
-        if kind == "command_lifecycle" && self.version == CATALOG_VERSION {
+        if kind == "command_lifecycle" && has_sdk_catalog(self.version) {
             let active = self
                 .active
                 .as_mut()
@@ -633,6 +648,10 @@ impl Session {
             return Err(invalid());
         }
         match kind {
+            "rate_limit_event" => match text(&frame["rate_limit_info"], "status") {
+                Some("allowed" | "allowed_warning" | "rejected") => Ok(()),
+                _ => Err(invalid()),
+            },
             "user" if frame.get("isReplay").and_then(Value::as_bool) == Some(true) => {
                 if text(&frame, "uuid") != Some(&active.input_id)
                     || active.admitted
@@ -677,7 +696,7 @@ impl Session {
                 .await
             }
             "result" => {
-                if self.version == CATALOG_VERSION
+                if has_sdk_catalog(self.version)
                     && frame
                         .get("user_message_uuid")
                         .is_some_and(|id| id != &active.input_id)
@@ -690,11 +709,11 @@ impl Session {
                     text(&frame, "terminal_reason"),
                 ) {
                     (Some("success"), Some(false), Some("completed")) => End::Complete,
-                    (Some("error_during_execution"), Some(true), Some("aborted_streaming"))
-                        if active.interrupted.is_some() =>
-                    {
-                        End::Aborted
-                    }
+                    (
+                        Some("success" | "error_during_execution"),
+                        Some(_),
+                        Some("aborted_streaming" | "aborted_tools"),
+                    ) if active.interrupted.is_some() => End::Aborted,
                     (
                         Some(
                             "success"
@@ -708,8 +727,9 @@ impl Session {
                     _ => return Err(invalid()),
                 };
                 active.auth_error |= matches!(frame["api_error_status"].as_u64(), Some(401 | 403));
+                active.rate_limited |= frame["api_error_status"].as_u64() == Some(429);
                 active.terminal = Some(end);
-                if self.version == CATALOG_VERSION {
+                if has_sdk_catalog(self.version) {
                     active.lifecycle_due = Some(Instant::now() + CONTROL_LIMIT);
                 }
                 Ok(())
@@ -780,6 +800,30 @@ impl Session {
                 .get_mut(id)
                 .filter(|tool| !tool.finished)
                 .ok_or_else(invalid)?;
+            if matches!(
+                tool.authorization,
+                ToolAuthorization::AwaitingNonExecution(_)
+            ) {
+                let unavailable = match (self.version, frame.get("tool_result_meta")) {
+                    ("2.1.330", None) => {
+                        let name = &tool.name;
+                        block["content"] == format!("<tool_use_error>Error: No such tool available: {name}. {name} is disabled for this session, in subagents as well as here.</tool_use_error>")
+                    }
+                    (_, Some(Value::Array(entries))) => {
+                        let mut metadata =
+                            entries.iter().filter(|meta| text(meta, "id") == Some(id));
+                        metadata.next().and_then(|meta| text(meta, "call_ended"))
+                            == Some("target_unavailable")
+                            && metadata.next().is_none()
+                    }
+                    _ => false,
+                };
+                if block["is_error"] != true || !unavailable {
+                    return Err(invalid());
+                }
+                tool.finished = true;
+                continue;
+            }
             tool.finished = true;
             let state = match block.get("is_error").map(Value::as_bool) {
                 Some(Some(true)) => ActivityState::Failure,
@@ -818,10 +862,13 @@ impl Session {
                     .tools
                     .get_mut(tool_id)
                     .filter(|tool| !tool.finished && !tool.reviewed)?;
+                let ToolAuthorization::Available(fingerprint) = tool.authorization else {
+                    return None;
+                };
                 tool.reviewed = true;
                 (text(request, "subtype") == Some("can_use_tool")
                     && text(request, "tool_name") == Some(&tool.name)
-                    && tools::fingerprint(request.get("input")?) == Some(tool.input))
+                    && tools::fingerprint(request.get("input")?) == Some(fingerprint))
                 .then_some((active.op, tool_id, tool.name.as_str()))
             });
         let Some((op, tool_id, tool)) = pending else {
@@ -966,8 +1013,14 @@ impl Session {
                     }
                     .into(),
                 ),
-                error_message: (!auth && failed)
-                    .then(|| "Claude Code reported a model or execution error".into()),
+                error_message: (!auth && failed).then(|| {
+                    if active.rate_limited {
+                        "Claude Code reported a rate limit; check your usage before sending again"
+                            .into()
+                    } else {
+                        "Claude Code reported a model or execution error".into()
+                    }
+                }),
                 error_code: None,
             },
         )
@@ -1067,6 +1120,7 @@ async fn assistant(
 ) -> Result<()> {
     if let Some(err) = text(frame, "error") {
         active.auth_error |= err == "authentication_failed";
+        active.rate_limited |= err == "rate_limit";
         active.native_error = true;
         return Ok(());
     }
@@ -1107,15 +1161,20 @@ async fn assistant(
                     .filter(|id| valid_id(id))
                     .ok_or_else(invalid)?;
                 let name = text(block, "name")
-                    .filter(|name| {
-                        allowed.split(',').any(|tool| tool == *name) || application.contains(*name)
-                    })
+                    .filter(|name| valid_id(name))
                     .ok_or_else(invalid)?;
                 let input = block
                     .get("input")
                     .filter(|v| v.is_object())
                     .ok_or_else(invalid)?;
-                let activity = tools::activity(id.into(), name, input).ok_or_else(invalid)?;
+                // A model can request a disabled tool. Only the CLI can attest it never ran.
+                let available =
+                    allowed.split(',').any(|tool| tool == name) || application.contains(name);
+                let authorization = if available {
+                    ToolAuthorization::Available(tools::fingerprint(input).ok_or_else(invalid)?)
+                } else {
+                    ToolAuthorization::AwaitingNonExecution(Instant::now() + CONTROL_LIMIT)
+                };
                 if active.tools.len() >= MAX_TOOLS
                     || active
                         .tools
@@ -1123,7 +1182,7 @@ async fn assistant(
                             id.into(),
                             Tool {
                                 name: name.into(),
-                                input: tools::fingerprint(input).ok_or_else(invalid)?,
+                                authorization,
                                 reviewed: false,
                                 finished: false,
                             },
@@ -1132,7 +1191,10 @@ async fn assistant(
                 {
                     return Err(invalid());
                 }
-                timeline(events, active.op, TimelineFact::ToolCall(activity)).await?;
+                if available {
+                    let activity = tools::activity(id.into(), name, input).ok_or_else(invalid)?;
+                    timeline(events, active.op, TimelineFact::ToolCall(activity)).await?;
+                }
             }
             Some("text" | "thinking" | "redacted_thinking") => {}
             _ => return Err(invalid()),

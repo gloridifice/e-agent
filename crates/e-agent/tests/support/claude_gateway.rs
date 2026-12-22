@@ -259,7 +259,10 @@ async fn respond(
         .filter(|b| b["tool_use_id"] != "toolu_e_native" && b["tool_use_id"] != "toolu_e_image")
     {
         let id = block["tool_use_id"].as_str().unwrap();
-        if id == "toolu_denied" {
+        if id == "toolu_unavailable" {
+            assert_eq!(block["is_error"], true);
+            26
+        } else if id == "toolu_denied" {
             assert_eq!(block["is_error"], true);
             application = Some(("toolu_caps", "mcp__e-agent__e_capabilities", json!({})));
             9
@@ -376,13 +379,18 @@ async fn respond(
     } else if text.contains("loopback custom switch") {
         assert!(!long_context);
         assert_eq!(request["output_config"]["effort"], "medium");
-        26
+        assert!(!request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "Bash"));
+        27
     } else {
         panic!("unexpected or unauthenticated native model call");
     };
     let model = match step {
         1 | 2 => MODEL,
-        24..=26 => CUSTOM_MODEL,
+        24..=27 => CUSTOM_MODEL,
         _ => SECOND_MODEL,
     };
     assert_eq!(request["model"], model);
@@ -394,18 +402,28 @@ async fn respond(
         .await?;
     sse(&mut socket, "message_start", json!({"message":{"id":format!("msg_e_real_{step}"),"role":"assistant","type":"message",
         "model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":8,"output_tokens":1}}})).await?;
-    sse(
-        &mut socket,
-        "content_block_start",
-        json!({"index":0,"content_block":{"type":"text","text":""}}),
-    )
-    .await?;
-    sse(
+    if step == 27 {
+        sse(&mut socket, "content_block_start", json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_unavailable","name":"Bash","input":{}}})).await?;
+        sse(
+            &mut socket,
+            "content_block_delta",
+            json!({"index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+        )
+        .await?;
+    } else {
+        sse(
+            &mut socket,
+            "content_block_start",
+            json!({"index":0,"content_block":{"type":"text","text":""}}),
+        )
+        .await?;
+        sse(
         &mut socket,
         "content_block_delta",
         json!({"index":0,"delta":{"type":"text_delta","text":format!("loopback output {step}")}}),
     )
     .await?;
+    }
     if step == 4 {
         std::future::pending::<()>().await;
     }
@@ -446,7 +464,7 @@ async fn respond(
         .await?;
         sse(&mut socket, "content_block_stop", json!({"index":1})).await?;
     }
-    sse(&mut socket, "message_delta", json!({"delta":{"stop_reason":if tool { "tool_use" } else { "end_turn" },"stop_sequence":null},"usage":{"output_tokens":9}})).await?;
+    sse(&mut socket, "message_delta", json!({"delta":{"stop_reason":if tool || step == 27 { "tool_use" } else { "end_turn" },"stop_sequence":null},"usage":{"output_tokens":9}})).await?;
     sse(&mut socket, "message_stop", json!({})).await
 }
 
