@@ -57,18 +57,17 @@ fn tool_contract_preserves_eligible_file_evidence_without_private_bodies() {
     use e_runtime::tool_data::LineSelection;
     use serde_json::json;
 
+    let mut read = Targets::one(Some("a.rs"));
+    read.lines = Some(LineSelection {
+        start: 4,
+        end: Some(6),
+    });
     for (name, input, expected) in [
         (
             "Read",
             json!({"file_path":"a.rs","offset":4,"limit":3}),
             ToolCall::Read {
-                targets: Targets {
-                    lines: Some(LineSelection {
-                        start: 4,
-                        end: Some(6),
-                    }),
-                    ..Targets::one(Some("a.rs"))
-                },
+                targets: read,
                 view: false,
             },
         ),
