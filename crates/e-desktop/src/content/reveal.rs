@@ -178,9 +178,10 @@ impl Reveal {
         &self,
         group: usize,
         latest: usize,
-        label: SharedString,
+        label: ToolSummaryLabel,
         animate: bool,
         window: &mut Window,
+        cx: &App,
     ) -> Div {
         window.with_element_namespace(("tool-summary", self.key), |window| {
             window.with_global_id(group.into(), |id, window| {
@@ -197,8 +198,9 @@ impl Reveal {
                         }
                     });
                     let view = crate::motion::slide_label(
-                        label.clone(),
+                        &label,
                         outgoing.as_ref().map(|(old, at)| (old, *at)),
+                        |label| label.render(cx),
                         window,
                     );
                     (
@@ -234,8 +236,8 @@ impl Reveal {
 
 struct ToolSummary {
     latest: usize,
-    label: SharedString,
-    outgoing: Option<(SharedString, Instant)>,
+    label: ToolSummaryLabel,
+    outgoing: Option<(ToolSummaryLabel, Instant)>,
 }
 
 #[derive(Default)]

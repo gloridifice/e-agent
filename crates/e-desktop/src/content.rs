@@ -22,7 +22,7 @@ pub(crate) use rich::MarkdownWorkspace;
 pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
 
-use std::{rc::Rc, sync::Arc};
+use std::{borrow::Cow, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use yummy_gpui::kit::{
     base::ElementExt,
@@ -183,6 +183,54 @@ pub(crate) fn responding(
     (px(gap), progress(label, clock, cx))
 }
 
+fn tool_label_parts(label: &str) -> (&str, Cow<'_, str>) {
+    let (verb, arg) = tool_parts(label);
+    let arg = if let Some(status) = arg.strip_prefix(PROTECTED_DETAIL) {
+        format!("{}{status}", tr("(敏感信息保护)", PROTECTED_DETAIL)).into()
+    } else {
+        arg.into()
+    };
+    (verb, arg)
+}
+
+fn tool_skill<'a>(detail: &'a ToolDetail, cwd: &'a Path) -> Option<(&'a str, Option<String>)> {
+    let name = detail.skill_read.as_deref()?;
+    let name = if name.is_empty() {
+        cwd.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("SKILL.md")
+    } else {
+        name
+    };
+    let path = match &detail.result {
+        Section::Source { path, .. } => Some(e_runtime::agent::tool::workspace_relative_path(
+            path,
+            cwd.to_str(),
+        )),
+        _ => None,
+    };
+    Some((name, path))
+}
+
+fn tool_duration(item: &Item) -> Option<Duration> {
+    match item {
+        Item::Tool {
+            label,
+            timing,
+            detail,
+            ..
+        } if detail.skill_read.is_none() && !foldable_file(label) => timing.elapsed(),
+        _ => None,
+    }
+}
+
+fn elapsed(duration: Duration, cx: &App) -> Div {
+    activity::elapsed(
+        e_runtime::format_duration_ms(duration.as_millis() as u64),
+        cx,
+    )
+}
+
 fn activity_row(
     frame: &TranscriptFrame,
     range: &std::ops::Range<usize>,
@@ -215,58 +263,27 @@ fn activity_row(
         matches!(item, Item::Tool { detail, .. } if detail.facts.status == ToolStatus::Failed)
     });
     let duration = match items {
-        [
-            Item::Tool {
-                label,
-                timing,
-                detail,
-                ..
-            },
-        ] if detail.skill_read.is_none() && !foldable_file(label) => timing.elapsed(),
+        [item] => tool_duration(item),
         _ => None,
     };
     for (offset, item) in items.iter().enumerate() {
         let index = chat.transcript.index.token(first + offset);
         let skill = match item {
-            Item::Tool { detail, .. } => detail.skill_read.as_deref().map(|name| {
-                let cwd = &chat.session.info.cwd;
-                let name = if name.is_empty() {
-                    cwd.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("SKILL.md")
-                } else {
-                    name
-                };
-                let path = match &detail.result {
-                    Section::Source { path, .. } => Some(
-                        e_runtime::agent::tool::workspace_relative_path(path, cwd.to_str()),
-                    ),
-                    _ => None,
-                };
-                (name, path)
-            }),
+            Item::Tool { detail, .. } => tool_skill(detail, &chat.session.info.cwd),
             _ => None,
         };
         let excerpt;
-        let protected;
         let (verb, arg) = match item {
             Item::Thinking(body) => {
                 excerpt = window.with_element_namespace(("thinking", reveal.key), |window| {
                     rich::thinking_excerpt(body, index, window)
                 });
-                (tr("思考", "Thinking"), excerpt.as_ref())
+                (tr("思考", "Thinking"), Cow::Borrowed(excerpt.as_ref()))
             }
-            Item::Tool { label, .. } => {
-                let (verb, arg) = tool_parts(label);
-                if let Some(status) = arg.strip_prefix(PROTECTED_DETAIL) {
-                    protected = format!("{}{status}", tr("(敏感信息保护)", PROTECTED_DETAIL));
-                    (verb, protected.as_str())
-                } else {
-                    (verb, arg)
-                }
-            }
+            Item::Tool { label, .. } => tool_label_parts(label),
             _ => continue,
         };
+        let arg = arg.as_ref();
         let thinking = matches!(item, Item::Thinking(_));
         let operand = if items.len() > 1 {
             arg.rsplit(['/', '\\']).next().unwrap_or(arg)
@@ -383,27 +400,86 @@ fn activity_row(
         );
     }
     if let Some(duration) = duration {
-        row = row.flex_nowrap().w_full().child(activity::elapsed(
-            e_runtime::format_duration_ms(duration.as_millis() as u64),
-            cx,
-        ));
+        row = row.flex_nowrap().w_full().child(elapsed(duration, cx));
     }
     row
 }
 
 pub(crate) mod callback;
 
-fn tool_summary_text(item: &Item) -> String {
-    let Item::Tool { label, .. } = item else {
-        unreachable!("tool summary must point to a call");
-    };
-    let (verb, arg) = tool_parts(label);
-    if let Some(status) = arg.strip_prefix(PROTECTED_DETAIL) {
-        format!("{verb} {}{status}", tr("(敏感信息保护)", PROTECTED_DETAIL))
-    } else if arg.is_empty() {
-        verb.to_owned()
-    } else {
-        format!("{verb} {arg}")
+const TOOL_SUMMARY_HOVER: &str = "compact-tool-summary";
+
+#[derive(PartialEq)]
+struct ToolSummaryLabel {
+    verb: SharedString,
+    operand: SharedString,
+    skill: Option<(SharedString, Option<SharedString>)>,
+}
+
+impl ToolSummaryLabel {
+    fn new(item: &Item, cwd: &Path) -> Self {
+        let Item::Tool { label, detail, .. } = item else {
+            unreachable!("tool summary must point to a call");
+        };
+        let (verb, arg) = tool_label_parts(label);
+        let skill = tool_skill(detail, cwd).map(|(name, path)| (name.into(), path.map(Into::into)));
+        Self {
+            verb: if skill.is_some() { "read" } else { verb }.into(),
+            operand: if skill.is_some() {
+                SharedString::default()
+            } else {
+                arg.into_owned().into()
+            },
+            skill,
+        }
+    }
+
+    fn text(&self) -> String {
+        if let Some((name, path)) = &self.skill {
+            path.as_ref().map_or_else(
+                || format!("{} [skill] {name}", self.verb),
+                |path| format!("{} [skill] {name} at {path}", self.verb),
+            )
+        } else if self.operand.is_empty() {
+            self.verb.to_string()
+        } else {
+            format!("{} {}", self.verb, self.operand)
+        }
+    }
+
+    fn render(&self, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
+        let verb = rgb(colors.activity_detail);
+        h_flex()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .truncate()
+                    .text_color(verb)
+                    .group_hover(TOOL_SUMMARY_HOVER, |s| {
+                        s.text_color(rgb(colors.message_secondary))
+                    })
+                    .child(self.verb.clone()),
+            )
+            .when_some(self.skill.as_ref(), |row, (name, path)| {
+                row.child(div().ml(px(4.)).min_w_0().truncate().child(skill_identity(
+                    name,
+                    path.as_deref(),
+                    colors,
+                    verb,
+                )))
+            })
+            .when(!self.operand.is_empty(), |row| {
+                row.child(
+                    div()
+                        .ml(px(4.))
+                        .min_w_0()
+                        .truncate()
+                        .child(self.operand.clone()),
+                )
+            })
     }
 }
 
@@ -458,12 +534,18 @@ pub fn transcript(
         let opacity = 0.60 + 0.40 * entrance(local, 150., window, cx);
         if let Some(fold) = row.fold {
             let open = range.is_empty();
+            let mut summary = None;
             let (marker, label) = match fold {
                 Fold::Tools { count, .. } if open => {
                     let unit = if count == 1 { "call" } else { "calls" };
                     ("⌄", format!("{count} {}", tr("条调用", unit)))
                 }
-                Fold::Tools { latest, .. } => ("›", tool_summary_text(&items[latest])),
+                Fold::Tools { latest, .. } => {
+                    let caption = ToolSummaryLabel::new(&items[latest], &chat.session.info.cwd);
+                    let label = caption.text();
+                    summary = Some((latest, caption));
+                    ("›", label)
+                }
                 Fold::Middle(_) if open => ("⌃", tr("收起", "Collapse").to_owned()),
                 Fold::Middle(count) => (
                     "…",
@@ -486,17 +568,21 @@ pub fn transcript(
                 }
             };
             let label: SharedString = label.into();
-            let text = match fold {
-                Fold::Tools { latest, .. } if !open => reveal
+            let is_summary = summary.is_some();
+            let (text, duration) = if let Some((latest, caption)) = summary {
+                let text = reveal
                     .tool_summary(
                         token,
                         chat.transcript.index.token(latest),
-                        label.clone(),
+                        caption,
                         frame.animate,
                         window,
+                        cx,
                     )
-                    .flex_1(),
-                _ => div().child(label.clone()),
+                    .flex_1();
+                (text, tool_duration(&items[latest]))
+            } else {
+                (div().child(label.clone()), None)
             };
             stack = stack.child(
                 div()
@@ -520,10 +606,15 @@ pub fn transcript(
                         el.text_color(rgb(colors.activity_detail))
                     })
                     .hover(|s| s.text_color(rgb(colors.message)))
-                    .when(matches!(fold, Fold::Tools { .. }) && !open, |el| {
-                        el.tooltip(e_native_ui::components::tooltip(label))
+                    .when(is_summary, |el| {
+                        el.group(TOOL_SUMMARY_HOVER)
+                            .text_size(mono(cx, 13.))
+                            .line_height(mono(cx, ACTIVITY_HEIGHT))
+                            .text_color(rgb(colors.activity))
+                            .tooltip(e_native_ui::components::tooltip(label))
                     })
                     .child(text)
+                    .when_some(duration, |el, duration| el.child(elapsed(duration, cx)))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(chat) = s.chats.get_mut(&key) {
                             chat.toggle_fold(token);

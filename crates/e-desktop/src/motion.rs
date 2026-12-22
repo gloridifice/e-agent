@@ -2,9 +2,10 @@ pub(crate) use e_native_ui::components::motion::{SlidingHighlights, Transition};
 use std::time::Instant;
 use yummy_gpui::kit::*;
 
-pub(crate) fn slide_label(
-    label: SharedString,
-    previous: Option<(&SharedString, Instant)>,
+pub(crate) fn slide_label<T>(
+    label: &T,
+    previous: Option<(&T, Instant)>,
+    render: impl Fn(&T) -> Div,
     window: &Window,
 ) -> Div {
     if let Some((old, at)) = previous {
@@ -16,27 +17,18 @@ pub(crate) fn slide_label(
                 .relative()
                 .overflow_hidden()
                 .min_w_0()
+                .child(render(label).relative().top(px(5. * (1. - p))).opacity(p))
                 .child(
-                    div()
-                        .relative()
-                        .top(px(5. * (1. - p)))
-                        .opacity(p)
-                        .truncate()
-                        .child(label),
-                )
-                .child(
-                    div()
+                    render(old)
                         .absolute()
                         .left_0()
                         .right_0()
                         .top(px(-5. * p))
-                        .opacity(1. - p)
-                        .truncate()
-                        .child(old.clone()),
+                        .opacity(1. - p),
                 );
         }
     }
-    div().min_w_0().truncate().child(label)
+    render(label)
 }
 
 impl yummy_gpui::motion::Blend for crate::layout::Rect {

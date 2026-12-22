@@ -271,7 +271,12 @@ impl Desktop {
             .and_then(|c| c.motion.old_title.as_ref())
             .filter(|_| !self.reduced && !self.system_reduced)
             .map(|(old, at)| (old, *at));
-        crate::motion::slide_label(title, previous, w)
+        crate::motion::slide_label(
+            &title,
+            previous,
+            |label| div().min_w_0().truncate().child(label.clone()),
+            w,
+        )
     }
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = crate::theme::colors(cx);
