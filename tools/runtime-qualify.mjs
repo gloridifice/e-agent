@@ -35,7 +35,7 @@ Cargo uses offline dependencies unless CARGO_NET_OFFLINE=false. Nothing installs
 A collection pass is not certification; certify requires clean matching revisions and complete evidence.`;
 
 function git(...args) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true }).trim();
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 60_000, windowsHide: true }).trim();
 }
 const identity = () => ({ revision: git('rev-parse', 'HEAD'), dirty: !!git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'),
   platform: process.platform, arch: process.arch, node: process.version });
