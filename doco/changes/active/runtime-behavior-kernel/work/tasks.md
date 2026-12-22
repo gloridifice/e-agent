@@ -9,4 +9,4 @@
   - Acceptance: Check deterministic timer and transition boundaries, cancellation, stale events, detached recovery, six-route parity and delayed ACP startup.
 
 ## Verification
-Verification: The integrated `node tools/runtime-qualify.mjs offline` run passed the kernel transition tests, both 32-second startup cases, six deterministic protocol paths, recovery and handoff scenarios. `cargo test --locked -p e-agent --test pi_shared -- parity` passed the five cross-agent targets. This does not establish installed Cursor cold-start latency. Updated the runtime contract, architecture and development guide.
+Verification: The integrated offline runtime qualification run passed the kernel transition tests, both 32-second startup cases, six deterministic protocol paths, recovery and handoff scenarios. `cargo test --locked -p e-agent --test pi_shared -- parity` passed the five cross-agent targets. This does not establish installed Cursor cold-start latency. Updated the runtime contract, architecture and development guide.
