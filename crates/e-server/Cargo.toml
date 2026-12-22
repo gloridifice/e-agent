@@ -14,6 +14,7 @@ acceptance = []
 lan = ["e-runtime/lan", "dep:mdns-sd"]
 
 [dependencies]
+e-agent-kernel.workspace = true
 e-agent-store = { workspace = true, features = ["host"] }
 e-runtime.workspace = true
 anyhow = "1"

@@ -555,7 +555,7 @@ impl Actor {
                     SubmissionProgress::Switching,
                 )?;
                 let operation = self.dispatch(AgentRequest::Interrupt).await?;
-                self.scheduler.interrupted(head.id, operation);
+                self.scheduler.interrupted(head.id, operation, self.backend);
                 Ok(())
             }
             Decision::Activate => {
@@ -636,7 +636,14 @@ impl Actor {
                 requested: target.clone(),
                 operation,
                 fence: None,
-                deadline: Some(Instant::now() + STARTUP_TIMEOUT),
+                deadline: Some(
+                    e_agent_kernel::timing::route_confirmation_budget(
+                        self.backend,
+                        Instant::now().into_std(),
+                    )
+                    .deadline()
+                    .into(),
+                ),
             }))?;
         if self.backend == BackendId::Pi {
             match self

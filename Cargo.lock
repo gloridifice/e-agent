@@ -2378,6 +2378,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "e-agent-kernel"
+version = "0.3.0"
+dependencies = [
+ "e-runtime",
+]
+
+[[package]]
 name = "e-agent-store"
 version = "0.3.0"
 dependencies = [
@@ -2543,6 +2550,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "e-agent-kernel",
  "e-agent-store",
  "e-runtime",
  "e-tui",

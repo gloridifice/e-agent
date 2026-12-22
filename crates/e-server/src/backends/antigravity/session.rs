@@ -5,6 +5,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use e_agent_kernel::timing::{startup_budget, PromptClock};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
@@ -18,7 +19,7 @@ use e_runtime::{
     RuntimeError, RuntimeErrorKind, RuntimeEventKind, Support,
 };
 use serde_json::{json, Value};
-use tokio::time::{sleep_until, timeout, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::native_acp::{rpc_error, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
 
@@ -29,8 +30,7 @@ use super::{
 };
 
 const CONTROL_LIMIT: Duration = Duration::from_secs(12);
-const PROMPT_LIMIT: Duration = Duration::from_secs(60 * 30);
-const CANCEL_LIMIT: Duration = Duration::from_secs(15);
+const BACKEND: BackendId = BackendId::Antigravity;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
 const MAX_OPEN_TOOLS: usize = 256;
 const MAX_SETTLED_TOOLS: usize = 4096;
@@ -115,7 +115,7 @@ struct Prompt {
     turn: u64,
     step: u64,
     operation: OperationId,
-    deadline: Instant,
+    clock: PromptClock,
     cancel: Option<OperationId>,
     user_text: Option<String>,
     carries_guidance: bool,
@@ -179,10 +179,13 @@ pub(crate) async fn run(
     let full_access = launch.policy == e_runtime::LaunchPolicy::FullAccess;
     let mut transport = transport::spawn(&executable, &launch.cwd, full_access)?;
     let mut shutdown = endpoint.shutdown.clone();
+    let budget = startup_budget(BACKEND, Instant::now().into_std());
     let setup = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
-        result = setup(&mut transport, launch, permission_review, managed, &endpoint) => result.map(Some),
+        result = timeout_at(budget.deadline().into(), setup(&mut transport, launch, permission_review, managed, &endpoint)) => {
+            result.unwrap_or_else(|_| Err(error(RuntimeErrorKind::Uncertain, "Antigravity readiness deadline exceeded; no input was sent"))).map(Some)
+        }
     };
     let result = match setup {
         Ok(Some(mut session)) => {
@@ -664,9 +667,12 @@ impl Session {
         endpoint: &mut RuntimeEndpoint,
     ) -> Result<(), RuntimeError> {
         loop {
-            let deadline = self.prompt.as_ref().map(|prompt| prompt.deadline);
+            let deadline = self
+                .prompt
+                .as_ref()
+                .and_then(|prompt| prompt.clock.deadline());
             tokio::select! {
-                _ = async { match deadline { Some(deadline) => sleep_until(deadline).await, None => std::future::pending().await } } => {
+                _ = e_runtime::wait_for_deadline(deadline) => {
                     let prompt = self.prompt.as_ref().expect("active deadline");
                     return Err(error(RuntimeErrorKind::Uncertain, if prompt.cancel.is_some() { "Antigravity did not return a prompt result after cancellation" } else { "Antigravity prompt deadline exceeded" }));
                 }
@@ -1054,7 +1060,7 @@ impl Session {
             turn: u64::from(self.next_turn),
             step: 0,
             operation,
-            deadline: Instant::now() + PROMPT_LIMIT,
+            clock: PromptClock::new(BACKEND, Instant::now().into_std()),
             cancel: None,
             user_text: Some(display),
             carries_guidance,
@@ -1114,7 +1120,9 @@ impl Session {
             ));
         }
         prompt.cancel = Some(operation);
-        prompt.deadline = Instant::now() + CANCEL_LIMIT;
+        prompt
+            .clock
+            .request_stop(BACKEND, Instant::now().into_std());
         transport
             .send(
                 &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.id}}),

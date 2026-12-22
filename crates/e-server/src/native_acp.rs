@@ -176,6 +176,15 @@ impl Transport {
         mut on_notification: impl FnMut(&str, Value) -> Result<(), RuntimeError>,
         mut on_call: impl FnMut(Value, &str, Value) -> Value,
     ) -> Result<Result<Value, RpcError>, RuntimeError> {
+        let timed_out = || {
+            error(
+                RuntimeErrorKind::Uncertain,
+                format!("ACP {method} deadline exceeded"),
+            )
+        };
+        if limit.is_zero() {
+            return Err(timed_out());
+        }
         timeout(limit, async {
             let expected = self.request(method, params).await?;
             loop {
@@ -195,12 +204,7 @@ impl Transport {
             }
         })
         .await
-        .map_err(|_| {
-            error(
-                RuntimeErrorKind::Uncertain,
-                format!("ACP {method} deadline exceeded"),
-            )
-        })?
+        .map_err(|_| timed_out())?
     }
 
     pub(crate) async fn recv(&mut self) -> Result<Frame, RuntimeError> {

@@ -1,0 +1,9 @@
+[package]
+name = "e-agent-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+e-runtime = { path = "../e-runtime", default-features = false }

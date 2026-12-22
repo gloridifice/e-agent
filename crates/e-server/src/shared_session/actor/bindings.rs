@@ -1,15 +1,12 @@
 use super::*;
+use e_agent_kernel::{
+    recovery::{LaunchIntent as Intent, Recovery},
+    timing::Readiness,
+};
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
     Capabilities, RuntimeError,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Intent {
-    Normal,
-    AwaitingSend,
-    Fresh,
-}
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +24,7 @@ fn require_cleanup(result: Result<(), RuntimeError>) -> Result<(), RuntimeError>
 
 pub(super) struct Bindings {
     state: State,
-    cleanup_unconfirmed: bool,
+    recovery: Recovery,
 }
 
 enum State {
@@ -50,7 +47,7 @@ pub(super) struct Preparation {
     worker: RuntimeHandle,
     plan: activation::Plan,
     route: Route,
-    deadline: Option<Instant>,
+    readiness: Readiness,
     attached: Option<AttachedSession>,
     catalog: Option<CatalogEvent>,
     commands: Option<CatalogEvent>,
@@ -117,7 +114,7 @@ impl Preparation {
         Self {
             worker,
             plan,
-            deadline: Some(Instant::now() + crate::backends::readiness_timeout(route.backend)),
+            readiness: Readiness::new(route.backend, Instant::now().into_std()),
             route,
             attached: None,
             catalog: None,
@@ -199,6 +196,10 @@ impl Preparation {
                 SessionEvent::Status(AgentStatus::Idle) | SessionEvent::Title(_),
             )) if !candidate && backend == BackendId::Pi => {}
             RuntimeEventKind::Ready(capabilities) => {
+                ensure!(
+                    self.readiness.is_live(Instant::now().into_std()),
+                    "Native readiness is outside the startup window"
+                );
                 ensure!(
                     self.attached.is_some(),
                     "Native readiness omitted attachment"
@@ -290,16 +291,29 @@ impl Bindings {
         };
         Ok(Self {
             state: State::Detached(intent),
-            cleanup_unconfirmed: false,
+            recovery: Recovery::default(),
         })
     }
 
     pub(super) fn cleanup_unconfirmed(&self) -> bool {
-        self.cleanup_unconfirmed
+        self.recovery.cleanup_unconfirmed()
     }
 
     pub(super) fn mark_cleanup_unconfirmed(&mut self) {
-        self.cleanup_unconfirmed = true;
+        self.recovery.hold_cleanup();
+    }
+
+    pub(super) fn recovery_state(
+        &self,
+        other_cleanup_hold: bool,
+        unresolved_work: bool,
+    ) -> e_runtime::shared_session::RecoveryState {
+        let intent = match self.state {
+            State::Detached(intent) => intent,
+            _ => Intent::Normal,
+        };
+        self.recovery
+            .state(intent, other_cleanup_hold, unresolved_work)
     }
 
     pub(super) fn starting(&self) -> bool {
@@ -326,8 +340,8 @@ impl Bindings {
     }
 
     pub(super) fn confirm_send(&mut self) {
-        if self.awaiting_send() {
-            self.state = State::Detached(Intent::Fresh);
+        if let State::Detached(intent) = &mut self.state {
+            self.recovery.confirm_send(intent);
         }
     }
 
@@ -419,16 +433,17 @@ impl Bindings {
         ensure!(
             pending.worker.binding() == event.binding
                 && event.operation.is_none()
-                && pending.deadline.is_some()
                 && pending.attached.is_none(),
             "Unexpected workspace trust request"
         );
         let activation::Plan::Cursor(plan) = &mut pending.plan else {
             anyhow::bail!("Workspace trust requires a Cursor preparation");
         };
-        let workspace = plan.review_trust()?;
-        pending.deadline = None;
-        Ok(workspace)
+        ensure!(
+            pending.readiness.request_review(Instant::now().into_std()),
+            "Unexpected workspace trust request"
+        );
+        plan.review_trust()
     }
 
     pub(super) async fn trust_workspace(
@@ -442,14 +457,13 @@ impl Bindings {
             anyhow::bail!("Workspace trust requires a Cursor preparation");
         };
         ensure!(
-            pending.deadline.is_none(),
+            pending
+                .readiness
+                .resume_after_review(pending.route.backend, Instant::now().into_std()),
             "No pending workspace trust decision"
         );
-        pending.deadline = Some(Instant::now() + STARTUP_TIMEOUT);
         let result = plan.trust(cwd).await;
-        if result.as_ref().is_err_and(cleanup_unconfirmed) {
-            self.cleanup_unconfirmed = true;
-        }
+        self.recovery.record_cleanup(result.as_ref().map(|_| ()));
         result.map_err(Into::into)
     }
 
@@ -483,7 +497,7 @@ impl Bindings {
                 .downcast_ref::<RuntimeError>()
                 .is_some_and(cleanup_unconfirmed)
         }) {
-            self.cleanup_unconfirmed = true;
+            self.recovery.hold_cleanup();
         }
         result
     }
@@ -504,9 +518,8 @@ impl Bindings {
     }
 
     fn observe_cleanup(&mut self, result: Result<(), RuntimeError>) -> Result<(), RuntimeError> {
-        let cleaned = require_cleanup(result);
-        self.cleanup_unconfirmed |= cleaned.is_err();
-        cleaned
+        self.recovery.record_cleanup(result.as_ref().map(|_| ()));
+        require_cleanup(result)
     }
 
     pub(super) fn pending_source_event(&mut self) -> anyhow::Result<Option<RuntimeEvent>> {
@@ -544,7 +557,9 @@ impl Bindings {
             debug_assert!(candidate.is_none());
             if let Err(error) = worker.shutdown().await {
                 let cleanup = cleanup_unconfirmed(&error);
-                self.cleanup_unconfirmed |= cleanup;
+                if cleanup {
+                    self.recovery.hold_cleanup();
+                }
                 return Err(error).context(if cleanup {
                     "Retired source cleanup could not be verified; destination input was not sent"
                 } else {
@@ -580,7 +595,7 @@ impl Bindings {
         match &mut self.state {
             State::Detached(_) => std::future::pending().await,
             State::Starting(start, _) => tokio::select! {
-                _ = until(start.deadline) => Event::Deadline,
+                _ = e_runtime::wait_for_deadline(start.readiness.deadline()) => Event::Deadline,
                 event = start.worker.recv() => Event::Native(event),
             },
             State::Active {
@@ -588,12 +603,12 @@ impl Bindings {
                 idle,
                 candidate,
             } => tokio::select! {
-                event = worker.recv(), if accept_source && !self.cleanup_unconfirmed => Event::Native(event),
+                event = worker.recv(), if accept_source && !self.recovery.cleanup_unconfirmed() => Event::Native(event),
                 _ = idle_changed(idle) => Event::PiIdle,
                 event = async {
                     let Some(candidate) = candidate else { return std::future::pending().await };
                     tokio::select! {
-                        _ = until(candidate.pending.deadline) => Event::SwitchDeadline,
+                        _ = e_runtime::wait_for_deadline(candidate.pending.readiness.deadline()) => Event::SwitchDeadline,
                         event = candidate.pending.worker.recv(), if accept_source => Event::Candidate(event),
                     }
                 } => event,

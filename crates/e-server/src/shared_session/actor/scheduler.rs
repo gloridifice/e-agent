@@ -487,11 +487,13 @@ impl Scheduler {
         Ok(())
     }
 
-    pub fn interrupted(&mut self, submission: u64, operation: OperationId) {
+    pub fn interrupted(&mut self, submission: u64, operation: OperationId, backend: BackendId) {
+        let budget =
+            e_agent_kernel::timing::stop_observation_budget(backend, Instant::now().into_std());
         self.interrupt = Some(Interrupt {
             submission,
             operation,
-            deadline: Some(Instant::now() + STARTUP_TIMEOUT),
+            deadline: Some(budget.deadline().into()),
         });
     }
 

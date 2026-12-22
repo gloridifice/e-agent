@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, StartupStage};
 use e_runtime::{
     agent::{CatalogEvent, InteractionEvent, SessionEvent, TimelineEvent},
     side::{SessionEnvelope, SessionId, SideCreation, SidePreparationResult, SideSessionSeed},
@@ -178,10 +179,11 @@ fn start_runtime(
             ));
         }
         let mut stop_rx = endpoint.shutdown;
+        let budget = startup_budget(BackendId::Pi, Instant::now());
         let prepared = tokio::select! {
             biased;
             _ = stop_rx.wait_for(|stop| *stop) => return Ok(()),
-            prepared = tokio::time::timeout(Duration::from_secs(30), prepare(launch, compaction_path)) => prepared.unwrap_or_else(|_| Err("Pi process startup timed out".into())),
+            prepared = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Initialize, budget, Instant::now()), prepare(launch, compaction_path)) => prepared.unwrap_or_else(|_| Err("Pi process startup timed out".into())),
         };
         let result = match prepared {
             Ok((mut runtime, assets)) => {
@@ -204,12 +206,12 @@ fn start_runtime(
                     _ = stop_rx.wait_for(|stop| *stop) => Ok(()),
                     result = async {
                         if let Some(seed) = seed {
-                            tokio::time::timeout(Duration::from_secs(30), initialize_seed(&mut runtime, seed)).await
+                            tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Session, budget, Instant::now()), initialize_seed(&mut runtime, seed)).await
                                 .map_err(|_| "Side session initialization timed out".to_owned())??;
                         }
                         run(&mut runtime, assets.as_ref(), execution, &mut io, WorkerInbox {
                             requests: endpoint.commands, preparations: side.preparations, retry_config: side.retry_config, cancellation: side.cancellation, switch_idle: side.switch_idle,
-                        }).await
+                        }, budget).await
                     } => result,
                 };
                 if !runtime.process.shutdown_confirmed().await {
@@ -541,6 +543,7 @@ async fn run(
     execution: ExecutionBoundary,
     io: &mut WorkerIo<'_>,
     inbox: WorkerInbox,
+    budget: Budget,
 ) -> Result<(), String> {
     let WorkerInbox {
         switch_idle,
@@ -570,7 +573,9 @@ async fn run(
     let mut tool_payload = None;
     let mut materializing = None;
     let mut materializations = tokio::task::JoinSet::new();
-    let initialization_deadline = Instant::now() + Duration::from_secs(30);
+    let now = Instant::now();
+    let initialization_deadline =
+        now + startup_stage(BackendId::Pi, StartupStage::Control, budget, now);
     loop {
         let retry = *retry_config.borrow_and_update();
         io.output(runtime.adapter.set_error_auto_retry(retry), &rpc)

@@ -3,6 +3,7 @@ use std::{
     path::PathBuf,
 };
 
+use e_agent_kernel::timing::{startup_budget, Budget, StopClock, CODEX_RETRY_LIMIT};
 use e_runtime::{
     agent::*, delegation_guidance::codex_additional_context, AgentRequest, ApprovalField,
     ApprovalKey, BackendId, Capabilities, CommandEnvelope, HistoryExportRequest, LaunchRequest,
@@ -13,7 +14,7 @@ use e_runtime::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::time::{sleep_until, timeout, Duration, Instant};
+use tokio::time::{timeout, timeout_at, Duration, Instant};
 
 use super::{
     catalog, history,
@@ -37,7 +38,6 @@ fn compaction_item(item: &Value) -> Option<&str> {
 
 const MAX_ITEMS: usize = 512;
 const RETIRED_TURNS: usize = 32;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BUFFERED_TOOLS: usize = 16;
 const TOOL_TAIL_BYTES: usize = 32 * 1024;
 
@@ -127,7 +127,7 @@ struct RetryState {
     episode: u64,
     attempt: u64,
     active: bool,
-    deadline: Option<Instant>,
+    budget: Option<Budget>,
     final_reason: Option<String>,
 }
 
@@ -181,7 +181,7 @@ struct SteerRpc {
 struct InterruptRpc {
     id: Option<Id>,
     operation: OperationId,
-    deadline: Instant,
+    clock: StopClock,
 }
 
 #[derive(Deserialize)]
@@ -230,7 +230,8 @@ impl Actor {
         launch: &LaunchRequest,
         commands: &mut tokio::sync::mpsc::Receiver<CommandEnvelope>,
     ) -> Result<(), RuntimeError> {
-        timeout(STARTUP_TIMEOUT, self.start(wire, launch))
+        let budget = startup_budget(BackendId::Codex, Instant::now().into_std());
+        timeout_at(budget.deadline().into(), self.start(wire, launch))
             .await
             .map_err(|_| {
                 uncertain("Codex initialization timed out; attachment could not be confirmed")
@@ -239,19 +240,19 @@ impl Actor {
             let deadline = self
                 .active
                 .as_ref()
-                .and_then(|a| a.rpc.as_ref().map(|r| r.1))
+                .and_then(|a| a.rpc.as_ref().map(|r| r.1.into_std()))
                 .into_iter()
-                .chain(self.interrupt.as_ref().map(|i| i.deadline))
-                .chain(self.steer.as_ref().map(|steer| steer.deadline))
+                .chain(self.interrupt.as_ref().map(|i| i.clock.deadline()))
+                .chain(self.steer.as_ref().map(|steer| steer.deadline.into_std()))
                 .chain(
                     self.active
                         .as_ref()
                         .filter(|turn| turn.completed.is_none())
-                        .and_then(|turn| turn.retry.deadline),
+                        .and_then(|turn| turn.retry.budget.map(Budget::deadline)),
                 )
                 .min();
             tokio::select! {
-                _ = wait_deadline(deadline) => return Err(uncertain("Codex did not confirm input, steering, retry progress or interruption before its deadline; do not replay the input")),
+                _ = e_runtime::wait_for_deadline(deadline) => return Err(uncertain("Codex did not confirm input, steering, retry progress or interruption before its deadline; do not replay the input")),
                 frame = wire.read() => self.frame(wire, frame?).await?,
                 command = commands.recv() => {
                     let Some(command) = command else { return Ok(()) };
@@ -1270,6 +1271,7 @@ impl Actor {
             active.deferred_interrupt = Some(operation);
             return Ok(());
         };
+        let clock = StopClock::start(BackendId::Codex, Instant::now().into_std());
         let id = wire
             .request(
                 "turn/interrupt",
@@ -1280,7 +1282,7 @@ impl Actor {
         self.interrupt = Some(InterruptRpc {
             id: Some(id),
             operation,
-            deadline: Instant::now() + RPC_TIMEOUT,
+            clock,
         });
         for pending in self
             .pending
@@ -1373,7 +1375,7 @@ impl Actor {
                     .await?;
             } else {
                 interrupt.id = None;
-                interrupt.deadline = Instant::now() + RPC_TIMEOUT;
+                interrupt.clock.acknowledge(Instant::now().into_std());
             }
             return self.settle().await;
         }
@@ -1487,10 +1489,9 @@ impl Actor {
                         // ErrorNotification has no event ID, attempt number, cap or delay.
                         active.retry.attempt = active.retry.attempt.saturating_add(1);
                         active.retry.active = true;
-                        active
-                            .retry
-                            .deadline
-                            .get_or_insert_with(|| Instant::now() + Duration::from_secs(300));
+                        active.retry.budget.get_or_insert_with(|| {
+                            Budget::new(Instant::now().into_std(), CODEX_RETRY_LIMIT)
+                        });
                         active.retry.final_reason = None;
                         let fact = TimelineFact::RetryStarted {
                             id: active.retry_id(),
@@ -1857,7 +1858,7 @@ impl Actor {
         else {
             return Ok(());
         };
-        active.retry.deadline = None;
+        active.retry.budget = None;
         if !std::mem::take(&mut active.retry.active) && reason.is_none() {
             return Ok(());
         }
@@ -2239,13 +2240,6 @@ async fn read_thread(wire: &mut Wire, thread: &str) -> Result<Thread, RuntimeErr
         return Err(fault("Codex read returned a different thread"));
     }
     Ok(result.thread)
-}
-
-async fn wait_deadline(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
 }
 
 fn uncertain(message: &'static str) -> RuntimeError {

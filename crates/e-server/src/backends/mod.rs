@@ -12,13 +12,6 @@ use e_runtime::{HostMcpServer, RuntimeError, RuntimeErrorKind};
 use futures_util::future::BoxFuture;
 use tokio::sync::oneshot;
 
-pub(crate) fn readiness_timeout(backend: e_runtime::BackendId) -> std::time::Duration {
-    std::time::Duration::from_secs(match backend {
-        e_runtime::BackendId::Dsh => 90,
-        _ => 30,
-    })
-}
-
 type StartCandidate<T> =
     dyn Fn() -> BoxFuture<'static, std::io::Result<McpCandidate<T>>> + Send + Sync;
 
