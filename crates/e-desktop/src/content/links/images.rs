@@ -57,21 +57,44 @@ pub(crate) fn prepare(
     cwd: &Path,
     owner: u64,
     mut load: impl FnMut(&Path) -> Option<usize>,
+    web: impl FnMut(&url::Url) -> Option<usize>,
 ) -> Option<Display> {
-    prepare_with(body, owner, local_path, |path| {
-        let Target::File(file) = resolve_local(path.to_owned(), cwd, LocalUse::ImagePreview)?
-        else {
-            return None;
-        };
-        load(&file)
-    })
+    render(
+        body,
+        owner,
+        local_path,
+        |path| {
+            let Target::File(file) = resolve_local(path.to_owned(), cwd, LocalUse::ImagePreview)?
+            else {
+                return None;
+            };
+            load(&file)
+        },
+        Some(web),
+    )
 }
 
 pub(crate) fn prepare_with(
     body: &str,
     owner: u64,
     destination: fn(&str) -> Option<std::path::PathBuf>,
+    load: impl FnMut(&Path) -> Option<usize>,
+) -> Option<Display> {
+    render(
+        body,
+        owner,
+        destination,
+        load,
+        None::<fn(&url::Url) -> Option<usize>>,
+    )
+}
+
+fn render(
+    body: &str,
+    owner: u64,
+    destination: fn(&str) -> Option<std::path::PathBuf>,
     mut load: impl FnMut(&Path) -> Option<usize>,
+    mut web: Option<impl FnMut(&url::Url) -> Option<usize>>,
 ) -> Option<Display> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
@@ -118,6 +141,7 @@ pub(crate) fn prepare_with(
     }
 
     let mut files = HashMap::new();
+    let mut urls = HashMap::new();
     let mut edits = Vec::new();
     for (node, end, table, nested) in nodes {
         let (url, alt) = match node {
@@ -133,26 +157,38 @@ pub(crate) fn prepare_with(
         if url.len() > 4096 || url.chars().any(char::is_control) || !raw.starts_with(['[', '!']) {
             continue;
         }
-        let Some(path) = destination(url) else {
-            continue;
-        };
-        if alt.is_none()
-            && !image::ImageFormat::from_path(&path).is_ok_and(crate::attachments::image_format)
+        let (name, photo) = if alt.is_some()
+            && let Some(fetch) = &mut web
+            && let Some(Target::Web(mut url)) = super::target::resolve(url, None)
         {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let caption = label(
-            alt.filter(|s| !s.trim().is_empty())
-                .map_or(name, String::as_str),
-        );
-        let photo = if files.len() < MAX_FILES {
-            *files.entry(path.clone()).or_insert_with(|| load(&path))
+            url.set_fragment(None);
+            let name = url.host_str()?.to_owned();
+            let photo = if urls.len() < 16 {
+                *urls.entry(url).or_insert_with_key(fetch)
+            } else {
+                urls.get(&url).copied().flatten()
+            };
+            (name, photo)
         } else {
-            files.get(&path).copied().flatten()
+            let Some(path) = destination(url) else {
+                continue;
+            };
+            if alt.is_none()
+                && !image::ImageFormat::from_path(&path).is_ok_and(crate::attachments::image_format)
+            {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let photo = if files.len() < MAX_FILES {
+                *files.entry(path.clone()).or_insert_with(|| load(&path))
+            } else {
+                files.get(&path).copied().flatten()
+            };
+            (name.to_owned(), photo)
         };
+        let caption = label(alt.filter(|s| !s.trim().is_empty()).unwrap_or(&name));
         let target = match table {
             Some(i) if alt.is_some() => &mut tables[i].edits,
             _ => &mut edits,
@@ -278,10 +314,16 @@ mod tests {
             write!(body, "![]({name}) ![]({name}) ").unwrap();
         }
         let mut count = 0;
-        let display = prepare(&body, cwd, 7, |_| {
-            count += 1;
-            Some(count - 1)
-        })
+        let display = prepare(
+            &body,
+            cwd,
+            7,
+            |_| {
+                count += 1;
+                Some(count - 1)
+            },
+            |_| None,
+        )
         .unwrap();
         assert_eq!(count, MAX_FILES);
         assert_eq!(display.groups, [(0..MAX_FILES).collect::<Vec<_>>()]);
@@ -298,9 +340,13 @@ mod tests {
         std::fs::write(&external, []).unwrap();
         std::fs::write(cwd.join("a b.png"), []).unwrap();
         assert!(
-            prepare("[outside](../outside.BMP)", &cwd, 42, |_| {
-                panic!("relative links outside the workspace must not load automatically")
-            })
+            prepare(
+                "[outside](../outside.BMP)",
+                &cwd,
+                42,
+                |_| { panic!("relative links outside the workspace must not load automatically") },
+                |_| None
+            )
             .is_none()
         );
         let absolute = external.to_str().unwrap().replace('\\', "/");
@@ -308,10 +354,16 @@ mod tests {
             "前 ![示例](a%20b.png) ![外部](<{absolute}>) 后\n\n[图][ref] and [a](a%20b.png).\n\nNext\n\n[ref]: a%20b.png"
         );
         let mut reads = vec![];
-        let display = prepare(&body, &cwd, 42, |path| {
-            reads.push(path.file_name().unwrap().to_string_lossy().to_string());
-            Some(reads.len() - 1)
-        })
+        let display = prepare(
+            &body,
+            &cwd,
+            42,
+            |path| {
+                reads.push(path.file_name().unwrap().to_string_lossy().to_string());
+                Some(reads.len() - 1)
+            },
+            |_| None,
+        )
         .unwrap();
         assert_eq!(reads, ["a b.png", "outside.BMP"]);
         assert_eq!(display.groups, [vec![0, 1], vec![0]]);
@@ -328,7 +380,7 @@ mod tests {
         std::fs::write(cwd.join("a.webp"), []).unwrap();
         let table = "| Image | Link |\n|---|---|\n| ![photo](a.webp) | [a](a.webp) |";
         let body = format!("{table}\n\n1. [one](a.webp)\n2. two");
-        let display = prepare(&body, cwd, 42, |_| Some(0)).unwrap();
+        let display = prepare(&body, cwd, 42, |_| Some(0), |_| None).unwrap();
         assert_eq!(
             display.text,
             format!(
@@ -357,15 +409,42 @@ mod tests {
         let cwd = temp.path();
         std::fs::write(cwd.join("invalid.jpg"), b"not an image").unwrap();
         let body = "![](missing.png) ![bad][file] [link](missing.png)\n\n[file]: invalid.jpg";
-        let display = prepare(body, cwd, 1, |path| {
-            assert_eq!(path.file_name().unwrap(), "invalid.jpg");
-            None
-        })
+        let display = prepare(
+            body,
+            cwd,
+            1,
+            |path| {
+                assert_eq!(path.file_name().unwrap(), "invalid.jpg");
+                None
+            },
+            |_| None,
+        )
         .unwrap();
         assert!(display.groups.is_empty());
         assert_eq!(
             display.text,
             "[missing.png](missing.png) [bad][file] [link](missing.png)\n\n[file]: invalid.jpg"
+        );
+    }
+
+    #[test]
+    fn web_images_group_with_files_but_ordinary_urls_stay_links() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), []).unwrap();
+        let mut requests = vec![];
+        let display = prepare("![a](a.png) ![b][ref] ![c](https://example.org/img?q=1#x) [site](https://example.org/a.png) ![failed](http://example.org/b)\n\n[ref]: https://example.org/img?q=1", dir.path(), 1, |_| Some(0), |url| {
+            requests.push(url.to_string());
+            (url.scheme() == "https").then_some(1)
+        }).unwrap();
+        assert_eq!(
+            requests,
+            ["https://example.org/img?q=1", "http://example.org/b"]
+        );
+        assert_eq!(display.groups, [vec![0, 1]]);
+        assert!(
+            display
+                .text
+                .contains("[site](https://example.org/a.png) [failed](http://example.org/b)")
         );
     }
 
@@ -383,9 +462,18 @@ mod tests {
 
 <img src="sample.png">
 
-![remote](https://example.org/sample.png) [net](//server/share/sample.png)
+[remote](https://example.org/sample.png) [net](//server/share/sample.png)
 ![remote](file://server/share/sample.png) ![data](data:image/png;base64,AAAA)
 ![unc](%5C%5Cserver%5Cshare%5Csample.png) ![device](%5C%5C%3F%5CC%3A%5Csample.png)"#;
-        assert!(prepare(body, cwd, 0, |_| panic!("unexpected file read")).is_none());
+        assert!(
+            prepare(
+                body,
+                cwd,
+                0,
+                |_| panic!("unexpected file read"),
+                |_| panic!("unexpected web request")
+            )
+            .is_none()
+        );
     }
 }

@@ -14,8 +14,13 @@ fn decode_source(bytes: &[u8]) -> Option<DynamicImage> {
     decode_limited(bytes, PIXEL_LIMIT, PIXEL_LIMIT)
 }
 
+enum Location {
+    File(PathBuf),
+    Web(url::Url),
+}
+
 struct Photo {
-    path: PathBuf,
+    location: Location,
     source: Arc<Vec<u8>>,
     image: Arc<RenderImage>,
     ratio: f32,
@@ -26,6 +31,10 @@ struct Photo {
 impl Photo {
     fn load(cwd: &Path, path: &str) -> Option<Self> {
         let bytes = e_runtime::transcript_image::load(cwd, path, SOURCE_LIMIT)?;
+        Self::from_bytes(Location::File(cwd.join(path)), bytes)
+    }
+
+    fn from_bytes(location: Location, bytes: Vec<u8>) -> Option<Self> {
         let source = decode_source(&bytes)?;
         let ratio = source.height() as f32 / source.width() as f32;
         let preview = if source.width() > 960 || source.height() > 1200 {
@@ -34,7 +43,7 @@ impl Photo {
             source
         };
         Some(Self {
-            path: cwd.join(path),
+            location,
             source: Arc::new(bytes),
             image: render_image(preview),
             ratio,
@@ -71,7 +80,10 @@ pub(super) trait TileSource: Sized + 'static {
 
 impl TileSource for Photo {
     fn path(&self) -> Option<&Path> {
-        Some(&self.path)
+        match &self.location {
+            Location::File(path) => Some(path),
+            Location::Web(_) => None,
+        }
     }
     fn copied(&self) -> bool {
         self.copied
@@ -81,18 +93,15 @@ impl TileSource for Photo {
         let picture = cx.new(|cx| {
             Picture::load_with(w, cx, move || Some(render_image(decode_source(&bytes)?)))
         });
-        s.show_picture(
-            entity
-                .read(cx)
-                .path
+        let title = match &entity.read(cx).location {
+            Location::File(path) => path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            picture,
-            w,
-            cx,
-        );
+            Location::Web(url) => url.host_str().unwrap_or_default().to_owned(),
+        };
+        s.show_picture(title, picture, w, cx);
     }
 
     fn copy_tile(&mut self, cx: &mut Context<Self>) {

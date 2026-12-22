@@ -9,6 +9,7 @@ use markdown::mdast::Node;
 use tokio::sync::OwnedSemaphorePermit;
 
 mod linked;
+mod web;
 
 type Decoded = (images::Display, Vec<(DecodedPhoto, OwnedSemaphorePermit)>);
 
@@ -43,13 +44,11 @@ async fn decode(
     row: WeakEntity<Reply>,
     budget: ImageBudget,
 ) -> Option<Decoded> {
-    let _permit = budget.decoders.acquire().await.ok()?;
+    let owner = row.entity_id().as_u64();
     let mut photos = Vec::new();
-    let display = images::prepare(&input, &cwd, row.entity_id().as_u64(), |path| {
-        if !row.is_upgradable() {
-            return None;
-        }
-        let photo = std::panic::catch_unwind(|| Photo::load(&cwd, path.to_str()?)).ok()??;
+    let mut files = HashMap::new();
+    let mut requests = Vec::new();
+    let mut retain = |photo: Photo| {
         let memory = budget
             .reply_bytes
             .clone()
@@ -58,7 +57,56 @@ async fn decode(
         let id = photos.len();
         photos.push((DecodedPhoto::Local(photo), memory));
         Some(id)
-    })?;
+    };
+    let fallback = {
+        let _permit = budget.decoders.acquire().await.ok()?;
+        images::prepare(
+            &input,
+            &cwd,
+            owner,
+            |path| {
+                if !row.is_upgradable() {
+                    return None;
+                }
+                let photo =
+                    std::panic::catch_unwind(|| Photo::load(&cwd, path.to_str()?)).ok()??;
+                let id = retain(photo)?;
+                files.insert(path.to_owned(), id);
+                Some(id)
+            },
+            |url| {
+                requests.push(url.clone());
+                None
+            },
+        )?
+    };
+    let mut available = HashMap::new();
+    if !requests.is_empty() && row.is_upgradable() {
+        let mut responses = web::fetch(requests);
+        while let Some((url, bytes, _slot)) = responses.recv().await {
+            if !row.is_upgradable() {
+                return None;
+            }
+            let _permit = budget.decoders.acquire().await.ok()?;
+            if let Ok(Some(photo)) =
+                std::panic::catch_unwind(|| Photo::from_bytes(Location::Web(url.clone()), bytes))
+                && let Some(id) = retain(photo)
+            {
+                available.insert(url, id);
+            }
+        }
+    }
+    let display = if available.is_empty() {
+        fallback
+    } else {
+        images::prepare(
+            &input,
+            &cwd,
+            owner,
+            |path| files.get(path).copied(),
+            |url| available.get(url).copied(),
+        )?
+    };
     Some((display, photos))
 }
 

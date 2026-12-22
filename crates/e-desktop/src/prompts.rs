@@ -5,7 +5,10 @@ use yummy_gpui::kit::{
 };
 
 pub const IMAGE: &str = "When presenting generated or modified images, use Markdown image syntax like `![description](output/image.png)` \
-     with an absolute or workspace-relative local path for inline preview. Wrap paths containing spaces in angle brackets.";
+     with an absolute or workspace-relative local path for inline preview. Wrap paths containing spaces in angle brackets. \
+     When showing or explaining online content, you may embed relevant images from trusted sources using direct HTTPS URLs \
+     in Markdown image syntax. Automatic loading can expose the user's IP address to the image host. \
+     Never use suspicious or unverified links, tracking URLs, or URLs containing private data.";
 pub const CHART: &str = "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
      Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
      and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
