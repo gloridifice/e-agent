@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::bail;
 use e_runtime::{BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeHandle};
 
-use crate::backends::{antigravity::AntigravityFactory, codex::CodexFactory, dsh::acp};
+use crate::backends::{antigravity::AntigravityFactory, codex::CodexFactory, dsh};
 
 #[derive(Clone)]
 pub struct NativeLaunch {
@@ -26,7 +26,7 @@ impl NativeLaunch {
                 BackendId::Antigravity => {
                     std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE").map(PathBuf::from)
                 }
-                BackendId::Dsh => acp::configured_executable(),
+                BackendId::Dsh => dsh::configured_executable(),
                 _ => None,
             },
         }
@@ -39,7 +39,7 @@ impl NativeLaunch {
 
     pub fn locate_executable(&self) -> Option<PathBuf> {
         if self.backend == BackendId::Dsh {
-            return acp::locate_executable(self.executable.clone());
+            return dsh::locate_executable(self.executable.clone());
         }
         if self.backend == BackendId::Pi {
             return self
@@ -81,9 +81,7 @@ impl NativeLaunch {
                 .discover_models(&self.cwd)
                 .await
             }
-            BackendId::Dsh => {
-                crate::backends::dsh::discovery::discover_models(&self.cwd, self.executable).await
-            }
+            BackendId::Dsh => dsh::discover_models(&self.cwd, self.executable).await,
             _ => Err(e_runtime::RuntimeError::new(
                 e_runtime::RuntimeErrorKind::Rejected,
                 "Unsupported native discovery target",
@@ -115,7 +113,7 @@ impl NativeLaunch {
                 continuation.is_none() && self.execution == e_runtime::ExecutionBoundary::Native,
                 "DSH requires a fresh ACP session with its native execution boundary"
             );
-            return Ok(acp::open(
+            return Ok(dsh::open(
                 binding,
                 self.cwd,
                 self.executable,
@@ -154,12 +152,14 @@ impl NativeLaunch {
                     Some(path) => AntigravityFactory::with_executable(path)?,
                     None => AntigravityFactory::new(),
                 }
-                .with_permission_review();
-                factory.prompts = self
-                    .prompts
-                    .map(|inputs| inputs.for_backend(BackendId::Antigravity));
+                .with_permission_review()
+                .with_guidance(
+                    self.prompts
+                        .map(|inputs| inputs.for_backend(BackendId::Antigravity)),
+                );
                 if let Some(mcp) = &host_mcp {
-                    factory = factory.with_managed_mcp_stdio(super::mcp_stdio::descriptor(mcp)?);
+                    factory =
+                        factory.with_managed_mcp_stdio(&mcp.name, super::mcp_stdio::helper(mcp)?);
                 } else {
                     factory = factory.with_managed_authentication();
                 }

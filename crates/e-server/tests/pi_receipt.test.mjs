@@ -35,7 +35,7 @@ async function deliver(t, delivery) {
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'c'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi"]';
-  const { registerManagedDelegation } = await import(`../src/backends/pi/subagents.mjs?${delivery.agent}`);
+  const { registerManagedDelegation } = await import(`../../adapters/e-adapter-pi/src/subagents.mjs?${delivery.agent}`);
   const hooks = {};
   const ctx = { sessionManager: { getSessionFile: () => 'session' } };
   registerManagedDelegation({

@@ -8,7 +8,7 @@ for (const targets of [['codex', 'pi', 'antigravity'], ['codex', 'pi', 'antigrav
     process.env.EAGENT_APP_BRIDGE_SCOPE = 'ordinary-runs-only';
     process.env.EAGENT_APP_BRIDGE_TARGETS = JSON.stringify(targets);
     for (const phase of ['launch', 'reload']) {
-      const { registerManagedDelegation } = await import(`../src/backends/pi/subagents.mjs?${targets.length}-${phase}`);
+      const { registerManagedDelegation } = await import(`../../adapters/e-adapter-pi/src/subagents.mjs?${targets.length}-${phase}`);
       const tools = new Map();
       assert.ok(registerManagedDelegation({
         registerTool(tool) { tools.set(tool.name, tool); },

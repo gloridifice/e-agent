@@ -23,6 +23,51 @@ from .build import Build, preview_number, workspace_version
 
 
 class ReleaseContract(unittest.TestCase):
+    def test_server_fingerprint_tracks_native_source_but_not_non_server_source(self):
+        version = workspace_version()
+        build = Build(version, 'release', 'stable', 'v' + version)
+        adapter = 'crates/adapters/e-adapter-cursor/src/session.rs'
+        frontend = 'crates/e-tui/src/app.rs'
+        roots = {
+            'e-server': 'crates/e-server',
+            'e-adapter-cursor': 'crates/adapters/e-adapter-cursor',
+            'e-tui': 'crates/e-tui',
+        }
+        revisions = {adapter: b'old adapter', frontend: b'old frontend'}
+        read_bytes = Path.read_bytes
+
+        def run(*args):
+            match args[:2]:
+                case ('cargo', 'tree'):
+                    return f'e-server v{version}\ne-adapter-cursor v{version}\n'
+                case ('cargo', 'metadata'):
+                    return json.dumps({'packages': [
+                        {'name': pkg, 'version': version,
+                         'manifest_path': str(Path.cwd() / root / 'Cargo.toml')}
+                        for pkg, root in roots.items()
+                    ]})
+                case ('git', 'ls-files'):
+                    return '\0'.join(revisions)
+                case _:
+                    return 'fixture build input'
+
+        def bytes_for(path):
+            key = path.as_posix()
+            return revisions[key] if key in revisions else read_bytes(path)
+
+        with (tempfile.TemporaryDirectory() as temp, patch.object(release, 'run', side_effect=run),
+              patch.object(Path, 'read_bytes', bytes_for)):
+            stage = Path(temp)
+            for name in release.ENGINES + ('vcruntime140.dll',):
+                (stage / name).write_bytes(b'unchanged binary input')
+            before = release.inputs(stage, build)
+            revisions[frontend] = b'new frontend'
+            frontend_only = release.inputs(stage, build)
+            self.assertEqual(before['server'], frontend_only['server'])
+            self.assertNotEqual(before['client'], frontend_only['client'])
+            revisions[adapter] = b'new adapter'
+            self.assertNotEqual(frontend_only['server'], release.inputs(stage, build)['server'])
+
     def test_revision_and_byte_reuse_across_skipped_releases(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

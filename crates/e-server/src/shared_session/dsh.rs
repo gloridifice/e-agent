@@ -7,7 +7,7 @@ use e_runtime::{
 };
 
 use crate::{
-    backends::dsh::acp,
+    backends::dsh,
     live_transcript::{ContextReference, LiveTranscript},
     storage::{Conversation, Watermark},
 };
@@ -29,10 +29,10 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
-        let worker = acp::open(
+        let worker = dsh::open(
             binding,
             cwd.to_owned(),
-            executable.or_else(acp::configured_executable),
+            executable.or_else(dsh::configured_executable),
             route,
             Some(host_mcp),
             Some(prompts.for_backend(BackendId::Dsh)),

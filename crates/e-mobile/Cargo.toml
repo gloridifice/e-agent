@@ -2,8 +2,8 @@
 name = "e-mobile"
 version.workspace = true
 edition = "2024"
+publish.workspace = true
 license.workspace = true
-publish = false
 
 [build-dependencies]
 cc = "1"

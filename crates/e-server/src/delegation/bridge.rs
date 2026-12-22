@@ -168,12 +168,6 @@ enum Scope {
     SharedPi,
 }
 
-impl PiAppBridge {
-    pub fn new(url: String, token: String, ordinary_runs_only: bool) -> Self {
-        Self::with_targets(url, token, ordinary_runs_only, Targets.names())
-    }
-}
-
 impl Bridge {
     pub async fn start() -> io::Result<Self> {
         Self::open(Scope::DefaultRunner).await

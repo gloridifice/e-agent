@@ -5,7 +5,15 @@
 # Development tools live outside the workspace.
 [workspace]
 members = [
+    "crates/adapters/e-adapter-antigravity",
+    "crates/adapters/e-adapter-claude",
+    "crates/adapters/e-adapter-codex",
+    "crates/adapters/e-adapter-cursor",
+    "crates/adapters/e-adapter-dsh",
+    "crates/adapters/e-adapter-pi",
     "crates/e-agent",
+    "crates/e-agent-acp",
+    "crates/e-agent-adapter",
     "crates/e-agent-store",
     "crates/e-client",
     "crates/e-desktop",
@@ -26,14 +34,23 @@ edition = "2021"
 license = "MIT or Apache-2.0"
 repository = "https://github.com/gloridifice/e"
 homepage = "https://github.com/gloridifice/e"
+publish = false
 
 [workspace.dependencies]
-e-agent-store = { version = "=0.3.0", path = "crates/e-agent-store" }
+e-adapter-antigravity = { path = "crates/adapters/e-adapter-antigravity" }
+e-adapter-claude = { path = "crates/adapters/e-adapter-claude" }
+e-adapter-codex = { path = "crates/adapters/e-adapter-codex" }
+e-adapter-cursor = { path = "crates/adapters/e-adapter-cursor" }
+e-adapter-dsh = { path = "crates/adapters/e-adapter-dsh" }
+e-adapter-pi = { path = "crates/adapters/e-adapter-pi" }
+e-agent-acp = { path = "crates/e-agent-acp" }
+e-agent-adapter = { path = "crates/e-agent-adapter" }
+e-agent-store = { path = "crates/e-agent-store" }
 e-client = { path = "crates/e-client" }
-e-frontend = { version = "=0.3.0", path = "crates/e-frontend" }
-e-runtime = { version = "=0.3.0", path = "crates/e-runtime" }
-e-server = { version = "=0.3.0", path = "crates/e-server" }
-e-tui = { version = "=0.3.0", path = "crates/e-tui", default-features = false }
+e-frontend = { path = "crates/e-frontend" }
+e-runtime = { path = "crates/e-runtime" }
+e-server = { path = "crates/e-server" }
+e-tui = { path = "crates/e-tui", default-features = false }
 e-native-ui = { path = "crates/e-native-ui" }
 yummy-gpui = { path = "vendor/yummy-gpui" }
 tracy-client = { version = "0.18", default-features = false, features = ["enable", "manual-lifetime", "ondemand"] }
@@ -43,14 +60,9 @@ allow-branch = ["master"]
 shared-version = true
 dependent-version = "upgrade"
 consolidate-commits = true
-pre-release-hook = [
-    "node",
-    "../../tools/prepare-crate-release.mjs",
-    "{{crate_name}}",
-]
 pre-release-commit-message = "chore(release): v{{version}}"
 tag = true
 tag-name = "v{{version}}"
 tag-message = "Release v{{version}}"
-publish = true
+publish = false
 push = true

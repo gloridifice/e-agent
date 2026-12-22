@@ -5,7 +5,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-pub(crate) mod handlers;
 pub(crate) mod registry;
 use tokio::sync::watch;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -165,8 +164,8 @@ impl Broker {
 
 #[cfg(test)]
 mod tests {
-    use super::handlers::{Acp, AcpCall, Handler};
     use super::*;
+    use e_agent_acp::permission::{Acp, AcpCall, Handler};
     #[test]
     fn permission_broker_requires_operation_and_exact_inspection_evidence() {
         for (line, exact, automatic) in [

@@ -40,9 +40,6 @@ def inputs(stage, build):
     lock = tomllib.loads(Path('Cargo.lock').read_text('utf-8'))['package']
     workspace = tomllib.loads(Path('Cargo.toml').read_text('utf-8'))['workspace']
     workspace['package'].pop('version')
-    for dep in workspace['dependencies'].values():
-        if isinstance(dep, dict) and 'path' in dep and dep.get('version') == '=' + version:
-            dep.pop('version')
     common = {'build': 'windows-x64-msvc-release-locked-v1', 'rust': run('rustc', '-vV'),
               'cargo': run('cargo', '-V'), 'workspace': workspace,
               'flags': [os.getenv(k, '') for k in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTUP_TOOLCHAIN')]}
@@ -53,18 +50,25 @@ def inputs(stage, build):
                       '--prefix', 'none', '--format', '{p}', '--no-dedupe')
     server_ids = set(re.findall(r'^([\w-]+) v(\S+)', server_deps, re.MULTILINE))
     require(('e-server', version) in server_ids, 'Missing server dependency graph')
+    metadata = json.loads(run('cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'))
+    server_packages = [pkg for pkg in metadata['packages']
+                       if (pkg['name'], pkg['version']) in server_ids]
+    server_names = {pkg['name'] for pkg in server_packages}
+    server_paths = tuple(Path(pkg['manifest_path']).parent.relative_to(Path.cwd()).as_posix() + '/'
+                         for pkg in server_packages) + ('.cargo/',)
     client = dict(common, lock=lock, channel=build.channel, previewTag=build.preview_tag,
                   submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'),
                   engines={name: info((stage / name).read_bytes()) for name in ENGINES})
     server = dict(common, crt=info((stage / 'vcruntime140.dll').read_bytes()),
-                  lock=[p for p in lock if (p['name'], p['version']) in server_ids or p['name'] in ('e-agent-store', 'e-runtime', 'e-server')])
+                  lock=[p for p in lock if (p['name'], p['version']) in server_ids
+                        or (p['version'] == 'workspace' and p['name'] in server_names)])
     for path in sorted(run('git', 'ls-files', '-z', 'crates', '.cargo').split('\0')):
         if not path or '/tests/' in path or '/examples/' in path or path.endswith('.md'):
             continue
         digest = info(Path(path).read_bytes())['sha256']
         if path != 'crates/e-agent/src/bin/e-server.rs':
             client[path] = digest
-        if path.startswith(('crates/e-agent-store/', 'crates/e-server/', 'crates/e-runtime/', '.cargo/')) or path in (
+        if path.startswith(server_paths) or path in (
                 'crates/e-agent/Cargo.toml', 'crates/e-agent/src/bin/e-server.rs'):
             server[path] = digest
     return {key: info(json.dumps(value, sort_keys=True).encode())['sha256']

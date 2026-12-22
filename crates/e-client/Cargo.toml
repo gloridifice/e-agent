@@ -2,8 +2,8 @@
 name = "e-client"
 version.workspace = true
 edition = "2024"
+publish.workspace = true
 license.workspace = true
-publish = false
 description = "Headless client for local and remote e execution hosts"
 
 [[example]]

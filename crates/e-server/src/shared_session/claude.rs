@@ -47,7 +47,7 @@ impl Plan {
                 host_mcp: None,
                 system_guidance: Vec::new(),
             },
-            Some((parent, crate::delegation::mcp_stdio::claude)),
+            Some((parent, crate::delegation::mcp_stdio::helper)),
         )?;
         Ok((
             Self {

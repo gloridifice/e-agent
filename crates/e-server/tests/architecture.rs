@@ -1061,55 +1061,22 @@ fn assert_no_cycles(crate_name: &str, graph: &Graph) {
 
 #[test]
 fn server_production_modules_are_acyclic_and_isolated() {
-    let server_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let server_graph = production_graph(&server_root.join("src"));
-    assert_no_cycles("e-server", &server_graph);
-
-    let belongs_to = |module: &str, root: &str| {
-        module == root
-            || module
-                .strip_prefix(root)
-                .is_some_and(|suffix| suffix.starts_with("::"))
-    };
-    for (module, edges) in &server_graph {
-        if module == "backends" {
-            assert!(
-                edges.is_empty(),
-                "common backend helpers must not depend on other modules: {edges:?}"
-            );
-        }
-        if matches!(module.as_str(), "permissions::handlers" | "usage::window") {
-            assert!(
-                edges.is_empty(),
-                "provider contracts must remain leaves: {module} -> {edges:?}"
-            );
-        }
-        if belongs_to(module, "native_process") {
-            assert!(edges.iter().all(|target| belongs_to(target, "native_process")),
-                "native process ownership must not depend on provider or application modules: {module} -> {edges:?}");
-        }
-        if belongs_to(module, "native_acp") {
-            assert!(edges.iter().all(|target| belongs_to(target, "native_acp") || belongs_to(target, "native_process")),
-                "shared ACP transport must not depend on provider or application modules: {module} -> {edges:?}");
-        }
-        let Some(backend) = module.strip_prefix("backends::") else {
-            continue;
-        };
-        let provider = backend.split("::").next().unwrap();
-        let prefix = format!("backends::{provider}");
-        for target in edges {
-            assert!(
-                belongs_to(target, &prefix)
-                    || target == "backends"
-                    || (matches!(provider, "antigravity" | "cursor" | "dsh")
-                        && belongs_to(target, "native_acp"))
-                    || target == "permissions::handlers"
-                    || (matches!(provider, "antigravity" | "codex" | "claude")
-                        && target == "usage::window")
-                    || (provider == "claude" && belongs_to(target, "native_process")),
-                "backend module {module} must not depend on {target}"
-            );
-        }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for package in [
+        "e-server",
+        "e-agent-adapter",
+        "e-agent-acp",
+        "adapters/e-adapter-antigravity",
+        "adapters/e-adapter-claude",
+        "adapters/e-adapter-codex",
+        "adapters/e-adapter-cursor",
+        "adapters/e-adapter-dsh",
+        "adapters/e-adapter-pi",
+    ] {
+        assert_no_cycles(
+            package,
+            &production_graph(&crates.join(package).join("src")),
+        );
     }
 }
 
@@ -1180,7 +1147,15 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
     assert_eq!(
         packages.keys().copied().collect::<Vec<_>>(),
         [
+            "e-adapter-antigravity",
+            "e-adapter-claude",
+            "e-adapter-codex",
+            "e-adapter-cursor",
+            "e-adapter-dsh",
+            "e-adapter-pi",
             "e-agent",
+            "e-agent-acp",
+            "e-agent-adapter",
             "e-agent-store",
             "e-client",
             "e-desktop",
@@ -1195,6 +1170,11 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
 
     let mut bins = Vec::new();
     for (&name, package) in &packages {
+        assert_eq!(
+            package["publish"],
+            serde_json::json!([]),
+            "{name} is private"
+        );
         for target in package["targets"].as_array().unwrap() {
             if target["kind"]
                 .as_array()
@@ -1239,7 +1219,23 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             .collect();
         let expected = match name {
             "e-agent" => BTreeSet::from(["e-runtime", "e-server", "e-tui"]),
-            "e-server" => BTreeSet::from(["e-agent-store", "e-runtime"]),
+            "e-server" => BTreeSet::from([
+                "e-adapter-antigravity",
+                "e-adapter-claude",
+                "e-adapter-codex",
+                "e-adapter-cursor",
+                "e-adapter-dsh",
+                "e-adapter-pi",
+                "e-agent-adapter",
+                "e-agent-store",
+                "e-runtime",
+            ]),
+            "e-agent-acp" | "e-adapter-claude" | "e-adapter-codex" | "e-adapter-pi" => {
+                BTreeSet::from(["e-agent-adapter", "e-runtime"])
+            }
+            "e-adapter-antigravity" | "e-adapter-cursor" | "e-adapter-dsh" => {
+                BTreeSet::from(["e-agent-acp", "e-agent-adapter", "e-runtime"])
+            }
             "e-client" => BTreeSet::from(["e-runtime"]),
             "e-desktop" => BTreeSet::from([
                 "e-agent-store",
