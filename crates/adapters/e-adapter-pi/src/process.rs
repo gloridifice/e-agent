@@ -42,7 +42,7 @@ const MODEL_ALIASES_FILE: &str = "EAGENT_MODEL_ALIASES_FILE";
 pub struct PiAppBridge {
     url: String,
     token: String,
-    ordinary_runs_only: bool,
+    shared_parent: bool,
     targets: Vec<&'static str>,
 }
 
@@ -50,13 +50,13 @@ impl PiAppBridge {
     pub fn with_targets(
         url: String,
         token: String,
-        ordinary_runs_only: bool,
+        shared_parent: bool,
         targets: Vec<&'static str>,
     ) -> Self {
         Self {
             url,
             token,
-            ordinary_runs_only,
+            shared_parent,
             targets,
         }
     }
@@ -270,8 +270,8 @@ impl PiProcess {
                 .env(APP_BRIDGE_URL, &bridge.url)
                 .env(APP_BRIDGE_TOKEN, &bridge.token)
                 .env(APP_BRIDGE_TARGETS, serde_json::to_string(&bridge.targets)?);
-            if bridge.ordinary_runs_only {
-                command.env(APP_BRIDGE_SCOPE, "ordinary-runs-only");
+            if bridge.shared_parent {
+                command.env(APP_BRIDGE_SCOPE, "shared-parent");
             }
         }
         if let Some(path) = &options.model_aliases_file {

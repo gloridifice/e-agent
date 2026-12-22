@@ -102,6 +102,8 @@ async fn main() {
         shared_children::background().await;
     } else if mode.as_deref() == Some("shared-children") {
         shared_children::scoped_handoff().await;
+    } else if mode.as_deref() == Some("callback-delegation") {
+        shared_children::callback_delegation().await;
     } else {
         assert!(
             matches!(mode.as_deref(), None | Some("shared-shell")),
@@ -121,6 +123,7 @@ async fn main() {
         shared_children::unattended().await;
         shared_children::background().await;
         shared_children::scoped_handoff().await;
+        shared_children::callback_delegation().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
             .await
             .expect("shared Codex queue timeout");
@@ -1450,6 +1453,7 @@ fn server() {
     let mut decision_scope = "";
     let mut managed_bridge = Value::Null;
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
+    let callback_fixture = std::path::Path::new("callback-fixture").exists();
     let queue_fixture = std::path::Path::new("queue-fixture").exists();
     let route_fixture = std::path::Path::new("routed-submission-fixture").exists();
     let mut _route_source = None;
@@ -1522,7 +1526,15 @@ fn server() {
                     }
                 } else {
                     assert!(p["config"].get("mcp_servers.e-agent").is_none());
-                    if managed_fixture
+                    if callback_fixture {
+                        for key in [
+                            "agents.enabled",
+                            "features.multi_agent",
+                            "features.multi_agent_v2",
+                        ] {
+                            assert_eq!(p["config"][key], false);
+                        }
+                    } else if managed_fixture
                         && p["model"] == "fixture-model"
                         && p["sandbox"] != "danger-full-access"
                     {
@@ -1749,6 +1761,9 @@ fn server() {
                         "received-child-result:{}",
                         result["task_id"].as_str().unwrap()
                     ));
+                    if callback_fixture {
+                        shared_children::callback_denied(&managed_bridge);
+                    }
                     reply(
                         id,
                         json!({"turn":{"id":result_turn,"status":"inProgress","items":[]}}),
@@ -1760,17 +1775,49 @@ fn server() {
                             "clientId":p["clientUserMessageId"],"content":p["input"]
                         }}),
                     );
+                    if callback_fixture {
+                        wait_for_gate(&format!("callback-{result_turns}-admitted"));
+                        shared_children::callback_entered(&managed_bridge, &result["task_id"]);
+                        if result_turns == 1 {
+                            assert_ne!(
+                                shared_children::callback_delegate(&managed_bridge),
+                                result["task_id"].as_str().unwrap()
+                            );
+                        }
+                    }
                     notify(
                         "turn/completed",
                         json!({"threadId":thread,"turn":{"id":result_turn,"status":"completed","items":[]}}),
                     );
-                    if managed_fixture && result_turns == 2 {
+                    if !callback_fixture && managed_fixture && result_turns == 2 {
                         wait_for_gate("retire-mcp");
                         return;
                     }
                     continue;
                 }
                 reply(id, json!({"turn":turn("inProgress")}));
+                if callback_fixture && text == "fixture-callback-parent" {
+                    wait_for_gate("ordinary-admitted");
+                    shared_children::callback_delegate(&managed_bridge);
+                    notify("turn/completed", scoped(&thread, "completed"));
+                    continue;
+                }
+                if callback_fixture
+                    && text.ends_with("<delegated_task>\nfixture-callback-child\n</delegated_task>")
+                {
+                    assert!(
+                        managed_bridge.is_null(),
+                        "managed child received the parent bridge"
+                    );
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":"turn","item":{
+                            "id":"agent","type":"agentMessage","text":"child answer"
+                        }}),
+                    );
+                    notify("turn/completed", scoped(&thread, "completed"));
+                    continue;
+                }
                 if let Some(history) =
                     text.strip_prefix("fixture-replacement-parent\n\n<historical-reference>\n")
                 {

@@ -26,7 +26,7 @@ test('Pi returns before native Bash finishes and forwards cancellation and outpu
   await once(server, 'listening');
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'b'.repeat(64);
-  process.env.EAGENT_APP_BRIDGE_SCOPE = 'ordinary-runs-only';
+  process.env.EAGENT_APP_BRIDGE_SCOPE = 'shared-parent';
   process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi","codex"]';
   const { registerManagedDelegation } = await import('../../adapters/e-adapter-pi/src/subagents.mjs');
   const tools = new Map();

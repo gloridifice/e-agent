@@ -320,9 +320,7 @@ impl Inputs {
                     &Provider("delegation", delegation, |c| {
                         guidance::delegation(pi(c)).into()
                     }),
-                    &Provider("lifecycle", delegation, |c| {
-                        guidance::lifecycle(pi(c)).into()
-                    }),
+                    &Provider("lifecycle", delegation, |_| guidance::LIFECYCLE.into()),
                     &Provider(
                         "command",
                         |c| c.managed && c.config.background && pi(c),

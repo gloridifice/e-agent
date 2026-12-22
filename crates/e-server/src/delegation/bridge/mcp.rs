@@ -223,7 +223,7 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     });
     let mut tools=vec![
         tool("e_capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", json!({}), &[]),
-        tool("e_delegate", "Start a fresh native agent session with a self-contained brief. Returns immediately; completion arrives as a follow-up.", delegate_properties, &["agent", "prompt"]),
+        tool("e_delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up.", delegate_properties, &["agent", "prompt"]),
         tool("e_task_status", "Inspect an application task by ID without consuming its result. Do not poll.", task.clone(), &["task_id"]),
         tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task.clone(), &["task_id"]),
     ];

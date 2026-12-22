@@ -45,6 +45,7 @@ pub(crate) async fn run(
     executable: Option<PathBuf>,
     command_approvals: bool,
     shared_steering: bool,
+    delegated_child: bool,
     launch: LaunchRequest,
     mut endpoint: RuntimeEndpoint,
 ) -> Result<(), RuntimeError> {
@@ -62,7 +63,7 @@ pub(crate) async fn run(
     let result = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|stop| *stop) => Ok(()),
-        result = actor.run(&mut wire, &launch, &mut endpoint.commands) => result,
+        result = actor.run(&mut wire, &launch, delegated_child, &mut endpoint.commands) => result,
     };
     let unsettled = actor
         .active
@@ -228,14 +229,18 @@ impl Actor {
         &mut self,
         wire: &mut Wire,
         launch: &LaunchRequest,
+        delegated_child: bool,
         commands: &mut tokio::sync::mpsc::Receiver<CommandEnvelope>,
     ) -> Result<(), RuntimeError> {
         let budget = startup_budget(BackendId::Codex, Instant::now().into_std());
-        timeout_at(budget.deadline().into(), self.start(wire, launch))
-            .await
-            .map_err(|_| {
-                uncertain("Codex initialization timed out; attachment could not be confirmed")
-            })??;
+        timeout_at(
+            budget.deadline().into(),
+            self.start(wire, launch, delegated_child),
+        )
+        .await
+        .map_err(|_| {
+            uncertain("Codex initialization timed out; attachment could not be confirmed")
+        })??;
         loop {
             let deadline = self
                 .active
@@ -272,7 +277,12 @@ impl Actor {
         }
     }
 
-    async fn start(&mut self, wire: &mut Wire, launch: &LaunchRequest) -> Result<(), RuntimeError> {
+    async fn start(
+        &mut self,
+        wire: &mut Wire,
+        launch: &LaunchRequest,
+        delegated_child: bool,
+    ) -> Result<(), RuntimeError> {
         use e_runtime::LaunchPolicy;
 
         let full_access = launch.policy == LaunchPolicy::FullAccess;
@@ -320,9 +330,12 @@ impl Actor {
                 params["approvalPolicy"] = json!("never");
             }
             self.system_guidance.clone_from(&launch.system_guidance);
-            if let Some(mcp) = &launch.host_mcp {
+            if delegated_child || launch.host_mcp.is_some() {
                 params["config"]["agents.enabled"] = json!(false);
+                params["config"]["features.multi_agent"] = json!(false);
                 params["config"]["features.multi_agent_v2"] = json!(false);
+            }
+            if let Some(mcp) = &launch.host_mcp {
                 params["config"]["mcp_servers.e-agent"] = json!({
                     "url": mcp.url,
                     "tool_timeout_sec": 30,

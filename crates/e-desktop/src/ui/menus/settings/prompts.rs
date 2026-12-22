@@ -185,7 +185,7 @@ impl Desktop {
             ));
             for text in [
                 g::delegation(true),
-                g::lifecycle(true),
+                g::LIFECYCLE.into(),
                 g::COMMAND.into(),
                 g::SPAWN.into(),
                 crate::prompts::CHART.into(),

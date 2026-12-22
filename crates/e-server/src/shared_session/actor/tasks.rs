@@ -32,7 +32,7 @@ pub type Startup = Option<Result<Value, String>>;
 pub(super) struct Tasks {
     start_reply: Option<watch::Sender<Startup>>,
     launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<Startup>)>,
-    limits: std::collections::HashMap<TaskId, (RunId, ExecutionBoundary)>,
+    limits: std::collections::HashMap<TaskId, (String, ExecutionBoundary)>,
     pub coordinator: Delegation,
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
@@ -157,6 +157,14 @@ impl Tasks {
             self.delivery
                 .as_ref()
                 .and_then(NativeDelivery::command_callback)
+        })
+    }
+
+    fn active_callback(&self) -> Option<&TaskId> {
+        self.coordinator.active_callback().or_else(|| {
+            self.delivery
+                .as_ref()
+                .and_then(NativeDelivery::active_callback)
         })
     }
 
@@ -305,6 +313,7 @@ impl Actor {
         }
         let mut native = NativeLaunch::defaults(backend, cwd);
         native.execution = execution;
+        native.delegated_child = true;
         if executable.is_some() {
             native = native.with_executable(executable);
         }
@@ -539,23 +548,24 @@ impl Actor {
                 _ => {}
             }
         }
-        let callback = self.tasks.command_callback();
-        let is_command = matches!(
-            action,
-            Action::Command { .. } | Action::CommandStatus { .. } | Action::CommandCancel { .. }
-        );
-        let in_callback = self.tasks.coordinator.awaiting_receipt()
-            || callback.is_some()
-            || (self.tasks.delivery.is_some() && matches!(action, Action::SpawnSession { .. }));
-        let continuation = callback.is_some() && is_command;
-        if !matches!(
-            action,
-            Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases
-        ) && !continuation
-            && (in_callback
-                || parent.run.is_none()
-                || !self.log.as_ref().is_some_and(|log| log.admitted()))
-        {
+        let log = self.log.as_ref().expect("owned parent binding");
+        let ordinary_run = !self.tasks.delivering() && log.ordinary_admitted();
+        let allowed = match &action {
+            Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
+            Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
+                ordinary_run || self.tasks.active_callback().is_some()
+            }
+            Action::SpawnSession { .. } => ordinary_run,
+            Action::Command { .. }
+            | Action::CommandStatus { .. }
+            | Action::CommandCancel { .. }
+                if self.tasks.command_callback().is_some() =>
+            {
+                true
+            }
+            _ => !self.tasks.coordinator.awaiting_receipt() && log.admitted(),
+        };
+        if !allowed {
             let _ = reply.send(Response::run_pending());
             return;
         }
@@ -766,9 +776,18 @@ impl Actor {
                     model.as_deref(),
                     reasoning_effort,
                 )?;
-                let run = parent.run.as_ref().context("No active parent run")?;
-                let id = bridge.task_id(run, caller, &call_id)?;
-                self.tasks.limits.retain(|_, (owner, _)| owner == run);
+                let scope = if let Some(callback) = self.tasks.active_callback() {
+                    format!("callback:{}", callback.as_str())
+                } else {
+                    parent
+                        .run
+                        .as_ref()
+                        .context("No active parent run")?
+                        .as_str()
+                        .to_owned()
+                };
+                let id = bridge.scoped_id(&scope, caller, &call_id)?;
+                self.tasks.limits.retain(|_, (owner, _)| owner == &scope);
                 ensure!(
                     self.tasks
                         .limits
@@ -784,7 +803,7 @@ impl Actor {
                         branch,
                     )
                     .await?;
-                self.tasks.limits.insert(id, (run.clone(), execution));
+                self.tasks.limits.insert(id, (scope, execution));
                 Ok(result)
             }
             Action::Status { task_id } => Ok(delegation::status(

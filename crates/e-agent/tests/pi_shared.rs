@@ -75,6 +75,11 @@ async fn main() {
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         Some("receipts") => check_receipts().await,
+        Some("callback-delegation") => {
+            tokio::time::timeout(Duration::from_secs(45), sharing(ReceiptOrder::Early, None))
+                .await
+                .expect("Pi callback delegation timed out")
+        }
         Some("btw") => btw::check().await,
         Some("read-only") => read_only().await,
         Some("interrupt") => check_interrupt().await,
@@ -1657,8 +1662,19 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
     let settled = async {
         loop {
             let tasks = read_tasks().await.unwrap();
-            assert_eq!(tasks.len(), if early_receipt { 2 } else { 1 });
+            let expected_tasks = if early_receipt { 4 } else { 1 };
+            assert!(tasks.len() <= expected_tasks, "duplicate launch: {tasks:?}");
+            if tasks.len() != expected_tasks {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             if tasks.iter().all(|task| task.delivery_state == expected) {
+                assert!(
+                    tasks
+                        .iter()
+                        .all(|task| task.child_state == TaskChildState::Completed),
+                    "{tasks:?}"
+                );
                 break;
             }
             if order != ReceiptOrder::Missing {
@@ -1681,7 +1697,11 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
     let wire = fs::read_to_string(cwd.join("native-wire")).unwrap();
     assert_eq!(
         fs::read_to_string(cwd.join("codex-turns")).unwrap(),
-        "child\n"
+        if early_receipt {
+            "child\nchild\n"
+        } else {
+            "child\n"
+        }
     );
     assert_eq!(wire.lines().filter(|line| *line == "start").count(), 1);
     assert_eq!(wire.lines().filter(|line| *line == "prompt").count(), 1);
@@ -1939,17 +1959,16 @@ impl TaskBridge {
         let wrong = if receipt.starts_with('0') { "1" } else { "0" }.repeat(32);
         let (code, error) = self.post(json!({"action":"receipt", "task_id":task, "receipt":wrong}));
         assert_eq!(code, 409, "{error}");
-        // Emulate the companion's result-triggered follow-up and agent_end receipt.
+        // A start or an unrelated custom message does not admit the reserved callback.
         emit(json!({"type":"agent_start"}));
-        emit(
-            json!({"type":"message_end","message":{"role":"custom","customType":"pie-app-task-result",
-            "details":{"task_id":task,"receipt":receipt},"content":delivery.to_string()}}),
-        );
+        Self::callback_entry(&task, &wrong);
         emit(json!({"type":"turn_start"}));
-        let (code, error) = self.post(json!({"action":"delegate", "call_id":"result-followup",
-            "agent":"codex", "prompt":"This must not launch from a Pi result follow-up"}));
+        let launch = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
+            "prompt":CHILD_BRIEF, "label":"Followup"});
+        let (code, error) = self.post(launch.clone());
         assert_eq!(code, 403, "{error}");
         assert_eq!(error["code"], "parent_run_pending");
+        Self::callback_entry(&task, receipt);
         let request = json!({"action":"receipt", "task_id":task, "receipt":receipt});
         let answer = "Pi fixture incorporated the child answer";
         if let Some(next_command) = next_command {
@@ -1958,6 +1977,16 @@ impl TaskBridge {
             assert_eq!(self.post(wrong_session).0, 403);
             self.ok(request.clone());
             assert_eq!(self.post(request).0, 409, "duplicate receipt");
+            let child = self.delegate_in_callback(&launch);
+            assert_ne!(
+                child, task,
+                "same call ID across scopes must start new work"
+            );
+            assert_eq!(
+                self.post(json!({"action":"spawn_session", "call_id":"standalone", "workspace":".",
+                    "agent":"codex", "model":"test/fixture-model", "prompt":"No standalone from callback"})).0,
+                403,
+            );
             fs::write("receipt-acknowledged", []).unwrap();
             wait_for_file("release-result");
             finish_pi_turn(answer);
@@ -1965,9 +1994,30 @@ impl TaskBridge {
             assert_eq!(next["task_id"], next_command);
             assert_eq!(next["agent"], "command");
             emit(json!({"type":"agent_start"}));
+            Self::callback_entry(&next_command, next["receipt"].as_str().unwrap());
             emit(json!({"type":"turn_start"}));
+            let mut pi_child = launch.clone();
+            pi_child["agent"] = json!("pi");
+            let third = self.delegate_in_callback(&pi_child);
+            assert_ne!(third, child);
+            assert_ne!(third, task);
             finish_pi_turn("Pi fixture incorporated the next result");
             self.ok(json!({"action":"receipt", "task_id":next_command, "receipt":next["receipt"]}));
+            let mut remaining = vec![child, third];
+            while !remaining.is_empty() {
+                let next = self.ok(json!({"action":"receive"}));
+                let id = &next["task_id"];
+                let index = remaining
+                    .iter()
+                    .position(|expected| expected == id)
+                    .unwrap();
+                remaining.swap_remove(index);
+                emit(json!({"type":"agent_start"}));
+                Self::callback_entry(id, next["receipt"].as_str().unwrap());
+                emit(json!({"type":"turn_start"}));
+                finish_pi_turn("Pi fixture incorporated the follow-up child");
+                self.ok(json!({"action":"receipt", "task_id":id, "receipt":next["receipt"]}));
+            }
         } else {
             finish_pi_turn(answer);
             wait_for_file("release-result");
@@ -1976,10 +2026,35 @@ impl TaskBridge {
                 mismatch["receipt"] = json!(wrong);
                 assert_eq!(self.post(mismatch).0, 409);
             } else {
+                assert_eq!(self.post(launch).0, 403, "settled run awaiting receipt");
                 assert_eq!(self.ok(request.clone())["status"], "consumed");
                 assert_eq!(self.post(request).0, 409, "receipt after consumption");
             }
         }
+    }
+
+    fn callback_entry(task: &Value, receipt: &str) {
+        emit(json!({"type":"message_start", "message":{"role":"custom",
+            "customType":"pie-app-task-result", "details":{"task_id":task,"receipt":receipt}}}));
+    }
+
+    fn delegate_in_callback(&self, launch: &Value) -> Value {
+        let mut attempt = 0;
+        let task = loop {
+            let (code, body) = self.post(launch.clone());
+            if code != 403 || body["code"] != "parent_run_pending" || attempt == 20 {
+                assert_eq!(code, 200, "{body}");
+                break body["task_id"].clone();
+            }
+            attempt += 1;
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(self.ok(launch.clone())["task_id"], task);
+        assert_eq!(
+            self.ok(json!({"action":"status", "task_id":task}))["task_id"],
+            task
+        );
+        task
     }
 }
 
@@ -2016,6 +2091,13 @@ fn codex_fixture() {
             "configRequirements/read" => reply(json!({"requirements":null})),
             "thread/start" => {
                 assert!(params["config"].get("mcp_servers.e-agent").is_none());
+                for key in [
+                    "agents.enabled",
+                    "features.multi_agent",
+                    "features.multi_agent_v2",
+                ] {
+                    assert_eq!(params["config"][key], false);
+                }
                 let requested = Path::new(params["cwd"].as_str().unwrap());
                 assert_eq!(
                     requested.canonicalize().unwrap(),
@@ -2070,8 +2152,60 @@ fn codex_fixture() {
     }
 }
 
+fn pi_child_fixture(args: &[String]) {
+    assert!(std::env::var_os("EAGENT_APP_BRIDGE_URL").is_none());
+    assert!(std::env::var_os("EAGENT_APP_BRIDGE_TOKEN").is_none());
+    let extensions: Vec<_> = args
+        .windows(2)
+        .filter_map(|flags| {
+            (flags[0] == "--extension")
+                .then(|| Path::new(&flags[1]).file_name().unwrap().to_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        extensions,
+        ["pie-permission.mjs"],
+        "a child must not have the Pi delegation companion"
+    );
+    let model =
+        json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
+    for line in io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let command = request["type"].as_str().unwrap();
+        let reply = |data| {
+            emit(
+                json!({"id":request["id"],"type":"response","command":command,"success":true,"data":data}),
+            )
+        };
+        match command {
+            "get_state" => reply(
+                json!({"sessionId":"child-fixture","sessionFile":null,"isStreaming":false,"model":model,"thinkingLevel":"off"}),
+            ),
+            "get_messages" => reply(json!({"messages":[]})),
+            "get_commands" => reply(json!({"commands":[]})),
+            "get_available_models" => reply(json!({"models":[model]})),
+            "get_session_stats" => reply(json!({"sessionId":"child-fixture","cost":0})),
+            "prompt" => {
+                let text = request["message"].as_str().unwrap();
+                assert!(text.ends_with(&format!(
+                    "<delegated_task>\n{CHILD_BRIEF}\n</delegated_task>"
+                )));
+                reply(json!({"disposition":"started"}));
+                emit(json!({"type":"agent_start"}));
+                emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
+                emit(json!({"type":"turn_start"}));
+                finish_pi_turn("Deterministic Pi child answer");
+            }
+            _ => panic!("unexpected Pi child command: {request}"),
+        }
+    }
+}
+
 fn native_fixture(args: &[String]) {
     let restricted = args.iter().any(|arg| arg == "--no-session");
+    if restricted && Path::new("early-receipt").exists() {
+        return pi_child_fixture(args);
+    }
     if restricted && (Path::new("btw-fixture").exists() || Path::new("checkpoint-fixture").exists())
     {
         assert!(!args
