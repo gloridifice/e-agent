@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -255,13 +256,13 @@ async function runCase(c, summary, dir, signal) {
       }
     }
     try {
-      rmSync(home, { recursive: true, force: true, maxRetries: 12 });
+      await rm(home, { recursive: true, force: true, maxRetries: 12 });
       row.cleanup = true;
-    } catch {
+    } catch (error) {
       row.cleanup = false;
       row.status = 'fail';
       row.reason = [row.reason, 'scratch cleanup failed'].filter(Boolean).join('; ');
-      console.error('Inspect scratch:', home);
+      console.error('Inspect scratch:', home, error.code, error.syscall);
     }
     try {
       proof.finish();

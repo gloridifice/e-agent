@@ -74,7 +74,8 @@ function dshMessages(messages) {
 
 function dshReply(res, model, reply, tools, turn) {
   const tool = typeof reply !== 'string';
-  const name = tool && tools.find(t => t.name === reply.name || t.name.endsWith(`_${reply.name}`))?.name;
+  // A native read must never resolve to the unrelated MCP history reader.
+  const name = tool && tools.find(t => t.name === reply.name || t.name === `mcp__e-agent__${reply.name}`)?.name;
   if (tool && !name) throw Error(`DSH did not advertise ${reply.name}`);
   const events = [
     {type:'message_start', message:{id:`msg_${turn}`, type:'message', role:'assistant', model, content:[],
