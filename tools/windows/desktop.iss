@@ -41,7 +41,8 @@ Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingD
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent
+; Direct Setup children can fail to launch CLIs through Scoop junctions.
+Filename: "{win}\explorer.exe"; Parameters: """{autoprograms}\{#ProductName}.lnk"""; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
