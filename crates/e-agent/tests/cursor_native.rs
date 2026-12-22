@@ -649,6 +649,32 @@ async fn complete_conversation() -> anyhow::Result<()> {
     peer.ack(req, true).await;
     let req = peer.submit("remember synthetic orange", None).await;
     peer.ack(req, true).await;
+    let mut streamed = String::new();
+    loop {
+        if let ServerMessage::Update {
+            update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+            ..
+        } = peer.next().await
+        {
+            match record.fact {
+                TimelineFact::AssistantChunk {
+                    text, reasoning, ..
+                } => {
+                    assert!(text.is_empty(), "thought must precede the answer");
+                    streamed.push_str(&reasoning);
+                }
+                TimelineFact::AssistantMessage {
+                    text, reasoning, ..
+                } => {
+                    assert!(text.is_empty());
+                    assert_eq!(streamed, "Checking context");
+                    assert_eq!(reasoning, streamed);
+                    break;
+                }
+                _ => (),
+            }
+        }
+    }
     let first = peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(record.fact, TimelineFact::AssistantChunk { .. }))).await;
     assert!(
         matches!(first, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantChunk { text, .. } if text == "Before "))
@@ -1609,6 +1635,13 @@ fn fixture(trust: bool) {
                         event(
                             json!({"method":"session/update","params":{"sessionId":"stale","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"must never appear"}}}}),
                         );
+                        if !input.starts_with("recall") {
+                            for part in ["Checking ", "context"] {
+                                update(
+                                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":part}}),
+                                );
+                            }
+                        }
                         chunk(if input.starts_with("recall") {
                             "Checking "
                         } else {

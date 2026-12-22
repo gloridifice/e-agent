@@ -1020,6 +1020,7 @@ async fn lifecycle() {
     .await;
     until(&mut runtime, |e| e.operation == Some(OperationId(2)) && matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::AssistantChunk { text, .. } if text == "Codex fixture stream"))).await;
 
+    until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::AssistantMessage { text, reasoning, .. } if text.is_empty() && reasoning == "First\n\nSecond"))).await;
     let shell = activity(&mut runtime, "turn:cmd").await;
     assert_eq!(shell.label, "command");
     assert_eq!(
@@ -1847,6 +1848,12 @@ fn server() {
                     "item/agentMessage/delta",
                     json!({"threadId":thread,"turnId":"turn","itemId":"assistant","delta":"Codex fixture stream"}),
                 );
+                if interrupt_gate.is_some() {
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":"turn","item":{"id":"summary","type":"reasoning","summary":["First","Second"],"content":["private content"]}}),
+                    );
+                }
                 if interrupt_gate.is_none() {
                     std::thread::sleep(Duration::from_secs(2));
                 } else {

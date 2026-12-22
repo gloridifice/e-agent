@@ -234,6 +234,28 @@ pub(crate) fn item_fact(item: &Value, turn: Option<u64>, step: u64) -> Option<Ti
                 source: MessageSource::default(),
             })
         }
+        // Only live turns carry public summaries. History export must not include reasoning.
+        "reasoning" if turn.is_some() => {
+            let reasoning = item["summary"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if reasoning.is_empty() {
+                return None;
+            }
+            Some(TimelineFact::AssistantMessage {
+                saved_sequence: None,
+                content: Vec::new(),
+                text: String::new(),
+                reasoning,
+                turn,
+                step: Some(step),
+                usage: None,
+            })
+        }
         "agentMessage" => {
             let text = item.get("text")?.as_str()?.to_owned();
             Some(TimelineFact::AssistantMessage {

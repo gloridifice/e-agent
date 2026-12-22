@@ -267,6 +267,7 @@ struct Prompt {
     diagnostic: Option<&'static str>,
     original: Option<String>,
     text: String,
+    thinking: bool,
     received: usize,
     segment: u64,
     tools: HashMap<String, (ToolInvocation, Option<i64>)>,
@@ -425,6 +426,7 @@ impl Session {
             diagnostic: None,
             original: Some(text.into()),
             text: String::new(),
+            thinking: false,
             received: 0,
             segment: 0,
             tools: HashMap::new(),
@@ -833,19 +835,27 @@ impl Session {
                 self.config_update(update)?;
                 self.models(out, None).await?;
             }
-            Some("agent_message_chunk" | "tool_call" | "tool_call_update") => {
+            Some(
+                "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update",
+            ) => {
                 if self.turn.is_none() {
                     return Err(error(
                         Kind::Uncertain,
                         "Cursor emitted prompt work outside the owned turn",
                     ));
                 }
-                if update["sessionUpdate"] == "agent_message_chunk" {
+                let thinking = update["sessionUpdate"] == "agent_thought_chunk";
+                if thinking || update["sessionUpdate"] == "agent_message_chunk" {
                     if let Some(text) = update["content"]["text"]
                         .as_str()
                         .filter(|_| update["content"]["type"] == "text")
                     {
-                        if let Some(failure) = in_band_failure(text) {
+                        if text.is_empty()
+                            || (thinking && self.turn.as_ref().is_some_and(|p| p.cancel))
+                        {
+                            return Ok(());
+                        }
+                        if let Some(failure) = in_band_failure(text).filter(|_| !thinking) {
                             let turn = self.turn.as_mut().expect("owned update");
                             turn.finish_segment(out).await?;
                             turn.diagnostic.get_or_insert(failure);
@@ -860,7 +870,7 @@ impl Session {
                         self.turn
                             .as_mut()
                             .expect("owned update")
-                            .chunk(out, text)
+                            .chunk(out, text, thinking)
                             .await?;
                     }
                 } else {
@@ -920,7 +930,12 @@ impl Prompt {
         &mut self,
         out: &RuntimeEventSender,
         mut text: &str,
+        thinking: bool,
     ) -> Result<(), RuntimeError> {
+        if self.thinking != thinking {
+            self.finish_segment(out).await?;
+            self.thinking = thinking;
+        }
         self.received = self.received.saturating_add(text.len());
         if self.received > MAX_TURN_TEXT {
             self.finish_segment(out).await?;
@@ -934,12 +949,13 @@ impl Prompt {
             }
             let (part, rest) = text.split_at(end);
             self.text.push_str(part);
+            let (answer, reasoning) = if thinking { ("", part) } else { (part, "") };
             timeline(
                 out,
                 self.operation,
                 TimelineFact::AssistantChunk {
-                    text: part.into(),
-                    reasoning: String::new(),
+                    text: answer.into(),
+                    reasoning: reasoning.into(),
                     turn: Some(self.id),
                     step: Some(self.segment),
                     usage: None,
@@ -957,13 +973,19 @@ impl Prompt {
         }
         let step = self.segment;
         self.segment += 1;
+        let body = std::mem::take(&mut self.text);
+        let (text, reasoning) = if self.thinking {
+            (String::new(), body)
+        } else {
+            (body, String::new())
+        };
         timeline(
             out,
             self.operation,
             TimelineFact::AssistantMessage {
                 saved_sequence: None,
-                text: std::mem::take(&mut self.text),
-                reasoning: String::new(),
+                text,
+                reasoning,
                 content: Vec::new(),
                 turn: Some(self.id),
                 step: Some(step),
