@@ -26,6 +26,8 @@ pub struct SessionState {
     pub info: Session,
     pub status: Status,
     pub stopping: bool,
+    pub recovery: e_runtime::shared_session::RecoveryState,
+    pub force_end: Option<crate::port::EndFence>,
     pub compacting: bool,
     pub row_order: Option<Key>,
     pub settled: Option<Settlement>,
@@ -118,6 +120,8 @@ impl Chat {
                 info,
                 status,
                 stopping: false,
+                recovery: Default::default(),
+                force_end: None,
                 compacting: false,
                 row_order: None,
                 settled: None,
@@ -193,6 +197,7 @@ impl Chat {
         next.session.settled = self.session.settled;
         next.session.hidden_at_ms = self.session.hidden_at_ms;
         next.session.connection_error = self.session.connection_error;
+        next.session.recovery = self.session.recovery;
         next.session.decision_warning = self.session.decision_warning;
         next.composer.delivery_warning = self.composer.delivery_warning;
         next.composer.feedback = self.composer.feedback;
@@ -285,6 +290,7 @@ impl SessionState {
         self.connection_error = Some(error);
         self.decision_error = None;
         self.decision = None;
+        self.force_end = None;
         self.controller = false;
         self.takeover = Takeover::Idle;
         self.connected = false;
@@ -638,6 +644,23 @@ impl Chat {
     }
     pub(crate) fn blocks_shortcuts(&self) -> bool {
         self.session.decision.is_some() || self.session.status == Status::Blocked
+    }
+
+    pub(crate) fn can_force_end(&self) -> Option<crate::port::EndFence> {
+        self.session.force_end.filter(|fence| {
+            self.session.connected
+                && self.session.controller
+                && !self.session.stopping
+                && (!matches!(
+                    self.session.decision,
+                    Some((_, crate::port::DecisionReview::Recovery(_)))
+                ))
+                && (self.session.status.session_working()
+                    || !self.session.children.is_empty()
+                    || (fence.binding.is_some()
+                        && (self.session.status == Status::Blocked
+                            || self.session.recovery != Default::default())))
+        })
     }
     pub(crate) fn can_interrupt(&self) -> bool {
         self.session.status == Status::Working

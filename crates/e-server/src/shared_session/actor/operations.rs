@@ -15,10 +15,11 @@ pub(super) enum Barrier {
 }
 
 pub(super) struct RouteControl {
-    pub submission: u64,
+    pub submission: Option<u64>,
+    pub requested: ModelSelection,
     pub operation: OperationId,
     pub fence: Option<OperationId>,
-    pub deadline: Instant,
+    pub deadline: Option<Instant>,
 }
 
 impl Operations {
@@ -70,7 +71,7 @@ impl Operations {
 
     fn timeout(&self) -> Option<(Instant, Event)> {
         match self.barrier.as_ref()? {
-            Barrier::Route(owner) => Some((owner.deadline, Event::RouteControlDeadline)),
+            Barrier::Route(owner) => Some((owner.deadline?, Event::RouteControlDeadline)),
             Barrier::Control(owner) => Some((owner.deadline?, Event::NativeControlDeadline)),
             Barrier::Record(owner) => Some((owner.deadline?, Event::RecordDeadline)),
             Barrier::Mcp(owner) => Some((owner.deadline, Event::McpDeadline)),

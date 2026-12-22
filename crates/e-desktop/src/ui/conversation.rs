@@ -217,7 +217,8 @@ impl Desktop {
                 );
             body = body.child(handle);
         }
-        if let Some((nonce, DecisionReview::Standard(message))) = &c.session.decision
+        if let Some((nonce, review)) = &c.session.decision
+            && let DecisionReview::Standard(message) | DecisionReview::Recovery(message) = review
             && c.session.controller
             && c.session.connected
         {
@@ -543,13 +544,34 @@ fn approval_overlay(
                 .child(tr("↑ ↓  滚动详情", "↑ ↓  Scroll details")),
         );
     }
+    let recovering = matches!(
+        chat.session.decision,
+        Some((_, DecisionReview::Recovery(_)))
+    );
     let grant = match message.tool.as_ref().map(|tool| tool.scope) {
+        _ if recovering => tr("继续 · Shift+Enter", "Continue · Shift+Enter"),
         Some(ApprovalScope::Once) => tr("仅允许一次", "Allow once"),
         Some(ApprovalScope::Turn) => tr("本回合允许", "Allow for this turn"),
         None => tr("允许此次操作", "Allow this action"),
     };
+    if !recovering && chat.can_force_end().is_some() {
+        actions = actions.child(
+            button_with(w, cx, ("decision-force-end", k), Variant::Default)
+                .child(tr("强制结束…", "Force End…"))
+                .on_click(click(cx, move |s, w, cx| s.request_force_end(k, w, cx))),
+        );
+    }
     for (allow, label, variant, icon) in [
-        (false, tr("拒绝", "Deny"), Variant::Default, Glyph::Ban),
+        (
+            false,
+            if recovering {
+                tr("取消", "Cancel")
+            } else {
+                tr("拒绝", "Deny")
+            },
+            Variant::Default,
+            Glyph::Ban,
+        ),
         (true, grant, Variant::Primary, Glyph::Check),
     ] {
         if allow && !readable {
@@ -643,13 +665,13 @@ fn approval_overlay(
                     )),
             );
     } else {
-        header = header.child(div().text_size(type_size(17.)).child(
-            if message.heading.is_empty() {
-                tr("等待确认", "Decision required").to_owned()
-            } else {
-                message.heading.clone()
-            },
-        ));
+        header = header.child(div().text_size(type_size(17.)).child(if recovering {
+            tr("继续同一会话？", "Continue this conversation?").to_owned()
+        } else if message.heading.is_empty() {
+            tr("等待确认", "Decision required").to_owned()
+        } else {
+            message.heading.clone()
+        }));
     }
     let mut pinned_header = Some(header);
     if !readable {
@@ -1012,7 +1034,13 @@ impl ChatFrame {
         if transcript.responding || (first && !c.transcript.rows.is_empty()) {
             stack = stack.child(messages);
         }
-        if !transcript.responding && c.session.status == Status::Blocked {
+        if let Some(recovery) = recovery_bar(k, c, w, cx) {
+            stack = stack.child(recovery);
+        }
+        if !transcript.responding
+            && c.session.status == Status::Blocked
+            && c.session.recovery == Default::default()
+        {
             stack = stack.child(
                 row()
                     .gap(px(8.))
@@ -1070,6 +1098,43 @@ impl ChatFrame {
                 }),
         )
     }
+}
+
+fn recovery_bar(k: Key, chat: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
+    use e_native_ui::components::action::{Variant, button_with};
+    use e_runtime::shared_session::RecoveryState::*;
+    let message = match chat.session.recovery {
+        Ready => return None,
+        FreshSend => tr(
+            "先前的 Agent 已停止。可更换模型并发送新消息，旧输入不会重发。",
+            "The previous agent stopped. You can change models and send a new message. The old input will not be resent.",
+        ),
+        NeedsEnd => tr(
+            "原生任务尚未确认结束。请停止任务，或关闭标签页离开。",
+            "Native work has not settled. Stop it, or close the tab to leave.",
+        ),
+        CleanupUnconfirmed => tr(
+            "无法确认先前的任务已停止。不能继续发送，但可以关闭标签页并保留历史。",
+            "Previous work could not be verified as stopped. You can close the tab without losing history, but cannot continue here.",
+        ),
+    };
+    let colors = crate::theme::colors(cx);
+    let close = button_with(w, cx, ("recovery-close", k), Variant::Default)
+        .child(tr("关闭标签页", "Close tab"))
+        .on_click(click(cx, move |s, w, cx| s.request_close(k, w, cx)));
+    let force = chat.can_force_end().map(|_| {
+        button_with(w, cx, ("recovery-force", k), Variant::Default)
+            .child(tr("强制结束…", "Force End…"))
+            .on_click(click(cx, move |s, w, cx| s.request_force_end(k, w, cx)))
+    });
+    Some(
+        column()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .text_color(rgb(colors.warning))
+            .child(message)
+            .child(row().gap(px(8.)).child(close).children(force)),
+    )
 }
 
 pub(super) fn command_cursor() -> (bool, Duration) {
@@ -1347,6 +1412,7 @@ fn composer(
         && c.session.connected
         && c.session.controller
         && c.session.decision.is_none()
+        && !c.session.recovery.blocks_send()
         && c.composer.pending.is_none();
     let route = c.route();
     let model = route.model.as_ref().map_or_else(
@@ -1518,7 +1584,7 @@ fn composer(
                 .opacity(0.5 + 0.5 * enabled)
                 .when(t < 1., |el| el.child(icon(Glyph::ArrowUp, 1. - t)))
                 .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
-                .when(!voice_blocks_send, |button| {
+                .when(sendable || busy, |button| {
                     button.cursor_pointer().on_click(click(cx, move |s, w, cx| {
                         if busy {
                             s.dispatch(Command::Interrupt(k));

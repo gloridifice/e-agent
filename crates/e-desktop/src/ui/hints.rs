@@ -89,9 +89,10 @@ impl Desktop {
                 h.name = tr("帮助", "Help");
                 h.close();
             }
-            Menu::ConfirmChatPanels(..) | Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) => {
-                h.menu(tr("确认操作", "Confirmation"))
-            }
+            Menu::ConfirmChatPanels(..)
+            | Menu::ConfirmDelete(_)
+            | Menu::ConfirmTerminal(_)
+            | Menu::ConfirmForceEnd(..) => h.menu(tr("确认操作", "Confirmation")),
             _ => h.menu(tr("菜单", "Menu")),
         }
     }
@@ -229,7 +230,7 @@ impl Desktop {
                 h.key(key(PreviousTab), tr("上一标签", "Previous tab"));
                 h.key(key(NextTab), tr("下一标签", "Next tab"));
             }
-            if !blocked {
+            if k != 0 {
                 use crate::desktop::RowAction;
                 let label = match self.shortcut_row_action(k) {
                     Some(RowAction::Delete) => {
@@ -268,7 +269,17 @@ impl Desktop {
         }
         if let Some(editor) = editor {
             if blocked {
-                h.name = tr("等待处理", "Needs attention");
+                if matches!(
+                    c.session.decision,
+                    Some((_, crate::port::DecisionReview::Recovery(_)))
+                ) {
+                    h.name = tr("继续会话", "Continue conversation");
+                    h.key("Shift+Enter", tr("继续", "Continue"));
+                    h.key("Esc", tr("取消", "Cancel"));
+                } else {
+                    h.name = tr("等待处理", "Needs attention");
+                }
+                h.key(key(CloseTab), tr("关闭标签页", "Close tab"));
                 return;
             }
             h.name = if c.session.directory.is_some()
@@ -340,7 +351,7 @@ impl Desktop {
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
-        if chat.composer.pending.is_none() {
+        if chat.composer.pending.is_none() && !chat.session.recovery.blocks_send() {
             if chat.session.status == Status::Working {
                 let asap = label(Scope::MessageWorking, SendAsap);
                 let after = label(Scope::MessageWorking, SendAfterTurn);

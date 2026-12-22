@@ -642,6 +642,111 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
 }
 
 #[gpui::test]
+fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppContext) {
+    use e_runtime::shared_session::RecoveryState;
+    let app = open_desktop(cx);
+    let k = app.k;
+    app.tx
+        .try_send(Event::Recovery(k, RecoveryState::FreshSend, None))
+        .unwrap();
+    app.tx.try_send(Event::State(k, Status::Failed)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.activate(k, None, w, cx);
+            let editor = s.chats[&k].composer.editor.clone().unwrap();
+            editor.update(cx, |e, cx| e.set_value("new draft", w, cx));
+            cx.focus_view(&editor, w);
+        });
+    })
+    .unwrap();
+    press(app.handle, cx, "secondary-l", false);
+    cx.update(|cx| assert!(app.view.read(cx).active_menu() == Some(Menu::Models(k))));
+    press(app.handle, cx, "escape", false);
+    press(app.handle, cx, "enter", false);
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Send(key, text, ..)) if key == k && text == "new draft")
+    );
+    app.tx
+        .try_send(Event::Decision(
+            k,
+            Some((
+                91,
+                crate::port::DecisionReview::Recovery("Continue?".into()),
+            )),
+        ))
+        .unwrap();
+    app.tx.try_send(Event::State(k, Status::Blocked)).unwrap();
+    cx.run_until_parked();
+    press(app.handle, cx, "secondary-w", false);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(!s.is_open_chat(k) && s.matches(k, ""));
+        assert_eq!(
+            s.chats[&k]
+                .composer
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value(),
+            "new draft"
+        );
+        assert!(s.chats[&k].session.decision.is_some());
+    });
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn session_recovery_force_end_confirms_explicitly_and_never_retargets(cx: &mut TestAppContext) {
+    use crate::port::EndFence;
+    use e_runtime::{Binding, shared_session::RecoveryState};
+    let app = open_desktop(cx);
+    let k = app.k;
+    let old = EndFence {
+        generation: 1,
+        binding: Some(Binding {
+            instance: 1,
+            epoch: 1,
+        }),
+    };
+    let new = EndFence {
+        generation: 2,
+        ..old
+    };
+    let update = |cx: &mut TestAppContext, fence| {
+        app.tx
+            .try_send(Event::Recovery(k, RecoveryState::NeedsEnd, Some(fence)))
+            .unwrap();
+        app.tx.try_send(Event::State(k, Status::Failed)).unwrap();
+        cx.run_until_parked();
+    };
+    let confirm = |cx: &mut TestAppContext| {
+        cx.update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| s.request_force_end(k, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    update(cx, old);
+    confirm(cx);
+    press(app.handle, cx, "enter", false); // Cancel is the default.
+    assert!(app.rx.is_empty());
+    confirm(cx);
+    update(cx, new);
+    press(app.handle, cx, "down", false);
+    press(app.handle, cx, "enter", false);
+    assert!(app.rx.is_empty());
+    confirm(cx);
+    press(app.handle, cx, "down", false);
+    press(app.handle, cx, "enter", false);
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::ForceEnd(key, fence)) if key == k && fence == new)
+    );
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
 fn failed_open_can_be_hidden_and_reopened_with_its_unsent_draft(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     cx.update_window(app.handle, |_, w, cx| {
@@ -724,18 +829,9 @@ fn slash_quit_aliases_are_local_and_obey_the_close_shortcut(cx: &mut TestAppCont
     submit(cx, "/quit");
     cx.update(|cx| {
         let s = app.view.read(cx);
-        assert!(s.is_open_chat(k));
-        assert_eq!(
-            s.chats[&k]
-                .composer
-                .editor
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .value(),
-            "/quit"
-        );
+        assert!(!s.is_open_chat(k) && s.matches(k, ""));
     });
+    assert!(app.rx.is_empty());
     app.tx.try_send(Event::State(k, Status::Working)).unwrap();
     cx.run_until_parked();
     submit(cx, "/q ");

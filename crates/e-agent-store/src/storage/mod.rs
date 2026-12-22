@@ -576,15 +576,32 @@ impl Conversation {
     }
 
     pub async fn retire_failed_binding(&self, binding: BindingId, confirmed: bool) -> Result<()> {
+        self.retire_binding(binding, confirmed, false).await
+    }
+
+    /// The caller must have verified termination of the explicitly force-ended binding.
+    pub async fn retire_force_ended_dsh(&self, binding: BindingId) -> Result<()> {
+        self.retire_binding(binding, true, true).await
+    }
+
+    async fn retire_binding(
+        &self,
+        binding: BindingId,
+        confirmed: bool,
+        force_dsh: bool,
+    ) -> Result<()> {
         self.request(move |db, id| {
             let changed = db.sql.execute(
                 "INSERT INTO retired_bindings (conversation, binding)
                  SELECT c.id, b.id FROM conversations c JOIN bindings b
                  ON b.conversation = c.id AND b.id = c.active_binding
-                 WHERE c.id = ?1 AND b.id = ?2 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor')
+                 WHERE c.id = ?1 AND b.id = ?2 AND (
+                    (NOT ?4 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor'))
+                    OR (?4 AND b.agent_instance = 'dsh')
+                 )
                  AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
                     WHERE conversation = ?1 AND (binding <> ?2 OR NOT ?3))",
-                params![id, binding, confirmed],
+                params![id, binding, confirmed, force_dsh],
             )?;
             if confirmed && changed != 1 {
                 return Err(Error::Conflict("Recovery no longer matches the failed native binding"));

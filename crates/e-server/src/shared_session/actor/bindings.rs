@@ -298,6 +298,10 @@ impl Bindings {
         self.cleanup_unconfirmed
     }
 
+    pub(super) fn mark_cleanup_unconfirmed(&mut self) {
+        self.cleanup_unconfirmed = true;
+    }
+
     pub(super) fn starting(&self) -> bool {
         matches!(self.state, State::Starting(..))
     }

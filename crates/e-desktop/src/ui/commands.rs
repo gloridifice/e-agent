@@ -135,9 +135,6 @@ impl Desktop {
             return true;
         }
         let chat = self.chats.get_mut(&k).unwrap();
-        if QUIT.contains(&name) && chat.blocks_shortcuts() {
-            return true;
-        }
         if name == "/history" && chat.remote.is_some() {
             self.input_error(
                 k,
