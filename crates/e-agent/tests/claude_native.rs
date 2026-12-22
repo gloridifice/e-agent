@@ -1081,6 +1081,8 @@ async fn failure_cases() {
         "extra-mcp",
         "version-mismatch",
         "wrong-echo",
+        "disabled-success",
+        "foreign-result-meta",
         "unknown-system",
         "foreign-thinking",
         "bad-frame",
@@ -1176,6 +1178,8 @@ async fn failure_cases() {
             case,
             "version-mismatch"
                 | "wrong-echo"
+                | "disabled-success"
+                | "foreign-result-meta"
                 | "unknown-system"
                 | "foreign-thinking"
                 | "bad-frame"

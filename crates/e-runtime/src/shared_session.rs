@@ -204,6 +204,7 @@ pub enum Action {
     },
     Interrupt,
     StopAll,
+    ForceEnd,
     ResumeCallbacks,
     DelegateCodex {
         brief: String,
@@ -352,6 +353,52 @@ pub struct SwitchNotice {
 }
 
 pub use crate::prompt_queue::SubmissionPhase;
+
+/// Service-owned state, not a native permission review or a delivery receipt.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecoveryState {
+    #[default]
+    Ready,
+    FreshSend,
+    NeedsEnd,
+    CleanupUnconfirmed,
+}
+
+impl RecoveryState {
+    pub const KEY: &'static str = "e.session-recovery";
+    const FRESH_SEND: &'static str = "Send a new message to continue with this history.";
+    const NEEDS_END: &'static str = "Native work has not settled.";
+    const CLEANUP_UNCONFIRMED: &'static str = "Previous work could not be verified as stopped.";
+
+    pub fn blocks_send(self) -> bool {
+        matches!(self, Self::NeedsEnd | Self::CleanupUnconfirmed)
+    }
+
+    // Use the existing status envelope: older clients can display the guidance,
+    // and new clients only offer Force End after seeing this advertisement.
+    pub fn event(self) -> AgentEvent {
+        let text = match self {
+            Self::Ready => None,
+            Self::FreshSend => Some(Self::FRESH_SEND),
+            Self::NeedsEnd => Some(Self::NEEDS_END),
+            Self::CleanupUnconfirmed => Some(Self::CLEANUP_UNCONFIRMED),
+        };
+        AgentEvent::Session(crate::agent::SessionEvent::ExtensionStatus {
+            key: Self::KEY.into(),
+            text: text.map(str::to_owned),
+        })
+    }
+
+    pub fn from_status(text: Option<&str>) -> Self {
+        match text {
+            None => Self::Ready,
+            Some(Self::FRESH_SEND) => Self::FreshSend,
+            Some(Self::NEEDS_END) => Self::NeedsEnd,
+            // Fail closed on an unknown future phase.
+            Some(_) => Self::CleanupUnconfirmed,
+        }
+    }
+}
 
 pub fn cancellable_submission(entries: &[Submission]) -> Option<u64> {
     if entries

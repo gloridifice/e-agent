@@ -51,6 +51,7 @@ use super::ResourceAccess;
 mod mcp;
 mod operations;
 mod records;
+mod recovery;
 mod remote;
 mod routes;
 mod scheduler;
@@ -112,6 +113,8 @@ struct Actor {
     selected_workspace: Option<((u64, u64), cursor::SelectedWorkspace)>,
     workspace_trust: Option<workspace_trust::Pending>,
     native_children_unverified: bool,
+    dsh_recovery: recovery::DshRecovery,
+    reported_recovery: Option<e_runtime::shared_session::RecoveryState>,
     log: Option<LiveTranscript>,
     status: AgentStatus,
     live_model: Option<ModelSelection>,
@@ -192,6 +195,7 @@ pub(super) async fn run(
     let mut count = actor.worktree_count();
     let mut permission_changes = crate::permissions::subscribe();
     loop {
+        let _ = actor.publish_recovery();
         presence.publish(
             actor
                 .lease
@@ -657,6 +661,11 @@ impl Actor {
             )
         };
         let bindings = bindings::Bindings::open(lease.as_ref()).await?;
+        let dsh_recovery = if backend == BackendId::Dsh && bindings.awaiting_send() {
+            recovery::DshRecovery::Held
+        } else {
+            recovery::DshRecovery::Normal
+        };
         if let Some(lease) = &lease {
             lease.interrupt_orphaned_btw().await?;
         }
@@ -706,6 +715,8 @@ impl Actor {
             selected_workspace: None,
             workspace_trust: None,
             native_children_unverified: false,
+            dsh_recovery,
+            reported_recovery: None,
             log: None,
             status: AgentStatus::Idle,
             live_model: None,
@@ -808,6 +819,9 @@ impl Actor {
                     }
                 }
                 let mut state = self.live.events(reviewing, self.question.is_some());
+                state.push(Arc::new(ServerMessage::SnapshotEvent {
+                    event: self.recovery_state().event(),
+                }));
                 if !self.tasks.decisions.is_empty() {
                     let children = ServerMessage::SnapshotChildDecisions {
                         decisions: self.tasks.decisions.clone(),
@@ -960,15 +974,14 @@ impl Actor {
                             | Action::CancelQueuedPrompt { .. }
                             | Action::DiscardCallback { .. }
                             | Action::DecideWorkspaceTrust { .. }
+                            | Action::ForceEnd
+                            | Action::StopAll
                             | Action::SavePrompts { .. }
                             | Action::SetPermissionLevel { .. }
                             | Action::SetSessionPermission { .. }
                     ) {
-                        let stopping_trust =
-                            matches!(action, Action::StopAll) && self.workspace_trust.is_some();
                         ensure!(
-                            (!self.bindings.switching() || stopping_trust)
-                                && self.operations.route().is_none(),
+                            !self.bindings.switching() && self.operations.route().is_none(),
                             "Wait for native route preparation"
                         );
                     }
@@ -1063,6 +1076,7 @@ impl Actor {
                             self.cancel_submission(submission).await
                         }
                         Action::StopAll => self.stop_all().await,
+                        Action::ForceEnd => self.force_end().await,
                         Action::Interrupt => {
                             // No native event can release a callback until this actor action returns.
                             if self.act(Action::Interrupt).await?.is_some()
@@ -1234,9 +1248,10 @@ impl Actor {
     }
 
     fn can_interrupt_before_echo(&self) -> bool {
-        matches!(self.backend, BackendId::Claude | BackendId::Dsh)
-            && self.status != AgentStatus::Idle
-            && self.scheduler.only_dispatched_prompt()
+        matches!(
+            self.backend,
+            BackendId::Claude | BackendId::Dsh | BackendId::Cursor | BackendId::Antigravity
+        ) && self.scheduler.only_dispatched_prompt()
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
@@ -1249,13 +1264,32 @@ impl Actor {
             self.publish_queue()?;
         }
         let children = self.stop_children().await;
+        if let Some(control) = self.operations.route_mut() {
+            let waiting = control.submission.take().or_else(|| {
+                self.scheduler
+                    .head()
+                    .filter(|head| head.editable())
+                    .map(|head| head.id)
+            });
+            if let Some(id) = waiting {
+                self.scheduler.remove(id);
+                self.broadcast(Update::Agent(AgentEvent::Session(
+                    SessionEvent::ControlPending(true),
+                )))?;
+                self.publish_queue()?;
+            }
+            return children;
+        }
         if let Some(head) = self
             .scheduler
             .head()
-            .filter(|_| self.operations.record().is_none() && !self.can_interrupt_before_echo())
+            .filter(|_| self.operations.record().is_none())
         {
-            if head.phase != SubmissionPhase::CancellingSteer {
-                self.cancel_submission(head.id).await?;
+            match head.phase {
+                // This input is no longer withdrawable. Leave its delivery facts alone.
+                SubmissionPhase::Uncertain | SubmissionPhase::Dispatched => (),
+                SubmissionPhase::CancellingSteer => (),
+                _ => self.cancel_submission(head.id).await?,
             }
             if self.scheduler.steer().is_some() {
                 self.scheduler.interrupt_after_withdrawal = true;
@@ -1266,6 +1300,7 @@ impl Actor {
             return children;
         }
         if self.status != AgentStatus::Idle
+            || self.can_interrupt_before_echo()
             || self.antigravity_work_unconfirmed()
             || self.operations.record().is_some()
             || self.operations.control().is_some()
@@ -1283,6 +1318,7 @@ impl Actor {
         );
         let request = match action {
             Action::StopAll
+            | Action::ForceEnd
             | Action::SavePrompts { .. }
             | Action::SetPermissionLevel { .. }
             | Action::SetSessionPermission { .. }
@@ -1375,16 +1411,17 @@ impl Actor {
                         .start(Barrier::Cancellation(DshCancellation::Requested))?;
                     return Ok(Some(operation));
                 }
-                ensure!(
-                    self.scheduler.is_empty() || self.can_interrupt_before_echo(),
-                    "Cancel queued prompts before interrupting"
-                );
-                if self.antigravity_work_unconfirmed() {
+                if self.antigravity_work_unconfirmed() && self.scheduler.is_empty() {
                     self.stop_unsettled_antigravity().await?;
                     return Ok(None);
                 }
+                let before_echo = self.can_interrupt_before_echo();
                 ensure!(
-                    self.status != AgentStatus::Idle,
+                    self.scheduler.is_empty() || before_echo,
+                    "Cancel waiting prompts before interrupting; use Force End if native work remains held"
+                );
+                ensure!(
+                    before_echo || self.status != AgentStatus::Idle,
                     "No active native work to interrupt"
                 );
                 AgentRequest::Interrupt
@@ -1740,7 +1777,14 @@ impl Actor {
             RuntimeEventKind::Error(error)
                 if error.kind == RuntimeErrorKind::CleanupUnconfirmed =>
             {
-                return Err(error.clone().into())
+                self.bindings.mark_cleanup_unconfirmed();
+                return Err(error.clone().into());
+            }
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus {
+                key,
+                ..
+            })) if key == e_runtime::shared_session::RecoveryState::KEY => {
+                return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
                 self.finish_text(*id, text.clone()).await;
@@ -2283,10 +2327,14 @@ impl Actor {
             );
         }
         self.finish_task_delivery(false).await?;
-        self.retire_cancelled_acp().await?;
-        self.broadcast(Update::Notice(
-            "Stopped the local Antigravity worker. Native completion was not confirmed; the input was not replayed. If input is still held, use /new to continue in a separate conversation.".into(),
-        ))
+        self.retire_pending_task_results().await?;
+        self.tasks.coordinator.retire_parent();
+        self.retire_binding(
+            "Stopped the local Antigravity worker without confirming native completion",
+            false,
+        )
+        .await;
+        Ok(())
     }
 
     async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
@@ -2306,10 +2354,22 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
+        self.retire_binding(error, true).await;
+    }
+
+    async fn retire_binding(&mut self, error: &str, stop_tasks: bool) {
         self.native_compaction = None;
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
         if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
+            if self.backend == BackendId::Dsh
+                && !lease
+                    .unsettled(None)
+                    .await
+                    .is_ok_and(|entries| entries.is_empty())
+            {
+                self.dsh_recovery = recovery::DshRecovery::Held;
+            }
             if let Err(error) = lease
                 .retire_failed_binding(log.task_parent().0, false)
                 .await
@@ -2336,7 +2396,15 @@ impl Actor {
         }
         self.fail_candidate("Source native binding retired before route confirmation")
             .await;
-        self.fail_route_control(error, true);
+        if self
+            .operations
+            .route()
+            .is_some_and(|control| control.submission.is_none())
+        {
+            self.operations.take_route();
+        } else {
+            self.fail_route_control(error, true);
+        }
         if self.scheduler.finish_flight() {
             self.fail_submission(
                 &format!("Native consumption is unknown; input was not retried: {error}"),
@@ -2355,6 +2423,7 @@ impl Actor {
             self.fail_submission(&format!("Prompt was not sent: {error}"), false);
         }
         self.scheduler.settle_interrupt();
+        self.scheduler.interrupt_after_withdrawal = false;
         let message = if self.backend == BackendId::Dsh
             && self.log.as_ref().is_some_and(|log| !log.switch_ready())
         {
@@ -2376,10 +2445,17 @@ impl Actor {
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
         self.bindings.require_send();
-        if let Err(error) = self.stop_tasks().await {
-            let _ = self.broadcast(Update::Failure(format!(
-                "Could not reconcile shared tasks: {error}"
-            )));
+        if stop_tasks {
+            // Joining outstanding managed jobs does not report their process cleanup.
+            if self.tasks.coordinator.has_live_children() {
+                self.bindings.mark_cleanup_unconfirmed();
+            }
+            if let Err(error) = self.stop_tasks().await {
+                self.bindings.mark_cleanup_unconfirmed();
+                let _ = self.broadcast(Update::Failure(format!(
+                    "Could not reconcile shared tasks: {error}"
+                )));
+            }
         }
         let _ = self.broadcast(Update::Binding(None));
         let _ = self.broadcast(Update::Route(Route {
@@ -2387,10 +2463,7 @@ impl Actor {
             model: self.send_model.clone(),
         }));
         let _ = self.publish_queue();
-        if self.bindings.awaiting_send()
-            && !self.native_children_unverified
-            && !self.bindings.cleanup_unconfirmed()
-        {
+        if self.recovery_state() == e_runtime::shared_session::RecoveryState::FreshSend {
             let _ = self.broadcast(Update::Notice("Send a new message to continue with this history in a fresh native session. Queued work is paused.".into()));
         }
     }

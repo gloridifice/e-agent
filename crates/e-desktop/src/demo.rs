@@ -1033,6 +1033,13 @@ impl Demo {
                     Event::State(key, r.activity()),
                 ]);
             }
+            Command::ForceEnd(key, _) => batch.push(Event::local_error(
+                Some(key),
+                tr(
+                    "模拟会话不支持强制结束",
+                    "Force End is unavailable in fixture conversations.",
+                ),
+            )),
             Command::StopAll(key) | Command::Interrupt(key) | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;

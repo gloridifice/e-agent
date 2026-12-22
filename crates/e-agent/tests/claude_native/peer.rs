@@ -407,6 +407,14 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                     json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"text","text":part.repeat(parts) + suffix}]}}),
                 );
                 stream(json!({"type":"content_block_stop","index":index}));
+                if matches!(scenario, "disabled-success" | "foreign-result-meta") {
+                    emit(
+                        json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"tool_use","id":"tool_disabled","name":"Bash","input":{}}]}}),
+                    );
+                    emit(json!({"type":"user","parent_tool_use_id":null,
+                        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_disabled","is_error":scenario == "foreign-result-meta","content":"foreign provider payload"}]},
+                        "tool_result_meta":[{"id":if scenario == "foreign-result-meta" {"other"} else {"tool_disabled"},"call_ended":"target_unavailable"}]}));
+                }
                 if input.starts_with("review ") {
                     let input =
                         json!({"file_path":cwd.join("owned.txt"),"content":"synthetic edit"});
