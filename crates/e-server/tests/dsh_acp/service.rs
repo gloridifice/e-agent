@@ -1201,7 +1201,12 @@ async fn observed_tool_turns(client: &mut Client) {
         };
         match timeline {
             Some(TimelineFact::ToolCall(call)) => {
-                assert_eq!(call.label, "read");
+                assert_eq!(call.capability, e_runtime::agent::ToolCapability::Read);
+                assert!(call
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.operand.as_deref())
+                    .is_some_and(|path| path.ends_with("sample.txt")));
                 assert_eq!(tool.get_or_insert_with(|| call.id.clone()), &call.id);
             }
             Some(TimelineFact::ToolResult {

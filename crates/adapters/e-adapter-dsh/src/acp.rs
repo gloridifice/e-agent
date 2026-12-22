@@ -158,13 +158,21 @@ fn merged_input(previous: Option<&Value>, raw: &Value) -> Option<Value> {
 fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
     use e_agent_acp::tool;
     let raw = &update["rawInput"];
-    // DSH ACP 0.2.2-rc.5 describes pwsh with kind=other and no builtin ID.
-    // Recognize its display shape only; approval never consumes this classification.
-    let pwsh = previous.is_none()
+    // DSH 0.2.2-rc.5 emits generic calls. Display recognition is not approval evidence.
+    let generic = previous.is_none()
         && update["kind"] == "other"
-        && update["title"] == "pwsh"
         && update["name"].is_null()
-        && update["_meta"].is_null()
+        && update["_meta"].is_null();
+    if generic && update["title"] == "read" {
+        if let Some(path) = raw["file_path"].as_str().filter(|s| !s.trim().is_empty()) {
+            return ToolCall::Read {
+                targets: e_runtime::tool_observation::Targets::one(Some(path)),
+                view: false,
+            };
+        }
+    }
+    let pwsh = generic
+        && update["title"] == "pwsh"
         && raw["command"]
             .as_str()
             .is_some_and(|s| !s.trim().is_empty())
