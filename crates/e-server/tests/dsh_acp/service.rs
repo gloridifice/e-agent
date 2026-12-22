@@ -31,8 +31,12 @@ pub fn main() -> ExitCode {
             peer();
             ExitCode::SUCCESS
         }
-        Some(flag @ ("--native" | "--native-parity" | "--native-models")) => {
+        Some(flag @ ("--native" | "--native-parity" | "--native-models" | "--native-tools")) => {
             run(native(flag), 100);
+            ExitCode::SUCCESS
+        }
+        Some("--replay-tools") => {
+            run(tool_replay(), 40);
             ExitCode::SUCCESS
         }
         Some("--slow-start") => {
@@ -115,10 +119,35 @@ impl Client {
         let endpoint = Endpoint::new(root.join("state")).unwrap();
         let exe = std::env::current_exe().unwrap();
         let mut cmd = Command::new(&exe);
-        cmd.arg("--state-dir")
+        cmd.env_clear()
+            .arg("--state-dir")
             .arg(endpoint.state_dir())
             .env("EAGENT_CONFIG_DIR", root.join("config"))
             .kill_on_drop(true);
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "SystemDrive",
+            "PATHEXT",
+            "COMSPEC",
+            "TMP",
+            "TEMP",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            cmd.env(key, root);
+        }
         if let Some(config) = native {
             if let (Some(node), Some(launcher)) =
                 (config["node"].as_str(), config["launcher"].as_str())
@@ -144,18 +173,6 @@ impl Client {
                     .env("E_TEST_DSH_SCRIPT", launcher);
             } else {
                 cmd.env_remove("EAGENT_DSH_ACP_EXECUTABLE");
-            }
-            for (key, _) in std::env::vars_os() {
-                let upper = key.to_string_lossy().to_ascii_uppercase();
-                if upper.starts_with("DSH_")
-                    || upper.starts_with("DEEPSEEK_")
-                    || matches!(
-                        upper.as_str(),
-                        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NODE_USE_ENV_PROXY"
-                    )
-                {
-                    cmd.env_remove(key);
-                }
             }
             cmd.env("DSH_HOME", cwd.join("home"))
                 .env("HOME", cwd)
@@ -957,9 +974,83 @@ async fn startup_failures() {
     }
 }
 
+async fn tool_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    fs::write(cwd.join("tool-wire-replay"), []).unwrap();
+    let (mut client, mut server) = Client::start(cwd, cwd, None).await;
+    observed_tool_turns(&mut client).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nprobe-first\nprobe-second\n"
+    );
+    stop_server(&mut server).await;
+}
+
+// Shared outcome: observe tool identity, result, answer and settlement in order
+// through the real service, whether the stdio peer replays or runs DSH itself.
+async fn observed_tool_turns(client: &mut Client) {
+    use e_runtime::agent::ActivityState;
+    let request = client.submit("probe-first").await;
+    let mut tool = None;
+    let mut finished = false;
+    loop {
+        let msg = client.receive().await;
+        assert!(
+            !serde_json::to_string(&msg)
+                .unwrap()
+                .contains("synthetic replay sample"),
+            "raw tool output reached the frontend stream"
+        );
+        let timeline = match fact(&msg) {
+            Some(TimelineFact::ToolSnapshot { fact, .. }) => Some(fact.as_ref()),
+            other => other,
+        };
+        match timeline {
+            Some(TimelineFact::ToolCall(call)) => {
+                assert_eq!(call.label, "read");
+                assert_eq!(tool.get_or_insert_with(|| call.id.clone()), &call.id);
+            }
+            Some(TimelineFact::ToolResult {
+                activity_id, state, ..
+            }) => {
+                assert_eq!(Some(activity_id), tool.as_ref());
+                assert_eq!(*state, ActivityState::Success);
+                assert!(!finished, "duplicate tool result");
+                finished = true;
+            }
+            Some(TimelineFact::AssistantMessage { text, .. }) if !text.is_empty() => {
+                assert!(finished, "answer preceded the owned tool result");
+                assert_eq!(text, "reply probe-first");
+                break;
+            }
+            Some(TimelineFact::TurnEnd { .. }) => panic!("settled before the answer"),
+            _ => {
+                assert!(!matches!(
+                    msg,
+                    ServerMessage::Update {
+                        update: Update::Failure(_),
+                        ..
+                    }
+                ));
+                client.inbox.push(msg);
+            }
+        }
+    }
+    assert_eq!(client.reply(request).await, None);
+    client.finish("end_turn").await;
+    let binding = client.binding.expect("live binding after first turn");
+    let request = client.submit("probe-second").await;
+    assert_eq!(client.reply(request).await, None);
+    client.answer("reply probe-second").await;
+    client.finish("end_turn").await;
+    assert_eq!(client.binding, Some(binding));
+}
+
 async fn native(flag: &str) {
     let parity = flag == "--native-parity";
     let models = flag == "--native-models";
+    let tools = flag == "--native-tools";
     let root = tempfile::tempdir().unwrap();
     let launcher =
         std::env::var_os("E_TEST_DSH_LAUNCHER").expect("set E_TEST_DSH_LAUNCHER to DSH lib/bin.js");
@@ -976,8 +1067,17 @@ async fn native(flag: &str) {
     let mut fixture_out = BufReader::new(fixture.stdout.take().unwrap()).lines();
     let mut config: Value =
         serde_json::from_str(&fixture_out.next_line().await.unwrap().unwrap()).unwrap();
-    config["parity"] = json!(parity);
+    config["parity"] = json!(parity || tools);
     let cwd = Path::new(config["cwd"].as_str().unwrap());
+    if tools {
+        fs::write(cwd.join("sample.txt"), "synthetic replay sample\n").unwrap();
+        let (mut client, mut server) = Client::start(root.path(), cwd, Some(&config)).await;
+        observed_tool_turns(&mut client).await;
+        stop_server(&mut server).await;
+        drop(fixture.stdin.take());
+        assert!(fixture.wait().await.unwrap().success());
+        return;
+    }
     let desktop = tempfile::tempdir().unwrap();
     if models {
         let home = cwd.join("home");
@@ -1571,6 +1671,22 @@ fn peer() {
                     input
                 };
                 writeln!(trace, "{input}").unwrap();
+                if cwd.join("tool-wire-replay").exists() {
+                    // DSH 0.2.2-rc.5 loopback capture. Only opaque identities
+                    // and the temporary absolute file path were scrubbed.
+                    let turns: Vec<Vec<Value>> =
+                        serde_json::from_str(include_str!("read-0.2.2-rc.5.json")).unwrap();
+                    let turn = match input {
+                        "probe-first" => 0,
+                        "probe-second" => 1,
+                        _ => panic!("unexpected replay input"),
+                    };
+                    for frame in &turns[turn] {
+                        update(frame.clone());
+                    }
+                    reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                }
                 match input {
                     "first" | "replacement" | "refreshed" | "to-dsh" | "follow-up" | "back" => {
                         message(&format!("answer-{input}"))

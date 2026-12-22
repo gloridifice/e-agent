@@ -18,7 +18,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  qualify-runtime:
+    uses: ./.github/workflows/runtime-qualification.yml
+
   validate:
+    needs: qualify-runtime
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.preview.outputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
