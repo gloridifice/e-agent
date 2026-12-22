@@ -163,6 +163,19 @@ impl Evidence {
     }
 }
 
+pub(crate) fn command_line(input: &Value) -> Option<&str> {
+    [
+        "CommandLine",
+        "commandLine",
+        "command_line",
+        "command",
+        "cmd",
+        "script",
+    ]
+    .into_iter()
+    .find_map(|key| input[key].as_str())
+}
+
 pub(crate) fn exit_code(update: &Value, previous: Option<i64>) -> Option<i64> {
     let raw = &update["rawOutput"];
     raw["exitCode"]
@@ -258,14 +271,7 @@ pub(crate) fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -
     let mut call = match base {
         ToolCall::Command { .. } => ToolCall::command(
             Shell::explicit(field(&["shell", "Shell"])),
-            field(&[
-                "CommandLine",
-                "commandLine",
-                "command_line",
-                "command",
-                "cmd",
-                "script",
-            ]),
+            command_line(input),
             field(&["cwd", "Cwd"]),
         ),
         ToolCall::Search { .. } => ToolCall::search(

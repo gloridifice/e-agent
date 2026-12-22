@@ -86,7 +86,12 @@ pub(super) fn call(tool: &ToolActivity, tr: Translate) -> ToolDetail {
         }
     }
     if detail.raw.trim().is_empty() {
-        detail.push(Section::Plain, &tool.summary);
+        let text = tool
+            .operand_notice(false)
+            .map_or(tool.summary.as_str(), |english| {
+                tr(tool.operand_notice(true).unwrap_or(english), english)
+            });
+        detail.push(Section::Plain, text);
     }
     detail
 }

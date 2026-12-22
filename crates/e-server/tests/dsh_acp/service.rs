@@ -13,8 +13,12 @@ use e_runtime::{
     local_catalog::{Reply as CatalogReply, Request as CatalogRequest},
     local_ipc::{Connection, Endpoint},
     prompt_queue::PromptDelivery,
-    shared_session::{Action, AttachTarget, ClientMessage, Route, ServerMessage, Update},
-    AgentEvent, ApprovalDecision, ApprovalKey, BackendId, Binding,
+    shared_session::{
+        Action, AttachTarget, ClientMessage, HistoryFact, Route, ServerMessage, Update,
+    },
+    tool_observation::{OperandAvailability, Operation},
+    AgentEvent, ApprovalDecision, ApprovalKey, ApprovalReason, ApprovalReview, BackendId, Binding,
+    PermissionLevel,
 };
 use e_server::storage::{ConversationId, Store, TaskChildState, TaskDeliveryState};
 use serde_json::{json, Value};
@@ -339,7 +343,7 @@ impl Client {
         .await;
     }
 
-    async fn approval(&mut self, argument: &str) -> ApprovalKey {
+    async fn approval(&mut self, argument: &str, reason: ApprovalReason) -> ApprovalReview {
         let ServerMessage::Update {
             update:
                 Update::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
@@ -368,7 +372,8 @@ impl Client {
             "{review:?}"
         );
         assert_eq!(Some(review.key.binding), self.binding);
-        review.key
+        assert_eq!(review.policy_reason, Some(reason));
+        review
     }
 
     async fn finish(&mut self, reason: &str) {
@@ -663,6 +668,26 @@ async fn fixture() {
         unreachable!()
     };
     assert_eq!(call.label, "pwsh");
+    assert_eq!(call.capability, e_runtime::agent::ToolCapability::Command);
+    let thoughts = client
+        .inbox
+        .iter()
+        .filter_map(|msg| match fact(msg) {
+            Some(TimelineFact::AssistantMessage {
+                text,
+                reasoning,
+                turn: Some(turn),
+                step: Some(step),
+                ..
+            }) if text.is_empty() && reasoning.starts_with("Public thought ") => {
+                Some((*turn, *step, reasoning.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(thoughts.as_slice(), [(a, first, "Public thought one"), (b, second, "Public thought two")] if a == b && first != second)
+    );
     assert!(
         !serde_json::to_string(call)
             .unwrap()
@@ -677,11 +702,56 @@ async fn fixture() {
     assert!(!serde_json::to_string(&preview)
         .unwrap()
         .contains("exact-request"));
+    let metadata = call.metadata.as_ref().unwrap();
+    assert_eq!(metadata.operation, Operation::Command);
+    assert_eq!(metadata.shell.as_deref(), Some("pwsh"));
+    assert_eq!(metadata.availability, Some(OperandAvailability::Withheld));
+    assert!(snapshot
+        .load_field(&cwd.join("state"), &client.conversation, false)
+        .unwrap()
+        .1
+        .is_none());
+    let review = client
+        .approval("exact-request", ApprovalReason::ManualPolicy)
+        .await;
+    assert!(review
+        .fields
+        .iter()
+        .any(|f| f.label == "workdir" && Path::new(&f.value) == cwd));
+    assert!(review
+        .fields
+        .iter()
+        .any(|f| f.label == "sandbox_permissions" && f.value == "danger-full-access"));
+    let key = review.key;
+    let automatic = client
+        .act(Action::SetSessionPermission {
+            level: Some(PermissionLevel::Automatic),
+        })
+        .await;
+    assert_eq!(client.reply(automatic).await, None);
     assert_eq!(
-        call.metadata.as_ref().unwrap().shell.as_deref(),
-        Some("pwsh")
+        client
+            .approval("exact-request", ApprovalReason::UnverifiedOperation)
+            .await
+            .key,
+        key
     );
-    let key = client.approval("exact-request").await;
+    client.inbox.retain(|msg| {
+        !matches!(
+            msg,
+            ServerMessage::Update {
+                update: Update::Permissions(_),
+                ..
+            }
+        )
+    });
+    let full = client
+        .act(Action::SetSessionPermission {
+            level: Some(PermissionLevel::Full),
+        })
+        .await;
+    assert_eq!(client.reply(full).await, None);
+    client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Permissions(permissions), .. } if permissions.session == Some(PermissionLevel::Full))).await;
     let wrong = ApprovalKey {
         binding: Binding {
             epoch: original.epoch + 1,
@@ -704,6 +774,14 @@ async fn fixture() {
         .await;
     assert_eq!(client.reply(decision).await, None);
     let result = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { activity_id, .. } if activity_id == "sparse-exit"))).await;
+    let withdrawn = client.inbox.iter().position(|msg| matches!(msg, ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key: retired })), .. } if *retired == key)).unwrap();
+    let terminal = client.inbox.iter().position(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { activity_id, .. } if activity_id == "one-tool"))).unwrap();
+    assert!(
+        withdrawn < terminal,
+        "review withdrawal must precede the result"
+    );
+    assert_eq!(client.inbox.iter().filter(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "one-tool"))).count(), 0, "late update revived a settled call");
+    assert!(client.inbox.iter().any(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolCall(call) if call.id == "title-only" && call.capability == e_runtime::agent::ToolCapability::Generic))));
     assert!(
         matches!(fact(&result), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { state:e_runtime::agent::ActivityState::Failure, execution_metrics:Some(metrics), .. } if metrics.exit_code == Some(7))),
         "sparse completion lost the exit code"
@@ -756,7 +834,7 @@ async fn fixture() {
     client.answer("answer-refreshed").await;
     client.finish("end_turn").await;
     assert_ne!(client.binding, before_refresh);
-    let lines = fs::read_to_string(trace).unwrap();
+    let lines = fs::read_to_string(&trace).unwrap();
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
         [
@@ -770,6 +848,58 @@ async fn fixture() {
             "launch",
             "refreshed"
         ]
+    );
+    let target = AttachTarget::Existing {
+        conversation: client.conversation.clone(),
+        cursor: None,
+    };
+    stop_server(&mut server).await;
+    let (mut reopened, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
+    let mut snapshot = None;
+    loop {
+        let history = reopened
+            .receive_until(|msg| matches!(msg, ServerMessage::History { .. }))
+            .await;
+        let encoded = serde_json::to_string(&history).unwrap();
+        assert!(!encoded.contains("exact-request") && !encoded.contains("Fixture command"));
+        assert!(!encoded.contains("Public thought"));
+        let ServerMessage::History { entries, before } = history else {
+            unreachable!()
+        };
+        snapshot = snapshot.or_else(|| {
+            entries.into_iter().find_map(|entry| match entry.fact {
+                HistoryFact::ToolSnapshot {
+                    facts, snapshot, ..
+                } if facts.shell.as_deref() == Some("pwsh")
+                    && facts.operation == Some(Operation::Command) =>
+                {
+                    Some(snapshot)
+                }
+                _ => None,
+            })
+        });
+        let Some(before) = before else { break };
+        reopened
+            .connection
+            .send(&ClientMessage::Older { before })
+            .await
+            .unwrap();
+    }
+    let snapshot = snapshot.expect("reopen lost the DSH command observation");
+    let facts = snapshot
+        .load(&cwd.join("state"), &reopened.conversation)
+        .unwrap();
+    assert!(
+        matches!(&facts[..], [TimelineFact::ToolCall(call), TimelineFact::ToolResult { .. }]
+        if call.metadata.as_ref().unwrap().availability == Some(OperandAvailability::Withheld))
+    );
+    assert!(!serde_json::to_string(&facts)
+        .unwrap()
+        .contains("exact-request"));
+    assert_eq!(
+        fs::read_to_string(trace).unwrap(),
+        lines,
+        "a cold reopen must not activate DSH"
     );
     stop_server(&mut server).await;
 }
@@ -1127,7 +1257,20 @@ async fn native(flag: &str) {
 
     if cfg!(windows) {
         let approve = client.submit("probe-approval").await;
-        let key = client.approval("Write-Output approval-fixture-only").await;
+        let key = client
+            .approval(
+                "Write-Output approval-fixture-only",
+                ApprovalReason::ManualPolicy,
+            )
+            .await
+            .key;
+        assert!(client.inbox.iter().any(|message| match fact(message) {
+            Some(TimelineFact::ToolSnapshot { fact, snapshot }) => matches!(fact.as_ref(), TimelineFact::ToolCall(call)
+                if call.id == "toolu_probe_approval" && call.label == "pwsh"
+                    && call.metadata.as_ref().and_then(|m| m.availability) == Some(OperandAvailability::Withheld)
+                    && snapshot.raw_call.is_none()),
+            _ => false,
+        }), "the installed CLI did not project a review-only pwsh occurrence");
         let decision = client
             .act(Action::DecideApproval {
                 key,
@@ -1638,11 +1781,16 @@ fn peer() {
                         message("recovered");
                     }
                     "approval" => {
+                        for text in ["Public thought one", "Public thought two"] {
+                            update(
+                                json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}),
+                            );
+                        }
                         update(
-                            json!({"sessionUpdate":"tool_call","title":"reviewed-tool","toolCallId":"one-tool","kind":"execute","rawInput":{"command":"exact-request","shell":"pwsh.exe"}}),
+                            json!({"sessionUpdate":"tool_call","title":"pwsh","kind":"other","toolCallId":"one-tool","status":"in_progress","rawInput":{"command":"exact-request","description":"Fixture command","workdir":cwd,"sandbox_permissions":"danger-full-access","justification":"Fixture review"}}),
                         );
                         out(
-                            json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool","rawInput":{"cwd":cwd}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                            json!({"id":"ask-once","method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":"one-tool"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
                         );
                         cancelled = Some((id, input.into()));
                         continue;
@@ -1696,6 +1844,12 @@ fn peer() {
                 );
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"one-tool","status":"failed"}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"one-tool","title":"late-replacement","kind":"read","locations":[{"path":"late-path"}]}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":"title-only","title":"pwsh","kind":"other","status":"completed"}),
                 );
                 update(
                     json!({"sessionUpdate":"tool_call","title":"command","toolCallId":"sparse-exit","kind":"execute"}),

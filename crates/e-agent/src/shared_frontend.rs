@@ -2447,16 +2447,13 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
             tool,
             summary,
             facts,
-        } => {
-            let state = history_tool_state(facts.status);
-            LocalTranscriptEntry::Tool {
-                sequence,
-                label: tool,
-                summary,
-                state,
-                snapshot: None,
-            }
-        }
+        } => LocalTranscriptEntry::Tool {
+            sequence,
+            label: facts.display_label(&tool).to_owned(),
+            summary,
+            state: history_tool_state(facts.status),
+            snapshot: None,
+        },
         HistoryFact::ToolSnapshot {
             tool,
             summary,
@@ -2465,7 +2462,7 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
         } => LocalTranscriptEntry::Tool {
             sequence,
             state: history_tool_state(facts.status),
-            label: tool,
+            label: facts.display_label(&tool).to_owned(),
             summary,
             snapshot: Some(snapshot),
         },

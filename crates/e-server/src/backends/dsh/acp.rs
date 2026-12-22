@@ -7,7 +7,7 @@ use e_runtime::{
         ToolCapability,
     },
     spawn_runtime,
-    tool_observation::{Shell, ToolCall, ToolInvocation, ToolResult},
+    tool_observation::{Operand, Shell, ToolCall, ToolInvocation, ToolResult},
     AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
     ApprovalReview, ApprovalScope, Binding, Capabilities, HostMcpServer, OperationId,
     RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
@@ -128,6 +128,7 @@ struct Prompt {
     id: u64,
     operation: OperationId,
     text: Option<String>,
+    next_message: u64,
     cancel: Option<Instant>,
     tools: HashMap<String, Tool>,
     settled: std::collections::HashSet<String>,
@@ -155,13 +156,35 @@ fn merged_input(previous: Option<&Value>, raw: &Value) -> Option<Value> {
 }
 
 fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
+    use crate::native_acp::tool;
+    let raw = &update["rawInput"];
+    // DSH ACP 0.2.2-rc.5 describes pwsh with kind=other and no builtin ID.
+    // Recognize its display shape only; approval never consumes this classification.
+    let pwsh = previous.is_none()
+        && update["kind"] == "other"
+        && update["title"] == "pwsh"
+        && update["name"].is_null()
+        && update["_meta"].is_null()
+        && raw["command"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+        && raw["description"].is_string();
+    if pwsh {
+        return ToolCall::Command {
+            shell: Shell::Pwsh,
+            command: Operand::Withheld,
+            cwd: None,
+        };
+    }
     // Raw arguments belong to the permission review, not to the transcript or Preview.
-    let mut call = crate::native_acp::tool::call(update, &Value::Null, previous);
-    if let ToolCall::Command { shell, .. } = &mut call {
-        let raw = &update["rawInput"];
+    let mut call = tool::call(update, &Value::Null, previous);
+    if let ToolCall::Command { shell, command, .. } = &mut call {
         let identity = Shell::explicit(raw["shell"].as_str().or_else(|| raw["Shell"].as_str()));
-        if !matches!(identity, Shell::Custom(_) | Shell::Unknown) {
+        if *shell == Shell::Unknown && !matches!(identity, Shell::Custom(_) | Shell::Unknown) {
             *shell = identity;
+        }
+        if tool::command_line(raw).is_some() {
+            *command = Operand::Withheld;
         }
     }
     call
@@ -268,7 +291,7 @@ async fn drive(
                         let id = io.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":native_text}]})).await?;
                         instructed = delivered;
                         requests.clear();
-                        active = Some(Prompt { id, operation: op, text: Some(text), cancel: None, tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
+                        active = Some(Prompt { id, operation: op, text: Some(text), next_message: 0, cancel: None, tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
                         interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
                         status(ep, op, AgentStatus::Running).await?;
                     }
@@ -582,14 +605,16 @@ async fn update(
                     ContentBlock::Reasoning(text.into()),
                 )
             };
-            // DSH projects these from committed assistant blocks, not live token deltas.
+            // These DSH blocks are already displayable. Give each its own display identity.
+            let step = p.next_message;
+            p.next_message += 1;
             TimelineFact::AssistantMessage {
                 saved_sequence: None,
                 text,
                 reasoning,
                 content: vec![content],
                 turn: Some(op.0),
-                step: None,
+                step: Some(step),
                 usage: None,
             }
         }
@@ -652,6 +677,8 @@ async fn update(
             tool.exit_code = crate::native_acp::tool::exit_code(update, tool.exit_code);
             let changed = if initial {
                 Some(tool.invocation.clone().fact())
+            } else if conflict {
+                None
             } else {
                 let next = public_call(update, Some(&tool.invocation.call));
                 (next != tool.invocation.call).then(|| {
@@ -758,6 +785,7 @@ async fn review(
         key: key.clone(),
         action: ApprovalAction::Permission,
         scope: ApprovalScope::Once,
+        policy_reason: None,
         child_task: None,
         fields: input
             .iter()

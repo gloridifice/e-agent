@@ -31,6 +31,9 @@ pub(super) struct Decisions {
 
 fn details(label: &str, reason: &str, review: &ApprovalReview, source: String) -> ReviewText {
     let mut lines = Vec::new();
+    if let Some(policy) = review.policy_reason {
+        lines.push(tr(policy.explanation(true), policy.explanation(false)).into());
+    }
     if !reason.is_empty() {
         lines.push(reason.into());
     }

@@ -1,19 +1,17 @@
 //! Timeline/snapshot/history reduction and assistant/tool/activity mutation application.
 
-use crate::agent::tool::ToolPreviewExt;
-
 #[cfg(test)]
 use super::{
     breathing_color, exit_marker, legacy_file_action, settle_group, DisplayTone, FileGroup,
     FileItem, Msg, ThinkingCard, ToolCard, ToolState,
 };
 use super::{
-    host_event_time, is_surface_node, mutation_id, relativize_tool_preview, tool_preview_result,
-    ActivityMutation, ActivityRow, ActivityState, AgentStatus, AssistantMutation, CardRole,
-    CommandProjection, DisplayId, DisplayItem, LifecycleProjection, PendingActivityEnrichment,
-    PendingActivityResult, PendingToolResult, PreviewContent, PreviewKey, PreviewRef,
-    PreviewRevision, RuntimeState, ThinkingNode, TimelineFact, TimelineRecord, ToolMetrics,
-    ToolMutation, TranscriptBlock, WorkflowProjection,
+    host_event_time, is_surface_node, mutation_id, tool_preview_result, ActivityMutation,
+    ActivityRow, ActivityState, AgentStatus, AssistantMutation, CardRole, CommandProjection,
+    DisplayId, DisplayItem, LifecycleProjection, PendingActivityEnrichment, PendingActivityResult,
+    PendingToolResult, PreviewContent, PreviewKey, PreviewRef, PreviewRevision, RuntimeState,
+    ThinkingNode, TimelineFact, TimelineRecord, ToolMetrics, ToolMutation, TranscriptBlock,
+    WorkflowProjection,
 };
 use crate::{
     execution_history::ObservedOutputLines,
@@ -776,21 +774,14 @@ impl RuntimeState {
                 self.tool_items.insert(row_id.clone(), items);
                 let revision = PreviewRevision(event.sequence.unwrap_or_default());
                 let key = PreviewKey(format!("tool:{}", activity.id));
-                // Common-format tools carry a structured seed; mutation tools
-                // carry their preview through `reference` instead.
-                let content = if let Some(preview) = activity.preview.as_ref() {
-                    let preview = relativize_tool_preview(preview, workspace.as_deref());
+                let content = super::tool_call_preview(activity, workspace.as_deref());
+                if let Some(PreviewContent::Tool(preview)) = &content {
                     self.projector
                         .tool_preview_seeds
                         .insert(activity.id.clone(), preview.clone());
-                    Some(PreviewContent::Tool(preview))
-                } else {
-                    activity.reference.as_ref().and_then(|reference| {
-                        reference
-                            .relativized(workspace.as_deref())
-                            .preview_content()
-                    })
-                };
+                } else if activity.operand_notice(false).is_some() {
+                    self.projector.tool_preview_seeds.remove(&activity.id);
+                }
                 if let Some(content) = content {
                     self.preview_refs.insert(
                         row_id.clone(),

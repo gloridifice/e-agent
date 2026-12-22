@@ -28,6 +28,7 @@ fn review(value: &ApprovalReview) -> Option<(String, ApprovalReview)> {
                 value: "Hidden on this device. Review on the host before approving.".into(),
             }],
             reason: None,
+            policy_reason: value.policy_reason,
             child_task: value.child_task.clone(),
         },
     ))

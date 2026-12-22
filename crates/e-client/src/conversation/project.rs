@@ -131,7 +131,7 @@ fn history_tool(
     snapshot: Option<Arc<Snapshot>>,
 ) -> Item {
     Item::Tool {
-        label,
+        label: facts.display_label(&label).to_owned(),
         detail: ToolDetail {
             succeeded: facts.status == ToolStatus::Completed,
             facts,
@@ -823,7 +823,14 @@ impl Transcript {
             _ => ToolTiming::Unknown,
         };
         let mut detail = tool::call(&tool, self.presentation.translate);
-        detail.facts.status = tool_status(tool.state);
+        let status = tool_status(tool.state);
+        detail.facts = tool.metadata.as_ref().map_or_else(
+            || ToolFacts {
+                status,
+                ..ToolFacts::default()
+            },
+            |meta| meta.facts(status),
+        );
         if !self.restoring && !self.remote {
             detail.images = tool::images(&tool, self.presentation.image_path);
         }
@@ -1074,7 +1081,9 @@ impl Transcript {
             AssistantChunk {
                 text, reasoning, ..
             } if !text.is_empty() || !reasoning.is_empty() => self.awaiting_model = false,
-            AssistantMessage { text, .. } if !text.is_empty() || self.responding() => {
+            AssistantMessage {
+                text, reasoning, ..
+            } if !text.is_empty() || !reasoning.is_empty() || self.responding() => {
                 self.awaiting_model = false
             }
             RunFinished
@@ -2287,6 +2296,28 @@ mod tests {
         assert!(partial.unfinished && partial.completed.is_none());
         assert!(!final_answer.unfinished);
         assert_eq!(final_answer.completed.as_deref(), Some("12:34"));
+    }
+
+    #[test]
+    fn preview_keeps_the_withheld_explanation_after_settlement() {
+        use e_runtime::tool_observation::{Operand, Shell, ToolCall, ToolResult};
+        let call = ToolCall::Command {
+            shell: Shell::Pwsh,
+            command: Operand::Withheld,
+            cwd: None,
+        }
+        .invoke("review", ActivityState::Waiting)
+        .fact();
+        let result = ToolResult::default().project("review".into(), ActivityState::Failure, false);
+        let detail = snapshot_detail(vec![call, result], Presentation::default());
+        assert_eq!(detail.raw, "Tool details withheld from Preview");
+        assert_eq!(detail.facts.status, ToolStatus::Failed);
+        assert_eq!(
+            detail.facts.operation,
+            Some(e_runtime::tool_observation::Operation::Command)
+        );
+        assert_eq!(detail.facts.shell.as_deref(), Some("pwsh"));
+        assert!(detail.facts.operand.is_none());
     }
 
     #[test]

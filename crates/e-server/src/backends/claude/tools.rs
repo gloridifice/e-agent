@@ -115,6 +115,7 @@ pub(super) async fn review(
                 field("Arguments", &input.to_string()),
             ],
             reason: None,
+            policy_reason: None,
             child_task: None,
         };
         return review.is_reviewable(tool).then_some(review);
@@ -150,6 +151,7 @@ pub(super) async fn review(
         scope: ApprovalScope::Once,
         fields,
         reason: None,
+        policy_reason: None,
         child_task: None,
     };
     if !review.is_reviewable(tool) {

@@ -1504,18 +1504,22 @@ impl Actor {
         self.dispatch(request).await.map(Some)
     }
 
-    fn automatic(&self, event: &AgentEvent) -> Option<e_runtime::ApprovalDecision> {
-        let AgentEvent::Interaction(InteractionEvent::Approval {
-            review: Some(review),
-            ..
-        }) = event
-        else {
-            return None;
-        };
+    fn evaluate_approval(
+        &self,
+        review: &mut e_runtime::ApprovalReview,
+    ) -> Option<e_runtime::ApprovalDecision> {
         if self.operations.cancellation().is_some() {
             return None;
         }
-        crate::permissions::Broker::for_session(self.id.as_str()).decide(review.automation.as_ref())
+        match crate::permissions::Broker::for_session(self.id.as_str())
+            .decide(review.automation.as_ref())
+        {
+            Ok(decision) => Some(decision),
+            Err(reason) => {
+                review.policy_reason = Some(reason);
+                None
+            }
+        }
     }
 
     async fn answer_operation(
@@ -1534,21 +1538,37 @@ impl Actor {
         )))?;
         self.refresh_history_access().await?;
         self.sync_child_decisions()?;
-        if let Some(key) = self
+        let Some(key) = self
             .approval
-            .clone()
+            .as_ref()
             .filter(|key| Some(key.binding) == self.binding())
-        {
-            if let Some(decision) = self.live.pending_approval().filter(|event| {
-                matches!(event, AgentEvent::Interaction(InteractionEvent::Approval { id, .. }) if *id == key.request_id)
-            }).and_then(|event| self.automatic(event)) {
-                self.answer_operation(key, decision).await?;
-                if self.backend == BackendId::Pi {
-                    self.withdraw_approval()?;
-                } else {
-                    self.approval = None;
-                }
+        else {
+            return Ok(());
+        };
+        let Some(mut event) = self.live.pending_approval().cloned() else {
+            return Ok(());
+        };
+        let AgentEvent::Interaction(InteractionEvent::Approval {
+            id,
+            review: Some(review),
+            ..
+        }) = &mut event
+        else {
+            return Ok(());
+        };
+        if *id != key.request_id || review.key != *key {
+            return Ok(());
+        }
+        let previous = review.policy_reason;
+        if let Some(decision) = self.evaluate_approval(review) {
+            self.answer_operation(review.key.clone(), decision).await?;
+            if self.backend == BackendId::Pi {
+                self.withdraw_approval()?;
+            } else {
+                self.approval = None;
             }
+        } else if review.policy_reason != previous {
+            self.broadcast(Update::Agent(event))?;
         }
         Ok(())
     }
@@ -1965,6 +1985,13 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
+                let automatic = match &mut event {
+                    AgentEvent::Interaction(InteractionEvent::Approval {
+                        review: Some(review),
+                        ..
+                    }) => self.evaluate_approval(review),
+                    _ => None,
+                };
                 match &event {
                     AgentEvent::Interaction(InteractionEvent::Error { code, message })
                         if is_pi
@@ -2018,7 +2045,7 @@ impl Actor {
                         if is_pi {
                             self.register_pi_decision(id)?;
                         }
-                        if let Some(decision) = self.automatic(&event) {
+                        if let Some(decision) = automatic {
                             return self.answer_operation(review.key.clone(), decision).await;
                         }
                         self.approval = Some(review.key.clone());
