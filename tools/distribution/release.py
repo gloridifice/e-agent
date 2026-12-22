@@ -40,9 +40,6 @@ def inputs(stage, build):
     lock = tomllib.loads(Path('Cargo.lock').read_text('utf-8'))['package']
     workspace = tomllib.loads(Path('Cargo.toml').read_text('utf-8'))['workspace']
     workspace['package'].pop('version')
-    for dep in workspace['dependencies'].values():
-        if isinstance(dep, dict) and 'path' in dep and dep.get('version') == '=' + version:
-            dep.pop('version')
     common = {'build': 'windows-x64-msvc-release-locked-v1', 'rust': run('rustc', '-vV'),
               'cargo': run('cargo', '-V'), 'workspace': workspace,
               'flags': [os.getenv(k, '') for k in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTUP_TOOLCHAIN')]}

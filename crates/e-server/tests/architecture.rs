@@ -1060,7 +1060,7 @@ fn assert_no_cycles(crate_name: &str, graph: &Graph) {
 }
 
 #[test]
-fn server_and_adapter_production_modules_are_acyclic() {
+fn server_production_modules_are_acyclic_and_isolated() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for package in [
         "e-server",
