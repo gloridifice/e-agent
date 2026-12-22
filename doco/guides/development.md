@@ -25,7 +25,7 @@ git submodule update --init --recursive
 
 ## Install with Cargo
 
-`cargo install e-agent --locked` installs both `e` and `e-server` from crates.io. To install or upgrade both from a checkout, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`.
+To install or upgrade `e` and `e-server` together, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`. Registry installs select older published versions, not the current workspace.
 
 Before upgrading, let active work finish, close `e` and Desktop, and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
 
@@ -88,7 +88,7 @@ Declare new GPUI icons in [`define_icons!`](../../crates/e-native-ui/src/icons.r
 
 On Windows, run binaries directly from Cargo's output directory for an [isolated development environment](../specs/configuration-and-storage.md#windows-environment-selection). This applies to `cargo run` and `target/release` as well as `target/debug`. Despite its name, `cargo dev` installs into Cargo's bin directory and uses production data. Copying executables out of a Cargo profile directory also loses development detection.
 
-Build the client and a compatible sibling service from the same checkout. The default executable remains the terminal client. Desktop is not part of `cargo install e-agent` or the two-binary release archive.
+Build the client and a compatible sibling service from the same checkout. The default executable remains the terminal client. Desktop is not part of `cargo dev` or the two-binary release archive.
 
 ```powershell
 cargo build --locked -p e-agent -p e-desktop --bin e-server --bin e-desktop
@@ -227,29 +227,7 @@ Commit the root workspace `Cargo.lock`. The legacy vendoring script (`tools/vend
 
 ## Release
 
-All Rust packages inherit one workspace version. Only publishable crates are released together with [`cargo-release`](https://github.com/crate-ci/cargo-release). Install the release tool once:
-
-```powershell
-cargo install cargo-release --locked
-```
-
-Before publishing, start from a clean `master` checkout and run the package verifier described in [testing](testing.md). To publish the version already declared in the workspace:
-
-```powershell
-cargo release --workspace             # dry run
-cargo release --workspace --execute   # publish, commit, tag, and push
-```
-
-For later releases, select the increment explicitly; all package versions, the internal version requirements, and `Cargo.lock` are updated together:
-
-```powershell
-cargo release patch --workspace
-cargo release patch --workspace --execute
-```
-
-Cargo-release publishes in dependency order under one shared `v<version>` tag. `e-agent-store` follows `e-runtime` and precedes `e-server`; `e-agent` follows both `e-server` and `e-tui`. The pre-release hook clears cached local-registry sources for each selected package's current version and cleans that package's build artifacts when such sources exist. This prevents repeated dry runs from reusing an older same-version archive; downloaded crates.io sources are left intact, and normal publish verification stays enabled.
-
-Never use `--allow-dirty` or `--no-verify` for an executed release. Uncommitted changes also make the dry run fail, even if all package builds pass. A crates.io version cannot be overwritten; yank a bad version and publish a new synchronized patch instead.
+Release binaries from a clean checkout. Workspace packages share a version and are not published to crates.io. Keep new internal crates non-publishable and use workspace path dependencies. This policy does not change the source of third-party dependencies. Verify [installation and release assets](testing.md#release-assets-and-package-archives) before tagging.
 
 ### GitHub binary releases
 
@@ -275,7 +253,7 @@ Before the first stable desktop tag:
 
 The publish job alone gets repository write permission. It verifies the signature and package digests, generates release notes and `SHA256SUMS`, uploads a draft, downloads and checks its contents, then publishes. On failure inspect the draft; do not make an unverified draft public. Rerun the publication job with the same signed artifacts after removing a failed draft.
 
-The existing cargo-release flow pushes the shared tag and therefore triggers binary publication automatically. To publish binaries without publishing to crates.io, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag manually:
+To publish a stable binary release, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag:
 
 ```powershell
 git tag v0.1.0

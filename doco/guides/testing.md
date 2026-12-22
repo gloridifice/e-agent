@@ -143,13 +143,16 @@ This opt-in case sends only synthetic dialogue and dictation to the official API
 
 ## Release assets and package archives
 
-Before a release, verify the actual package archives rather than relying only on workspace builds:
+Verify installation from the checkout into an empty temporary root, not the user's Cargo bin directory:
 
 ```powershell
-node tools/verify-crate-packages.mjs
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ('e-install-' + [guid]::NewGuid())
+cargo install --locked --path crates/e-agent --root $root
+& "$root/bin/e" --help
+& "$root/bin/e-server" --help
 ```
 
-The verifier packages every publishable workspace member and prunes private-only dependencies from the temporary lockfile. It builds the packaged libraries and installs the packaged `e-agent` into a temporary location, using only packaged sources for internal dependencies. Both installed executables must run with `--help`.
+Require successful exit from each command. Separately extract the candidate terminal archive into an empty directory and repeat both smoke checks against the extracted files. Verify Desktop with its matching sibling service and disposable state. A workspace build alone does not exercise distribution layout.
 
 ## DSH compatibility gate
 
