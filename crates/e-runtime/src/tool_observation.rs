@@ -4,7 +4,7 @@ use crate::{
         ActivityState, TimelineFact, ToolActivity, ToolCapability, ToolExecutionMetrics, ToolItem,
         ToolReference,
     },
-    shared_session::ToolKind,
+    shared_session::{ToolFacts, ToolKind, ToolStatus},
     tool_data::{
         literal_tool_path, literal_tool_text, LineSelection, MutationDiff, MutationHunk,
         ToolPreview, ToolPreviewPrimary as Primary,
@@ -135,6 +135,44 @@ pub fn sensitive(value: &str) -> bool {
     .any(|s| lower.contains(s))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperandAvailability {
+    Present,
+    Unavailable,
+    Withheld,
+}
+
+impl OperandAvailability {
+    pub fn explanation(self, chinese: bool) -> Option<&'static str> {
+        match (self, chinese) {
+            (Self::Present, _) => None,
+            (Self::Unavailable, false) => Some("Tool details unavailable"),
+            (Self::Unavailable, true) => Some("工具详情不可用"),
+            (Self::Withheld, false) => Some("Tool details withheld from Preview"),
+            (Self::Withheld, true) => Some("工具详情不在预览中公开"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Operand<T> {
+    Present(T),
+    #[default]
+    Unavailable,
+    Withheld,
+}
+
+impl<T> Operand<T> {
+    pub fn availability(&self) -> OperandAvailability {
+        match self {
+            Self::Present(_) => OperandAvailability::Present,
+            Self::Unavailable => OperandAvailability::Unavailable,
+            Self::Withheld => OperandAvailability::Withheld,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMetadata {
     /// Consumed before capture, never a client-supplied authorization signal.
@@ -146,6 +184,23 @@ pub struct ToolMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
     pub operand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<OperandAvailability>,
+}
+
+impl ToolMetadata {
+    pub fn facts(&self, status: ToolStatus) -> ToolFacts {
+        ToolFacts {
+            operation: Some(self.operation),
+            kind: self.operation.kind(),
+            shell: self.shell.clone(),
+            operand: self
+                .operand
+                .as_deref()
+                .and_then(|value| literal_tool_text(value, 512, false)),
+            status,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -229,7 +284,7 @@ pub enum ToolCall {
     },
     Command {
         shell: Shell,
-        command: Option<String>,
+        command: Operand<String>,
         cwd: Option<String>,
     },
     Search {
@@ -251,7 +306,9 @@ impl ToolCall {
     pub fn command(shell: Shell, command: Option<&str>, cwd: Option<&str>) -> Self {
         Self::Command {
             shell,
-            command: command.and_then(|s| literal_tool_text(s, 8192, true)),
+            command: command.map_or(Operand::Unavailable, |text| {
+                literal_tool_text(text, 8192, true).map_or(Operand::Withheld, Operand::Present)
+            }),
             cwd: cwd.and_then(literal_tool_path),
         }
     }
@@ -294,7 +351,7 @@ impl ToolCall {
                 if *shell == Shell::Unknown {
                     *shell = old.clone();
                 }
-                if command.is_none() {
+                if *command == Operand::Unavailable {
                     command.clone_from(cmd);
                 }
                 if cwd.is_none() {
@@ -471,6 +528,7 @@ impl ToolInvocation {
         let mut summary = None;
         let mut preview_name = None;
         let mut operand = None;
+        let mut availability = None;
         let (label, primary) = match self.call {
             ToolCall::Command {
                 shell: identity,
@@ -481,18 +539,19 @@ impl ToolInvocation {
                 let key = identity.key();
                 shell = Some(key.to_owned());
                 let label = if key == "unknown" { "command" } else { key };
-                (
-                    label.to_owned(),
-                    command.map(|command| {
-                        reference = Some(ToolReference::Command {
-                            command: command.clone(),
-                        });
-                        Primary::Command {
-                            command,
-                            metrics: Default::default(),
-                        }
-                    }),
-                )
+                availability = Some(command.availability());
+                let primary = if let Operand::Present(command) = command {
+                    reference = Some(ToolReference::Command {
+                        command: command.clone(),
+                    });
+                    Some(Primary::Command {
+                        command,
+                        metrics: Default::default(),
+                    })
+                } else {
+                    None
+                };
+                (label.to_owned(), primary)
             }
             ToolCall::Search { query, path } => {
                 if let Some(q) = &query {
@@ -643,6 +702,13 @@ impl ToolInvocation {
             .arguments
             .map(|(source, truncated)| Primary::Json { source, truncated })
             .or(primary);
+        let availability = if primary.is_some() || reference.is_some() || !items.is_empty() {
+            Some(OperandAvailability::Present)
+        } else {
+            availability.or_else(|| {
+                (operation != Operation::Custom).then_some(OperandAvailability::Unavailable)
+            })
+        };
         ToolActivity {
             id: self.id,
             state: self.state,
@@ -662,6 +728,7 @@ impl ToolInvocation {
                 operation,
                 shell,
                 operand,
+                availability,
             }),
         }
     }

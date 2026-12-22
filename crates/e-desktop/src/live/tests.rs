@@ -1441,6 +1441,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 value: format!("echo {sequence}"),
             }],
             reason: None,
+            policy_reason: Some(e_runtime::ApprovalReason::ManualPolicy),
             child_task: None,
         };
         let ask = InteractionEvent::Approval {
@@ -1465,7 +1466,11 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             ) = event
             {
                 assert_eq!(text.heading, "shell");
-                assert_eq!(text.details, "check");
+                let policy = crate::i18n::tr(
+                    "手动审批模式需要你作出决定。",
+                    "Manual approval requires your decision.",
+                );
+                assert_eq!(text.details, format!("{policy}\ncheck"));
                 let tool = text.tool.unwrap();
                 assert_eq!(tool.scope, ApprovalScope::Once);
                 assert_eq!(tool.fields[0].value, format!("echo {sequence}"));

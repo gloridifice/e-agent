@@ -169,18 +169,14 @@ impl Activities {
                 metadata = Some(next.clone());
             }
         }
-        let operation = metadata.as_ref().map(|m| m.operation);
-        let kind = operation.map_or(ToolKind::Native, |op| op.kind());
-        let facts = ToolFacts {
-            operation,
-            kind,
-            status,
-            shell: metadata.as_ref().and_then(|m| m.shell.clone()),
-            operand: metadata.as_ref().and_then(|m| {
-                e_runtime::tool_data::literal_tool_text(m.operand.as_deref()?, 512, false)
-            }),
-        };
-        let tool = match kind {
+        let facts = metadata.as_ref().map_or_else(
+            || ToolFacts {
+                status,
+                ..ToolFacts::default()
+            },
+            |meta| meta.facts(status),
+        );
+        let tool = match facts.kind {
             ToolKind::Command => "Command",
             ToolKind::Search => "Search",
             ToolKind::File => "File",

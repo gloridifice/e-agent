@@ -117,6 +117,7 @@ impl Acp {
             scope: ApprovalScope::Once,
             fields,
             reason: None,
+            policy_reason: None,
             child_task: None,
             automation: None,
         })

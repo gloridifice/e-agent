@@ -228,6 +228,7 @@ fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope(
                     value: "PRIVATE-args".into(),
                 }],
                 reason: Some("PRIVATE-review".into()),
+                policy_reason: Some(e_runtime::ApprovalReason::UnverifiedOperation),
                 child_task: Some("task-1".into()),
             },
         },
@@ -240,7 +241,7 @@ fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope(
         panic!()
     };
     assert!(
-        matches!(decisions.as_slice(), [ChildDecision { review: ChildReview::Approval { label, review, .. }, .. }] if review.is_reviewable(label) && review.key.binding == BINDING && review.key.request_id == "approve-1" && review.scope == ApprovalScope::Once)
+        matches!(decisions.as_slice(), [ChildDecision { review: ChildReview::Approval { label, review, .. }, .. }] if review.is_reviewable(label) && review.key.binding == BINDING && review.key.request_id == "approve-1" && review.scope == ApprovalScope::Once && review.policy_reason == Some(e_runtime::ApprovalReason::UnverifiedOperation))
     );
     let ServerMessage::Update {
         update:

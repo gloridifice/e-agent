@@ -133,15 +133,11 @@ pub fn tool_snapshot_preview(
     for fact in facts {
         match fact {
             TimelineFact::ToolCall(activity) => {
-                if let Some(preview) = &activity.preview {
-                    let preview = relativize_tool_preview(preview, workspace);
-                    content = Some(PreviewContent::Tool(preview.clone()));
-                    seed = Some(preview);
-                } else if let Some(reference) = &activity.reference {
-                    content = crate::agent::tool::ToolPreviewExt::preview_content(
-                        &reference.relativized(workspace),
-                    );
-                }
+                content = tool_call_preview(activity, workspace);
+                seed = match &content {
+                    Some(PreviewContent::Tool(preview)) => Some(preview.clone()),
+                    _ => None,
+                };
             }
             TimelineFact::ToolResult {
                 output,
@@ -1132,6 +1128,24 @@ fn wall_time_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn tool_call_preview(
+    activity: &e_runtime::agent::ToolActivity,
+    workspace: Option<&str>,
+) -> Option<PreviewContent> {
+    use crate::agent::tool::ToolPreviewExt;
+    if let Some(preview) = &activity.preview {
+        Some(PreviewContent::Tool(relativize_tool_preview(
+            preview, workspace,
+        )))
+    } else if let Some(reference) = &activity.reference {
+        reference.relativized(workspace).preview_content()
+    } else {
+        activity
+            .operand_notice(false)
+            .map(|notice| PreviewContent::PlainText(notice.into()))
+    }
+}
+
 /// Rewrite path-bearing primaries to their workspace-relative display form.
 fn relativize_tool_preview(preview: &ToolPreview, workspace: Option<&str>) -> ToolPreview {
     let mut out = preview.clone();
@@ -1598,20 +1612,32 @@ mod tests {
     }
 
     #[test]
-    fn sparse_tool_snapshot_previews_the_label_unless_output_is_available() {
-        use e_runtime::tool_observation::{Shell, ToolCall, ToolResult};
+    fn sparse_tool_snapshot_explains_missing_operands_unless_output_is_available() {
+        use e_runtime::tool_observation::{Operand, Shell, ToolCall, ToolResult};
 
-        let call = ToolCall::command(Shell::Unknown, None, None)
+        for (command, output, expected) in [
+            (Operand::Unavailable, None, "Tool details unavailable"),
+            (
+                Operand::Withheld,
+                None,
+                "Tool details withheld from Preview",
+            ),
+            (Operand::Withheld, Some("not permitted"), "not permitted"),
+        ] {
+            let call = ToolCall::Command {
+                shell: Shell::Pwsh,
+                command,
+                cwd: None,
+            }
             .invoke("review", AgentActivityState::Waiting)
             .fact();
-        for (output, expected) in [(None, "command"), (Some("not permitted"), "not permitted")] {
             let result = ToolResult {
                 output: output.map(str::to_owned),
                 ..Default::default()
             }
             .project("review".into(), AgentActivityState::Failure, false);
             assert_eq!(
-                tool_snapshot_preview(&[call.clone(), result], None).unwrap(),
+                tool_snapshot_preview(&[call, result], None).unwrap(),
                 PreviewContent::PlainText(expected.into())
             );
         }

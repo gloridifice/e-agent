@@ -2130,6 +2130,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
         scope: ApprovalScope::Once,
         fields,
         reason: single_option(request, "allow_once").map(|option| option.name.clone()),
+        policy_reason: None,
         child_task: None,
     };
     Some(review)

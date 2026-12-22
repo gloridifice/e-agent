@@ -173,6 +173,9 @@ impl ApprovalCard {
                 text.push_str(line);
             }
         };
+        if let Some(reason) = review.policy_reason {
+            append("Why review is needed", reason.explanation(false));
+        }
         if let Some(reason) = &review.reason {
             append("Reason", reason);
         }

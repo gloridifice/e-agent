@@ -149,3 +149,9 @@ pub struct ToolActivity {
     /// Mutation tools carry their preview through `reference` instead.
     pub preview: Option<crate::tool_data::ToolPreview>,
 }
+
+impl ToolActivity {
+    pub fn operand_notice(&self, chinese: bool) -> Option<&'static str> {
+        self.metadata.as_ref()?.availability?.explanation(chinese)
+    }
+}

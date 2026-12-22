@@ -254,6 +254,7 @@ impl Actor {
                 },
             ],
             reason: None,
+            policy_reason: None,
             child_task: None,
         };
         Ok(ReadAction::Ask(request, review))

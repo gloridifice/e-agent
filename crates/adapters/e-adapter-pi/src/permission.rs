@@ -66,6 +66,7 @@ impl Handler {
                 },
             ],
             reason: None,
+            policy_reason: None,
             child_task: None,
         };
         review.is_reviewable(&label).then_some((label, review))
@@ -83,6 +84,7 @@ pub fn child_review(key: ApprovalKey, title: &str, message: &str) -> Option<Appr
             value: if message.is_empty() { title } else { message }.into(),
         }],
         reason: None,
+        policy_reason: None,
         child_task: None,
     };
     review.is_reviewable(title).then_some(review)

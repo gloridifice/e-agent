@@ -1,6 +1,8 @@
 //! Service-owned preferences; never consult the execution directory.
 use anyhow::{ensure, Context, Result};
-use e_runtime::{ApprovalDecision, PermissionLevel as Level, Permissions, ToolOperation};
+use e_runtime::{
+    ApprovalDecision, ApprovalReason, PermissionLevel as Level, Permissions, ToolOperation,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -145,19 +147,29 @@ impl Broker {
     pub(crate) fn allows_history_field(&self) -> bool {
         self.0 == Level::Full
     }
-    pub(crate) fn decide(&self, operation: Option<&ToolOperation>) -> Option<ApprovalDecision> {
-        match (self.0, operation?) {
-            (Level::Full, _) => Some(ApprovalDecision::Approve),
-            (_, ToolOperation::CurrentRequestOnly) => Some(ApprovalDecision::Deny),
-            (Level::Automatic, ToolOperation::Command { line, exact: true })
+    pub(crate) fn decide(
+        &self,
+        operation: Option<&ToolOperation>,
+    ) -> Result<ApprovalDecision, ApprovalReason> {
+        match (self.0, operation) {
+            (Level::Full, Some(_)) => Ok(ApprovalDecision::Approve),
+            (_, Some(ToolOperation::CurrentRequestOnly)) => Ok(ApprovalDecision::Deny),
+            (Level::Manual, _) => Err(ApprovalReason::ManualPolicy),
+            (_, None) => Err(ApprovalReason::UnverifiedOperation),
+            (Level::Automatic, Some(ToolOperation::Command { exact: false, .. })) => {
+                Err(ApprovalReason::UnverifiedCommand)
+            }
+            (Level::Automatic, Some(ToolOperation::Command { line, exact: true })) => {
                 if matches!(
                     line.as_str(),
                     "pwd" | "whoami" | "hostname" | "Get-Location" | "/bin/pwd" | "/usr/bin/whoami"
-                ) =>
-            {
-                Some(ApprovalDecision::Approve)
+                ) {
+                    Ok(ApprovalDecision::Approve)
+                } else {
+                    Err(ApprovalReason::OutsideInspectionAllowlist)
+                }
             }
-            _ => None,
+            (Level::Automatic, Some(_)) => Err(ApprovalReason::NativeReview),
         }
     }
 }
@@ -183,14 +195,23 @@ mod tests {
             });
             assert_eq!(
                 Broker(Level::Automatic).decide(op.as_ref()),
-                automatic.then_some(ApprovalDecision::Approve),
+                if automatic {
+                    Ok(ApprovalDecision::Approve)
+                } else if exact {
+                    Err(ApprovalReason::OutsideInspectionAllowlist)
+                } else {
+                    Err(ApprovalReason::UnverifiedCommand)
+                },
                 "{line}"
             );
             assert_eq!(
                 Broker(Level::Full).decide(op.as_ref()),
-                Some(ApprovalDecision::Approve)
+                Ok(ApprovalDecision::Approve)
             );
-            assert_eq!(Broker(Level::Manual).decide(op.as_ref()), None);
+            assert_eq!(
+                Broker(Level::Manual).decide(op.as_ref()),
+                Err(ApprovalReason::ManualPolicy)
+            );
         }
         for options in [
             serde_json::json!([{"kind":"allow_always","optionId":"yes"}]),
@@ -205,16 +226,19 @@ mod tests {
         let changed = Acp::correlate(Some(ToolOperation::Read), true).unwrap();
         assert_eq!(
             Broker(Level::Full).decide(changed.as_ref()),
-            Some(ApprovalDecision::Approve)
+            Ok(ApprovalDecision::Approve)
         );
         for level in [Level::Automatic, Level::Manual] {
             assert_eq!(
                 Broker(level).decide(changed.as_ref()),
-                Some(ApprovalDecision::Deny)
+                Ok(ApprovalDecision::Deny)
             );
         }
         assert!(Acp::correlate(None, true).is_err());
-        assert_eq!(Broker(Level::Full).decide(None), None);
+        assert_eq!(
+            Broker(Level::Full).decide(None),
+            Err(ApprovalReason::UnverifiedOperation)
+        );
     }
     #[test]
     fn permission_edits_are_locked_preserving_and_fail_closed() {

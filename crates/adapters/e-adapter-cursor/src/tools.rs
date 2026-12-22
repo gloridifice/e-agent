@@ -195,6 +195,7 @@ fn details(
         scope: ApprovalScope::Once,
         fields,
         reason,
+        policy_reason: None,
         child_task: None,
     };
     Some((label, capability, fields))

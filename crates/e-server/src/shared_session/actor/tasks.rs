@@ -852,6 +852,12 @@ impl Actor {
 
     pub(super) fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
         let active = self.operations.cancellation().is_none();
+        let broker = std::cell::OnceCell::new();
+        let decide = |operation: Option<&e_runtime::ToolOperation>| {
+            broker
+                .get_or_init(|| crate::permissions::Broker::for_session(self.id.as_str()))
+                .decide(operation)
+        };
         if active {
             let answers: Vec<_> = self
                 .tasks
@@ -865,8 +871,8 @@ impl Actor {
                     else {
                         return None;
                     };
-                    crate::permissions::Broker::for_session(self.id.as_str())
-                        .decide(review.automation.as_ref())
+                    decide(review.automation.as_ref())
+                        .ok()
                         .map(|decision| (task.clone(), review.key.clone(), decision))
                 })
                 .collect();
@@ -891,7 +897,10 @@ impl Actor {
                     } => ChildReview::Approval {
                         label: label.clone(),
                         reason: reason.clone(),
-                        review: review.clone(),
+                        review: e_runtime::ApprovalReview {
+                            policy_reason: decide(review.automation.as_ref()).err(),
+                            ..review.clone()
+                        },
                     },
                     PendingInteraction::Questions {
                         id,

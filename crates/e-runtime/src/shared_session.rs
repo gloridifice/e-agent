@@ -701,6 +701,13 @@ pub struct ToolFacts {
 }
 
 impl ToolFacts {
+    pub fn display_label<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.shell
+            .as_deref()
+            .filter(|shell| *shell != "unknown")
+            .unwrap_or(fallback)
+    }
+
     pub fn valid(&self) -> bool {
         self.operation.is_none_or(|op| op.kind() == self.kind)
             && self.shell.as_deref().is_none_or(|shell| {
