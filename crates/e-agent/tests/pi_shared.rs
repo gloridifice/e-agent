@@ -1578,14 +1578,14 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
             None,
         )
     };
-    loop {
+    let original_child = loop {
         let tasks = read_tasks().await.unwrap();
         assert_eq!(tasks.len(), 1, "repeated call must admit only one child");
         let task = &tasks[0];
         assert!(task.parent_run.is_some());
         assert_eq!(task.delivery_state, TaskDeliveryState::Pending);
         match task.child_state {
-            TaskChildState::Completed => break,
+            TaskChildState::Completed => break task.id.clone(),
             TaskChildState::Queued | TaskChildState::Running => {}
             other => panic!(
                 "unexpected child state {other:?}: {task:?}; fixture: {:?}",
@@ -1593,7 +1593,7 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
             ),
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
     assert_eq!(
         act(&mut d, generation, 9, binding, select("second")).await,
         None
@@ -1651,7 +1651,7 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         .expect("Pi receipt was not acknowledged with the next callback held before settlement");
     }
     let tasks = read_tasks().await.unwrap();
-    let first = tasks.iter().find(|t| t.target_agent == "codex").unwrap();
+    let first = tasks.iter().find(|t| t.id == original_child).unwrap();
     assert_eq!(first.delivery_state, TaskDeliveryState::Delivered);
     fs::write(cwd.join("release-result"), []).unwrap();
     let expected = if order == ReceiptOrder::Missing {
