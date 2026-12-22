@@ -268,7 +268,7 @@ impl Decisions {
                 workspace: review.workspace.clone(),
             }
         } else if let Some((_, text)) = &self.recovery {
-            DecisionReview::Standard(text.as_str().into())
+            DecisionReview::Recovery(text.as_str().into())
         } else if let Some(approval) = &self.approval {
             DecisionReview::Standard(approval.text.clone())
         } else {

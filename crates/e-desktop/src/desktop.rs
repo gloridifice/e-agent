@@ -1093,6 +1093,8 @@ impl Desktop {
                             && c.composer.queue_edit.is_none()
                             && c.composer.delivery_warning.is_none()))
                     && !c.busy()
+                    && c.panels.instances.is_empty()
+                    && c.composer.queue_edit.is_none()
                     && !self.deleting_temporary.contains(&k)
                     && !c.session.info.id.is_empty()
                     && c.composer.editor.is_some()
@@ -1421,8 +1423,14 @@ impl Desktop {
             if !self.remote_online(ws) || page.unverified.contains(&k) {
                 return None;
             }
-            if c.busy() || c.session.stopping {
+            if c.busy()
+                || c.session.stopping
+                || c.session.recovery == e_runtime::shared_session::RecoveryState::NeedsEnd
+            {
                 return (c.session.connected && c.session.controller).then_some(RowAction::Stop);
+            }
+            if c.session.recovery != Default::default() {
+                return None;
             }
             return (!c.session.info.id.is_empty()
                 && !page.hidden.contains(&k)
@@ -1431,6 +1439,15 @@ impl Desktop {
         }
         if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return None;
+        }
+        if c.session.recovery != Default::default() {
+            use e_runtime::shared_session::RecoveryState;
+            return (c.session.connected
+                && c.session.controller
+                && (!c.session.waiting.is_empty()
+                    || !c.session.children.is_empty()
+                    || c.session.recovery == RecoveryState::NeedsEnd))
+                .then_some(RowAction::Stop);
         }
         Some(if c.busy() || c.session.stopping {
             RowAction::Stop
@@ -1661,25 +1678,39 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let leave = how == ChatClose::Close
+            && !confirmed
+            && self
+                .chats
+                .get(&k)
+                .is_some_and(|c| c.blocks_shortcuts() || c.session.recovery != Default::default());
         if !self.is_open_chat(k)
-            || self.editing_queue(k)
-            || self.confirm_chat_panels(k, how, confirmed, w, cx)
+            || (!leave
+                && (self.editing_queue(k) || self.confirm_chat_panels(k, how, confirmed, w, cx)))
         {
             return;
         }
-        self.remove_chat_tab(k, w, cx);
+        self.remove_chat_tab(k, leave, w, cx);
         if how == ChatClose::Dismiss {
             self.dismiss_idle_chat(k, cx);
         }
     }
 
-    fn remove_chat_tab(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
+    fn remove_chat_tab(
+        &mut self,
+        k: Key,
+        keep_panels: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focused = self
             .layout
             .dock(self.layout.focused())
             .is_some_and(|d| d.active == k);
         self.remove_tab(k);
-        self.release_chat_panels(k);
+        if !keep_panels {
+            self.release_chat_panels(k);
+        }
         if focused {
             self.focus_active_surface(w, cx);
         }
@@ -1835,6 +1866,9 @@ impl Desktop {
             }
             return;
         }
+        if c.session.recovery.blocks_send() {
+            return;
+        }
         if let Some(ws) = &c.remote
             && self
                 .remote
@@ -1927,7 +1961,12 @@ impl Desktop {
                 self.remote_list(workspace, request, result, w, cx);
                 self.search_remote(cx);
             }
-            Control(k, controller) => self.update_control(k, controller, w, cx),
+            Control(k, controller) => {
+                self.update_control(k, controller, w, cx);
+                if !controller {
+                    self.cancel_force_end_confirmation(k, w, cx);
+                }
+            }
             TakeoverFailed(k, reason) => {
                 if let Some(c) = self.chats.get_mut(&k)
                     && matches!(c.session.takeover, Takeover::Pending)
@@ -2120,6 +2159,7 @@ impl Desktop {
                     | Responding(k, _)
                     | Compacting(k, _)
                     | State(k, _)
+                    | Recovery(k, ..)
                     | Transcript(k, ..)
                     | Children(k, _)
                     | CallbacksPaused(k, _)
@@ -2182,6 +2222,10 @@ impl Desktop {
                             c.composer.selection = None;
                         }
                         c.session.info.route = route;
+                    }
+                    Recovery(_, state, fence) => {
+                        c.session.recovery = state;
+                        c.session.force_end = fence;
                     }
                     State(_, s) => {
                         if (s == Status::Working) != (c.session.status == Status::Working) {

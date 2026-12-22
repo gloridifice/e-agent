@@ -29,8 +29,8 @@ use e_runtime::{
         self, Attachment, Intent, PendingWrite, RequestKey, SendError, SessionClient,
     },
     shared_session::{
-        Action, AttachTarget, ChildTaskStatus, Control, Route, ServerMessage, Update,
-        cancellable_submission,
+        Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage,
+        Update, cancellable_submission,
     },
 };
 use tokio::task::JoinSet;
@@ -38,7 +38,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::port::{
-    Command, Commands, Directory, Discovery, Event, Events, Key, Queued, Session, Status,
+    Command, Commands, Directory, Discovery, EndFence, Event, Events, Key, Queued, Session, Status,
 };
 
 mod catalog;
@@ -735,6 +735,7 @@ async fn run(
             | Command::RemoveQueued(key, _)
             | Command::Interrupt(key)
             | Command::StopAll(key)
+            | Command::ForceEnd(key, _)
             | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
             | Command::SavePrompts(key, _)
@@ -884,7 +885,9 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
-        Command::StopAll(_) => Event::failure(NoticeSource::Local, Kind::Stop, Some(key), reason),
+        Command::StopAll(_) | Command::ForceEnd(..) => {
+            Event::failure(NoticeSource::Local, Kind::Stop, Some(key), reason)
+        }
         _ => Event::local_error(Some(key), reason),
     };
     let _ = out.send(event).await;
@@ -964,19 +967,24 @@ async fn drive(
         if client.decisions.blocked() {
             out.send(Event::Decision(key, None)).await?;
         }
-        if let Some(request) = client.pending.take()
-            && let Some(text) = request.text
-        {
-            let warning = tr(
-                "连接中断，送达情况未知；请先检查会话，勿重复发送",
-                "Disconnected. Delivery unknown. Check the session before resending.",
-            );
-            out.send(if request.edit {
-                Event::Edited(key, Err(warning.into()))
-            } else {
-                Event::DeliveryUnknown(key, text, warning.into())
-            })
-            .await?;
+        if let Some(request) = client.pending.take() {
+            if request.stopping {
+                out.send(Event::failure(NoticeSource::Local, Kind::Stop, Some(key), tr(
+                    "连接中断，无法确认停止结果。请检查会话，不会自动重试。",
+                    "Disconnected. The stop outcome is unknown. Check the session; the request will not be retried.",
+                ))).await?;
+            } else if let Some(text) = request.text {
+                let warning = tr(
+                    "连接中断，送达情况未知；请先检查会话，勿重复发送",
+                    "Disconnected. Delivery unknown. Check the session before resending.",
+                );
+                out.send(if request.edit {
+                    Event::Edited(key, Err(warning.into()))
+                } else {
+                    Event::DeliveryUnknown(key, text, warning.into())
+                })
+                .await?;
+            }
         }
         if !result.as_ref().is_err_and(|e| {
             matches!(source, Source::Visitor(_))
@@ -987,6 +995,9 @@ async fn drive(
         }
         out.send(Event::Directory(key, None)).await?;
         out.send(Event::Control(key, false)).await?;
+        out.send(Event::Recovery(key, client.recovery_state(), None))
+            .await?;
+        client.published_recovery = None;
         if connected.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -1048,6 +1059,8 @@ struct Client {
     compacting: bool,
     agent: AgentStatus,
     barrier: bool,
+    recovery: Option<RecoveryState>,
+    published_recovery: Option<(RecoveryState, Option<EndFence>)>,
 }
 
 impl Client {
@@ -1142,6 +1155,8 @@ impl Client {
             compacting: false,
             agent: AgentStatus::Idle,
             barrier: false,
+            recovery: None,
+            published_recovery: None,
         };
         if let Some(old) = previous {
             client.published_context = old.published_context;
@@ -1334,11 +1349,19 @@ impl Client {
             self.out.send(Event::Decision(self.key, review)).await?;
             self.transcript.dirty();
         }
+        let recovery = self.recovery_state();
+        let projection = (recovery, self.end_fence());
+        if self.published_recovery.replace(projection) != Some(projection) {
+            self.out
+                .send(Event::Recovery(self.key, projection.0, projection.1))
+                .await?;
+        }
         let status = if self.decisions.blocked()
-            || self.transcript.blocked()
-            || self.agent == AgentStatus::Waiting
+            || (self.agent == AgentStatus::Waiting && recovery == RecoveryState::Ready)
         {
             Status::Blocked
+        } else if recovery != RecoveryState::Ready {
+            Status::Failed
         } else if !matches!(self.agent, AgentStatus::Idle | AgentStatus::Error)
             || self.barrier
             || self.transcript.busy()
@@ -1361,6 +1384,30 @@ impl Client {
             self.out.send(Event::State(self.key, status)).await?;
         }
         Ok(())
+    }
+
+    fn recovery_state(&self) -> RecoveryState {
+        self.recovery.unwrap_or_else(|| {
+            if self.transcript.blocked() {
+                if self.binding.is_some() {
+                    RecoveryState::NeedsEnd
+                } else {
+                    RecoveryState::CleanupUnconfirmed
+                }
+            } else {
+                RecoveryState::Ready
+            }
+        })
+    }
+
+    fn end_fence(&self) -> Option<EndFence> {
+        (self.control.controller
+            && self.recovery.is_some()
+            && matches!(self.origin, Origin::Local { .. }))
+        .then_some(EndFence {
+            generation: self.control.generation,
+            binding: self.binding,
+        })
     }
 
     async fn command(&mut self, subscription: &mut SessionClient, command: Command) -> Result<()> {
@@ -1389,7 +1436,7 @@ impl Client {
                 .await?;
         }
         let deciding = matches!(command, Command::Decide(..));
-        let stopping = matches!(command, Command::StopAll(_));
+        let stopping = matches!(command, Command::StopAll(_) | Command::ForceEnd(..));
         let failure_kind = if stopping {
             Kind::Stop
         } else {
@@ -1403,7 +1450,13 @@ impl Client {
             command,
             Command::SetPermissionLevel(..) | Command::SetSessionPermission(..)
         );
-        let blocked = if matches!(&self.origin, Origin::Visitor(mount) if !mount.live())
+        let blocked = if matches!(&command, Command::ForceEnd(_, fence) if self.end_fence() != Some(*fence))
+        {
+            Some(tr(
+                "会话或控制权已变更，请重新确认",
+                "Session or control changed. Confirm again.",
+            ))
+        } else if matches!(&self.origin, Origin::Visitor(mount) if !mount.live())
             || matches!(
                 (&self.origin, &command),
                 (Origin::Local { .. }, Command::RemoteSend(..))
@@ -1415,7 +1468,8 @@ impl Client {
                             | Command::Btw(..)
                             | Command::Native(..)
                     )
-            ) {
+            )
+        {
             Some(tr(
                 "当前主机不支持此请求",
                 "Request unavailable on this host",
@@ -1547,6 +1601,7 @@ impl Client {
                 Some(Action::CancelChild { task })
             }
             Command::StopAll(_) => Some(Action::StopAll),
+            Command::ForceEnd(..) => Some(Action::ForceEnd),
             Command::ResumeCallbacks(_) => Some(Action::ResumeCallbacks),
             Command::Interrupt(_) => Some(
                 cancellable_submission(&self.transcript.queue)
@@ -1959,7 +2014,11 @@ impl Client {
             }
             AgentEvent::Session(SessionEvent::ControlPending(pending)) => self.barrier = pending,
             AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }) => {
-                self.transcript.extension(key, text)
+                if key == RecoveryState::KEY {
+                    self.recovery = Some(RecoveryState::from_status(text.as_deref()));
+                } else {
+                    self.transcript.extension(key, text);
+                }
             }
             AgentEvent::Session(SessionEvent::Title(title)) => {
                 self.session.title = title;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     desktop::{ChatClose, PanelPlace, PanelTab},
-    port::same_model,
+    port::{EndFence, same_model},
 };
 mod context;
 pub(super) use context::text_context;
@@ -51,6 +51,7 @@ pub enum Menu {
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
     ConfirmChatPanels(Key, ChatClose),
+    ConfirmForceEnd(Key, EndFence),
     SessionPanels(Key),
     ReturnPanel(Key),
     RemoteModels(Key, bool),
@@ -82,6 +83,8 @@ enum Op {
     Terminal(PanelPlace),
     StopTerminal(Key),
     StopChatPanels(Key, ChatClose),
+    RequestForceEnd(Key),
+    ForceEnd(Key, EndFence),
     SelectPanel(Key, PanelTab),
     SizePanels(Key, bool),
     ReturnPanel(Key, Key),
@@ -146,7 +149,8 @@ impl Op {
                 Self::ConfirmDelete
                 | Self::Delete
                 | Self::StopTerminal(_)
-                | Self::StopChatPanels(..) => MenuMark::Destructive,
+                | Self::StopChatPanels(..)
+                | Self::ForceEnd(..) => MenuMark::Destructive,
                 _ => MenuMark::Plain,
             }
         };
@@ -283,9 +287,16 @@ impl Desktop {
         {
             return root;
         }
-        let root = root.on_action(cx.listener(|s, _: &mac::Help, w, cx| {
-            s.popup_at(Menu::Help, point(px(12.), px(s.viewport.y)), w, cx)
-        }));
+        let root = root
+            .on_action(cx.listener(|s, _: &mac::Help, w, cx| {
+                s.popup_at(Menu::Help, point(px(12.), px(s.viewport.y)), w, cx)
+            }))
+            .when(self.current != 0, |root| {
+                root.on_action(cx.listener(|s, _: &mac::CloseTab, w, cx| {
+                    s.close_shortcut(s.current, w, cx);
+                    cx.notify();
+                }))
+            });
         if self
             .chats
             .get(&self.current)
@@ -301,12 +312,6 @@ impl Desktop {
             .on_action(cx.listener(|s, _: &mac::ZoomIn, _, cx| s.zoom(1, cx)))
             .on_action(cx.listener(|s, _: &mac::ZoomOut, _, cx| s.zoom(-1, cx)))
             .on_action(cx.listener(|s, _: &mac::ResetZoom, _, cx| s.zoom(0, cx)))
-            .when(self.current != 0, |root| {
-                root.on_action(cx.listener(|s, _: &mac::CloseTab, w, cx| {
-                    s.execute(Op::Close(s.current), w, cx);
-                    cx.notify();
-                }))
-            })
     }
 
     pub(super) fn choose(&mut self, attachment: Option<Key>, w: &mut Window, cx: &mut Cx) {
@@ -575,6 +580,18 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn cancel_force_end_confirmation(&mut self, key: Key, w: &mut Window, cx: &mut Cx) {
+        if matches!(self.active_menu(), Some(Menu::ConfirmForceEnd(target, _)) if key == target) {
+            self.dismiss_menu(w, cx);
+        }
+    }
+
+    pub(super) fn request_force_end(&mut self, key: Key, w: &mut Window, cx: &mut Cx) {
+        if let Some(fence) = self.chats.get(&key).and_then(|chat| chat.can_force_end()) {
+            self.popup(Menu::ConfirmForceEnd(key, fence), w, cx);
+        }
+    }
+
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
         if matches!(op, Op::Model(..) | Op::Effort(..) | Op::Permission(..)) {
             self.dismiss_menu(w, cx);
@@ -615,6 +632,15 @@ impl Desktop {
             Op::Terminal(place) => self.new_terminal(place, w, cx),
             Op::StopTerminal(k) => self.close_panel(k, w, cx),
             Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
+            Op::RequestForceEnd(k) => self.request_force_end(k, w, cx),
+            Op::ForceEnd(k, fence) => {
+                self.restore_menu_focus(w, cx);
+                if self.chats.get(&k).and_then(|chat| chat.can_force_end()) == Some(fence)
+                    && self.dispatch(Command::ForceEnd(k, fence))
+                {
+                    self.chats.get_mut(&k).unwrap().session.stopping = true;
+                }
+            }
             Op::SelectPanel(k, tab) => self.select_panel(k, tab, w, cx),
             Op::SizePanels(k, full) => self.toggle_panel_size(k, full, w, cx),
             Op::ReturnPanel(key, chat) => {
@@ -916,6 +942,17 @@ impl Desktop {
                 );
                 if k != 0 {
                     add(tr("关闭标签页", "Close tab"), Op::Close(k));
+                    if self
+                        .chats
+                        .get(&k)
+                        .and_then(|chat| chat.can_force_end())
+                        .is_some()
+                    {
+                        add(
+                            tr("强制结束会话任务…", "Force End session work…"),
+                            Op::RequestForceEnd(k),
+                        );
+                    }
                 }
             }
             Menu::Context => unreachable!(),
@@ -943,6 +980,12 @@ impl Desktop {
                     tr("终止任务并关闭终端", "Stop task and close terminal"),
                     Op::StopTerminal(k),
                 );
+            }
+            Menu::ConfirmForceEnd(k, fence) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                if self.chats.get(&k).and_then(|chat| chat.can_force_end()) == Some(fence) {
+                    add(tr("强制结束", "Force End"), Op::ForceEnd(k, fence));
+                }
             }
             Menu::ConfirmChatPanels(k, how) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
@@ -1149,7 +1192,10 @@ impl Desktop {
                 }
             }));
         list = match m {
-            Menu::ConfirmDelete(_) | Menu::ConfirmTerminal(_) | Menu::ConfirmChatPanels(..) => list,
+            Menu::ConfirmDelete(_)
+            | Menu::ConfirmTerminal(_)
+            | Menu::ConfirmChatPanels(..)
+            | Menu::ConfirmForceEnd(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
             Menu::Permissions(_) => list.above(p, px(6.)),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
@@ -1234,6 +1280,16 @@ impl Desktop {
                     tr("终端任务仍在运行", "Terminal tasks are still running")
                 )),
                 size(w.rem_size() * 25., w.rem_size() * 3.),
+            );
+        } else if let Menu::ConfirmForceEnd(k, _) = m {
+            list = list.header(
+                column().p(px(10.)).gap(px(8.))
+                    .child(self.title(k))
+                    .child(tr(
+                        "停止本会话拥有的进程和任务，并清空未发送的消息。保留草稿和历史。先前的工作可能已发生，强制结束不会撤销它。",
+                        "Stop this conversation's owned processes and tasks and discard unsent messages. Keep drafts and history. Force End cannot undo work that may already have happened.",
+                    )),
+                size(w.rem_size() * 28., w.rem_size() * 7.),
             );
         } else if matches!(m, Menu::ConfirmDelete(_)) {
             let path = self

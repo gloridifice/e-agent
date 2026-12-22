@@ -11,15 +11,21 @@ impl Actor {
         route: Route,
         delivery: PromptDelivery,
     ) -> anyhow::Result<Option<ServerMessage>> {
+        use e_runtime::shared_session::RecoveryState;
+        match self.recovery_state() {
+            RecoveryState::CleanupUnconfirmed => {
+                anyhow::bail!("Cannot verify that the previous native work stopped")
+            }
+            RecoveryState::NeedsEnd => {
+                anyhow::bail!("Previous native work has not settled; stop it before sending")
+            }
+            _ => (),
+        }
         let entry = self.prepare_submission(text, route, delivery, None)?;
         if owner.is_some_and(|(client, _)| self.subscriptions.scope(client).is_some()) {
             self.remember_prompt(&entry.text, entry.text.len()).await?;
         }
         if self.bindings.awaiting_send() {
-            ensure!(
-                !self.native_children_unverified && !self.bindings.cleanup_unconfirmed(),
-                "Cannot verify that the previous native work stopped"
-            );
             ensure!(
                 !self.scheduler.has_unsent_record(),
                 "Cancel queued commands tied to the previous binding before continuing"
@@ -33,6 +39,7 @@ impl Actor {
                 None => None,
             };
             if binding.is_some()
+                || self.dsh_recovery == recovery::DshRecovery::ForceEnded
                 || self
                     .scheduler
                     .head()
@@ -61,6 +68,10 @@ impl Actor {
             return Ok(());
         }
         self.require_no_local_shell()?;
+        ensure!(
+            !self.native_children_unverified,
+            "Cannot verify that native collaboration stopped"
+        );
         if let Some(binding) = pending.binding {
             self.lease
                 .as_ref()
@@ -128,7 +139,7 @@ impl Actor {
         delivery: PromptDelivery,
     ) -> anyhow::Result<()> {
         ensure!(
-            !self.bindings.awaiting_send(),
+            self.recovery_state() == e_runtime::shared_session::RecoveryState::Ready,
             "resolve recovery before uploading attachments"
         );
         let entry = self.prepare_submission(files.message().to_owned(), route, delivery, None)?;
@@ -171,6 +182,7 @@ impl Actor {
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
         self.enqueue_submission(entry)?;
+        self.dsh_recovery = recovery::DshRecovery::Normal;
         self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
         Ok(())
@@ -619,10 +631,11 @@ impl Actor {
             .await?;
         self.operations
             .start(Barrier::Route(operations::RouteControl {
-                submission: head.id,
+                submission: Some(head.id),
+                requested: target.clone(),
                 operation,
                 fence: None,
-                deadline: Instant::now() + STARTUP_TIMEOUT,
+                deadline: Some(Instant::now() + STARTUP_TIMEOUT),
             }))?;
         if self.backend == BackendId::Pi {
             match self
@@ -644,16 +657,26 @@ impl Actor {
     }
 
     pub(super) fn fail_route_control(&mut self, error: &str, uncertain: bool) {
-        if let Some(control) = self.operations.take_route() {
-            if self
-                .scheduler
-                .head()
-                .is_some_and(|entry| entry.id == control.submission)
-            {
-                self.fail_submission(error, uncertain);
+        if let Some(mut control) = self.operations.take_route() {
+            if let Some(submission) = control.submission {
+                if self
+                    .scheduler
+                    .head()
+                    .is_some_and(|entry| entry.id == submission)
+                {
+                    self.fail_submission(error, uncertain);
+                    return;
+                }
+            } else if uncertain {
+                // The prompt was discarded. Only the native model change remains held.
+                control.deadline = None;
+                let _ = self.operations.start(Barrier::Route(control));
             } else {
-                let _ = self.broadcast(Update::Failure(error.to_owned()));
+                let _ = self.broadcast(Update::Agent(AgentEvent::Session(
+                    SessionEvent::ControlPending(false),
+                )));
             }
+            let _ = self.broadcast(Update::Failure(error.to_owned()));
         }
     }
 
@@ -683,20 +706,8 @@ impl Actor {
             }
             _ => return Ok(()),
         };
-        let Some(head) = self
-            .scheduler
-            .head()
-            .filter(|entry| entry.id == control.submission)
-        else {
-            self.operations.take_route();
-            return Ok(());
-        };
-        if let Some(model) = confirmed.filter(|model| {
-            head.route
-                .model
-                .as_ref()
-                .is_some_and(|target| confirms(model, target))
-        }) {
+        let discarded = control.submission.is_none();
+        if let Some(model) = confirmed.filter(|model| confirms(model, &control.requested)) {
             let route = Route {
                 backend: self.backend,
                 model: Some(model.clone()),
@@ -706,9 +717,13 @@ impl Actor {
                 .context("Missing live lease")?
                 .save_shared_route(serde_json::to_string(&route)?)
                 .await?;
-            let requested = head.route.model.clone();
-            self.operations.take_route();
-            self.publish_confirmed_route(route, requested.as_ref())?;
+            let control = self.operations.take_route().expect("owned route control");
+            self.publish_confirmed_route(route, Some(&control.requested))?;
+            if discarded {
+                self.broadcast(Update::Agent(AgentEvent::Session(
+                    SessionEvent::ControlPending(false),
+                )))?;
+            }
         } else {
             self.fail_route_control(
                 "Native binding did not confirm the requested model and effort",

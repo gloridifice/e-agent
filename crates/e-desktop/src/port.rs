@@ -236,6 +236,7 @@ pub enum Command {
     RemoveQueued(Key, Arc<Queued>),
     Interrupt(Key),
     StopAll(Key),
+    ForceEnd(Key, EndFence),
     ResumeCallbacks(Key),
     CancelChild(Key, String),
     TakeControl(Key),
@@ -243,6 +244,12 @@ pub enum Command {
     Older(Key),
     Resync(Key, u64),
     Detach(Key),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct EndFence {
+    pub generation: u64,
+    pub binding: Option<e_runtime::Binding>,
 }
 
 pub struct ChildRow {
@@ -277,6 +284,7 @@ impl From<&str> for ReviewText {
 
 pub enum DecisionReview {
     Standard(ReviewText),
+    Recovery(ReviewText),
     WorkspaceTrust { workspace: String },
 }
 
@@ -390,6 +398,11 @@ pub enum Event {
     Responding(Key, bool),
     Route(Key, Route),
     State(Key, Status),
+    Recovery(
+        Key,
+        e_runtime::shared_session::RecoveryState,
+        Option<EndFence>,
+    ),
     Compacting(Key, bool),
     Transcript(Key, transcript::Batch),
     Children(Key, Vec<ChildRow>),
