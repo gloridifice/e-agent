@@ -207,6 +207,139 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     fs::write("managed-task", task.as_str().unwrap()).unwrap();
 }
 
+fn callback_args() -> Value {
+    json!({"agent":"codex","prompt":"fixture-callback-child","label":"Verify"})
+}
+
+pub(super) fn callback_delegate(bridge: &Value) -> String {
+    let (ok, result) = tool(bridge, 5, "e_delegate", callback_args());
+    assert!(ok, "{result}");
+    let task = result["task_id"].as_str().unwrap();
+    let (ok, repeated) = tool(bridge, 5, "e_delegate", callback_args());
+    assert!(ok && repeated["task_id"] == task, "{repeated}");
+    task.to_owned()
+}
+
+pub(super) fn callback_denied(bridge: &Value) {
+    let (ok, reason) = tool(bridge, 5, "e_delegate", callback_args());
+    assert!(
+        !ok && reason.as_str().unwrap().contains("active parent run"),
+        "{reason}"
+    );
+}
+
+pub(super) fn callback_entered(bridge: &Value, task: &Value) {
+    let (ok, status) = tool(bridge, 6, "e_task_status", json!({"task_id":task}));
+    assert!(ok && status["task_id"] == *task, "{status}");
+    let (ok, reason) = tool(
+        bridge,
+        7,
+        "e_spawn_session",
+        json!({"workspace":".",
+        "agent":"codex", "model":"test/fixture-model", "prompt":"fixture-mcp"}),
+    );
+    assert!(
+        !ok && reason.as_str().unwrap().contains("active parent run"),
+        "{reason}"
+    );
+}
+
+pub(super) async fn callback_delegation() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    for name in ["managed-fixture", "callback-fixture"] {
+        fs::write(cwd.join(name), []).unwrap();
+    }
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let log = temp.path().join("server.log");
+    let (mut server, mut client) = start_shared_server(&endpoint, &log).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::NewCodex {
+                cwd: Some(cwd.clone()),
+                executable: Some(std::env::current_exe().unwrap()),
+                route: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        ..
+    } = shared_message(&mut client).await
+    else {
+        panic!("missing parent attachment");
+    };
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        submit("fixture-callback-parent", PromptDelivery::Asap),
+        None,
+    )
+    .await;
+    let mut returned = Vec::new();
+    while returned.len() < 2 {
+        let frame = shared_message(&mut client).await;
+        let ServerMessage::Update { update, .. } = frame else {
+            continue;
+        };
+        match update {
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                ..
+            })) if returned.is_empty() => {
+                fs::write(cwd.join("ordinary-admitted"), []).unwrap();
+            }
+            Update::CallbackEntered(rows) => {
+                let [row] = rows.as_slice() else {
+                    panic!("expected one child result");
+                };
+                assert!(row.succeeded && row.first_line.as_deref() == Some("child answer"));
+                assert!(!returned.contains(&row.task));
+                returned.push(row.task.clone());
+                fs::write(
+                    cwd.join(format!("callback-{}-admitted", returned.len())),
+                    [],
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    let conversation = ConversationId::parse(&conversation).unwrap();
+    let tasks = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let tasks =
+                Store::read_task_list(endpoint.state_dir().to_owned(), conversation.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(tasks.len(), 2, "duplicate request must not add a task");
+            if tasks
+                .iter()
+                .all(|task| task.delivery_state == TaskDeliveryState::Consumed)
+            {
+                break tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(tasks
+        .iter()
+        .all(|task| task.child_state == TaskChildState::Completed
+            && returned.iter().any(|id| id == task.id.as_str())));
+    assert_eq!(tasks[0].parent_binding, tasks[1].parent_binding);
+    assert_eq!(tasks[0].parent_epoch, tasks[1].parent_epoch);
+    let bridge =
+        serde_json::from_slice(&fs::read(cwd.join("managed-endpoint.json")).unwrap()).unwrap();
+    callback_denied(&bridge);
+    server.kill().await.unwrap();
+}
+
 pub(super) fn unattended_child(bridge: &Value) {
     let (ok, result) = tool(
         bridge,

@@ -48,6 +48,7 @@ pub struct CodexFactory {
     executable: Option<PathBuf>,
     command_approvals: bool,
     shared_steering: bool,
+    delegated_child: bool,
 }
 
 impl CodexFactory {
@@ -103,6 +104,11 @@ impl CodexFactory {
 
     pub fn with_shared_steering(mut self) -> Self {
         self.shared_steering = true;
+        self
+    }
+
+    pub fn for_delegated_child(mut self) -> Self {
+        self.delegated_child = true;
         self
     }
 
@@ -180,11 +186,13 @@ impl RuntimeFactory for CodexFactory {
         let executable = self.executable.clone();
         let command_approvals = self.command_approvals;
         let shared_steering = self.shared_steering;
+        let delegated_child = self.delegated_child;
         Ok(spawn_runtime(launch.binding, move |endpoint| {
             worker::run(
                 executable,
                 command_approvals,
                 shared_steering,
+                delegated_child,
                 launch,
                 endpoint,
             )

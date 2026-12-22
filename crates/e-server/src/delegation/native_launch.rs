@@ -10,6 +10,7 @@ pub struct NativeLaunch {
     pub backend: BackendId,
     pub cwd: PathBuf,
     pub(crate) execution: e_runtime::ExecutionBoundary,
+    pub(crate) delegated_child: bool,
     executable: Option<PathBuf>,
     pub(crate) prompts: Option<crate::prompts::Inputs>,
 }
@@ -20,6 +21,7 @@ impl NativeLaunch {
             backend,
             cwd,
             execution: e_runtime::ExecutionBoundary::Native,
+            delegated_child: false,
             prompts: None,
             executable: match backend {
                 BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE").map(PathBuf::from),
@@ -143,10 +145,17 @@ impl NativeLaunch {
             (BackendId::Claude, executable) => {
                 Box::new(crate::backends::claude::ClaudeFactory { executable })
             }
-            (BackendId::Codex, Some(path)) => {
-                Box::new(CodexFactory::new(path).with_approval_review())
+            (BackendId::Codex, executable) => {
+                let factory = executable
+                    .map(CodexFactory::new)
+                    .unwrap_or_default()
+                    .with_approval_review();
+                Box::new(if self.delegated_child {
+                    factory.for_delegated_child()
+                } else {
+                    factory
+                })
             }
-            (BackendId::Codex, None) => Box::new(CodexFactory::default().with_approval_review()),
             (BackendId::Antigravity, executable) => {
                 let mut factory = match executable {
                     Some(path) => AntigravityFactory::with_executable(path)?,

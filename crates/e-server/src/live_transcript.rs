@@ -241,6 +241,12 @@ impl LiveTranscript {
             .is_some_and(|input| input.state == DeliveryState::Accepted)
     }
 
+    pub(crate) fn ordinary_admitted(&self) -> bool {
+        self.native_input
+            .as_ref()
+            .is_some_and(|input| !input.context_excluded && input.state == DeliveryState::Accepted)
+    }
+
     pub async fn pi_rejection(&mut self, event: &AgentEvent) -> storage::Result<Option<String>> {
         let AgentEvent::Interaction(InteractionEvent::PromptRejected {
             request_id,

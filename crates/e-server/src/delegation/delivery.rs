@@ -180,6 +180,10 @@ impl CallbackBatch {
         }
     }
 
+    pub(super) fn entered_scope(&self) -> Option<&TaskId> {
+        self.entered.then(|| self.lead())
+    }
+
     pub(super) fn command_callback(&self) -> Option<&TaskId> {
         self.command.then(|| self.lead())
     }
@@ -235,6 +239,10 @@ impl NativeDelivery {
 
     pub(crate) fn command_callback(&self) -> Option<&TaskId> {
         self.batch.command_callback()
+    }
+
+    pub(crate) fn active_callback(&self) -> Option<&TaskId> {
+        self.batch.entered_scope()
     }
 
     pub fn dispatched(&mut self, operation: OperationId) {

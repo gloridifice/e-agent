@@ -2156,6 +2156,24 @@ impl Actor {
                     self.withdraw_approval()?;
                     self.withdraw_question("retired")?;
                 }
+                let owned_task_event = match &event {
+                    AgentEvent::Interaction(
+                        InteractionEvent::PromptAdmission {
+                            request_id,
+                            session_id,
+                            ..
+                        }
+                        | InteractionEvent::PromptSettlement {
+                            request_id,
+                            session_id,
+                            ..
+                        },
+                    ) if self.tasks.owns_delivery(operation) => self
+                        .log
+                        .as_ref()
+                        .is_some_and(|log| log.matches(operation, request_id, session_id)),
+                    _ => true,
+                };
                 let mut admitted = false;
                 let mut handled_locally = false;
                 let mut record_echo = false;
@@ -2231,7 +2249,9 @@ impl Actor {
                         snapshot.raw_call = None;
                     }
                 }
-                self.observe_task_result(operation, &event).await?;
+                if owned_task_event {
+                    self.observe_task_result(operation, &event).await?;
+                }
                 if let Some(log) = &mut self.log {
                     log.attach_assistant_source(&mut event);
                 }
