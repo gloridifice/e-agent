@@ -49,6 +49,7 @@ watch_child_job = threading.Event()
 job_command = None
 model_paths = []
 route_budgets = {}
+fixture_failed = threading.Event()
 
 
 class Messages(http.server.BaseHTTPRequestHandler):
@@ -56,6 +57,13 @@ class Messages(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        try:
+            self.respond()
+        except Exception:
+            fixture_failed.set()
+            raise
+
+    def respond(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         model_paths.append(self.path)
         assert self.path in ('/v1/messages', '/v1/messages?beta=true'), self.path
@@ -64,7 +72,10 @@ class Messages(http.server.BaseHTTPRequestHandler):
         request_text = '\n'.join(prompt_blocks).split('\n<user_request>\n', 1)[-1].split('\n<historical-reference>', 1)[0]
         markers = re.findall(r'probe-(?:managed-parent|managed-retire|managed-child|first|second|cancel|recovery|parent|child|approval|side|history)', request_text)
         tool_results = {block.get('tool_use_id') for block in prompt if isinstance(block, dict) and block.get('type') == 'tool_result'} if isinstance(prompt, list) else set()
-        if 'toolu_probe_search' in tool_results or 'toolu_probe_read' in tool_results:
+        if 'toolu_capture_read' in tool_results:
+            assert 'synthetic replay sample' in json.dumps(prompt), 'the real read did not return fixture content'
+            marker = 'probe-first'
+        elif 'toolu_probe_search' in tool_results or 'toolu_probe_read' in tool_results:
             marker = 'probe-history'
         elif 'toolu_probe_managed_retire' in tool_results:
             marker = 'probe-managed-retire'
@@ -149,8 +160,15 @@ class Messages(http.server.BaseHTTPRequestHandler):
                     lookup = ('toolu_probe_read', 'e_history_read', {'id':payload['records'][0]['id']})
                 else:
                     assert payload['message']['text'] == 'probe-first'
-        if lookup or spawn_child or spawn_job or spawn_approval or spawn_managed:
-            if lookup:
+        spawn_read = (Path(directory, 'sample.txt').exists() and marker == 'probe-first'
+                      and 'toolu_capture_read' not in history)
+        if Path(directory, 'sample.txt').exists() and marker == 'probe-second':
+            assert 'reply probe-first' in history, 'the second request lost its first answer'
+        if lookup or spawn_child or spawn_job or spawn_approval or spawn_managed or spawn_read:
+            if spawn_read:
+                tool_id, name, tool_input = 'toolu_capture_read', 'read', {'file_path':'sample.txt'}
+                assert name in {tool['name'] for tool in req['tools']}
+            elif lookup:
                 tool_id, suffix, tool_input = lookup
                 name, = [tool['name'] for tool in req['tools'] if tool['name'].endswith(suffix)]
             elif spawn_managed:
@@ -264,7 +282,7 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             release_child.set()
             (Path(directory) / 'mcp-helper-release').touch()
             server.shutdown()
-        sys.exit(0)
+        sys.exit(int(fixture_failed.is_set()))
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(('DSH_', 'DEEPSEEK_'))
            and key.upper() not in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NODE_USE_ENV_PROXY')}

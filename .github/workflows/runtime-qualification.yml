@@ -1,0 +1,58 @@
+name: Runtime qualification
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'tools/**', '.github/workflows/runtime-qualification.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test tools/acceptance/runtime-qualification.test.mjs tools/acceptance/desktop-plan.test.mjs
+      - run: node tools/runtime-qualify.mjs architecture --out "${{ runner.temp }}/qualification"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-architecture
+          path: ${{ runner.temp }}/qualification
+          retention-days: 7
+
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_NET_OFFLINE: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run deterministic qualification layers (not native or visual certification)
+        run: node tools/runtime-qualify.mjs offline --out "${{ runner.temp }}/qualification"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-offline
+          path: ${{ runner.temp }}/qualification
+          retention-days: 7

@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -7,23 +7,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import pty from 'node-pty';
 import xterm from '@xterm/headless';
+import { terminate } from './process.mjs';
 
 const windows = process.platform === 'win32';
 const exe = name => windows ? `${name}.exe` : name;
-
-// Own the service process explicitly: the normal auto-launched sibling can outlive e.
-export async function terminate(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = once(child, 'close');
-  if (windows) {
-    try {
-      execFileSync('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', timeout: 5000 });
-    } catch { child.kill(); }
-  } else {
-    try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-  }
-  await Promise.race([closed, delay(5000, null, { ref: false }).then(() => { throw Error('Process did not exit'); })]);
-}
 
 function environment(home) {
   const env = {};

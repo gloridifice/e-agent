@@ -1,0 +1,13 @@
+[
+  [
+    {"sessionUpdate":"usage_update","used":6610,"size":1000000},
+    {"sessionUpdate":"tool_call","toolCallId":"toolu_capture_read","title":"read","kind":"other","status":"in_progress","rawInput":{"file_path":"sample.txt"}},
+    {"sessionUpdate":"tool_call_update","toolCallId":"toolu_capture_read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"<path>sample.txt</path>\n<type>file</type>\n<content>\n1: synthetic replay sample\n\n(End of file - total 1 lines)\n</content>"}}]},
+    {"sessionUpdate":"agent_message_chunk","messageId":"replay-message-1","content":{"type":"text","text":"reply probe-first"}},
+    {"sessionUpdate":"usage_update","used":6676,"size":1000000}
+  ],
+  [
+    {"sessionUpdate":"agent_message_chunk","messageId":"replay-message-2","content":{"type":"text","text":"reply probe-second"}},
+    {"sessionUpdate":"usage_update","used":6700,"size":1000000}
+  ]
+]

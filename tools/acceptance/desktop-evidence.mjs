@@ -101,6 +101,7 @@ export function evidence(dir, row, hosted) {
       throw Error('invalid composite');
     mkdirSync(join(dir, 'screenshots'), { recursive: true });
     row.image = `screenshots/${row.id}.png`;
+    row.imageSha256 = createHash('sha256').update(png).digest('hex');
     writeFileSync(join(dir, row.image), png);
     row.visual = 'pending';
   }
