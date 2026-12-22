@@ -401,7 +401,7 @@ impl Desktop {
                     row()
                         .gap(px(6.))
                         .child(glyph(Glyph::ChevronRight, 14.))
-                        .child(tr("4 项活动", "4 activities")),
+                        .child("Bash cargo check"),
                 );
             } else {
                 for (symbol, verb, path) in [

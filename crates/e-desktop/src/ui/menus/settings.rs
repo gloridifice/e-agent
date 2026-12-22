@@ -269,14 +269,27 @@ impl Desktop {
                     click(cx, |s, _, _| s.show_key_hints = !s.show_key_hints),
                 ),
             )
-            .child(column().flex_none().gap(px(6.))
-                .child(section(tr("条目显示模式", "Activity display"), cx))
-                .child(modes)
-                .child(description(if self.compact_tool_calls {
-                    tr("只显示最新的工具调用或思考，分组结束后收起全部条目。", "Show only the latest tool call or thought, then collapse the entire group.")
-                } else {
-                    tr("显示全部条目，长分组结束后折叠中间部分。", "Show all activity, then fold the middle of long groups.")
-                }, cx)))
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(section(tr("条目显示模式", "Activity display"), cx))
+                    .child(modes)
+                    .child(description(
+                        if self.compact_tool_calls {
+                            tr(
+                                "每组默认只显示最近一次工具调用，点击展开。",
+                                "Show the latest tool call in each group. Click to expand.",
+                            )
+                        } else {
+                            tr(
+                                "显示全部条目，长分组结束后折叠中间部分。",
+                                "Show all activity, then fold the middle of long groups.",
+                            )
+                        },
+                        cx,
+                    )),
+            )
             .child(self.font_settings(narrow, w, cx))
             .child(
                 column()

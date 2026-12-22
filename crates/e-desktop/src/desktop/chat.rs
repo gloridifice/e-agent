@@ -103,7 +103,7 @@ pub struct PreviewPane {
 }
 
 pub struct Motion {
-    pub old_title: Option<(String, Instant)>,
+    pub old_title: Option<(SharedString, Instant)>,
     pub flight: Option<crate::content::SendFlight>,
     pub callbacks: crate::content::callback::Motion,
     pub return_to_bottom: Option<Transition<f32>>,
@@ -481,7 +481,7 @@ impl Chat {
         if self.transcript.expanded.remove(&token).is_none() {
             self.transcript.expanded.insert(token, fold.live());
         }
-        let compact = matches!(fold, crate::content::Fold::Entries { .. });
+        let compact = !matches!(fold, crate::content::Fold::Middle(_));
         let rows = self.transcript.grouped_rows(compact);
         if let Some(list) = &self.viewport.list {
             let old = self.transcript.rows.len();

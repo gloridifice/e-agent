@@ -265,42 +265,18 @@ impl Desktop {
     }
 
     fn animated_title(&self, key: Key, title: SharedString, w: &Window) -> Div {
-        if !self.reduced
-            && !self.system_reduced
-            && let Some((old, at)) = self
-                .chats
-                .get(&key)
-                .and_then(|c| c.motion.old_title.as_ref())
-        {
-            let t = at.elapsed().as_secs_f32() / 0.24;
-            if t < 1. {
-                w.request_animation_frame();
-                let p = t * t * (3. - 2. * t);
-                return div()
-                    .relative()
-                    .overflow_hidden()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .relative()
-                            .top(px(5. * (1. - p)))
-                            .opacity(p)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(px(-5. * p))
-                            .opacity(1. - p)
-                            .truncate()
-                            .child(old.clone()),
-                    );
-            }
-        }
-        div().min_w_0().truncate().child(title)
+        let previous = self
+            .chats
+            .get(&key)
+            .and_then(|c| c.motion.old_title.as_ref())
+            .filter(|_| !self.reduced && !self.system_reduced)
+            .map(|(old, at)| (old, *at));
+        crate::motion::slide_label(
+            &title,
+            previous,
+            |label| div().min_w_0().truncate().child(label.clone()),
+            w,
+        )
     }
     fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
         let colors = crate::theme::colors(cx);
