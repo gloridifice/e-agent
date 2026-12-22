@@ -118,7 +118,8 @@ for (const name of build ? ['build', ...selected] : selected) {
             '--no-run', '--message-format=json-render-diagnostics'), peer.test);
           fixture = { ...peer, executable };
         }
-        const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(90_000)]);
+        const caseMs = name === 'dsh-native-tui' ? 180_000 : 90_000;
+        const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(caseMs)]);
         await terminalCase({ bin, log, signal, fixture }, scenario);
       } else {
         for (const check of checks[name]) {

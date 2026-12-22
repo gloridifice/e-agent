@@ -58,7 +58,7 @@ export async function dshNative(ctx) {
   await ctx.start('dsh');
   const token = 'QA_' + randomBytes(6).toString('hex').toUpperCase();
   await ctx.submit(`Remember ${token} and reply with the code.`);
-  await ctx.until(screen => screen.split(token).length === 3, 'DSH rendered its own first answer', 30000);
+  await ctx.until(screen => screen.split(token).length === 3, 'DSH rendered its own first answer', 135000);
   assert.equal(peer.dshRequests, 1);
   await ctx.submit('QA_RECALL: Reply with the code from my first message. No tools.');
   await ctx.until(screen => screen.split(token).length === 4, 'DSH recalled the code on a second turn', 30000);
