@@ -18,7 +18,7 @@ impl Mobile {
             Item::Thinking(_) | Item::Tool { .. } | Item::Progress(_) => {
                 unreachable!("activity block")
             }
-            Item::Notice(text) | Item::TurnOutcome(text) => {
+            Item::Notice(text) | Item::TurnOutcome(text) | Item::Failure { text, .. } => {
                 return column()
                     .flex_shrink_0()
                     .text_center()

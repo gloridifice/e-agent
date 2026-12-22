@@ -387,7 +387,7 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
             "queued":s.waiting.len(),"paused":s.callbacks_paused,"responding":s.responding,
             "phase":s.waiting.first().map(|q| q.entry.phase),"atEnd":c.viewport.at_end(),
             "queuedRoute":s.waiting.first().map(|q| &q.entry.route),
-            "codexRejected":c.transcript.items.iter().rev().take(4).any(|i| matches!(i, Item::TurnOutcome(text) if text.contains("Codex") && text.contains("executable"))),
+            "codexRejected":c.transcript.items.iter().rev().take(4).any(|i| matches!(i, Item::Failure { text, .. } if text.contains("Codex") && text.contains("executable"))),
             "draft":c.input_editor().map(|e| e.read(cx).value().chars().take(256).collect::<String>()),
             "answers":answers,"tools":tools,"results":results,
             "preview":c.selected_index(),"collapsed":c.panels_collapsed()

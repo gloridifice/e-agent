@@ -57,6 +57,36 @@ pub fn search_field(
     cx: &App,
     configure: impl FnOnce(Input) -> Input,
 ) -> Div {
+    search_field_shell(
+        hinted_input(
+            state,
+            Input::new(state).appearance(false),
+            label,
+            InputSize::Small,
+            cx,
+            configure,
+        ),
+        cx,
+    )
+}
+
+/// The search field's paint without a native editor or input handlers.
+pub fn search_field_face(value: &str, label: &'static str, cx: &App) -> Div {
+    let size = InputSize::Small;
+    let text = if value.is_empty() {
+        input_hint(label, size, cx)
+    } else {
+        div()
+            .input_text_size(size)
+            .line_height(rems(1.25))
+            .text_color(rgb(theme::colors(cx).text))
+            .truncate()
+            .child(value.to_owned())
+    };
+    search_field_shell(row().input_h(size).px(size.input_px()).child(text), cx)
+}
+
+fn search_field_shell(field: impl IntoElement, cx: &App) -> Div {
     row()
         .px(px(12.))
         .min_h(px(36.))
@@ -65,14 +95,7 @@ pub fn search_field(
         .gap(px(6.))
         .text_color(rgb(theme::colors(cx).text_secondary))
         .child(glyph(crate::Glyph::Search, 14.))
-        .child(div().min_w_0().flex_1().child(hinted_input(
-            state,
-            Input::new(state).appearance(false),
-            label,
-            InputSize::Small,
-            cx,
-            configure,
-        )))
+        .child(div().min_w_0().flex_1().child(field))
 }
 
 pub fn input(state: &Entity<InputState>, cx: &App) -> Input {

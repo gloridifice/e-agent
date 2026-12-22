@@ -75,6 +75,7 @@ pub struct Transcript {
     pub rows: Vec<crate::content::Row>,
     pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
     pub(super) expanded: HashMap<usize, bool>,
+    pub expanded_failures: std::collections::HashSet<usize>,
     pub sent_files: attachments::History,
     pub citation_replies: crate::ui::citations::VisibleReplies,
     pub last_answer: Option<usize>,
@@ -404,6 +405,11 @@ impl Transcript {
         let older = batch.older;
         let result = self.index.apply(&mut self.items, batch);
         if let Applied::Changed { last_answer, .. } = &result {
+            self.expanded_failures.retain(|&token| {
+                self.index
+                    .resolve(token)
+                    .is_some_and(|i| matches!(self.items[i], Item::Failure { .. }))
+            });
             self.older = older;
             self.last_answer = last_answer.map(|i| self.index.token(i));
             self.timing_tools = self
@@ -464,6 +470,25 @@ impl Viewport {
 }
 
 impl Chat {
+    pub fn toggle_failure(&mut self, source: crate::port::transcript::Source) {
+        let Some(index) = self.transcript.index.current(source) else {
+            return;
+        };
+        let token = self.transcript.index.token(index);
+        if !self.transcript.expanded_failures.remove(&token) {
+            self.transcript.expanded_failures.insert(token);
+        }
+        if let Some(row) = Transcript::row_for_item(&self.transcript.rows, index) {
+            if let Some(list) = &self.viewport.list {
+                list.remeasure_items(row..row + 1);
+            }
+            self.gallery.heights.remove(&row);
+            self.gallery.dirty = true;
+        }
+        self.viewport.manual_scroll = true;
+        self.motion.return_to_bottom = None;
+    }
+
     pub fn toggle_fold(&mut self, token: usize) {
         let Some(key) = self.transcript.index.resolve(token) else {
             return;

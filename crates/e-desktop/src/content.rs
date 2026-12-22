@@ -5,6 +5,7 @@ use e_runtime::{
     shared_session::{BtwExchange, BtwState},
     tool_observation::PROTECTED_DETAIL,
 };
+mod failure;
 mod file_label;
 mod indicator;
 pub(crate) use indicator::AnimationClock;
@@ -85,6 +86,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Notice(_) | Item::Progress(_) | Item::Status(_) | Item::TurnOutcome(_) => {
             tr("提示", "Notice")
         }
+        Item::Failure { .. } => tr("错误", "Error"),
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
             let title = &label[..label.floor_char_boundary(512)];
@@ -108,6 +110,7 @@ pub fn text(item: &Item) -> &str {
         | Item::Answer(crate::port::Answer { text: s, .. })
         | Item::Thinking(s)
         | Item::Notice(s)
+        | Item::Failure { text: s, .. }
         | Item::Progress(s)
         | Item::TurnOutcome(s) => s,
         Item::Skill { original, .. } => original,
@@ -882,6 +885,22 @@ pub fn transcript(
             }
             Item::Progress(label) => stack = stack.child(progress(label.clone(), &frame.clock, cx)),
             Item::Status(s) => stack = stack.child(status::row(s, &frame.clock, cx)),
+            Item::Failure { text, code } => {
+                let body = window.with_element_namespace(("failure-body", key), |window| {
+                    shared_body(token, text, window)
+                });
+                stack = stack.child(failure::FailureRow {
+                    body,
+                    kind: failure::classify(text, code.as_deref()),
+                    expanded: chat.transcript.expanded_failures.contains(&token),
+                    width: px(deck.width.max(1.)),
+                    key,
+                    index: i,
+                    token,
+                    source: chat.transcript.index.source(i),
+                    view: cx.weak_entity(),
+                });
+            }
             Item::Notice(notice) | Item::TurnOutcome(notice) => {
                 stack = stack.child(
                     div()

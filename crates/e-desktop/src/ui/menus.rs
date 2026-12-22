@@ -1160,7 +1160,6 @@ impl Desktop {
         match m {
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
-            Menu::History(kind) => return self.project_history_popup(kind, p, w, cx),
             Menu::Settings => {
                 return self
                     .settings_modal(settings_progress, w, cx)

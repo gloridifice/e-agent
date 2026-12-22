@@ -1970,10 +1970,11 @@ impl Render for Desktop {
                 root = root.child(self.settings_exit(page, t, w, cx));
             }
         }
-        if let Some((menu, point)) = self.menu {
-            root = root.child(self.overlay(menu, point, progress, w, cx));
-        } else if let Some(popup) = self.completion_overlay(w, cx) {
-            root = root.child(popup);
+        root = root.children(self.project_history_overlay(w, cx));
+        match self.menu {
+            Some((Menu::History(_), _)) => {}
+            Some((menu, point)) => root = root.child(self.overlay(menu, point, progress, w, cx)),
+            None => root = root.children(self.completion_overlay(w, cx)),
         }
         if let Some(overlay) = self.attachment_overlay(w, cx) {
             root = root.child(overlay);

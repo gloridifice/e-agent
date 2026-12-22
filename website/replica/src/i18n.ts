@@ -66,6 +66,8 @@ const messages = {
   copied: ['已复制', 'Copied'],
   copy: ['复制', 'Copy'],
   collapse: ['收起', 'Collapse'],
+  errorDetails: ['展开详情', 'Show details'],
+  htmlError: ['上游返回了 HTML 错误页面', 'Upstream returned an HTML error page'],
   showRows: ['展开 {n} 行', 'Show {n} rows'],
   read: ['读取', 'Read'],
   galleryHelp: [

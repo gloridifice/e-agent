@@ -89,6 +89,10 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
             timing: ToolTiming,
         },
         Notice(String),
+        Failure {
+            text: String,
+            code: Option<String>,
+        },
         Progress(String),
         Status(status::Status),
         TurnOutcome(String),
