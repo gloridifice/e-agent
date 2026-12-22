@@ -349,6 +349,12 @@ pub(super) fn acp() {
             "initialize" => {
                 json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{}}},"authMethods":if cursor {json!([{"id":"cursor_login","name":"Cursor Login"}])}else{json!([])}})
             }
+            "cursor/list_available_models" if cursor => {
+                emit(
+                    json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32601,"message":"Method not found"}}),
+                );
+                continue;
+            }
             "session/new" => {
                 if cwd.join("deny").exists() {
                     let canonical = cwd.canonicalize().unwrap();
