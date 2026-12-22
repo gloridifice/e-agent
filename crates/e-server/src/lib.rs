@@ -14,8 +14,6 @@ pub mod host_catalog;
 pub mod live_transcript;
 pub(crate) mod model_aliases;
 pub mod model_probes;
-mod native_acp;
-mod native_process;
 mod permissions;
 mod prompts;
 pub mod remote_resources;

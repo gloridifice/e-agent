@@ -1,5 +1,5 @@
 use super::pi::{adapter::PiAdapter, protocol::RpcRecord};
-use crate::native_acp::tool;
+use e_agent_acp::tool;
 use e_runtime::agent::{ActivityState, AgentEvent, TimelineEvent, TimelineFact, ToolActivity};
 use serde_json::{json, Value};
 

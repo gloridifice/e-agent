@@ -5,8 +5,7 @@ use e_runtime::BackendId;
 
 use crate::backends::{antigravity, claude, codex};
 
-pub(crate) mod window;
-pub use window::Window;
+pub use e_agent_adapter::usage::Window;
 
 pub use e_runtime::local_catalog::USAGE_AGENTS as SUPPORTED;
 

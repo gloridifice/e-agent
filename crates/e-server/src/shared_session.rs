@@ -41,24 +41,29 @@ mod presence;
 mod remote;
 use remote::Remote;
 
+impl e_agent_adapter::mcp::Endpoint for crate::delegation::Bridge {
+    fn host_mcp(&self) -> e_runtime::HostMcpServer {
+        self.host_mcp()
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        self.tool_names().collect()
+    }
+
+    fn listed(&self) -> bool {
+        self.listed()
+    }
+}
+
 fn parent_mcp(
     backend: e_runtime::BackendId,
     guidance: crate::backends::Guidance,
 ) -> (
-    crate::backends::ParentMcp<crate::delegation::Bridge>,
-    tokio::sync::oneshot::Receiver<Option<crate::delegation::Bridge>>,
+    e_agent_adapter::mcp::ParentMcp<crate::delegation::Bridge>,
+    oneshot::Receiver<Option<crate::delegation::Bridge>>,
 ) {
-    use crate::{
-        backends::{McpCandidate, ParentMcp},
-        delegation::Bridge,
-    };
-    ParentMcp::new(guidance, move || async move {
-        Ok(McpCandidate::new(
-            Bridge::shared_mcp(backend).await?,
-            Bridge::host_mcp,
-            |bridge| bridge.tool_names().collect(),
-            Bridge::listed,
-        ))
+    e_agent_adapter::mcp::ParentMcp::new(guidance, move || {
+        crate::delegation::Bridge::shared_mcp(backend)
     })
 }
 

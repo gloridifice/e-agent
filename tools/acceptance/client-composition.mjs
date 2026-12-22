@@ -4,20 +4,21 @@ import { parseArgs } from 'node:util';
 
 const darwin = 'aarch64-apple-darwin';
 const gpui = /^(?:yummy-gpui|gpui(?:-|$))/;
+const adapter = /^(?:e-adapter-|e-agent-(?:acp|adapter)$)/;
 const rules = {
-  desktop: { root: 'e-desktop', target: darwin, deny: ['e-server', 'e-agent'],
+  desktop: { root: 'e-desktop', target: darwin, deny: ['e-server', 'e-agent', adapter],
     forbidFeatures: { 'e-client': ['direct'] } },
-  tui: { root: 'e-tui', target: darwin, deny: ['e-desktop', 'e-native-ui', gpui] },
+  tui: { root: 'e-tui', target: darwin, deny: ['e-desktop', 'e-native-ui', gpui, adapter] },
   terminal: { root: 'e-agent', target: darwin, deny: ['e-desktop', 'e-native-ui', gpui] },
   'native-ui': { root: 'e-native-ui', target: darwin, require: 'e-frontend', deny: [
     'e-agent', 'e-agent-store', 'e-client', 'e-desktop', 'e-runtime', 'e-server', 'e-tui', 'e-visitor',
-    'quinn', 'rusqlite', 'libsqlite3-sys',
+    'quinn', 'rusqlite', 'libsqlite3-sys', adapter,
   ] },
   mobile: { target: 'aarch64-apple-ios-sim', forbidFeatures: {
     'e-client': ['local', 'lan', 'local-catalog'], 'e-runtime': ['local'],
   }, deny: [
     'e-agent', 'e-agent-store', 'e-desktop', 'e-server', 'e-tui', 'rusqlite', 'libsqlite3-sys',
-    'portable-pty', 'alacritty_terminal',
+    'portable-pty', 'alacritty_terminal', adapter,
   ] },
 };
 

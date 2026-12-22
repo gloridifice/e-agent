@@ -2,8 +2,8 @@
 name = "e-desktop"
 version.workspace = true
 edition = "2024"
+publish.workspace = true
 license.workspace = true
-publish = false
 
 [lints.clippy]
 disallowed_types = "deny"

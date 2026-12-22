@@ -20,21 +20,17 @@ fn command() -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "MCP helper path must be UTF-8"))
 }
 
-pub(crate) fn claude(mcp: &e_runtime::HostMcpServer) -> io::Result<Value> {
-    Ok(json!({"type":"stdio", "command":command()?, "args":[ARG],
-        "env":{(URL_ENV):mcp.url, (TOKEN_ENV):mcp.bearer_token}}))
-}
-
-pub(crate) fn descriptor(mcp: &e_runtime::HostMcpServer) -> io::Result<Value> {
-    Ok(json!({
-        "name": mcp.name,
-        "command": command()?,
-        "args": [ARG],
-        "env": [
-            {"name": URL_ENV, "value": mcp.url},
-            {"name": TOKEN_ENV, "value": mcp.bearer_token}
-        ]
-    }))
+pub(crate) fn helper(
+    mcp: &e_runtime::HostMcpServer,
+) -> io::Result<e_agent_adapter::mcp::StdioHelper> {
+    Ok(e_agent_adapter::mcp::StdioHelper {
+        command: command()?,
+        args: vec![ARG.into()],
+        env: vec![
+            (URL_ENV.into(), mcp.url.clone()),
+            (TOKEN_ENV.into(), mcp.bearer_token.clone()),
+        ],
+    })
 }
 
 fn endpoint() -> io::Result<(SocketAddrV4, String)> {

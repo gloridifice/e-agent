@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-const helper = readFileSync(new URL("../src/backends/pi/model_discovery.mjs", import.meta.url), "utf8");
+const helper = readFileSync(new URL("../../adapters/e-adapter-pi/src/model_discovery.mjs", import.meta.url), "utf8");
 const name = "@earendil-works/pi-coding-agent";
 const version = "1.10.0";
 const bin = "dist/bundle/cli.js";
