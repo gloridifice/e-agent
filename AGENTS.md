@@ -11,7 +11,9 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `crates/e-runtime/` — headless runtime contracts and worker infrastructure.
 - `crates/e-client/` — headless host selection, visitor access, subscriptions and conversation projection.
 - `crates/e-mobile/` — [iOS remote-only visitor](doco/guides/mobile-ios.md). Check its production graph separately from workspace builds.
-- `crates/e-server/` — session service, LAN gateway and native backend modules. The `e-server` executable belongs to `e-agent`.
+- `crates/e-server/` — session service, LAN gateway and native adapter composition. The `e-server` executable belongs to `e-agent`.
+- `crates/adapters/e-adapter-*/` — one native protocol implementation per crate. Do not import peer adapters or the host.
+- `crates/e-agent-adapter/` and `crates/e-agent-acp/` — shared native worker infrastructure and ACP protocol support.
 - `crates/e-agent-store/` — application storage, offline maintenance, artifacts and worktree tracking.
 - `crates/e-native-ui/` — shared GPUI controls, themes, assets and rich text rendering.
 - `crates/e-tui/` — runtime-neutral TUI frontend.
@@ -47,7 +49,7 @@ Exact fields, defaults, registries, and capacities come from source, tests, sche
 - Do not update `README.md` without explicit user permission. Keep it concise and user-facing; do not add implementation detail there.
 - When changing user-visible interaction keys, update the `e-tui` help overlay; update the README quick reference only when applicable and explicitly authorized by the user.
 - Keep comments minimal; do not add comments that merely restate code.
-- Follow [development guidance](doco/guides/development.md) for dependency ownership and repository commands.
+- Follow [development guidance](doco/guides/development.md) for dependency ownership and repository commands. Keep workspace packages non-publishable; ship binaries and support installation from source.
 - Maintain detailed documentation only in `doco/`. Keep root and crate READMEs concise, and delete obsolete documents instead of preserving history or archive trees; Git retains prior versions.
 
 ## Change policy

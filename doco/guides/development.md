@@ -210,7 +210,9 @@ Sign in and out using the native agent CLI (for Pi, run `pi` and use its `/login
 
 Cargo uses the official crates.io registry. Add dependencies to the owning package manifest:
 
-- Native backends and session service: `crates/e-server/Cargo.toml`
+- Agent-specific code: `crates/adapters/e-adapter-<name>/Cargo.toml`
+- Shared process and protocol support: `crates/e-agent-adapter/Cargo.toml` and `crates/e-agent-acp/Cargo.toml`
+- Session service and adapter composition: `crates/e-server/Cargo.toml`
 - Application composition, effects, and executable targets: `crates/e-agent/Cargo.toml`
 - Headless contracts and worker infrastructure: `crates/e-runtime/Cargo.toml`
 - Execution host selection and headless client: `crates/e-client/Cargo.toml`
