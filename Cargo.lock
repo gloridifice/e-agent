@@ -2354,6 +2354,7 @@ dependencies = [
  "base64 0.22.1",
  "e-agent-acp",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "serde",
  "serde_json",
@@ -2365,6 +2366,7 @@ name = "e-adapter-claude"
 version = "0.3.0"
 dependencies = [
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "getrandom 0.4.3",
  "serde_json",
@@ -2378,6 +2380,7 @@ version = "0.3.0"
 dependencies = [
  "chrono",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "serde",
  "serde_json",
@@ -2394,6 +2397,7 @@ dependencies = [
  "directories",
  "e-agent-acp",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "libc",
  "serde_json",
@@ -2409,6 +2413,7 @@ dependencies = [
  "directories",
  "e-agent-acp",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "serde",
  "serde-saphyr",
@@ -2425,6 +2430,7 @@ dependencies = [
  "chrono",
  "directories",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-runtime",
  "e-tui",
  "getrandom 0.4.3",
@@ -2489,6 +2495,13 @@ dependencies = [
  "tokio",
  "winapi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "e-agent-kernel"
+version = "0.3.0"
+dependencies = [
+ "e-runtime",
 ]
 
 [[package]]
@@ -2663,6 +2676,7 @@ dependencies = [
  "e-adapter-pi",
  "e-agent-acp",
  "e-agent-adapter",
+ "e-agent-kernel",
  "e-agent-store",
  "e-runtime",
  "futures-util",

@@ -178,10 +178,9 @@ async fn run(
     let route = launch.route().cloned();
     let mut worker = launch.open(binding, None)?;
     let result = tokio::select! {
+        biased;
         _ = stop.wait_for(|stop| *stop) => Ok(BtwState::Interrupted),
-        answer = timeout(Duration::from_secs(300), answer(&mut worker, backend, &cwd, route.as_ref(), prompt)) => {
-            answer.context("Side question timed out").and_then(|result| result).map(BtwState::Answered)
-        }
+        answer = answer(&mut worker, backend, &cwd, route.as_ref(), prompt) => answer.map(BtwState::Answered),
     };
     worker
         .shutdown()
@@ -197,9 +196,11 @@ async fn answer(
     route: Option<&ModelSelection>,
     prompt: String,
 ) -> anyhow::Result<String> {
+    use e_agent_kernel::timing;
     let pi = backend == BackendId::Pi;
-    timeout(
-        crate::backends::readiness_timeout(backend),
+    let budget = timing::startup_budget(backend, Instant::now().into_std());
+    tokio::time::timeout_at(
+        budget.deadline().into(),
         crate::delegation::confirm_launch(worker, ExecutionBoundary::Native, pi, cwd, route),
     )
     .await
@@ -215,9 +216,24 @@ async fn answer(
             }),
         })
         .map_err(|_| anyhow::anyhow!("Side question worker closed"))?;
+    timeout(
+        timing::SIDE_ANSWER_LIMIT,
+        collect_answer(worker, backend, operation),
+    )
+    .await
+    .context("Side question timed out")?
+}
+
+async fn collect_answer(
+    worker: &mut RuntimeHandle,
+    backend: BackendId,
+    operation: OperationId,
+) -> anyhow::Result<String> {
+    use e_agent_kernel::turn::{DetachedTurn, Settlement};
+    let pi = backend == BackendId::Pi;
+    let mut turn = DetachedTurn::new(worker.binding(), operation, backend);
     let mut answer = String::new();
     let mut outcome = None;
-    let mut finished = false;
     loop {
         let event = worker
             .recv()
@@ -225,6 +241,21 @@ async fn answer(
             .context("Side question ended without confirmation")?;
         if event.binding != worker.binding() {
             continue;
+        }
+        let pi_dispatch = pi
+            && matches!(&event.kind,
+            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
+                if request_id.starts_with("pie-prompt-"));
+        match turn.observe(&event, pi_dispatch) {
+            Settlement::Run => break,
+            Settlement::LocalInput => {
+                anyhow::bail!("The agent handled the side question without a model turn")
+            }
+            Settlement::CancelledBeforeAdmission => {
+                anyhow::bail!("Side question was cancelled before admission")
+            }
+            Settlement::Held => anyhow::bail!("Side question settlement unconfirmed"),
+            Settlement::Pending => {}
         }
         match event.kind {
             RuntimeEventKind::Error(error) => anyhow::bail!("{}", error.message),
@@ -236,17 +267,12 @@ async fn answer(
                     anyhow::bail!("The agent rejected this side question")
                 }
                 InteractionEvent::Error { message, .. } => anyhow::bail!("{message}"),
-                InteractionEvent::PromptSettlement { confirmed, .. }
-                    if event.operation == Some(operation) =>
-                {
-                    ensure!(confirmed, "Side question settlement unconfirmed");
-                    break;
-                }
                 _ => {}
             },
             RuntimeEventKind::CapturedTool { record, .. }
             | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-                if pi || event.operation == Some(operation) =>
+                if (pi && turn.dispatched() && event.operation.is_none())
+                    || event.operation == Some(operation) =>
             {
                 match record.fact {
                     TimelineFact::RunStarted
@@ -255,7 +281,6 @@ async fn answer(
                     | TimelineFact::ToolResult { .. }
                     | TimelineFact::ToolSnapshot { .. } => {
                         answer.clear();
-                        finished = false;
                         outcome = None;
                     }
                     TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
@@ -275,13 +300,9 @@ async fn answer(
                     } => {
                         outcome = Some((reason, error_message, error_code));
                     }
-                    TimelineFact::RunFinished => finished = true,
                     _ => {}
                 }
             }
-            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(
-                AgentStatus::Idle,
-            ))) if pi && finished => break,
             _ => {}
         }
     }

@@ -22,6 +22,7 @@ e-adapter-cursor.workspace = true
 e-adapter-dsh.workspace = true
 e-adapter-pi.workspace = true
 e-agent-adapter.workspace = true
+e-agent-kernel.workspace = true
 e-agent-store = { workspace = true, features = ["host"] }
 e-runtime.workspace = true
 anyhow = "1"

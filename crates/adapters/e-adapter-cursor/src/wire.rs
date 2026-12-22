@@ -8,7 +8,10 @@ use e_agent_acp::{rpc_error, RpcError, Transport};
 
 pub(super) const CONTROL: Duration = Duration::from_secs(20);
 
-pub(super) async fn initialize(transport: &mut Transport) -> Result<Value, RuntimeError> {
+pub(super) async fn initialize(
+    transport: &mut Transport,
+    limit: Duration,
+) -> Result<Value, RuntimeError> {
     let result = exchange(
         transport,
         "initialize",
@@ -17,6 +20,7 @@ pub(super) async fn initialize(transport: &mut Transport) -> Result<Value, Runti
             "clientCapabilities":{"_meta":{"parameterizedModelPicker":true}},
             "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
         }),
+        limit,
     )
     .await?;
     if result["protocolVersion"].as_u64() != Some(1) {
@@ -36,6 +40,7 @@ pub(super) async fn initialize(transport: &mut Transport) -> Result<Value, Runti
 
 pub(super) async fn read_metadata(
     transport: &mut Transport,
+    limit: Duration,
     notification: impl FnMut(&str, Value) -> Result<(), RuntimeError>,
 ) -> Result<ModelProvider, RuntimeError> {
     const UNSUPPORTED: &str = "Cursor Agent did not provide a qualified ACP model directory";
@@ -43,7 +48,7 @@ pub(super) async fn read_metadata(
         .exchange(
             "cursor/list_available_models",
             json!({}),
-            CONTROL,
+            limit,
             notification,
             refuse,
         )
@@ -62,9 +67,10 @@ pub(super) async fn exchange(
     transport: &mut Transport,
     method: &str,
     params: Value,
+    limit: Duration,
 ) -> Result<Value, RuntimeError> {
     transport
-        .exchange(method, params, CONTROL, |_, _| Ok(()), refuse)
+        .exchange(method, params, limit, |_, _| Ok(()), refuse)
         .await?
         .map_err(setup_error)
 }

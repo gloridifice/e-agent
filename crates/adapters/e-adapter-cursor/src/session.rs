@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
+use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, PromptClock, StartupStage};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, InteractionEvent, MessageSource,
@@ -7,14 +8,14 @@ use e_runtime::{
     },
     delegation_guidance::acp_prompt_with_instructions,
     tool_observation::{ToolCall, ToolInvocation},
-    AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities, LaunchRequest,
-    OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind as Kind,
-    RuntimeEventKind, RuntimeEventSender, Support,
+    AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, BackendId, Capabilities,
+    LaunchRequest, OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError,
+    RuntimeErrorKind as Kind, RuntimeEventKind, RuntimeEventSender, Support,
 };
 use serde_json::{json, Value};
 use tokio::{
     sync::oneshot,
-    time::{sleep_until, Instant},
+    time::{timeout_at, Instant},
 };
 
 use e_agent_acp::{
@@ -28,8 +29,7 @@ use super::{
     Profile, Retry, AUTH, PROVIDER,
 };
 
-const TURN: Duration = Duration::from_secs(30 * 60);
-const STOP: Duration = Duration::from_secs(15);
+const BACKEND: BackendId = BackendId::Cursor;
 pub const MAX_PROMPT_TEXT: usize = 1024 * 1024;
 const SEGMENT_BYTES: usize = 256 * 1024;
 const MAX_TURN_TEXT: usize = 8 * SEGMENT_BYTES;
@@ -43,6 +43,7 @@ pub(super) async fn run<T>(
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
 ) -> Result<(), RuntimeError> {
     let mut shutdown = endpoint.shutdown.clone();
+    let mut budget = startup_budget(BACKEND, Instant::now().into_std());
     let (launcher, target) = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
@@ -59,7 +60,7 @@ pub(super) async fn run<T>(
     let result = tokio::select! {
         biased;
         _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
-        result = create_session(&mut transport, &wire_workspace, parent.as_ref()) => result,
+        result = bounded_create_session(&mut transport, &wire_workspace, parent.as_ref(), budget) => result,
     };
     let mut guards = None;
     let result = match (result, target) {
@@ -88,13 +89,14 @@ pub(super) async fn run<T>(
             }) else {
                 return Ok(());
             };
+            budget = startup_budget(BACKEND, Instant::now().into_std());
             transport = start.transport;
             profile = start.profile;
             guards = Some(start.guards);
             tokio::select! {
                 biased;
                 _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
-                result = create_session(&mut transport, &wire_workspace, parent.as_ref()) => result,
+                result = bounded_create_session(&mut transport, &wire_workspace, parent.as_ref(), budget) => result,
             }
         }
         (result, _) => result,
@@ -110,7 +112,7 @@ pub(super) async fn run<T>(
                     launch.system_guidance = parent.guidance(managed)?;
                     parent.confirm(bridge)?;
                 }
-                connected(&mut transport, &launch, &mut endpoint, result, managed).await
+                connected(&mut transport, &launch, &mut endpoint, result, managed, budget).await
             } => result,
         },
         Err(error) => Err(error),
@@ -120,13 +122,39 @@ pub(super) async fn run<T>(
     result
 }
 
+type Created<T> = Result<(Value, Option<e_agent_adapter::mcp::McpCandidate<T>>), RpcError>;
+
+async fn bounded_create_session<T>(
+    transport: &mut Transport,
+    workspace: &str,
+    parent: Option<&e_agent_adapter::mcp::ParentMcp<T>>,
+    budget: Budget,
+) -> Result<Created<T>, RuntimeError> {
+    timeout_at(
+        budget.deadline().into(),
+        create_session(transport, workspace, parent, budget),
+    )
+    .await
+    .map_err(|_| {
+        error(
+            Kind::Uncertain,
+            "Cursor startup deadline exceeded; no input was sent",
+        )
+    })?
+}
+
+fn startup_limit(budget: Budget, stage: StartupStage) -> Duration {
+    startup_stage(BACKEND, stage, budget, Instant::now().into_std())
+}
+
 async fn create_session<T>(
     transport: &mut Transport,
     wire_workspace: &str,
     parent: Option<&e_agent_adapter::mcp::ParentMcp<T>>,
-) -> Result<Result<(Value, Option<e_agent_adapter::mcp::McpCandidate<T>>), RpcError>, RuntimeError>
-{
-    let result = wire::initialize(transport).await?;
+    budget: Budget,
+) -> Result<Created<T>, RuntimeError> {
+    let result =
+        wire::initialize(transport, startup_limit(budget, StartupStage::Initialize)).await?;
     let bridge = match parent {
         Some(parent) if result["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
             Some(parent.candidate().await?)
@@ -141,7 +169,7 @@ async fn create_session<T>(
         .exchange(
             "session/new",
             json!({"cwd":wire_workspace,"mcpServers":servers}),
-            CONTROL,
+            startup_limit(budget, StartupStage::Session),
             |_, _| Ok(()),
             refuse,
         )
@@ -156,6 +184,7 @@ async fn connected(
     endpoint: &mut RuntimeEndpoint,
     result: Value,
     managed: bool,
+    budget: Budget,
 ) -> Result<(), RuntimeError> {
     let id = result["sessionId"]
         .as_str()
@@ -183,18 +212,23 @@ async fn connected(
         guidance: !launch.system_guidance.is_empty(),
     };
     if let Some(route) = &launch.initial_route {
-        session.route(transport, route).await?;
+        session.route(transport, route, Some(budget)).await?;
     }
-    session.metadata = match wire::read_metadata(transport, |method, params| {
-        if method == acp::UPDATE {
-            if let Some(update) = acp::owned_update::<acp::TolerantUpdates>(&params, &session.id)?
-                .filter(|update| update["sessionUpdate"] == "config_option_update")
-            {
-                session.config_update(update)?;
+    session.metadata = match wire::read_metadata(
+        transport,
+        startup_limit(budget, StartupStage::Control),
+        |method, params| {
+            if method == acp::UPDATE {
+                if let Some(update) =
+                    acp::owned_update::<acp::TolerantUpdates>(&params, &session.id)?
+                        .filter(|update| update["sessionUpdate"] == "config_option_update")
+                {
+                    session.config_update(update)?;
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
     .await
     {
         Ok(metadata) => Some(metadata),
@@ -266,8 +300,7 @@ struct Decision {
 struct Prompt {
     id: u64,
     operation: OperationId,
-    deadline: Instant,
-    cancel: bool,
+    clock: PromptClock,
     diagnostic: Option<&'static str>,
     original: Option<String>,
     text: String,
@@ -287,10 +320,9 @@ impl Session {
     ) -> Result<(), RuntimeError> {
         let out = &endpoint.events;
         loop {
-            let deadline = self.turn.as_ref().map(|p| p.deadline);
+            let deadline = self.turn.as_ref().and_then(|p| p.clock.deadline());
             tokio::select! {
-                biased;
-                _ = async { match deadline { Some(deadline) => sleep_until(deadline).await, None => std::future::pending().await } } => {
+                _ = e_runtime::wait_for_deadline(deadline) => {
                     let message = self.turn.as_ref().and_then(|turn| turn.diagnostic)
                         .unwrap_or("Cursor did not confirm prompt settlement before the deadline; the input was not replayed");
                     return Err(error(Kind::Uncertain, message));
@@ -314,7 +346,7 @@ impl Session {
                         RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) => self.decide(transport, out, &key, decision).await,
                         RuntimeCommand::Agent(AgentRequest::ModelGet) => self.models(out, Some(op)).await,
                         RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.turn.is_none() => {
-                            match self.route(transport, &ModelSelection { provider, model, reasoning_effort }).await {
+                            match self.route(transport, &ModelSelection { provider, model, reasoning_effort }, None).await {
                                 Ok(()) => self.models(out, Some(op)).await,
                                 Err(err) => Err(err),
                             }
@@ -334,6 +366,7 @@ impl Session {
         &mut self,
         transport: &mut Transport,
         target: &ModelSelection,
+        budget: Option<Budget>,
     ) -> Result<(), RuntimeError> {
         if target.provider != PROVIDER || !self.catalog.contains(&target.model) {
             return Err(error(Kind::Rejected, "Cursor did not advertise that exact model; choose a model from the current catalog"));
@@ -341,7 +374,7 @@ impl Session {
         let model_changed = self.catalog.current != target.model;
         if model_changed {
             let next = self
-                .set_config(transport, &self.catalog.option, &target.model)
+                .set_config(transport, &self.catalog.option, &target.model, budget)
                 .await?;
             self.catalog = next
                 .filter(|catalog| catalog.current == target.model)
@@ -359,7 +392,9 @@ impl Session {
                     "Cursor did not advertise that exact reasoning value for the selected model; no input was sent",
                 ))?;
             if effort.current != wanted {
-                let next = self.set_config(transport, &effort.option, wanted).await?;
+                let next = self
+                    .set_config(transport, &effort.option, wanted, budget)
+                    .await?;
                 self.catalog = next.filter(|catalog| {
                     catalog.current == target.model && catalog.current_effort() == Some(wanted)
                 }).ok_or_else(|| error(Kind::Uncertain, "Cursor returned a different or unverified reasoning value or model; no input was sent"))?;
@@ -373,11 +408,15 @@ impl Session {
         transport: &mut Transport,
         option: &str,
         value: &str,
+        budget: Option<Budget>,
     ) -> Result<Option<Catalog>, RuntimeError> {
         let result = wire::exchange(
             transport,
             "session/set_config_option",
             json!({"sessionId": self.id, "configId":option, "value":value}),
+            budget.map_or(CONTROL, |budget| {
+                startup_limit(budget, StartupStage::Control)
+            }),
         )
         .await
         .map_err(|_| {
@@ -422,8 +461,7 @@ impl Session {
         self.turn = Some(Prompt {
             id,
             operation,
-            deadline: Instant::now() + TURN,
-            cancel: false,
+            clock: PromptClock::new(BACKEND, Instant::now().into_std()),
             diagnostic: None,
             original: Some(text.into()),
             text: String::new(),
@@ -497,7 +535,7 @@ impl Session {
             Err(rpc)
                 if matches!(rpc.code, -32000 | -32601 | -32602)
                     && p.original.is_some()
-                    && !p.cancel =>
+                    && !p.clock.stopping() =>
             {
                 let err = if rpc.code == -32000 {
                     error(Kind::Rejected, AUTH)
@@ -522,7 +560,9 @@ impl Session {
             })
             && match reason.as_deref() {
                 Some("cancelled") => true,
-                Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => !p.cancel,
+                Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => {
+                    !p.clock.stopping()
+                }
                 _ => false,
             };
         self.withdraw(transport, out, None).await?;
@@ -574,10 +614,13 @@ impl Session {
         let p = self
             .turn
             .as_mut()
-            .filter(|p| !p.cancel)
             .ok_or_else(|| error(Kind::Rejected, "No uncancelled Cursor prompt is pending"))?;
-        p.cancel = true;
-        p.deadline = Instant::now() + STOP;
+        if !p.clock.request_stop(BACKEND, Instant::now().into_std()) {
+            return Err(error(
+                Kind::Rejected,
+                "No uncancelled Cursor prompt is pending",
+            ));
+        }
         transport.cancel_prompt(&self.id).await?;
         self.withdraw(transport, out, None).await
     }
@@ -609,7 +652,7 @@ impl Session {
             || self
                 .turn
                 .as_ref()
-                .is_none_or(|p| p.cancel || p.diagnostic.is_some())
+                .is_none_or(|p| p.clock.stopping() || p.diagnostic.is_some())
         {
             return transport.send(&refuse(id, method, params)).await;
         }
@@ -780,7 +823,7 @@ impl Session {
                 || self
                     .turn
                     .as_ref()
-                    .is_none_or(|p| p.cancel || p.closed(&d.review.tool_id))
+                    .is_none_or(|p| p.clock.stopping() || p.closed(&d.review.tool_id))
         }) {
             return Err(error(
                 Kind::Rejected,
@@ -854,7 +897,7 @@ impl Session {
                 if thinking || update["sessionUpdate"] == "agent_message_chunk" {
                     if let Some(text) = acp::text(&update["content"]) {
                         if text.is_empty()
-                            || (thinking && self.turn.as_ref().is_some_and(|p| p.cancel))
+                            || (thinking && self.turn.as_ref().is_some_and(|p| p.clock.stopping()))
                         {
                             return Ok(());
                         }
@@ -862,7 +905,8 @@ impl Session {
                             let turn = self.turn.as_mut().expect("owned update");
                             turn.finish_segment(out).await?;
                             turn.diagnostic.get_or_insert(failure);
-                            turn.deadline = turn.deadline.min(Instant::now() + STOP);
+                            turn.clock
+                                .expedite_settlement(BACKEND, Instant::now().into_std());
                             self.withdraw(transport, out, None).await?;
                             return Ok(());
                         }

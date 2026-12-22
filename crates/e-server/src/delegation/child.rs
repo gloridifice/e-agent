@@ -1,7 +1,4 @@
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, time::Instant};
 
 use crate::{
     backends::pi::{process::PiLaunchOptions, session_worker::PiFactory},
@@ -20,10 +17,7 @@ use e_runtime::{
     AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, ExecutionBoundary, OperationId,
     PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
 };
-use tokio::{
-    sync::{mpsc, watch},
-    time::timeout,
-};
+use tokio::sync::{mpsc, watch};
 
 use super::{truncate, ChildActivity, ChildEvent, NativeLaunch};
 
@@ -434,8 +428,13 @@ async fn execute(
     }: Ports,
     transcript: &TaskTranscript,
 ) -> anyhow::Result<Outcome> {
-    let startup = timeout(
-        crate::backends::readiness_timeout(backend),
+    use e_agent_kernel::{
+        timing,
+        turn::{DetachedTurn, Settlement},
+    };
+    let budget = timing::startup_budget(backend, Instant::now());
+    let startup = tokio::time::timeout_at(
+        budget.deadline().into(),
         confirm_launch(child, execution, shared_pi, &workspace, route.as_ref()),
     );
     let (narrowed, current) = tokio::select! {
@@ -481,15 +480,12 @@ async fn execute(
     }
 
     let mut cancellation_deadline = None;
-    let mut dispatched = false;
+    let mut turn = DetachedTurn::new(child.binding(), PROMPT, backend);
     let mut brief = Some(brief);
     let mut outcome = None;
     let mut answer = String::new();
     let mut reply_op = INTERRUPT.0;
     let pi = backend == BackendId::Pi;
-    let mut pi_run_finished = false;
-    let mut pi_dispatch = None;
-    let mut handled_locally = false;
     let mut pi_decision_ids = HashSet::new();
     let mut pi_retries = HashSet::new();
     let mut observed = crate::storage::tracking::Commands::default();
@@ -498,30 +494,25 @@ async fn execute(
             event = child.recv() => {
                 let Some(event) = event else { return Ok(Outcome::uncertain("Worker closed without confirming child settlement")); };
                 if event.binding != child.binding() { continue; }
+                let pi_dispatch = pi && matches!(&event.kind,
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
+                        if request_id.starts_with("pie-prompt-"));
+                let first_dispatch = !turn.dispatched();
+                match turn.observe(&event, pi_dispatch) {
+                    Settlement::Run | Settlement::CancelledBeforeAdmission => return Ok(finish(outcome.as_deref(), answer, *phase)),
+                    Settlement::LocalInput => return Ok(Outcome::failed("Pi handled the delegated prompt locally without starting a model turn")),
+                    Settlement::Held => return Ok(Outcome::uncertain("The native runtime did not confirm child settlement")),
+                    Settlement::Pending => {}
+                }
+                if first_dispatch && turn.dispatched() {
+                    if let Some(text) = brief.take() {
+                        let _ = transcript.append(RecordContent::User { text }).await;
+                    }
+                }
                 match event.kind {
                     RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled | RuntimeErrorKind::CleanupUnconfirmed) => return Ok(Outcome::uncertain(error.message)),
-                    RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !dispatched) => return Ok(Outcome::failed(error.message)),
+                    RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !turn.dispatched()) => return Ok(Outcome::failed(error.message)),
                     RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => activity.set_retry(active),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, session_id, .. }))
-                        if event.operation == Some(PROMPT) || (pi && request_id.starts_with("pie-prompt-")) => {
-                            dispatched = true;
-                            if pi { pi_dispatch = Some((request_id, session_id)); }
-                            if let Some(text) = brief.take() {
-                                let _ = transcript.append(RecordContent::User { text }).await;
-                            }
-                        },
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission { request_id, session_id, expects_run: false }))
-                        if pi_dispatch.as_ref().is_some_and(|(id, session)| *id == request_id && *session == session_id) => {
-                            handled_locally = true;
-                        }
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { request_id, session_id, confirmed }))
-                        if handled_locally && pi_dispatch.as_ref().is_some_and(|(id, session)| *id == request_id && *session == session_id) => {
-                            return Ok(if confirmed {
-                                Outcome::failed("Pi handled the delegated prompt locally without starting a model turn")
-                            } else {
-                                Outcome::uncertain("Pi did not confirm local prompt settlement")
-                            });
-                        }
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptRejected { .. })) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
                     RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message }))
                         if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
@@ -562,14 +553,13 @@ async fn execute(
                             return Ok(Outcome::uncertain("Could not relay the child interaction"));
                         }
                     }
-                    RuntimeEventKind::CapturedTool { record, .. } | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if (pi && dispatched) || event.operation == Some(PROMPT) => {
+                    RuntimeEventKind::CapturedTool { record, .. } | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if (pi && turn.dispatched() && event.operation.is_none()) || event.operation == Some(PROMPT) => {
                         observed.observe(&record.fact, &workspace, lease.store(), lease.id(), Some(task));
                         if let Some(content) = history_content(&record.fact) {
                             let _ = transcript.append(content).await;
                         }
                         match record.fact {
-                        TimelineFact::RunStarted if pi => { pi_run_finished = false; outcome = None; answer.clear(); }
-                        TimelineFact::RunFinished if pi => pi_run_finished = true,
+                        TimelineFact::RunStarted if pi => { outcome = None; answer.clear(); }
                         TimelineFact::RetryScheduled { id, .. } | TimelineFact::RetryStarted { id, .. }
                         | TimelineFact::RetryProgress { id, state: ActivityState::Waiting | ActivityState::Running, .. } if pi && *phase == State::Running => {
                             pi_retries.insert(id);
@@ -597,16 +587,6 @@ async fn execute(
                         _ => {}
                         }
                     },
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed, .. })) if event.operation == Some(PROMPT) => {
-                        return Ok(if confirmed {
-                            finish(outcome.as_deref(), answer, *phase)
-                        } else {
-                            Outcome::uncertain("The native runtime did not confirm child settlement")
-                        });
-                    }
-                    RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if pi && pi_run_finished => {
-                        return Ok(finish(outcome.as_deref(), answer, *phase));
-                    }
                     _ => {}
                 }
                 continue;
@@ -634,7 +614,8 @@ async fn execute(
             .transition_task_child(task.clone(), State::Running, State::Cancelling, None, None)
             .await?;
         *phase = State::Cancelling;
-        cancellation_deadline = Some(Instant::now() + Duration::from_secs(25));
+        cancellation_deadline =
+            Some(timing::stop_observation_budget(backend, Instant::now()).deadline());
         if send
             .try_send(CommandEnvelope {
                 operation: INTERRUPT,

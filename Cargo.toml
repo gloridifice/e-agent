@@ -14,6 +14,7 @@ members = [
     "crates/e-agent",
     "crates/e-agent-acp",
     "crates/e-agent-adapter",
+    "crates/e-agent-kernel",
     "crates/e-agent-store",
     "crates/e-client",
     "crates/e-desktop",
@@ -46,6 +47,7 @@ e-adapter-pi = { path = "crates/adapters/e-adapter-pi" }
 e-agent-acp = { path = "crates/e-agent-acp" }
 e-agent-adapter = { path = "crates/e-agent-adapter" }
 e-agent-store = { path = "crates/e-agent-store" }
+e-agent-kernel = { path = "crates/e-agent-kernel" }
 e-client = { path = "crates/e-client" }
 e-frontend = { path = "crates/e-frontend" }
 e-runtime = { path = "crates/e-runtime" }

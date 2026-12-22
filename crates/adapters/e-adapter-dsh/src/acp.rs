@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
+use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, PromptClock, StartupStage};
 use e_runtime::{
     agent::{
         dsh_notice, ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
@@ -9,21 +10,20 @@ use e_runtime::{
     spawn_runtime,
     tool_observation::{Operand, Shell, ToolCall, ToolInvocation, ToolResult},
     AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
-    ApprovalReview, ApprovalScope, Binding, Capabilities, HostMcpServer, OperationId,
+    ApprovalReview, ApprovalScope, BackendId, Binding, Capabilities, HostMcpServer, OperationId,
     RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
     RuntimeHandle, Support,
 };
 use serde_json::{json, Value};
-use tokio::time::{sleep_until, Instant};
+use tokio::time::Instant;
 
 use e_agent_acp::permission::Acp;
 use e_agent_acp::{rpc_error, session as acp, Frame, ProcessError, Transport};
 
 use super::catalog::{Catalog, EFFORT, MODEL};
 
-const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
+const BACKEND: BackendId = BackendId::Dsh;
 const CONFIG_LIMIT: Duration = Duration::from_secs(20);
-const CANCEL_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TOOLS: usize = 128;
 pub const MAX_TEXT: usize = 256 * 1024;
 
@@ -129,7 +129,7 @@ struct Prompt {
     operation: OperationId,
     text: Option<String>,
     next_message: u64,
-    cancel: Option<Instant>,
+    clock: PromptClock,
     tools: HashMap<String, Tool>,
     settled: std::collections::HashSet<String>,
     approvals: std::collections::VecDeque<Pending>,
@@ -208,10 +208,12 @@ async fn drive(
     unsettled: &mut bool,
     ep: &mut RuntimeEndpoint,
 ) -> Result<Option<(String, Prompt)>, RuntimeError> {
+    let budget = startup_budget(BACKEND, Instant::now().into_std());
     let initialized = setup(
         io,
         "initialize",
         json!({"protocolVersion":1,"clientCapabilities":{}}),
+        startup_limit(budget, StartupStage::Initialize),
     )
     .await?;
     if initialized["protocolVersion"] != 1 || !initialized["agentCapabilities"].is_object() {
@@ -224,7 +226,13 @@ async fn drive(
         Some(_) => return Err(err("DSH ACP did not advertise HTTP MCP support")),
         None => Vec::new(),
     };
-    let created = setup(io, "session/new", json!({"cwd":cwd,"mcpServers":mcp})).await?;
+    let created = setup(
+        io,
+        "session/new",
+        json!({"cwd":cwd,"mcpServers":mcp}),
+        startup_limit(budget, StartupStage::Session),
+    )
+    .await?;
     let instructions = guidance
         .map(|compose| compose(host_mcp.is_some()))
         .transpose()
@@ -237,7 +245,7 @@ async fn drive(
     let mut catalog =
         Catalog::parse(&created).ok_or_else(|| err("DSH returned malformed ACP model options"))?;
     if let Some(target) = initial_route {
-        select_route(io, &session, &mut catalog, &target, false).await?;
+        select_route(io, &session, &mut catalog, &target, Some(budget)).await?;
     }
     let current = catalog.as_ref().map(|c| &c.current);
     emit(
@@ -274,9 +282,9 @@ async fn drive(
     let mut active: Option<Prompt> = None;
     let mut requests = std::collections::HashSet::new();
     loop {
-        let cancel_at = active.as_ref().and_then(|prompt| prompt.cancel);
+        let cancel_at = active.as_ref().and_then(|prompt| prompt.clock.deadline());
         tokio::select! {
-            _ = async { match cancel_at { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => {
+            _ = e_runtime::wait_for_deadline(cancel_at) => {
                 return Err(err("DSH ACP did not return the matching cancelled prompt reply"));
             }
             command = ep.commands.recv() => {
@@ -291,22 +299,22 @@ async fn drive(
                         let id = io.prompt(&session, vec![acp::text_block(native_text)]).await?;
                         instructed = delivered;
                         requests.clear();
-                        active = Some(Prompt { id, operation: op, text: Some(text), next_message: 0, cancel: None, tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
+                        active = Some(Prompt { id, operation: op, text: Some(text), next_message: 0, clock: PromptClock::new(BACKEND, Instant::now().into_std()), tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
                         interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
                         status(ep, op, AgentStatus::Running).await?;
                     }
                     RuntimeCommand::Agent(AgentRequest::ModelGet) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
                     RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if active.is_none() => {
                         let target = ModelSelection { provider, model, reasoning_effort };
-                        match select_route(io, &session, &mut catalog, &target, true).await {
+                        match select_route(io, &session, &mut catalog, &target, None).await {
                             Ok(()) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
                             Err(error) if error.kind == RuntimeErrorKind::Rejected => ep.events.send(Some(op), RuntimeEventKind::Error(error)).await?,
                             Err(error) => return Err(error),
                         }
                     }
-                    RuntimeCommand::Agent(AgentRequest::Interrupt) if active.as_ref().is_some_and(|p| p.cancel.is_none()) => {
+                    RuntimeCommand::Agent(AgentRequest::Interrupt) if active.as_ref().is_some_and(|p| !p.clock.stopping()) => {
                         let p = active.as_mut().unwrap();
-                        p.cancel = Some(Instant::now() + CANCEL_LIMIT);
+                        p.clock.request_stop(BACKEND, Instant::now().into_std());
                         io.cancel_prompt(&session).await?;
                         p.cancel_reviews(io, ep, |_| true).await?;
                     }
@@ -341,7 +349,7 @@ async fn drive(
                     if reason == "cancelled" {
                         return Ok(Some((session, p)));
                     }
-                    if p.cancel.is_some() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || !p.approvals.is_empty() {
+                    if p.clock.stopping() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || !p.approvals.is_empty() {
                         return Err(err("DSH ACP did not confirm settlement of the owned prompt and its work"));
                     }
                     *unsettled = false;
@@ -355,7 +363,7 @@ async fn drive(
                         }).ok_or_else(|| route_uncertain("DSH reported a different or unverified model outside an owned route request"))?;
                         catalog = Some(refreshed);
                         publish_catalog(ep, None, catalog.as_ref()).await?;
-                    } else if let Some(p) = active.as_mut().filter(|p| p.cancel.is_none()) {
+                    } else if let Some(p) = active.as_mut().filter(|p| !p.clock.stopping()) {
                         update(io, ep, &session, p, update_state).await?;
                     }
                 }
@@ -365,7 +373,7 @@ async fn drive(
                 Frame::Notification { .. } => (),
                 Frame::Call { id, method, params } if method == "session/request_permission" => {
                     let fresh = requests.len() < 4096 && requests.insert(id.clone());
-                    let Some(p) = active.as_mut().filter(|p| p.cancel.is_none() && params["sessionId"] == session) else {
+                    let Some(p) = active.as_mut().filter(|p| !p.clock.stopping() && params["sessionId"] == session) else {
                         io.send(&permission(id, None)).await?;
                         continue;
                     };
@@ -403,7 +411,7 @@ async fn select_route(
     session: &str,
     catalog: &mut Option<Catalog>,
     target: &ModelSelection,
-    live: bool,
+    budget: Option<Budget>,
 ) -> Result<(), RuntimeError> {
     let unavailable = || {
         error(
@@ -416,7 +424,7 @@ async fn select_route(
     let changes_model =
         current.current.provider != target.provider || current.current.model != target.model;
     if changes_model {
-        *current = set_option(io, session, MODEL, &value).await?;
+        *current = set_option(io, session, MODEL, &value, budget).await?;
         if current.current.provider != target.provider || current.current.model != target.model {
             return Err(route_uncertain("DSH did not confirm the requested model"));
         }
@@ -432,20 +440,20 @@ async fn select_route(
             });
         }
         if current.current.reasoning_effort.as_ref() != Some(effort) {
-            *current = set_option(io, session, EFFORT, effort).await?;
+            *current = set_option(io, session, EFFORT, effort, budget).await?;
             if current.current != *target {
                 return Err(route_uncertain(
                     "DSH did not confirm the requested model and reasoning effort",
                 ));
             }
         }
-    } else if live && !changes_model && current.current.reasoning_effort.is_some() {
+    } else if budget.is_none() && !changes_model && current.current.reasoning_effort.is_some() {
         let has_provider_default = current.supports_effort("");
         *current = if has_provider_default {
-            set_option(io, session, EFFORT, "").await?
+            set_option(io, session, EFFORT, "", None).await?
         } else {
             // DSH's model setter drops the former explicit effort and resolves the new default.
-            set_option(io, session, MODEL, &value).await?
+            set_option(io, session, MODEL, &value, None).await?
         };
         if current.current.provider != target.provider
             || current.current.model != target.model
@@ -464,6 +472,7 @@ async fn set_option(
     session: &str,
     config: &str,
     value: &str,
+    budget: Option<Budget>,
 ) -> Result<Catalog, RuntimeError> {
     let failed = || {
         route_uncertain(
@@ -474,6 +483,9 @@ async fn set_option(
         io,
         "session/set_config_option",
         json!({"sessionId":session,"configId":config,"value":value}),
+        budget.map_or(CONFIG_LIMIT, |budget| {
+            startup_limit(budget, StartupStage::Control)
+        }),
     )
     .await
     .map_err(|_| failed())?;
@@ -484,14 +496,20 @@ fn install_hint(message: &str) -> RuntimeError {
     err(format!("{message} {}", dsh_notice::INSTALL))
 }
 
-async fn setup(io: &mut Transport, method: &str, params: Value) -> Result<Value, RuntimeError> {
+fn startup_limit(budget: Budget, stage: StartupStage) -> Duration {
+    startup_stage(BACKEND, stage, budget, Instant::now().into_std())
+}
+
+async fn setup(
+    io: &mut Transport,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> Result<Value, RuntimeError> {
     io.exchange(
         method,
         params,
-        match method {
-            "initialize" | "session/new" => HANDSHAKE_LIMIT,
-            _ => CONFIG_LIMIT,
-        },
+        limit,
         |_, _| Ok(()),
         |id, _, _| rpc_error(id, -32601, "Unsupported DSH ACP client method"),
     )
@@ -549,6 +567,16 @@ async fn settle(
     // A cancelled reply is not admission evidence if no run was observed.
     if idle {
         admitted(ep, session, &mut p).await?;
+    } else {
+        ep.events
+            .send(
+                Some(p.operation),
+                RuntimeEventKind::PromptCancelled {
+                    request_id: p.id.to_string(),
+                    session_id: session.into(),
+                },
+            )
+            .await?;
     }
     fact(
         ep,

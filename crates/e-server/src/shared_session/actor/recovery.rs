@@ -15,14 +15,9 @@ pub(super) enum DshRecovery {
 
 impl Actor {
     pub(super) fn recovery_state(&self) -> RecoveryState {
-        if self.bindings.cleanup_unconfirmed()
-            || self.dsh_recovery == DshRecovery::Held
-            || (self.bindings.awaiting_send() && self.native_children_unverified)
-        {
-            RecoveryState::CleanupUnconfirmed
-        } else if self.bindings.awaiting_send() {
-            RecoveryState::FreshSend
-        } else if self.antigravity_work_unconfirmed()
+        let cleanup_hold = self.dsh_recovery == DshRecovery::Held
+            || (self.bindings.awaiting_send() && self.native_children_unverified);
+        let unresolved_work = self.antigravity_work_unconfirmed()
             || self
                 .operations
                 .route()
@@ -30,12 +25,8 @@ impl Actor {
             || self
                 .scheduler
                 .head()
-                .is_some_and(|head| head.phase == SubmissionPhase::Uncertain)
-        {
-            RecoveryState::NeedsEnd
-        } else {
-            RecoveryState::Ready
-        }
+                .is_some_and(|head| head.phase == SubmissionPhase::Uncertain);
+        self.bindings.recovery_state(cleanup_hold, unresolved_work)
     }
 
     pub(super) fn publish_recovery(&mut self) -> anyhow::Result<()> {

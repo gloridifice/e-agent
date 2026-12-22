@@ -4,6 +4,7 @@ use crate::storage::{
     self, BindingId, Conversation, Delivery, DeliveryKind, DeliveryState, Record, RecordContent,
     RecordId, RunId, RunOutcome,
 };
+use e_agent_kernel::turn::{Evidence as TurnEvidence, Settlement, Turn};
 use e_runtime::{
     agent::{
         AgentEvent, AttachedSession, InteractionEvent, SessionEvent, TimelineEvent, TimelineFact,
@@ -49,7 +50,7 @@ struct Input {
     record: bool,
     context_excluded: bool,
     skill_seen: bool,
-    handled_locally: bool,
+    turn: Turn,
     delivery: storage::OperationId,
     run: RunId,
     request_id: Option<String>,
@@ -276,12 +277,18 @@ impl LiveTranscript {
                 request_id,
                 session_id,
                 expects_run,
-            }) if matches(request_id, session_id) => input.handled_locally = !expects_run,
+            }) if !expects_run && matches(request_id, session_id) => {
+                input.turn.observe(TurnEvidence::LocalInput);
+            }
             AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                 request_id,
                 session_id,
-                confirmed: true,
-            }) if input.handled_locally && matches(request_id, session_id) => {
+                confirmed,
+            }) if matches(request_id, session_id)
+                && input.turn.observe(TurnEvidence::Receipt {
+                    confirmed: *confirmed,
+                }) == Settlement::LocalInput =>
+            {
                 // Pi handled the input, but neither it nor its history reference entered a run.
                 return Ok(self
                     .rejection(prompt, RuntimeErrorKind::Rejected)
@@ -521,7 +528,7 @@ impl LiveTranscript {
             record,
             context_excluded,
             skill_seen: false,
-            handled_locally: false,
+            turn: Turn::parent(self.backend),
             delivery: storage::OperationId::random()?,
             run: RunId::random()?,
             request_id: None,
@@ -597,13 +604,14 @@ impl LiveTranscript {
         if !self.matches(op, request_id, session_id) {
             return Ok(false);
         }
-        let Some(input) = self
-            .native_input
-            .as_ref()
-            .filter(|input| input.state == DeliveryState::Uncertain)
-        else {
+        let Some(input) = &mut self.native_input else {
             return Ok(false);
         };
+        if input.turn.observe(TurnEvidence::CancelledBeforeAdmission)
+            != Settlement::CancelledBeforeAdmission
+        {
+            return Ok(false);
+        }
         self.conversation
             .transition_delivery(
                 input.delivery.clone(),
@@ -714,13 +722,16 @@ impl LiveTranscript {
                 let Some(input) = &mut self.native_input else {
                     return Ok(());
                 };
+                if input.request_id.is_some() {
+                    return Ok(());
+                }
                 if self.backend == BackendId::Pi {
                     let owned = match (input.record, record_id) {
                         (true, Some(id)) => *id == input.op.0,
                         (false, None) => request_id.starts_with("pie-prompt-"),
                         _ => false,
                     };
-                    if !owned || input.request_id.is_some() || op.is_some_and(|op| op != input.op) {
+                    if !owned || op.is_some_and(|op| op != input.op) {
                         return Ok(());
                     }
                 }
@@ -736,11 +747,16 @@ impl LiveTranscript {
             AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                 request_id,
                 session_id,
-                confirmed: true,
-            }) if self.matches(op, request_id, session_id)
-                && !self.native_input.as_ref().is_some_and(|input| input.record) =>
-            {
-                self.settle().await?;
+                confirmed,
+            }) if self.matches(op, request_id, session_id) => {
+                if let Some(input) = self.native_input.as_mut().filter(|input| !input.record) {
+                    if input.turn.observe(TurnEvidence::Receipt {
+                        confirmed: *confirmed,
+                    }) == Settlement::Run
+                    {
+                        self.settle().await?;
+                    }
+                }
             }
             AgentEvent::Timeline(TimelineEvent::Append(record)) => {
                 if let Some(input) = self
@@ -786,7 +802,11 @@ impl LiveTranscript {
                         }
                     }
                     self.fact(&record.fact).await?;
-                    if matches!(record.fact, TimelineFact::RunFinished) {
+                    if matches!(record.fact, TimelineFact::RunFinished)
+                        && self.native_input.as_mut().is_some_and(|input| {
+                            input.turn.observe(TurnEvidence::RunFinished) == Settlement::Run
+                        })
+                    {
                         self.settle().await?;
                     }
                 } else {
@@ -880,6 +900,7 @@ impl LiveTranscript {
                 self.context = None;
             }
             input.state = DeliveryState::Accepted;
+            input.turn.observe(TurnEvidence::Admission);
             if self.backend == BackendId::Pi {
                 use sha2::{Digest, Sha256};
                 self.pi_wire_hash = (!input.record && !input.context_excluded)
@@ -937,7 +958,12 @@ impl LiveTranscript {
         )
     }
 
-    fn matches(&self, op: Option<OperationId>, request_id: &str, session_id: &str) -> bool {
+    pub(crate) fn matches(
+        &self,
+        op: Option<OperationId>,
+        request_id: &str,
+        session_id: &str,
+    ) -> bool {
         (self.owns(op)
             || (self.backend == BackendId::Pi
                 && self.native_input.as_ref().is_some_and(|input| input.record)))

@@ -1866,6 +1866,18 @@ impl Actor {
             RuntimeEventKind::NativeControlFinished => {
                 self.finish_codex_control(operation);
             }
+            RuntimeEventKind::PromptCancelled {
+                request_id,
+                session_id,
+            } => {
+                if self
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.matches(operation, &request_id, &session_id))
+                {
+                    self.operations.match_cancellation()?;
+                }
+            }
             RuntimeEventKind::NativeInputAnchor(anchor) => {
                 if let Some(log) = &mut self.log {
                     log.anchor_input(operation, anchor);
@@ -2091,25 +2103,23 @@ impl Actor {
                     _ => (),
                 }
                 let mut cancelled_without_admission = false;
+                let mut dsh_settled = false;
                 if self.backend == BackendId::Dsh {
                     match &event {
-                        AgentEvent::Timeline(TimelineEvent::Append(record)) if matches!(&record.fact, e_runtime::agent::TimelineFact::TurnEnd { reason: Some(reason), .. } if reason == "cancelled") =>
-                        {
-                            ensure!(
-                                self.log.as_ref().is_some_and(|log| log.owns(operation)),
-                                "Unowned DSH ACP cancellation"
-                            );
-                            self.operations.match_cancellation()?;
-                        }
                         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                             request_id,
                             session_id,
                             confirmed: true,
-                        }) if self.operations.cancellation().is_some() => {
+                        }) if self.operations.cancellation().is_some()
+                            && self.log.as_ref().is_some_and(|log| {
+                                log.matches(operation, request_id, session_id)
+                            }) =>
+                        {
                             ensure!(
                                 self.operations.cancellation() == Some(DshCancellation::Matched),
                                 "DSH ACP prompt ended without confirming cancellation"
                             );
+                            dsh_settled = true;
                             cancelled_without_admission = self
                                 .log
                                 .as_mut()
@@ -2124,7 +2134,13 @@ impl Actor {
                                 && !matches!(
                                     record.fact,
                                     e_runtime::agent::TimelineFact::UserMessage { .. }
-                                ) =>
+                                )
+                                && !(self.operations.cancellation()
+                                    == Some(DshCancellation::Matched)
+                                    && matches!(
+                                        record.fact,
+                                        e_runtime::agent::TimelineFact::TurnEnd { .. }
+                                    )) =>
                         {
                             return Ok(())
                         }
@@ -2219,11 +2235,6 @@ impl Actor {
                 if let Some(log) = &mut self.log {
                     log.attach_assistant_source(&mut event);
                 }
-                let dsh_settled = self.backend == BackendId::Dsh
-                    && matches!(
-                        &event,
-                        AgentEvent::Interaction(InteractionEvent::PromptSettlement { .. })
-                    );
                 self.broadcast_submission_event(
                     operation,
                     is_pi && (admitted || record_echo),

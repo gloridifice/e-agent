@@ -42,8 +42,8 @@ pub async fn discover_models() -> Result<Vec<ModelProvider>, RuntimeError> {
                 biased;
                 _ = send.closed() => None,
                 result = timeout(MODEL_DISCOVERY_TIMEOUT, async {
-                    wire::initialize(&mut transport).await?;
-                    wire::read_metadata(&mut transport, |_, _| Ok(())).await
+                    wire::initialize(&mut transport, wire::CONTROL).await?;
+                    wire::read_metadata(&mut transport, wire::CONTROL, |_, _| Ok(())).await
                 }) => Some(result),
             };
             close(transport).await?;

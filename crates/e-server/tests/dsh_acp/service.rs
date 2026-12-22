@@ -47,6 +47,10 @@ pub fn main() -> ExitCode {
             run(fixture(), 100);
             ExitCode::SUCCESS
         }
+        Some("--slow-cursor-start") => {
+            run(slow_cursor_start(), 100);
+            ExitCode::SUCCESS
+        }
         Some("--model-selection") => {
             run(model_selection(), 35);
             ExitCode::SUCCESS
@@ -197,7 +201,8 @@ impl Client {
             }
         } else {
             cmd.env("EAGENT_DSH_ACP_EXECUTABLE", &exe)
-                .env("DSH_HOME", root.join("dsh-home"));
+                .env("DSH_HOME", root.join("dsh-home"))
+                .env("CURSOR_CONFIG_DIR", root.join("cursor-config"));
         }
         let mut server = cmd.spawn().unwrap();
         let mut connection = loop {
@@ -216,6 +221,7 @@ impl Client {
         let target = desktop_target.unwrap_or_else(|| new_dsh(cwd));
         let expected = match &target {
             AttachTarget::NewAntigravity { .. } => BackendId::Antigravity,
+            AttachTarget::NewCursor { .. } => BackendId::Cursor,
             _ => BackendId::Dsh,
         };
         connection
@@ -1049,6 +1055,63 @@ async fn unconfirmed(input: &str) {
     stop_server(&mut server).await;
 }
 
+async fn slow_cursor_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    fs::write(cwd.join("slow-start"), []).unwrap();
+    fs::write(cwd.join("cursor-fixture"), []).unwrap();
+    let target = AttachTarget::NewCursor {
+        cwd: Some(cwd.to_owned()),
+        executable: Some(std::env::current_exe().unwrap()),
+        route: None,
+    };
+    let (mut client, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
+    let input = client
+        .act(Action::Submit {
+            text: "first".into(),
+            route: Route {
+                backend: BackendId::Cursor,
+                model: None,
+            },
+            delivery: PromptDelivery::Asap,
+        })
+        .await;
+    assert_eq!(client.reply(input).await, None);
+    let terminal = client
+        .receive_until(|msg| {
+            matches!(
+                msg,
+                ServerMessage::Update {
+                    update: Update::Failure(_)
+                        | Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                            AgentStatus::Idle
+                        ))),
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(
+        matches!(
+            terminal,
+            ServerMessage::Update {
+                update: Update::Agent(_),
+                ..
+            }
+        ),
+        "{}",
+        serde_json::to_string(&terminal).unwrap()
+    );
+    assert!(client.inbox.iter().any(|msg| matches!(msg, ServerMessage::Update {
+        update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), ..
+    } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "answer-first"))));
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nfirst\n"
+    );
+    stop_server(&mut server).await;
+}
+
 async fn startup_failures() {
     for (case, expected, update) in [
         ("incompatible", "ACP v1", true),
@@ -1672,6 +1735,7 @@ fn peer() {
     writeln!(trace, "launch").unwrap();
     let mut session = None;
     let routed = cwd.join("model-selection").exists();
+    let cursor = cwd.join("cursor-fixture").exists();
     let mut model = "default";
     let mut effort = "";
     let mut cancelled = None;
@@ -1705,7 +1769,8 @@ fn peer() {
                 };
                 reply(
                     id,
-                    json!({"protocolVersion":version,"agentCapabilities":{"mcpCapabilities":{"http":true}}}),
+                    json!({"protocolVersion":version,"agentCapabilities":{"mcpCapabilities":{"http":!cursor}},
+                        "authMethods": if cursor { json!([{"id":"cursor_login"}]) } else { json!([]) }}),
                 );
             }
             Some("session/new") => {
@@ -1729,11 +1794,22 @@ fn peer() {
                 session = Some(format!("fixture-{}", std::process::id()));
                 reply(
                     id,
-                    if routed {
+                    if cursor {
+                        json!({"sessionId":session,"configOptions":[{
+                            "id":"model", "category":"model", "type":"select", "currentValue":"fixture-model",
+                            "options":[{"value":"fixture-model"}]
+                        }]})
+                    } else if routed {
                         json!({"sessionId":session,"configOptions":route_options(model, effort)})
                     } else {
                         json!({"sessionId":session})
                     },
+                );
+            }
+            Some("cursor/list_available_models") if cursor => {
+                reply(
+                    id,
+                    json!({"models":[{"value":"fixture-model","configOptions":[]}]}),
                 );
             }
             Some("session/set_config_option") if routed => {

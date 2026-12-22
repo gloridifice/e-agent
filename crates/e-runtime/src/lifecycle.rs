@@ -334,6 +334,12 @@ pub enum RuntimeEventKind {
     Retrying(bool),
     /// The current run demonstrated the native correlation required for steering.
     SteeringAvailable,
+    /// Private evidence that the owned prompt was cancelled and worker cleanup verified.
+    /// Does not establish prompt admission or replace the prompt settlement receipt.
+    PromptCancelled {
+        request_id: String,
+        session_id: String,
+    },
     /// The adapter correlated the regular input with a native branch anchor.
     NativeInputAnchor(String),
     /// Private completion evidence; never a frontend event or admission receipt.

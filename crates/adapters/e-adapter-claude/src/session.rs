@@ -1,4 +1,8 @@
 mod progress;
+use e_agent_kernel::{
+    progress::Activity,
+    timing::{startup_budget, StopClock},
+};
 use e_runtime::agent::progress::Phase;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,12 +14,12 @@ use e_runtime::{
         ActivityState, AgentStatus, AttachedSession, CatalogEvent, InteractionEvent, MessageSource,
         ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
-    wait_for_deadline, AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, Capabilities,
-    CommandEnvelope, LaunchRequest, OperationId, RuntimeCommand, RuntimeEndpoint, RuntimeError,
-    RuntimeErrorKind, RuntimeEventKind, RuntimeEventSender, Support,
+    wait_for_deadline, AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, BackendId,
+    Capabilities, CommandEnvelope, LaunchRequest, OperationId, RuntimeCommand, RuntimeEndpoint,
+    RuntimeError, RuntimeErrorKind, RuntimeEventKind, RuntimeEventSender, Support,
 };
 use serde_json::{json, Value};
-use tokio::time::{timeout, Instant};
+use tokio::time::{timeout, timeout_at, Instant};
 
 use super::{
     allowed_tools, error, has_sdk_catalog, invalid,
@@ -125,6 +129,7 @@ pub(super) async fn run<T>(
     explicit: Option<PathBuf>,
     parent: Option<super::Parent<T>>,
 ) -> Result<()> {
+    let budget = startup_budget(BackendId::Claude, Instant::now().into_std());
     let exe = transport::locate(explicit)?;
     if *endpoint.shutdown.borrow() {
         return Ok(());
@@ -152,7 +157,11 @@ pub(super) async fn run<T>(
     let outcome = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-        outcome = serve(&mut pipe, &mut endpoint, launch, session, version, parent) => outcome,
+        outcome = async {
+            let state = timeout_at(budget.deadline().into(), ready(&mut pipe, &endpoint, launch, session, version, parent))
+                .await.map_err(|_| error(RuntimeErrorKind::Uncertain, "Claude Code readiness deadline exceeded; no input was sent"))??;
+            serve(&mut pipe, &mut endpoint, state).await
+        } => outcome,
     };
     pipe.close().await?;
     outcome
@@ -254,14 +263,14 @@ async fn register<T>(
         .collect())
 }
 
-async fn serve<T>(
+async fn ready<T>(
     pipe: &mut Transport,
-    endpoint: &mut RuntimeEndpoint,
+    endpoint: &RuntimeEndpoint,
     launch: LaunchRequest,
     session: String,
     version: &'static str,
     parent: Option<super::Parent<T>>,
-) -> Result<()> {
+) -> Result<Session> {
     let managed = parent.is_some()
         && version == "2.1.185"
         && std::env::var_os("CLAUDE_CODE_DISABLE_MCP").is_none();
@@ -298,7 +307,7 @@ async fn serve<T>(
         };
         parent.confirm(bridge)?;
     }
-    let mut state = Session {
+    let state = Session {
         events: endpoint.events.clone(),
         allowed: allowed_tools(launch.execution),
         application,
@@ -354,6 +363,14 @@ async fn serve<T>(
             }),
         )
         .await?;
+    Ok(state)
+}
+
+async fn serve(
+    pipe: &mut Transport,
+    endpoint: &mut RuntimeEndpoint,
+    mut state: Session,
+) -> Result<()> {
     loop {
         let deadline = state
             .active
@@ -398,7 +415,7 @@ struct Active {
     input_id: String,
     input: String,
     admission: Instant,
-    activity: progress::Activity,
+    activity: Activity,
     initialized: bool,
     admitted: bool,
     lifecycle_due: Option<Instant>,
@@ -549,7 +566,7 @@ impl Session {
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
-                    activity: progress::Activity::new(),
+                    activity: Activity::new(Instant::now().into_std()),
                     initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false, rate_limited: false,
                     message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
                 });
@@ -560,7 +577,7 @@ impl Session {
                     return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code has no interruptible owned turn")).await;
                 };
                 let id = request_id()?;
-                active.interrupted = Some(Interrupt { id: id.clone(), acknowledged: false, deadline: Instant::now() + CONTROL_LIMIT });
+                active.interrupted = Some(Interrupt { id: id.clone(), acknowledged: false, deadline: StopClock::start(BackendId::Claude, Instant::now().into_std()).deadline().into() });
                 pipe.send(&json!({"type":"control_request", "request_id":id, "request":{"subtype":"interrupt"}})).await?;
                 self.withdraw().await
             }
@@ -797,7 +814,9 @@ impl Session {
                     .as_mut()
                     .filter(|a| a.initialized && a.terminal.is_none())
                 {
-                    active.activity.observe(Some(Phase::Retrying));
+                    active
+                        .activity
+                        .observe(Instant::now().into_std(), Some(Phase::Retrying));
                 }
             }
             Some("thinking_tokens")
@@ -809,7 +828,9 @@ impl Session {
                     .filter(|a| a.initialized && a.terminal.is_none())
                     .ok_or_else(invalid)?;
                 if frame["tokens"].as_u64().is_some_and(|n| n > 0) {
-                    active.activity.observe(Some(Phase::Thinking));
+                    active
+                        .activity
+                        .observe(Instant::now().into_std(), Some(Phase::Thinking));
                 }
             }
             _ => return Err(invalid()),
@@ -830,7 +851,9 @@ impl Session {
                 .get_mut(id)
                 .filter(|tool| !tool.finished)
                 .ok_or_else(invalid)?;
-            active.activity.observe(Some(Phase::Waiting));
+            active
+                .activity
+                .observe(Instant::now().into_std(), Some(Phase::Waiting));
             if matches!(
                 tool.authorization,
                 ToolAuthorization::AwaitingNonExecution(_)
@@ -1094,7 +1117,9 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
     match text(event, "type") {
         Some("message_start") => {
             active.message(text(&event["message"], "id").ok_or_else(invalid)?)?;
-            active.activity.observe(Some(Phase::Waiting));
+            active
+                .activity
+                .observe(Instant::now().into_std(), Some(Phase::Waiting));
         }
         Some("message_stop") => {
             active.message.as_mut().ok_or_else(invalid)?.stopped = true;
@@ -1118,7 +1143,7 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
             let value = text(&event["delta"], "text").ok_or_else(invalid)?;
             *message.streamed.entry(index).or_default() += value.len();
             active.count_text(value, 0)?;
-            active.activity.observe(None);
+            active.activity.observe(Instant::now().into_std(), None);
             timeline(
                 events,
                 active.op,
@@ -1138,12 +1163,12 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
                     text(&event["content_block"], "type"),
                     text(&event["delta"], "type"),
                 ) {
-                    (Some("thinking"), _) | (_, Some("thinking_delta")) => {
-                        active.activity.observe(Some(Phase::Thinking))
-                    }
-                    (Some("tool_use"), _) | (_, Some("input_json_delta")) => {
-                        active.activity.observe(Some(Phase::PreparingTool))
-                    }
+                    (Some("thinking"), _) | (_, Some("thinking_delta")) => active
+                        .activity
+                        .observe(Instant::now().into_std(), Some(Phase::Thinking)),
+                    (Some("tool_use"), _) | (_, Some("input_json_delta")) => active
+                        .activity
+                        .observe(Instant::now().into_std(), Some(Phase::PreparingTool)),
                     _ => {}
                 }
             }

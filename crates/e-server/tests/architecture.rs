@@ -1156,6 +1156,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-agent",
             "e-agent-acp",
             "e-agent-adapter",
+            "e-agent-kernel",
             "e-agent-store",
             "e-client",
             "e-desktop",
@@ -1227,14 +1228,24 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 "e-adapter-dsh",
                 "e-adapter-pi",
                 "e-agent-adapter",
+                "e-agent-kernel",
                 "e-agent-store",
                 "e-runtime",
             ]),
-            "e-agent-acp" | "e-adapter-claude" | "e-adapter-codex" | "e-adapter-pi" => {
-                BTreeSet::from(["e-agent-adapter", "e-runtime"])
+            "e-agent-acp" => BTreeSet::from(["e-agent-adapter", "e-runtime"]),
+            "e-adapter-claude" | "e-adapter-codex" | "e-adapter-pi" => {
+                BTreeSet::from(["e-agent-adapter", "e-agent-kernel", "e-runtime"])
             }
-            "e-adapter-antigravity" | "e-adapter-cursor" | "e-adapter-dsh" => {
-                BTreeSet::from(["e-agent-acp", "e-agent-adapter", "e-runtime"])
+            "e-adapter-antigravity" | "e-adapter-cursor" | "e-adapter-dsh" => BTreeSet::from([
+                "e-agent-acp",
+                "e-agent-adapter",
+                "e-agent-kernel",
+                "e-runtime",
+            ]),
+            "e-agent-kernel" => {
+                assert_eq!(normal, BTreeSet::from(["e-runtime"]));
+                assert_eq!(package["publish"], serde_json::json!([]));
+                BTreeSet::from(["e-runtime"])
             }
             "e-client" => BTreeSet::from(["e-runtime"]),
             "e-desktop" => BTreeSet::from([

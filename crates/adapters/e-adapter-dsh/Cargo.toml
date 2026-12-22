@@ -10,6 +10,7 @@ description = "Native DeepSeek Harness ACP adapter for e"
 
 [dependencies]
 e-agent-acp.workspace = true
+e-agent-kernel.workspace = true
 e-runtime.workspace = true
 e-agent-adapter.workspace = true
 directories = "6"

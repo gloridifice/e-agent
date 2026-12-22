@@ -247,8 +247,13 @@ fn route_request(
             adapter.pending_skill_prompt = None;
             let id = adapter.request_id("interrupt-abort");
             adapter.pending_interrupt = Some(id.clone());
-            adapter.interrupt_due =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+            adapter.interrupt_due = Some(
+                e_agent_kernel::timing::StopClock::start(
+                    e_runtime::BackendId::Pi,
+                    std::time::Instant::now(),
+                )
+                .deadline(),
+            );
             adapter.interrupt_context = Some((adapter.session_id.clone(), adapter.run_generation));
             AdapterOutput::command(RpcCommand::Abort { id: Some(id) })
         }

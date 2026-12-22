@@ -8,10 +8,3 @@ pub(crate) use e_agent_adapter::{mcp::Guidance, permission::REVIEW_DECLINED};
 
 #[cfg(test)]
 mod tool_contract;
-
-pub(crate) fn readiness_timeout(backend: e_runtime::BackendId) -> std::time::Duration {
-    std::time::Duration::from_secs(match backend {
-        e_runtime::BackendId::Dsh => 90,
-        _ => 30,
-    })
-}
