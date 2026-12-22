@@ -171,18 +171,10 @@ fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
             };
         }
     }
-    let pwsh = generic
-        && update["title"] == "pwsh"
-        && raw["command"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
-        && raw["description"].is_string();
-    if pwsh {
-        return ToolCall::Command {
-            shell: Shell::Pwsh,
-            command: Operand::Withheld,
-            cwd: None,
-        };
+    if generic && update["title"] == "pwsh" {
+        if let Some(line) = raw["command"].as_str().filter(|s| !s.trim().is_empty()) {
+            return ToolCall::command(Shell::Pwsh, Some(line), None);
+        }
     }
     // Raw arguments belong to the permission review, not to the transcript or Preview.
     let mut call = tool::call(update, &Value::Null, previous);
@@ -191,7 +183,10 @@ fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
         if *shell == Shell::Unknown && !matches!(identity, Shell::Custom(_) | Shell::Unknown) {
             *shell = identity;
         }
-        if tool::command_line(raw).is_some() {
+        if let Some(line) = tool::command_line(raw) {
+            if *shell == Shell::Pwsh {
+                return ToolCall::command(Shell::Pwsh, Some(line), None);
+            }
             *command = Operand::Withheld;
         }
     }
@@ -861,7 +856,11 @@ async fn review(
         command: input.get("command").and_then(Value::as_str),
         exact: command && !input.contains_key("shell"),
     });
-    let Ok(operation) = Acp::correlate(operation, conflict) else {
+    // The live one-time DSH callback is sufficient for Full, not for inspection auto-approval.
+    let Ok(operation) = Acp::correlate(
+        operation.or(Some(e_runtime::ToolOperation::Native)),
+        conflict,
+    ) else {
         return Ok(false);
     };
     review.automation = operation;

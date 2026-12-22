@@ -712,29 +712,18 @@ async fn fixture() {
     assert!(
         matches!(thoughts.as_slice(), [(a, first, "Public thought one"), (b, second, "Public thought two")] if a == b && first != second)
     );
-    assert!(
-        !serde_json::to_string(call)
-            .unwrap()
-            .contains("exact-request"),
-        "the command belongs only to the approval review"
-    );
-    assert!(call.summary.is_empty() && call.reference.is_none());
+    assert!(call.reference.is_some());
     let preview = snapshot
         .load(&cwd.join("state"), &client.conversation)
         .unwrap();
     assert!(snapshot.raw_call.is_none());
-    assert!(!serde_json::to_string(&preview)
-        .unwrap()
-        .contains("exact-request"));
+    let encoded = serde_json::to_string(&preview).unwrap();
+    assert!(encoded.contains("exact-request"));
+    assert!(!encoded.contains("Fixture review") && !encoded.contains("danger-full-access"));
     let metadata = call.metadata.as_ref().unwrap();
     assert_eq!(metadata.operation, Operation::Command);
     assert_eq!(metadata.shell.as_deref(), Some("pwsh"));
-    assert_eq!(metadata.availability, Some(OperandAvailability::Withheld));
-    assert!(snapshot
-        .load_field(&cwd.join("state"), &client.conversation, false)
-        .unwrap()
-        .1
-        .is_none());
+    assert_eq!(metadata.availability, Some(OperandAvailability::Present));
     let review = client
         .approval("exact-request", ApprovalReason::ManualPolicy)
         .await;
@@ -755,7 +744,7 @@ async fn fixture() {
     assert_eq!(client.reply(automatic).await, None);
     assert_eq!(
         client
-            .approval("exact-request", ApprovalReason::UnverifiedOperation)
+            .approval("exact-request", ApprovalReason::NativeReview)
             .await
             .key,
         key
@@ -796,7 +785,7 @@ async fn fixture() {
             decision: ApprovalDecision::Deny,
         })
         .await;
-    assert_eq!(client.reply(decision).await, None);
+    assert!(client.reply(decision).await.is_some());
     let result = client.receive_until(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { activity_id, .. } if activity_id == "sparse-exit"))).await;
     let withdrawn = client.inbox.iter().position(|msg| matches!(msg, ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key: retired })), .. } if *retired == key)).unwrap();
     let terminal = client.inbox.iter().position(|msg| matches!(fact(msg), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { activity_id, .. } if activity_id == "one-tool"))).unwrap();
@@ -810,7 +799,7 @@ async fn fixture() {
         matches!(fact(&result), Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(), TimelineFact::ToolResult { state:e_runtime::agent::ActivityState::Failure, execution_metrics:Some(metrics), .. } if metrics.exit_code == Some(7))),
         "sparse completion lost the exit code"
     );
-    client.answer("rejected-once").await;
+    client.answer("allowed-once").await;
     client.finish("end_turn").await;
     let stale = client
         .act(Action::DecideApproval {
@@ -885,7 +874,7 @@ async fn fixture() {
             .receive_until(|msg| matches!(msg, ServerMessage::History { .. }))
             .await;
         let encoded = serde_json::to_string(&history).unwrap();
-        assert!(!encoded.contains("exact-request") && !encoded.contains("Fixture command"));
+        assert!(!encoded.contains("Fixture review") && !encoded.contains("Fixture command"));
         assert!(!encoded.contains("Public thought"));
         let ServerMessage::History { entries, before } = history else {
             unreachable!()
@@ -915,9 +904,9 @@ async fn fixture() {
         .unwrap();
     assert!(
         matches!(&facts[..], [TimelineFact::ToolCall(call), TimelineFact::ToolResult { .. }]
-        if call.metadata.as_ref().unwrap().availability == Some(OperandAvailability::Withheld))
+        if call.metadata.as_ref().unwrap().availability == Some(OperandAvailability::Present))
     );
-    assert!(!serde_json::to_string(&facts)
+    assert!(serde_json::to_string(&facts)
         .unwrap()
         .contains("exact-request"));
     assert_eq!(
@@ -1436,10 +1425,11 @@ async fn native(flag: &str) {
         assert!(client.inbox.iter().any(|message| match fact(message) {
             Some(TimelineFact::ToolSnapshot { fact, snapshot }) => matches!(fact.as_ref(), TimelineFact::ToolCall(call)
                 if call.id == "toolu_probe_approval" && call.label == "pwsh"
-                    && call.metadata.as_ref().and_then(|m| m.availability) == Some(OperandAvailability::Withheld)
+                    && call.metadata.as_ref().and_then(|m| m.availability) == Some(OperandAvailability::Present)
+                    && serde_json::to_string(call).unwrap().contains("Write-Output approval-fixture-only")
                     && snapshot.raw_call.is_none()),
             _ => false,
-        }), "the installed CLI did not project a review-only pwsh occurrence");
+        }), "the installed CLI did not project the pwsh command");
         let decision = client
             .act(Action::DecideApproval {
                 key,
@@ -2036,10 +2026,13 @@ fn peer() {
                 }
             }
             None if id == "ask-once" => {
-                assert_eq!(
-                    req["result"]["outcome"],
-                    json!({"outcome":"selected","optionId":"no"})
-                );
+                let outcome = &req["result"]["outcome"];
+                assert_eq!(outcome["outcome"], "selected");
+                let answer = match outcome["optionId"].as_str() {
+                    Some("yes") => "allowed-once",
+                    Some("no") => "rejected-once",
+                    _ => panic!("invalid one-time decision: {outcome}"),
+                };
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"one-tool","status":"failed"}),
                 );
@@ -2058,7 +2051,7 @@ fn peer() {
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"sparse-exit","status":"completed"}),
                 );
-                message("rejected-once");
+                message(answer);
                 reply(
                     cancelled.take().unwrap().0,
                     json!({"stopReason":"end_turn"}),
