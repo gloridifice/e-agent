@@ -79,7 +79,8 @@ async fn main() -> anyhow::Result<()> {
             failure(PathBuf::from(path), Failure::Auth, false).await?;
             println!("official Cursor via e-server: missing authentication verified");
         }
-        _ => {
+        Some(flag) => panic!("unknown Cursor scenario: {flag}"),
+        None => {
             desktop_discovery().await?;
             complete_conversation().await?;
             println!("ok: owned multi-turn, stream, tools, approval, route, cancel, cleanup, history reopen, two-way handoff");

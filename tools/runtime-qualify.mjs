@@ -19,12 +19,12 @@ const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
 const { positionals: [mode = 'offline', ...inputs], values: opts } = parseArgs({ allowPositionals: true, options: {
   help: { type: 'boolean' }, out: { type: 'string' }, only: { type: 'string' }, timings: { type: 'boolean' },
-  'dsh-launcher': { type: 'string' }, 'claude-executable': { type: 'string' },
+  'dsh-launcher': { type: 'string' }, 'claude-executable': { type: 'string' }, review: { type: 'string' },
 } });
 const help = `node tools/runtime-qualify.mjs [offline|${modes.join('|')}|all]
   [--only CASE,...] [--out PARENT] [--timings]
   [--dsh-launcher PATH_TO_LIB_BIN_JS] [--claude-executable PATH]
-node tools/runtime-qualify.mjs certify RUN_DIR [RUN_DIR ...] [--out PARENT]
+node tools/runtime-qualify.mjs certify RUN_DIR [RUN_DIR ...] [--review DIR] [--out PARENT]
 node tools/runtime-qualify.mjs list
 
 Default offline: Cargo architecture, deterministic fixtures, scrubbed replay and workload checks.
@@ -258,7 +258,9 @@ function certify() {
       }
     } catch (e) { rejections.push({ run: relative(process.cwd(), dir), reason: e.message }); }
   }
-  const result = matrix(outcomes);
+  const result = matrix(outcomes, opts.review && {
+    dir: resolve(opts.review), build: info, packet: json(opts.review, 'admission-review.json'),
+  });
   const certified = result.certified && !rejections.length;
   save(output, 'matrix.json', { schema: 1, ...info, observations, ...result, certified, rejections });
   const blockers = result.rows.filter(row => row.status !== 'pass').length;
@@ -271,7 +273,7 @@ else if (mode === 'list' && !inputs.length) {
   for (const s of scenarios) console.log(`${s.mode}\t${s.id}\t${s.contracts.join(',')}\t${s.description}`);
 } else if (mode === 'certify' && inputs.length && !opts.only && !opts.timings && !opts['dsh-launcher'] && !opts['claude-executable']) {
   certify();
-} else if (!inputs.length && (modes.includes(mode) || Object.hasOwn(preset, mode))) {
+} else if (!inputs.length && !opts.review && (modes.includes(mode) || Object.hasOwn(preset, mode))) {
   for (const key of ['dsh-launcher', 'claude-executable']) {
     if (opts[key] !== undefined && !isAbsolute(opts[key])) throw Error(`--${key} requires an absolute path`);
   }

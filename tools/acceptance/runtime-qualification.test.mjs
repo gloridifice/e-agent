@@ -62,6 +62,28 @@ test('nominal fixture and replay successes do not qualify missing native work', 
   assert.equal(matrix(outcomes).rows.find(row => row.adapter === 'dsh' && row.contract === 'A17' && row.layer === 'desktop').status, 'fail');
 });
 
+test('complete independent evidence can close gaps but cannot override a failed or absent machine check', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-reviews-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outcomes = new Map(scenarios.filter(s => !s.unavailable).map(s => [s.id, { status: 'pass', version: '1' }]));
+  const build = { revision: 'r', dirty: false, platform: 'win32', arch: 'x64' };
+  const reviews = matrix(outcomes).rows.map(({ adapter, contract, layer }) => {
+    const file = `${adapter}-${contract}-${layer}.txt`;
+    writeFileSync(join(dir, file), file);
+    return { adapter, contract, layer, file, sha256: sha256(file), status: 'pass',
+      route: 'local test route', version: '1', observed: 'expected outcome', negative: 'expected failure path' };
+  });
+  const packet = { ...build, reviewer: 'independent QA', reviews };
+  assert.equal(matrix(outcomes).certified, false);
+  assert.equal(matrix(outcomes, { dir, build, packet }).certified, true);
+  outcomes.set('tools-dsh', { status: 'fail' });
+  assert.equal(matrix(outcomes, { dir, build, packet }).certified, false);
+  outcomes.delete('tools-dsh');
+  assert.equal(matrix(outcomes, { dir, build, packet }).certified, false);
+  writeFileSync(join(dir, reviews[0].file), 'changed');
+  assert.throws(() => matrix(outcomes, { dir, build, packet }), /evidence/);
+});
+
 test('Desktop machine success cannot satisfy visual review or substitute fixture evidence for native', t => {
   const dir = mkdtempSync(join(tmpdir(), 'runtime-gate-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

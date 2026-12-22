@@ -59,7 +59,8 @@ pub fn main() -> ExitCode {
             run(managed_live(), 85);
             ExitCode::SUCCESS
         }
-        _ => {
+        Some(flag) => panic!("unknown DSH ACP scenario: {flag}"),
+        None => {
             run(
                 async {
                     println!("Detached model discovery and confirmed ACP selection");

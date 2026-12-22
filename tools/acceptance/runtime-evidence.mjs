@@ -83,14 +83,39 @@ export function verify(summary, scenario, run, row, dir) {
   }
 }
 
-export function matrix(outcomes) {
+const lane = ({ adapter, contract, layer }) => `${adapter}/${contract}/${layer}`;
+
+function independentReviews({ dir, build, packet }) {
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  if (!sameBuild(build, packet) || !text(packet.reviewer) || !Array.isArray(packet.reviews))
+    throw Error('Expected independent evidence for this clean revision and platform');
+  const known = new Set(admission.map(lane));
+  const reviews = new Map();
+  for (const row of packet.reviews) {
+    const id = lane(row);
+    if (!known.has(id) || reviews.has(id) || !['pass', 'fail'].includes(row.status) ||
+        ![row.route, row.version, row.observed, row.negative].every(text) ||
+        sha256(artifact(dir, row.file, 32 << 20)) !== row.sha256)
+      throw Error(`Invalid or duplicate review evidence: ${id}`);
+    reviews.set(id, { ...row, reviewer: packet.reviewer });
+  }
+  return reviews;
+}
+
+export function matrix(outcomes, supplement) {
+  const reviews = supplement ? independentReviews(supplement) : new Map();
+  // Unimplemented drivers mark manual coverage needs; they are not runnable checks.
+  const automated = scenarios.filter(s => !s.unavailable);
+  const checks = new Set(automated.map(s => s.id));
   const rows = admission.map(({ requires, missing, ...row }) => {
-    const results = requires.map(id => outcomes.get(id)?.status ?? 'unavailable');
-    const status = results.includes('fail') ? 'fail'
-      : !missing && results.length && results.every(value => value === 'pass') ? 'pass' : 'unavailable';
-    return { ...row, title: contracts[row.contract], status, requires, ...(missing && { reason: missing }) };
+    const review = reviews.get(lane(row));
+    const results = requires.filter(id => checks.has(id)).map(id => outcomes.get(id)?.status ?? 'unavailable');
+    const status = results.includes('fail') || review?.status === 'fail' ? 'fail'
+      : review?.status === 'pass' && results.every(value => value === 'pass') ? 'pass' : 'unavailable';
+    return { ...row, title: contracts[row.contract], status, requires, review,
+      ...(!review && { reason: missing }) };
   });
-  const requiredChecks = scenarios.map(s => ({ id: s.id, status: outcomes.get(s.id)?.status ?? 'unavailable' }));
+  const requiredChecks = automated.map(s => ({ id: s.id, status: outcomes.get(s.id)?.status ?? 'unavailable' }));
   const replay = outcomes.get('dsh-read-replay');
   const native = outcomes.get('dsh-tools');
   const paired = replay?.status === 'pass' && native?.status === 'pass' && replay.version && replay.version === native.version;

@@ -103,6 +103,10 @@ async fn main() {
     } else if mode.as_deref() == Some("shared-children") {
         shared_children::scoped_handoff().await;
     } else {
+        assert!(
+            matches!(mode.as_deref(), None | Some("shared-shell")),
+            "unknown Codex scenario: {mode:?}"
+        );
         shared_shell::controller_hold().await;
         if mode.as_deref() == Some("shared-shell") {
             return;

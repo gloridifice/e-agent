@@ -59,6 +59,7 @@ fn main() {
                     assert!(remote || flag == "--real-claude");
                     real::run(Path::new(path), remote).await;
                 } else {
+                    assert!(args.is_empty(), "invalid Claude scenario arguments");
                     read_only().await;
                     prompt_refresh().await;
                     owned_turns().await;

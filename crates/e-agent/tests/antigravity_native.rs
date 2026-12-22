@@ -44,6 +44,8 @@ async fn main() {
         managed::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("managed-live") {
         managed::check_live().await;
+    } else if let Some(flag) = std::env::args().nth(1) {
+        panic!("unknown Antigravity scenario: {flag}");
     } else {
         lifecycle().await;
         disconnect_after_admission().await;
