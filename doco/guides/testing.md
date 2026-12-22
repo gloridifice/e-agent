@@ -157,10 +157,13 @@ The deterministic service test needs no installed DSH. To qualify a CLI upgrade 
 
 ```powershell
 cargo test --locked -p e-server --test dsh_acp
+cargo test --locked -p e-server --test dsh_acp -- --slow-start
 cargo test --locked -p e-server --test dsh_acp -- --native
 cargo test --locked -p e-server --test dsh_acp -- --native-parity
 cargo test --locked -p e-server --test dsh_acp -- --native-models
 ```
+
+`--slow-start` delays the first ACP initialization reply by 32 seconds and verifies that the original prompt reaches the worker and settles. This local regression exercises both the per-request and outer launch deadlines; it does not measure the installed CLI.
 
 `--native-models` reads a disposable two-model ACP profile without mounting it, selects exact models and separate efforts through the service, and verifies which route reaches the loopback Messages fixture. The deterministic service test also checks native-default restoration and that an unconfirmed effort does not reach a prompt. Neither check contacts a hosted inference service.
 

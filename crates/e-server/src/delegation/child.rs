@@ -435,7 +435,7 @@ async fn execute(
     transcript: &TaskTranscript,
 ) -> anyhow::Result<Outcome> {
     let startup = timeout(
-        Duration::from_secs(30),
+        crate::backends::readiness_timeout(backend),
         confirm_launch(child, execution, shared_pi, &workspace, route.as_ref()),
     );
     let (narrowed, current) = tokio::select! {

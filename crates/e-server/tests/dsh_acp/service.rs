@@ -35,6 +35,10 @@ pub fn main() -> ExitCode {
             run(native(flag), 100);
             ExitCode::SUCCESS
         }
+        Some("--slow-start") => {
+            run(fixture(), 100);
+            ExitCode::SUCCESS
+        }
         Some("--model-selection") => {
             run(model_selection(), 35);
             ExitCode::SUCCESS
@@ -623,6 +627,9 @@ async fn fixture() {
         !trace.exists(),
         "attaching without a send started a native worker"
     );
+    if std::env::args().nth(1).as_deref() == Some("--slow-start") {
+        fs::write(cwd.join("slow-start"), []).unwrap();
+    }
     let first = client.submit("first").await;
     client.answer("answer-first").await;
     assert_eq!(client.reply(first).await, None);
@@ -1441,6 +1448,9 @@ fn peer() {
         };
         match req["method"].as_str() {
             Some("initialize") => {
+                if fs::remove_file(cwd.join("slow-start")).is_ok() {
+                    std::thread::sleep(Duration::from_secs(32));
+                }
                 assert_eq!(params["protocolVersion"], 1);
                 if cwd.join("no-profile").exists() {
                     return;

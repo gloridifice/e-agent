@@ -117,8 +117,8 @@ impl Preparation {
         Self {
             worker,
             plan,
+            deadline: Some(Instant::now() + crate::backends::readiness_timeout(route.backend)),
             route,
-            deadline: Some(Instant::now() + STARTUP_TIMEOUT),
             attached: None,
             catalog: None,
             commands: None,

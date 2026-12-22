@@ -199,7 +199,7 @@ async fn answer(
 ) -> anyhow::Result<String> {
     let pi = backend == BackendId::Pi;
     timeout(
-        Duration::from_secs(30),
+        crate::backends::readiness_timeout(backend),
         crate::delegation::confirm_launch(worker, ExecutionBoundary::Native, pi, cwd, route),
     )
     .await

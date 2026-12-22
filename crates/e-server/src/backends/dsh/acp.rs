@@ -21,7 +21,8 @@ use crate::permissions::handlers::Acp;
 
 use super::catalog::{Catalog, EFFORT, MODEL};
 
-const SETUP_LIMIT: Duration = Duration::from_secs(20);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
+const CONFIG_LIMIT: Duration = Duration::from_secs(20);
 const CANCEL_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TOOLS: usize = 128;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
@@ -464,7 +465,10 @@ async fn setup(io: &mut Transport, method: &str, params: Value) -> Result<Value,
     io.exchange(
         method,
         params,
-        SETUP_LIMIT,
+        match method {
+            "initialize" | "session/new" => HANDSHAKE_LIMIT,
+            _ => CONFIG_LIMIT,
+        },
         |_, _| Ok(()),
         |id, _, _| rpc_error(id, -32601, "Unsupported DSH ACP client method"),
     )
