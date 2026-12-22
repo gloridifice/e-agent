@@ -15,6 +15,7 @@ import { Activities, groups, Label } from './Activity'
 import { AgentIcon, Clock, CopyButton, Divider, useText, useWidth, type Popup } from './controls'
 import { activity, protectedDetail, stopChild, type Activity, type Session } from './simulation'
 import { Answer, Source } from './RichText'
+import { Failure } from './Failure'
 import './conversation.css'
 
 interface Props {
@@ -228,6 +229,7 @@ export function Conversation(props: Props) {
                     {m.User}
                   </div>
                 )
+              if ('Failure' in m) return <Failure key={`${s.id}:${group.index}`} diagnostic={m.Failure} />
               if (!('Answer' in m)) return null
               const answer = typeof m.Answer === 'string' ? { text: m.Answer } : m.Answer
               const streaming = s.pending && group.index === s.items.length - 1

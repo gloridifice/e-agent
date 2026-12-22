@@ -96,6 +96,12 @@
       {"task":"keyboard","label":"Keyboard","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
     ]
   },
+  {"id":"demo-errors","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Error message folding","route":{"backend":"pi","model":null},"items":[
+    {"User":"Show how three request failures look."},
+    {"Failure":{"text":"Connection timed out. Try again."}},
+    {"Failure":{"text":"Request failed: the service closed the connection before generating a reply. This request returned no model output. Check that the service responds, then review the proxy configuration and the selected model. If you recently switched workspaces, check that this conversation is still using the expected route. Before retrying, make sure no other request is still pending in this conversation. If the service is under maintenance, wait for it to come back before trying again. If only one model is affected, check whether another model can respond. If the problem persists, copy this full error and include the time, the selected model, and the steps to reproduce it in your report. Sample request ID: demo-request-042."}},
+    {"Failure":{"text":"HTTP 503 Service Unavailable\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <title>Service temporarily unavailable</title>\n  <style>body { font-family: system-ui; margin: 2rem; }</style>\n</head>\n<body>\n  <h1>Service temporarily unavailable</h1>\n  <p>This is a sample response from example.invalid.</p>\n</body>\n</html>"}}
+  ]},
   {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"Fix Preview scrolling","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"Which panel should receive mouse wheel events?"},{"Answer":"The panel under the pointer, not the one with keyboard focus."}]},
   {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"Index multiple doc libraries","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":{"text":"The index is up to date. The current project appears first.","completed":"11:26"}}]},
   {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"Check documentation links","route":{"backend":"pi","model":null},"items":[{"Answer":{"text":"All documentation links are valid.","completed":"09:08"}}]},

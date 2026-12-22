@@ -1333,7 +1333,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
                 .receive(batch)
                 .iter()
                 .filter_map(|item| match item {
-                    Item::Notice(text) => Some(text.as_str()),
+                    Item::Failure { text, .. } => Some(text.as_str()),
                     _ => None,
                 })
                 .collect();

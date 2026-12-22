@@ -62,6 +62,11 @@ pub enum Item {
         timing: ToolTiming,
     },
     Notice(String),
+    Failure {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
     Progress(String),
     Status(status::Status),
     TurnOutcome(String),

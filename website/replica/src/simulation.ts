@@ -23,10 +23,12 @@ export type Activity = {
   thinking?: boolean
   timing?: 'Running' | { Finished: number }
 }
+export type Diagnostic = { text: string; code?: string }
 export type Item =
   | { User: string }
   | { Thinking: string }
   | { Tool: Activity }
+  | { Failure: Diagnostic }
   | { Answer: string | { text: string; completed?: string } }
 export type Fixture = {
   id: string

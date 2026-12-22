@@ -1939,9 +1939,8 @@ impl Client {
 
     fn failure(&mut self, message: String) {
         if !self.transcript.reports_failure(&message) {
-            self.transcript.result = Status::Failed;
             self.transcript
-                .notice(crate::i18n::session_failure(&message).into_owned());
+                .failure(crate::i18n::session_failure(&message).into_owned());
         }
     }
 
