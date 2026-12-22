@@ -2018,7 +2018,7 @@ impl Desktop {
                         self.aliases.remove(&chat.session.info.id);
                     }
                     if old != title && !self.reduced && !self.system_reduced {
-                        chat.motion.old_title = Some((old, Instant::now()));
+                        chat.motion.old_title = Some((old.into(), Instant::now()));
                     }
                     chat.session.info.title = title;
                 }

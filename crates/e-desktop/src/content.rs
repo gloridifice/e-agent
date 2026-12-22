@@ -393,6 +393,20 @@ fn activity_row(
 
 pub(crate) mod callback;
 
+fn tool_summary_text(item: &Item) -> String {
+    let Item::Tool { label, .. } = item else {
+        unreachable!("tool summary must point to a call");
+    };
+    let (verb, arg) = tool_parts(label);
+    if let Some(status) = arg.strip_prefix(PROTECTED_DETAIL) {
+        format!("{verb} {}{status}", tr("(敏感信息保护)", PROTECTED_DETAIL))
+    } else if arg.is_empty() {
+        verb.to_owned()
+    } else {
+        format!("{verb} {arg}")
+    }
+}
+
 pub(crate) struct TranscriptFrame {
     pub callbacks: callback::Frame,
     pub clock: AnimationClock,
@@ -443,8 +457,14 @@ pub fn transcript(
             });
         let opacity = 0.60 + 0.40 * entrance(local, 150., window, cx);
         if let Some(fold) = row.fold {
+            let open = range.is_empty();
             let (marker, label) = match fold {
-                Fold::Middle(_) if range.is_empty() => ("⌃", tr("收起", "Collapse").to_owned()),
+                Fold::Tools { count, .. } if open => {
+                    let unit = if count == 1 { "call" } else { "calls" };
+                    ("⌄", format!("{count} {}", tr("条调用", unit)))
+                }
+                Fold::Tools { latest, .. } => ("›", tool_summary_text(&items[latest])),
+                Fold::Middle(_) if open => ("⌃", tr("收起", "Collapse").to_owned()),
                 Fold::Middle(count) => (
                     "…",
                     format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
@@ -455,7 +475,7 @@ pub fn transcript(
                     } else {
                         tr("个条目", "entries")
                     };
-                    let (marker, action) = if range.is_empty() {
+                    let (marker, action) = if open {
                         ("⌃", tr(" · 收起", " · Collapse"))
                     } else if live {
                         ("›", tr(" · 展开全部", " · Show all"))
@@ -465,10 +485,26 @@ pub fn transcript(
                     (marker, format!("{count} {unit}{action}"))
                 }
             };
+            let label: SharedString = label.into();
+            let text = match fold {
+                Fold::Tools { latest, .. } if !open => reveal
+                    .tool_summary(
+                        token,
+                        chat.transcript.index.token(latest),
+                        label.clone(),
+                        frame.animate,
+                        window,
+                    )
+                    .flex_1(),
+                _ => div().child(label.clone()),
+            };
             stack = stack.child(
                 div()
                     .id(("fold", token))
-                    .when(matches!(fold, Fold::Entries { .. }), |el| {
+                    .role(Role::Button)
+                    .aria_expanded(open)
+                    .aria_label(label.clone())
+                    .when(!matches!(fold, Fold::Middle(_)), |el| {
                         el.font(mono_font(cx))
                             .text_color(rgb(colors.message_secondary))
                     })
@@ -484,7 +520,10 @@ pub fn transcript(
                         el.text_color(rgb(colors.activity_detail))
                     })
                     .hover(|s| s.text_color(rgb(colors.message)))
-                    .child(label)
+                    .when(matches!(fold, Fold::Tools { .. }) && !open, |el| {
+                        el.tooltip(e_native_ui::components::tooltip(label))
+                    })
+                    .child(text)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(chat) = s.chats.get_mut(&key) {
                             chat.toggle_fold(token);

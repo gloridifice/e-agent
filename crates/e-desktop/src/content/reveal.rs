@@ -174,6 +174,46 @@ impl Reveal {
         })
     }
 
+    pub(super) fn tool_summary(
+        &self,
+        group: usize,
+        latest: usize,
+        label: SharedString,
+        animate: bool,
+        window: &mut Window,
+    ) -> Div {
+        window.with_element_namespace(("tool-summary", self.key), |window| {
+            window.with_global_id(group.into(), |id, window| {
+                window.with_element_state(id, |previous: Option<ToolSummary>, window| {
+                    let outgoing = previous.and_then(|previous| {
+                        if !animate || !self.live {
+                            None
+                        } else if previous.latest == latest {
+                            previous.outgoing
+                        } else if latest >= self.previous_token && previous.label != label {
+                            Some((previous.label, Instant::now()))
+                        } else {
+                            None
+                        }
+                    });
+                    let view = crate::motion::slide_label(
+                        label.clone(),
+                        outgoing.as_ref().map(|(old, at)| (old, *at)),
+                        window,
+                    );
+                    (
+                        view,
+                        ToolSummary {
+                            latest,
+                            label,
+                            outgoing,
+                        },
+                    )
+                })
+            })
+        })
+    }
+
     pub(super) fn label(
         &self,
         id: (&'static str, usize),
@@ -190,6 +230,12 @@ impl Reveal {
             label.render(text, live, cx)
         })
     }
+}
+
+struct ToolSummary {
+    latest: usize,
+    label: SharedString,
+    outgoing: Option<(SharedString, Instant)>,
 }
 
 #[derive(Default)]

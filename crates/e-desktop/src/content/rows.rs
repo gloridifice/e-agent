@@ -18,6 +18,7 @@ fn grouping(item: &Item) -> Group {
 pub enum Fold {
     Middle(usize),
     Entries { count: usize, live: bool },
+    Tools { count: usize, latest: usize },
 }
 
 impl Fold {
@@ -86,6 +87,8 @@ impl Row {
 struct ActivityGroup {
     start: usize,
     count: usize,
+    tools: usize,
+    latest_tool: usize,
 }
 
 impl ActivityGroup {
@@ -105,17 +108,21 @@ impl ActivityGroup {
         let last = group.iter().rposition(work).unwrap();
         let range = group[first].items.start..group[last].items.end;
         let (at, end, fold) = if compact {
-            if live && self.count == 1 {
-                return;
-            }
-            (
-                first,
-                last + 1,
+            let fold = if self.tools != 0 {
+                Fold::Tools {
+                    count: self.tools,
+                    latest: self.latest_tool,
+                }
+            } else {
+                if live && self.count == 1 {
+                    return;
+                }
                 Fold::Entries {
                     count: self.count,
                     live,
-                },
-            )
+                }
+            };
+            (first, last + 1, fold)
         } else {
             if live {
                 return;
@@ -130,9 +137,9 @@ impl ActivityGroup {
             (hidden.start, hidden.end, Fold::Middle(count))
         };
         let key = group[at].items.start;
-        let open = expanded
-            .iter()
-            .any(|(at, was_live)| *was_live == live && range.contains(at));
+        let open = expanded.iter().any(|(at, was_live)| {
+            (matches!(fold, Fold::Tools { .. }) || *was_live == live) && range.contains(at)
+        });
         let mut limit = key;
         if !open {
             let latest = range.end - 1;
@@ -140,7 +147,7 @@ impl ActivityGroup {
                 if !work(row) {
                     return false;
                 }
-                if live && row.items.contains(&latest) {
+                if fold.live() && row.items.contains(&latest) {
                     row.items = latest..latest + 1;
                     limit = latest;
                     return false;
@@ -173,13 +180,19 @@ pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> V
             continue;
         };
         match kind {
-            MessageKind::Activity(Activity::Work) => group.count += i - first,
+            MessageKind::Activity(Activity::Work) => {
+                group.count += i - first;
+                if matches!(item, Item::Tool { .. }) {
+                    group.tools += i - first;
+                    group.latest_tool = i - 1;
+                }
+            }
             MessageKind::Activity(_) => {}
             _ => {
                 group.finish(&mut rows, expanded, compact, false);
                 group = ActivityGroup {
                     start: rows.len() + 1,
-                    count: 0,
+                    ..ActivityGroup::default()
                 };
             }
         }
@@ -202,7 +215,7 @@ mod tests {
     };
 
     #[test]
-    fn compact_counts_mixed_work_and_closes_live_expansion() {
+    fn compact_keeps_latest_call_and_manual_expansion_after_closure() {
         let read = Item::Tool {
             label: "Read a".into(),
             detail: Default::default(),
@@ -216,47 +229,62 @@ mod tests {
             read.clone(),
             Item::Thinking("latest".into()),
         ];
-        let folded = rows(&items, &HashMap::new(), true);
+        let collapsed = HashMap::new();
+        let folded = rows(&items, &collapsed, true);
+        assert_eq!(folded.len(), 1);
         assert_eq!(
             folded[0].fold,
-            Some(Fold::Entries {
-                count: 5,
-                live: true
+            Some(Fold::Tools {
+                count: 3,
+                latest: 3
             })
         );
-        assert_eq!(folded.len(), 2);
-        assert_eq!(folded[1].items, 4..5);
-        let live = HashMap::from([(0, true)]);
+        assert_eq!(folded[0].items, 0..5);
+        let expanded = HashMap::from([(0, false)]);
         items.push(read.clone());
-        let open = rows(&items, &live, true);
+        let open = rows(&items, &expanded, true);
         assert!(open.iter().flat_map(|r| r.items.clone()).eq(0..6));
         items.push(Item::Answer("done".into()));
-        let closed = rows(&items, &live, true);
+        let closed = rows(&items, &collapsed, true);
+        assert_eq!(closed.len(), 2);
+        assert_eq!(
+            closed[0].fold,
+            Some(Fold::Tools {
+                count: 4,
+                latest: 5
+            })
+        );
+        assert_eq!(closed[1].items, 6..7);
+        let still_open = rows(&items, &expanded, true);
+        assert!(still_open[0].items.is_empty());
+        assert!(still_open.iter().flat_map(|r| r.items.clone()).eq(0..7));
+
+        let single = rows(&[read], &collapsed, true);
+        assert_eq!(single.len(), 1);
+        assert_eq!(
+            single[0].fold,
+            Some(Fold::Tools {
+                count: 1,
+                latest: 0
+            })
+        );
+    }
+
+    #[test]
+    fn compact_thinking_only_keeps_the_live_excerpt_and_closed_count() {
+        let mut items = vec![
+            Item::Thinking("first".into()),
+            Item::Thinking("latest".into()),
+        ];
+        let live = rows(&items, &HashMap::new(), true);
+        assert_eq!(live[1].items, 1..2);
+        items.push(Item::Answer("done".into()));
+        let closed = rows(&items, &HashMap::from([(0, true)]), true);
         assert_eq!(closed.len(), 2);
         assert_eq!(
             closed[0].fold,
             Some(Fold::Entries {
-                count: 6,
-                live: false
-            })
-        );
-        assert_eq!(closed[1].items, 6..7);
-        let reopened = rows(&items, &HashMap::from([(0, false)]), true);
-        assert!(
-            reopened
-                .iter()
-                .flat_map(|r| r.items.clone())
-                .eq(0..items.len())
-        );
-        let single = rows(
-            &[read, Item::Status(Status::new(Phase::Active, None))],
-            &HashMap::new(),
-            true,
-        );
-        assert_eq!(
-            single[0].fold,
-            Some(Fold::Entries {
-                count: 1,
+                count: 2,
                 live: false
             })
         );
@@ -281,16 +309,16 @@ mod tests {
         let plan = rows(&items, &HashMap::new(), true);
         assert_eq!(
             plan[1].fold,
-            Some(Fold::Entries {
-                count: 3,
-                live: true
+            Some(Fold::Tools {
+                count: 2,
+                latest: 3
             })
         );
         assert_eq!(
             plan.iter().map(|row| row.items.clone()).collect::<Vec<_>>(),
-            [0..1, 1..3, 3..4, 5..6]
+            [0..1, 1..4, 5..6]
         );
-        let open = rows(&items, &HashMap::from([(1, true)]), true);
+        let open = rows(&items, &HashMap::from([(1, false)]), true);
         assert_eq!(open[3].items, 2..4);
         assert_eq!(open.last().unwrap().items, 5..6);
     }
