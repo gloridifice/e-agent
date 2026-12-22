@@ -445,7 +445,7 @@ struct Tool {
     finished: bool,
 }
 enum ToolAuthorization {
-    Available([u8; 32]),
+    Available(tools::ToolInput),
     AwaitingNonExecution(Instant),
 }
 struct Pending {
@@ -590,7 +590,7 @@ impl Session {
                     return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code approval is no longer pending")).await;
                 };
                 let allowed = decision == ApprovalDecision::Approve
-                    && tools::review(&self.cwd, key.clone(), &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_some();
+                    && tools::review(&self.cwd, key.clone(), &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_ok();
                 decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await?;
                 self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
                 self.publish_front().await?;
@@ -724,6 +724,7 @@ impl Session {
                     &frame,
                     self.allowed,
                     &self.application,
+                    &self.cwd,
                 )
                 .await
             }
@@ -910,48 +911,62 @@ impl Session {
                     && a.terminal.is_none()
                     && a.reviews.len() < 32
             })
+            .ok_or("Claude Code requested an interaction outside the active turn")
             .and_then(|active| {
-                let tool_id = text(request, "tool_use_id")?;
+                let tool_id = text(request, "tool_use_id")
+                    .ok_or("Claude Code requested an unsupported interaction")?;
                 let tool = active
                     .tools
                     .get_mut(tool_id)
-                    .filter(|tool| !tool.finished && !tool.reviewed)?;
-                let ToolAuthorization::Available(fingerprint) = tool.authorization else {
-                    return None;
+                    .filter(|tool| !tool.finished && !tool.reviewed)
+                    .ok_or(
+                        "Claude Code requested an unknown, expired or already reviewed tool call",
+                    )?;
+                let ToolAuthorization::Available(expected) = &tool.authorization else {
+                    return Err("Claude Code requested a disabled tool");
                 };
                 tool.reviewed = true;
-                (text(request, "subtype") == Some("can_use_tool")
-                    && text(request, "tool_name") == Some(&tool.name)
-                    && tools::fingerprint(request.get("input")?) == Some(fingerprint))
-                .then_some((active.op, tool_id, tool.name.as_str()))
+                if text(request, "subtype") != Some("can_use_tool")
+                    || text(request, "tool_name") != Some(&tool.name)
+                {
+                    return Err("Claude Code requested a different tool or interaction type");
+                }
+                expected.verify(&self.cwd, &tool.name, &request["input"])?;
+                Ok((active.op, tool_id, tool.name.as_str()))
             });
-        let Some((op, tool_id, tool)) = pending else {
-            decision_reply(pipe, id, None).await?;
-            if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
-                self.emit(
-                    Some(active.op),
-                    AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
-                        "Claude Code requested an unsupported or unmatched interaction",
-                    )),
-                )
-                .await?;
+        let (op, tool_id, tool) = match pending {
+            Ok(matched) => matched,
+            Err(reason) => {
+                decision_reply(pipe, id, None).await?;
+                if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
+                    self.emit(
+                        Some(active.op),
+                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
+                            reason,
+                        )),
+                    )
+                    .await?;
+                }
+                return Ok(());
             }
-            return Ok(());
         };
         let key = ApprovalKey {
             binding: self.events.binding(),
             request_id: id.into(),
         };
-        let Some(review) = tools::review(&self.cwd, key, request, tool).await else {
-            decision_reply(pipe, id, None).await?;
-            return self
-                .emit(
-                    Some(op),
-                    AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
-                        "Claude Code did not provide a safe, complete one-time tool review",
-                    )),
-                )
-                .await;
+        let review = match tools::review(&self.cwd, key, request, tool).await {
+            Ok(review) => review,
+            Err(reason) => {
+                decision_reply(pipe, id, None).await?;
+                return self
+                    .emit(
+                        Some(op),
+                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
+                            reason,
+                        )),
+                    )
+                    .await;
+            }
         };
         let application = self.application.contains(tool);
         let capability = if application {
@@ -1185,6 +1200,7 @@ async fn assistant(
     frame: &Value,
     allowed: &str,
     application: &HashSet<String>,
+    cwd: &std::path::Path,
 ) -> Result<()> {
     if let Some(err) = text(frame, "error") {
         active.auth_error |= err == "authentication_failed";
@@ -1239,7 +1255,9 @@ async fn assistant(
                 let available =
                     allowed.split(',').any(|tool| tool == name) || application.contains(name);
                 let authorization = if available {
-                    ToolAuthorization::Available(tools::fingerprint(input).ok_or_else(invalid)?)
+                    ToolAuthorization::Available(
+                        tools::ToolInput::capture(cwd, name, input).ok_or_else(invalid)?,
+                    )
                 } else {
                     ToolAuthorization::AwaitingNonExecution(Instant::now() + CONTROL_LIMIT)
                 };

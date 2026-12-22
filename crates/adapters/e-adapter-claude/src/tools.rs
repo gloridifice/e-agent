@@ -10,8 +10,62 @@ use sha2::{Digest, Sha256};
 
 use super::transport::text;
 
-pub(super) fn fingerprint(value: &Value) -> Option<[u8; 32]> {
-    Some(Sha256::digest(serde_json::to_vec(value).ok()?).into())
+pub(super) struct ToolInput {
+    file: Option<PathBuf>,
+    arguments: [u8; 32],
+}
+
+impl ToolInput {
+    pub(super) fn capture(cwd: &Path, name: &str, input: &Value) -> Option<Self> {
+        let (file, bytes) = if matches!(name, "Write" | "Edit") {
+            let path = text(input, "file_path").and_then(|s| file_target(cwd, s));
+            let arguments: std::collections::BTreeMap<_, _> = input
+                .as_object()?
+                .iter()
+                .filter(|(key, _)| key.as_str() != "file_path")
+                .collect();
+            (path, serde_json::to_vec(&arguments).ok()?)
+        } else {
+            (None, serde_json::to_vec(input).ok()?)
+        };
+        Some(Self {
+            file,
+            arguments: Sha256::digest(bytes).into(),
+        })
+    }
+
+    pub(super) fn verify(&self, cwd: &Path, name: &str, input: &Value) -> Result<(), &'static str> {
+        let current =
+            Self::capture(cwd, name, input).ok_or("Claude Code supplied invalid tool arguments")?;
+        if matches!(name, "Write" | "Edit") && (self.file.is_none() || current.file.is_none()) {
+            return Err("Claude Code supplied an invalid file path");
+        }
+        if self.file != current.file {
+            return Err("Claude Code requested a different file path");
+        }
+        if self.arguments != current.arguments {
+            return Err("Claude Code changed the tool arguments");
+        }
+        Ok(())
+    }
+}
+
+fn file_target(cwd: &Path, file: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    if file.is_empty() || file.len() > 4096 || file.contains(['\0', '\n', '\r']) {
+        return None;
+    }
+    let path = dunce::simplified(Path::new(file));
+    if path.components().any(|part| part == Component::ParentDir) || path.file_name().is_none() {
+        return None;
+    }
+    if path.is_absolute() {
+        Some(path.to_owned())
+    } else if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+        None
+    } else {
+        Some(dunce::simplified(cwd).join(path))
+    }
 }
 
 pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActivity> {
@@ -103,7 +157,21 @@ pub(super) async fn review(
     key: ApprovalKey,
     request: &Value,
     tool: &str,
-) -> Option<ApprovalReview> {
+) -> Result<ApprovalReview, &'static str> {
+    let review = one_time_review(key, request, tool)
+        .ok_or("Claude Code did not provide a complete supported one-time tool review")?;
+    if matches!(tool, "Write" | "Edit") {
+        let file = text(&request["input"], "file_path")
+            .and_then(|s| file_target(cwd, s))
+            .ok_or("Claude Code supplied an invalid file path")?;
+        if !in_workspace(cwd, &file, tool == "Write").await {
+            return Err("Claude Code file destination could not be verified inside the workspace");
+        }
+    }
+    Ok(review)
+}
+
+fn one_time_review(key: ApprovalKey, request: &Value, tool: &str) -> Option<ApprovalReview> {
     // Only the native normal one-shot tool check can become an e review.
     if !(request.get("decision_reason_type").is_none()
         || matches!(
@@ -135,9 +203,6 @@ pub(super) async fn review(
         return review.is_reviewable(tool).then_some(review);
     }
     let file = text(input, "file_path")?;
-    if file.is_empty() || file.contains(['\n', '\r']) || file.len() > 4096 {
-        return None;
-    }
     let mut fields = vec![field("File", file)];
     match tool {
         "Write" if object.len() == 2 => fields.push(field("New contents", text(input, "content")?)),
@@ -168,37 +233,33 @@ pub(super) async fn review(
         policy_reason: None,
         child_task: None,
     };
-    if !review.is_reviewable(tool) {
-        return None;
-    }
-    in_workspace(cwd, Path::new(file)).await.then_some(review)
+    review.is_reviewable(tool).then_some(review)
 }
 
-// Refuse external files and symlink/reparse destinations rather than turning
-// a one-shot review into permission for an uninspected target.
-async fn in_workspace(cwd: &Path, file: &Path) -> bool {
-    if !file.is_absolute()
-        || file
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+async fn in_workspace(cwd: &Path, file: &Path, create_dirs: bool) -> bool {
+    let root = dunce::simplified(cwd);
+    if !file.starts_with(root) || file == root {
         return false;
     }
-    let is_safe = |path: PathBuf| path.starts_with(cwd) && path != cwd;
-    match tokio::fs::symlink_metadata(file).await {
-        Ok(metadata) if metadata.is_file() => {
-            tokio::fs::canonicalize(file).await.is_ok_and(is_safe)
+    // Only Write can create a missing directory tree. Never climb past an existing link or error.
+    for (depth, path) in file.ancestors().enumerate() {
+        match tokio::fs::symlink_metadata(path).await {
+            Ok(metadata) => {
+                if (depth == 0 && !metadata.is_file()) || (depth > 0 && !metadata.is_dir()) {
+                    return false;
+                }
+                return tokio::fs::canonicalize(path)
+                    .await
+                    .is_ok_and(|target| target.starts_with(cwd));
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && path != root
+                    && (depth == 0 || create_dirs) => {}
+            Err(_) => return false,
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
-                return false;
-            };
-            tokio::fs::canonicalize(parent)
-                .await
-                .is_ok_and(|parent| is_safe(parent.join(name)))
-        }
-        _ => false,
     }
+    false
 }
 
 fn field(label: &str, value: &str) -> ApprovalField {

@@ -417,12 +417,18 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                         "tool_result_meta":[{"id":if scenario == "foreign-result-meta" {"other"} else {"tool_disabled"},"call_ended":"target_unavailable"}]}));
                 }
                 if input.starts_with("review ") {
-                    let input =
-                        json!({"file_path":cwd.join("owned.txt"),"content":"synthetic edit"});
+                    let relative = if turn == 1 {
+                        "new/nested/owned.txt"
+                    } else {
+                        "owned.txt"
+                    };
+                    let mut input =
+                        json!({"file_path":format!("./{relative}"),"content":"synthetic edit"});
                     let tool = format!("tool_{turn}");
                     emit(
                         json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"tool_use","id":tool,"name":"Write","input":input}]}}),
                     );
+                    input["file_path"] = json!(cwd.join(relative));
                     emit(json!({"type":"stream_event","event":{"type":"message_stop"}}));
                     if turn == 1 {
                         emit(
