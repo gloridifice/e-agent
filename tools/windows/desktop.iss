@@ -40,6 +40,9 @@ Type: dirifempty; Name: "{app}\voice-bundle"
 Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon
 
+[Run]
+Filename: "{app}\e-desktop.exe"; WorkingDir: "{userdocs}"; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent
+
 [Code]
 const
   OwnerKey = 'Software\gloridifice\{#ProductName}';
