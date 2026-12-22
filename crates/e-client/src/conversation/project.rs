@@ -346,6 +346,9 @@ impl Transcript {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
                     Item::Status(status) => status.reason.len(),
+                    Item::Failure { text, code } => {
+                        text.len() + code.as_ref().map_or(0, String::len)
+                    }
                     Item::Btw(exchange) => {
                         exchange.question.len()
                             + match &exchange.state {
@@ -497,7 +500,10 @@ impl Transcript {
             && let Some(row) = self.rows.iter_mut().rev().find(|row| {
                 !matches!(
                     row.item,
-                    Item::Notice(_) | Item::Status(_) | Item::ChildResult { .. }
+                    Item::Notice(_)
+                        | Item::Failure { .. }
+                        | Item::Status(_)
+                        | Item::ChildResult { .. }
                 )
             })
             && matches!(row.correlation, Id::Fixed)
@@ -596,6 +602,12 @@ impl Transcript {
         self.dirty();
     }
 
+    pub fn failure(&mut self, text: String) {
+        self.result = crate::conversation::Status::Failed;
+        self.fixed(Item::Failure { text, code: None });
+        self.dirty();
+    }
+
     pub fn waiting(&self, previous: &[Arc<Queued>]) -> Vec<Arc<Queued>> {
         let mut rows = Vec::new();
         for (index, entry) in self.queue.iter().enumerate() {
@@ -681,23 +693,22 @@ impl Transcript {
             if let Some(error) = &display.failure
                 && old.as_ref().and_then(|d| d.failure.as_ref()) != Some(error)
             {
-                let prefix = if entry.phase == SubmissionPhase::Uncertain {
-                    tr(
+                let detail = (self.presentation.session_failure)(error);
+                let item = if entry.phase == SubmissionPhase::Uncertain {
+                    let prefix = tr(
                         "送达情况未知，请先核对会话，勿重复发送：",
                         "Delivery unknown. Check the conversation before resending: ",
-                    )
+                    );
+                    Item::TurnOutcome(format!("{prefix}{detail}"))
                 } else {
-                    tr("发送失败：", "Send failed: ")
+                    let prefix = tr("发送失败：", "Send failed: ");
+                    Item::Failure {
+                        text: format!("{prefix}{detail}"),
+                        code: None,
+                    }
                 };
                 self.result = crate::conversation::Status::Failed;
-                self.put(
-                    Id::SubmissionFailure(entry.id),
-                    Item::TurnOutcome(format!(
-                        "{prefix}{}",
-                        (self.presentation.session_failure)(error)
-                    )),
-                    false,
-                );
+                self.put(Id::SubmissionFailure(entry.id), item, false);
             }
         }
         for old in &self.queue {
@@ -1189,7 +1200,12 @@ impl Transcript {
                         && error_message.is_none()
                         && error_code.is_none()
                         && matches!(failure, Some((ActivityState::Cancelled, _))));
-                let outcome = error_message.or(error_code).or_else(|| {
+                let (diagnostic, code) = match error_message {
+                    Some(message) => (Some(message), error_code),
+                    None => (error_code, None),
+                };
+                let has_diagnostic = diagnostic.is_some();
+                let outcome = diagnostic.or_else(|| {
                     let label = match stop? {
                         TurnStop::Cancelled | TurnStop::Interrupted => tr("已中断", "Interrupted"),
                         TurnStop::TokenLimit => {
@@ -1202,6 +1218,7 @@ impl Transcript {
                     };
                     Some(label.into())
                 });
+                let failed_tool = matches!(failure, Some((ActivityState::Failure, _)));
                 let outcome = outcome.or_else(|| {
                     let (_, mut summary) = failure?;
                     summary.push_str(tr(
@@ -1222,11 +1239,12 @@ impl Transcript {
                     if canceled {
                         self.cancellation = sequence.map(Cancellation::Turn);
                     }
-                    self.push(
-                        sequence.map_or(Id::Fixed, Id::TurnEnd),
-                        Item::TurnOutcome(text),
-                        false,
-                    );
+                    let item = if !canceled && (has_diagnostic || failed_tool) {
+                        Item::Failure { text, code }
+                    } else {
+                        Item::TurnOutcome(text)
+                    };
+                    self.push(sequence.map_or(Id::Fixed, Id::TurnEnd), item, false);
                     self.dirty();
                 }
             }
@@ -1588,7 +1606,7 @@ mod tests {
             });
             assert_eq!(t.result, expected, "{step:?}");
             match t.items().last() {
-                Some(Item::TurnOutcome(text)) => {
+                Some(Item::Failure { text, .. }) => {
                     assert_eq!(expected, crate::conversation::Status::Failed);
                     assert!(text.contains("127"));
                 }
@@ -1655,7 +1673,7 @@ mod tests {
         }
         let items = t.items();
         assert_eq!(items.len(), 2);
-        assert!(matches!(&items[0], Item::TurnOutcome(text) if text == "ECONNRESET"));
+        assert!(matches!(&items[0], Item::Failure { text, .. } if text == "ECONNRESET"));
         assert!(
             matches!(&items[1], Item::Status(s) if s.phase == Phase::Cancelled
             && s.text(Instant::now(), tr).0.as_deref() == Some("3/3"))

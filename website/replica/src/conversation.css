@@ -68,6 +68,32 @@
   & .bubble + .reply {
     margin-top: 12px;
   }
+  & .transcript-error {
+    margin-top: 14px;
+    text-align: center;
+    color: var(--message_secondary);
+    font-size: 13px;
+    line-height: 18px;
+  }
+  & .error-clip {
+    max-height: 3lh;
+    overflow: hidden;
+  }
+  & .error-text {
+    white-space: pre-wrap;
+  }
+  & .error-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    user-select: none;
+  }
+  & .error-actions > button:first-child {
+    min-height: 24px;
+    padding-inline: 6px;
+    color: var(--accent);
+  }
   & .activities,
   & .responding {
     font: 13px/20px var(--mono);

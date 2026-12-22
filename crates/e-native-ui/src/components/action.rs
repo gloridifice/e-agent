@@ -84,15 +84,15 @@ pub fn touch_button(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Sta
         .text_size(px(15.))
 }
 
-fn style_button(
-    button: Stateful<Div>,
-    variant: Variant,
-    size: ControlSize,
-    t: f32,
-    cx: &App,
-) -> Stateful<Div> {
+/// Resting button appearance, with no focus, hover, or press behavior.
+pub fn button_face(variant: Variant, cx: &App) -> Div {
+    let (ink, fill, _) = button_colors(variant, 0., cx);
+    button_surface(row(), variant, ControlSize::Default, ink, fill, cx)
+}
+
+fn button_colors(variant: Variant, t: f32, cx: &App) -> (Rgba, Rgba, Rgba) {
     let c = theme::colors(cx);
-    let (ink, fill, pressed) = match variant {
+    match variant {
         Variant::Ghost => (
             mix(c.text_secondary, c.text, t),
             rgb(c.hover).opacity(t),
@@ -116,25 +116,47 @@ fn style_button(
             mix(c.panel, c.error, 0.12 + 0.05 * t),
             mix(c.panel, c.error, 0.22),
         ),
-    };
-    let focus = match variant {
-        Variant::Primary | Variant::DangerPrimary => c.panel,
-        _ => c.accent,
-    };
+    }
+}
+
+fn button_surface<T: Styled>(
+    button: T,
+    variant: Variant,
+    size: ControlSize,
+    ink: Rgba,
+    fill: Rgba,
+    cx: &App,
+) -> T {
     let button = size
         .apply(button, cx)
-        .cursor_pointer()
         .flex_shrink_0()
         .gap(px(6.))
         .text_color(ink)
-        .bg(fill)
-        .active(|s| s.bg(pressed))
-        .focus_visible(|s| s.shadow(vec![inset(rgb(focus).opacity(0.65))]));
+        .bg(fill);
     if variant == Variant::Ghost {
         button
     } else {
         button.inset_stroke(cx)
     }
+}
+
+fn style_button(
+    button: Stateful<Div>,
+    variant: Variant,
+    size: ControlSize,
+    t: f32,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    let (ink, fill, pressed) = button_colors(variant, t, cx);
+    let focus = match variant {
+        Variant::Primary | Variant::DangerPrimary => c.panel,
+        _ => c.accent,
+    };
+    button_surface(button, variant, size, ink, fill, cx)
+        .cursor_pointer()
+        .active(|s| s.bg(pressed))
+        .focus_visible(|s| s.shadow(vec![inset(rgb(focus).opacity(0.65))]))
 }
 
 /// A native icon action, including tooltip, accessible label and disabled support.

@@ -96,6 +96,12 @@
       {"task":"keyboard","label":"Keyboard","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
     ]
   },
+  {"id":"demo-errors","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"错误消息折叠","route":{"backend":"pi","model":null},"items":[
+    {"User":"查看三种请求失败时的显示效果。"},
+    {"Failure":{"text":"连接超时，请重试。"}},
+    {"Failure":{"text":"请求失败：服务在开始生成回复之前关闭了连接。这次请求没有返回任何模型输出。请先确认服务能正常响应，再核对代理配置和当前选择的模型。如果你刚从另一个工作区切换过来，也请检查当前会话是否仍在使用预期的路由。重试之前请确认当前会话中没有在等待处理的其他请求，以免重复发送。如果服务正在维护，请等维护结束再试；如果只有这一个模型受影响，可以先验证其他模型是否能正常回复。若问题持续，请复制这条完整错误，并在报告问题时附上发生时间、所选模型和复现步骤。示例请求编号：demo-request-042。"}},
+    {"Failure":{"text":"HTTP 503 Service Unavailable\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <title>Service temporarily unavailable</title>\n  <style>body { font-family: system-ui; margin: 2rem; }</style>\n</head>\n<body>\n  <h1>Service temporarily unavailable</h1>\n  <p>This is a sample response from example.invalid.</p>\n</body>\n</html>"}}
+  ]},
   {"id":"scroll","cwd":"D:/MyProjects/Rust/e-agent-tui","title":"修复预览栏滚动问题","route":{"backend":"pi","model":null},"status":"Blocked","items":[{"User":"滚轮事件应该发给哪个面板？"},{"Answer":"发给指针下方的面板，而不是持有键盘焦点的面板。"}]},
   {"id":"docs","cwd":"D:/MyProjects/Rust/doco","title":"支持多文档库索引","route":{"backend":"pi","model":null},"status":"Unread","items":[{"Answer":{"text":"索引已更新，当前项目排在最前。","completed":"11:26"}}]},
   {"id":"link","cwd":"D:/MyProjects/Rust/doco","title":"检查链接完整性","route":{"backend":"pi","model":null},"items":[{"Answer":{"text":"所有文档链接均有效。","completed":"09:08"}}]},

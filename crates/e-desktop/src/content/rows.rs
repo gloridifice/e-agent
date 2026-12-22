@@ -48,9 +48,11 @@ impl MessageKind {
             Item::Thinking(text) if text.trim().is_empty() => return None,
             Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
             Item::Progress(_) => Self::Activity(Activity::Progress),
-            Item::Status(_) | Item::Notice(_) | Item::ChildResult { .. } | Item::TurnOutcome(_) => {
-                Self::Emphasis
-            }
+            Item::Status(_)
+            | Item::Notice(_)
+            | Item::Failure { .. }
+            | Item::ChildResult { .. }
+            | Item::TurnOutcome(_) => Self::Emphasis,
             Item::Answer(_) => Self::Markdown,
             Item::Btw(_) | Item::Skill { .. } | Item::User(_) => Self::User,
         })
