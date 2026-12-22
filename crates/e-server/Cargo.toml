@@ -53,4 +53,3 @@ harness = false
 [dev-dependencies]
 e-agent-acp.workspace = true
 tokio = { version = "1", features = ["test-util"] }
-e-tui = { workspace = true, features = ["test-support"] }
