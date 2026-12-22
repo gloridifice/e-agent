@@ -869,6 +869,26 @@ async fn owned_turns() {
     );
     fs::write(cwd.join("finish-interrupt"), "release terminal result").unwrap();
     client.turn(None, true).await;
+    for expected in [Some("Retrying"), Some("Thinking"), None] {
+        find(&mut client.connection, |m| match agent(m) {
+            Some(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }))
+                if key == "model-progress"
+                    && text
+                        .as_deref()
+                        .map(|value| value.split(" · ").next().unwrap())
+                        == expected =>
+            {
+                Some(())
+            }
+            Some(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                if matches!(record.fact, TimelineFact::TurnEnd { .. }) =>
+            {
+                panic!("missing live progress transition: {expected:?}")
+            }
+            _ => None,
+        })
+        .await;
+    }
     client.turn(Some("progress 4 and final"), false).await;
     assert_eq!(
         fs::read_to_string(cwd.join("starts"))

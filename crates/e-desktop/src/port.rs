@@ -397,6 +397,7 @@ pub enum Event {
     Directory(Key, Option<Arc<Directory>>),
     ContextUsage(Key, Option<String>),
     Responding(Key, bool),
+    ModelProgress(Key, Option<e_runtime::agent::progress::Progress>),
     Route(Key, Route),
     State(Key, Status),
     Recovery(

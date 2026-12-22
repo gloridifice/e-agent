@@ -39,6 +39,7 @@ pub struct SessionState {
     pub waiting: Vec<std::sync::Arc<crate::port::Queued>>,
     pub directory: Option<std::sync::Arc<crate::port::Directory>>,
     pub responding: bool,
+    pub model_progress: Option<e_runtime::agent::progress::Progress>,
     pub connected: bool,
     pub controller: bool,
     pub(crate) takeover: Takeover,
@@ -134,6 +135,7 @@ impl Chat {
                 waiting: Vec::new(),
                 directory: None,
                 responding: false,
+                model_progress: None,
                 connected: false,
                 controller: false,
                 takeover: Takeover::Idle,
@@ -297,6 +299,7 @@ impl SessionState {
         self.takeover = Takeover::Idle;
         self.connected = false;
         self.responding = false;
+        self.model_progress = None;
         self.directory = None;
         self.set_status(if failed_open {
             Status::Failed
@@ -629,7 +632,10 @@ impl Chat {
         self.transcript.rows = rows;
     }
     pub(crate) fn show_responding(&self) -> bool {
-        self.session.status == Status::Working && self.session.responding && self.viewport.at_end()
+        self.session.status == Status::Working
+            && (self.session.responding || self.session.model_progress.is_some())
+            && !self.session.compacting
+            && self.viewport.at_end()
     }
 
     pub fn selected_index(&self) -> Option<usize> {

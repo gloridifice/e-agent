@@ -23,6 +23,7 @@ pub(super) struct LiveState {
     status: Option<Wire>,
     control: Option<Wire>,
     settlement: Option<Wire>,
+    progress: Option<Wire>,
     catalog: Option<Wire>,
     commands: Option<Wire>,
     skills: Option<Wire>,
@@ -58,6 +59,11 @@ impl LiveState {
                 if backend == BackendId::Antigravity && key == "antigravity-settlement" =>
             {
                 &mut self.settlement
+            }
+            AgentEvent::Session(SessionEvent::ExtensionStatus { key, .. })
+                if backend == BackendId::Claude && key == e_runtime::agent::progress::KEY =>
+            {
+                &mut self.progress
             }
             AgentEvent::Catalog(CatalogEvent::Models { .. }) => &mut self.catalog,
             AgentEvent::Catalog(CatalogEvent::Commands(_)) => &mut self.commands,
@@ -153,6 +159,7 @@ impl LiveState {
     }
 
     fn clear_turn(&mut self) {
+        self.progress = None;
         self.turn = None;
         self.awaiting_model = None;
         self.retry = None;
@@ -253,6 +260,7 @@ impl LiveState {
                 &self.control,
                 &self.settlement,
                 &self.turn,
+                &self.progress,
             ]
             .into_iter()
             .filter_map(Clone::clone),

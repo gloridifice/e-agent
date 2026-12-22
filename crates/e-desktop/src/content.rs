@@ -155,12 +155,32 @@ fn progress(label: impl IntoElement, clock: &AnimationClock, cx: &App) -> Div {
         .child(label)
 }
 
-pub(crate) fn responding(rows: &[Row], clock: &AnimationClock, cx: &App) -> (Pixels, Div) {
-    let gap = MessageKind::Activity(Activity::Responding).gap_after(rows.last());
-    (
-        px(gap),
-        progress(tr("响应中...", "Responding..."), clock, cx),
-    )
+pub(crate) fn responding(
+    chat: &crate::desktop::Chat,
+    clock: &AnimationClock,
+    cx: &App,
+) -> (Pixels, Div) {
+    use e_runtime::agent::progress::Phase;
+    let gap = MessageKind::Activity(Activity::Responding).gap_after(chat.transcript.rows.last());
+    let label = match chat.session.model_progress {
+        Some(p) => {
+            let zh = match p.phase {
+                Phase::Waiting => "等待模型回复",
+                Phase::Thinking => "思考中",
+                Phase::PreparingTool => "准备工具调用",
+                Phase::Retrying => "正在重试",
+                Phase::Quiet => "未收到新进展",
+            };
+            let phase = tr(zh, p.phase.label());
+            if p.seconds == 0 {
+                format!("{phase}…")
+            } else {
+                format!("{phase} · {}s", p.seconds)
+            }
+        }
+        None => tr("响应中...", "Responding...").to_owned(),
+    };
+    (px(gap), progress(label, clock, cx))
 }
 
 fn activity_row(

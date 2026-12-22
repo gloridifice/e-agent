@@ -996,6 +996,7 @@ async fn drive(
         }
         out.send(Event::Directory(key, None)).await?;
         out.send(Event::Control(key, false)).await?;
+        out.send(Event::ModelProgress(key, None)).await?;
         out.send(Event::Recovery(key, client.recovery_state(), None))
             .await?;
         client.published_recovery = None;
@@ -1910,6 +1911,7 @@ impl Client {
                     self.barrier = false;
                     self.decisions.retire();
                     self.transcript.rebind(binding);
+                    self.out.send(Event::ModelProgress(key, None)).await?;
                     self.out.send(Event::CallbacksPaused(key, false)).await?;
                 }
             }
@@ -2043,7 +2045,16 @@ impl Client {
             }
             AgentEvent::Session(SessionEvent::ControlPending(pending)) => self.barrier = pending,
             AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }) => {
-                if key == RecoveryState::KEY {
+                if key == e_runtime::agent::progress::KEY
+                    && self.session.route.backend == e_runtime::BackendId::Claude
+                {
+                    let progress = text
+                        .as_deref()
+                        .and_then(e_runtime::agent::progress::Progress::parse);
+                    self.out
+                        .send(Event::ModelProgress(self.key, progress))
+                        .await?;
+                } else if key == RecoveryState::KEY {
                     self.recovery = Some(RecoveryState::from_status(text.as_deref()));
                 } else {
                     self.transcript.extension(key, text);

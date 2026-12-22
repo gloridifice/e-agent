@@ -1,5 +1,6 @@
 //! Facts observed from an agent kernel or completed executable effect.
 
+pub mod progress;
 pub mod timeline;
 pub mod tool;
 

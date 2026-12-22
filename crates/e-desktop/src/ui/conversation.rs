@@ -1003,7 +1003,7 @@ impl ChatFrame {
         if transcript.responding {
             let scroll = c.viewport.scroll.clone();
             let animate = transcript.animate;
-            let (gap, indicator) = content::responding(&c.transcript.rows, &transcript.clock, cx);
+            let (gap, indicator) = content::responding(c, &transcript.clock, cx);
             let mut indicator = indicator.into_any_element();
             messages = messages.child(
                 canvas(

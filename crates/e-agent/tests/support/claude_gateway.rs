@@ -402,6 +402,18 @@ async fn respond(
         .await?;
     sse(&mut socket, "message_start", json!({"message":{"id":format!("msg_e_real_{step}"),"role":"assistant","type":"message",
         "model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":8,"output_tokens":1}}})).await?;
+    let text_index = u8::from(step == 26);
+    if step == 26 {
+        sse(
+            &mut socket,
+            "content_block_start",
+            json!({"index":0,"content_block":{"type":"thinking","thinking":""}}),
+        )
+        .await?;
+        sse(&mut socket, "content_block_delta", json!({"index":0,"delta":{"type":"thinking_delta","thinking":"synthetic-private-thinking"}})).await?;
+        sse(&mut socket, "content_block_delta", json!({"index":0,"delta":{"type":"signature_delta","signature":"synthetic-private-thinking"}})).await?;
+        sse(&mut socket, "content_block_stop", json!({"index":0})).await?;
+    }
     if step == 27 {
         sse(&mut socket, "content_block_start", json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_unavailable","name":"Bash","input":{}}})).await?;
         sse(
@@ -414,20 +426,25 @@ async fn respond(
         sse(
             &mut socket,
             "content_block_start",
-            json!({"index":0,"content_block":{"type":"text","text":""}}),
+            json!({"index":text_index,"content_block":{"type":"text","text":""}}),
         )
         .await?;
         sse(
         &mut socket,
         "content_block_delta",
-        json!({"index":0,"delta":{"type":"text_delta","text":format!("loopback output {step}")}}),
+        json!({"index":text_index,"delta":{"type":"text_delta","text":format!("loopback output {step}")}}),
     )
     .await?;
     }
     if step == 4 {
         std::future::pending::<()>().await;
     }
-    sse(&mut socket, "content_block_stop", json!({"index":0})).await?;
+    sse(
+        &mut socket,
+        "content_block_stop",
+        json!({"index":text_index}),
+    )
+    .await?;
     let tool = application.is_some() || matches!(step, 1 | 6);
     if tool {
         let (id, name, input) = if let Some(call) = application {

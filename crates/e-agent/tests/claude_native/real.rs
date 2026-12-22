@@ -309,6 +309,21 @@ async fn custom_routes(
         if step == 24 {
             client.bind().await;
         }
+        if step == 26 {
+            find(&mut client.connection, |m| match agent(m) {
+                Some(AgentEvent::Session(SessionEvent::ExtensionStatus {
+                    key,
+                    text: Some(label),
+                })) if key == "model-progress" && label.starts_with("Thinking · ") => Some(()),
+                Some(AgentEvent::Timeline(TimelineEvent::Append(row)))
+                    if matches!(row.fact, TimelineFact::TurnEnd { .. }) =>
+                {
+                    panic!("missing native thinking progress after tool result")
+                }
+                _ => None,
+            })
+            .await;
+        }
         client
             .turn(Some(&format!("loopback output {step}")), false)
             .await;

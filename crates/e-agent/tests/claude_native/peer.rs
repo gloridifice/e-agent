@@ -325,6 +325,7 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                     || matches!(scenario, "unknown-system" | "foreign-thinking");
                 if thinking {
                     emit(json!({"type":"system","subtype":"status","status":null}));
+                    emit(json!({"type":"system","subtype":"api_retry","attempt":1}));
                     stream(json!({"type":"message_start","message":{"id":mid}}));
                     stream(
                         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),

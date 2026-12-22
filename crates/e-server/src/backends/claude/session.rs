@@ -1,3 +1,5 @@
+mod progress;
+use e_runtime::agent::progress::Phase;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -354,11 +356,15 @@ async fn serve<T>(
         tokio::select! {
             _ = wait_for_deadline(deadline) => return Err(error(RuntimeErrorKind::Uncertain,
                 "Claude Code did not confirm prompt admission, interruption or settlement; native work was not retried")),
+            _ = wait_for_deadline(state.active.as_ref().and_then(Active::refresh_due)) => {},
             frame = pipe.recv() => state.receive(pipe, frame?).await?,
             command = endpoint.commands.recv() => match command {
                 Some(command) => state.command(pipe, command).await?,
                 None => return Ok(()),
             },
+        }
+        if let Some(active) = &mut state.active {
+            active.publish_progress(&state.events).await?;
         }
         state.settle().await?;
     }
@@ -385,6 +391,7 @@ struct Active {
     input_id: String,
     input: String,
     admission: Instant,
+    activity: progress::Activity,
     initialized: bool,
     admitted: bool,
     lifecycle_due: Option<Instant>,
@@ -535,6 +542,7 @@ impl Session {
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
                 self.active = Some(Active {
                     op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
+                    activity: progress::Activity::new(),
                     initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false, rate_limited: false,
                     message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
                 });
@@ -775,13 +783,28 @@ impl Session {
                 }
                 active.initialized = true;
             }
-            Some("status" | "compact_boundary" | "api_retry") => {}
-            Some("thinking_tokens")
-                if self
+            Some("status" | "compact_boundary") => {}
+            Some("api_retry") => {
+                if let Some(active) = self
                     .active
-                    .as_ref()
-                    .is_some_and(|a| a.initialized && a.terminal.is_none())
-                    && frame.get("parent_tool_use_id").is_none_or(Value::is_null) => {}
+                    .as_mut()
+                    .filter(|a| a.initialized && a.terminal.is_none())
+                {
+                    active.activity.observe(Some(Phase::Retrying));
+                }
+            }
+            Some("thinking_tokens")
+                if frame.get("parent_tool_use_id").is_none_or(Value::is_null) =>
+            {
+                let active = self
+                    .active
+                    .as_mut()
+                    .filter(|a| a.initialized && a.terminal.is_none())
+                    .ok_or_else(invalid)?;
+                if frame["tokens"].as_u64().is_some_and(|n| n > 0) {
+                    active.activity.observe(Some(Phase::Thinking));
+                }
+            }
             _ => return Err(invalid()),
         }
         Ok(())
@@ -800,6 +823,7 @@ impl Session {
                 .get_mut(id)
                 .filter(|tool| !tool.finished)
                 .ok_or_else(invalid)?;
+            active.activity.observe(Some(Phase::Waiting));
             if matches!(
                 tool.authorization,
                 ToolAuthorization::AwaitingNonExecution(_)
@@ -1063,6 +1087,7 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
     match text(event, "type") {
         Some("message_start") => {
             active.message(text(&event["message"], "id").ok_or_else(invalid)?)?;
+            active.activity.observe(Some(Phase::Waiting));
         }
         Some("message_stop") => {
             active.message.as_mut().ok_or_else(invalid)?.stopped = true;
@@ -1086,6 +1111,7 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
             let value = text(&event["delta"], "text").ok_or_else(invalid)?;
             *message.streamed.entry(index).or_default() += value.len();
             active.count_text(value, 0)?;
+            active.activity.observe(None);
             timeline(
                 events,
                 active.op,
@@ -1099,13 +1125,23 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
             )
             .await?;
         }
-        Some(
-            "content_block_start"
-            | "content_block_delta"
-            | "content_block_stop"
-            | "message_delta"
-            | "ping",
-        ) => {}
+        Some("content_block_start" | "content_block_delta") => {
+            if active.message.as_ref().is_some_and(|m| !m.stopped) {
+                match (
+                    text(&event["content_block"], "type"),
+                    text(&event["delta"], "type"),
+                ) {
+                    (Some("thinking"), _) | (_, Some("thinking_delta")) => {
+                        active.activity.observe(Some(Phase::Thinking))
+                    }
+                    (Some("tool_use"), _) | (_, Some("input_json_delta")) => {
+                        active.activity.observe(Some(Phase::PreparingTool))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some("content_block_stop" | "message_delta" | "ping") => {}
         _ => return Err(invalid()),
     }
     Ok(())

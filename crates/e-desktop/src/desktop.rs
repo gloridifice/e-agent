@@ -2158,6 +2158,7 @@ impl Desktop {
                     Directory(k, _)
                     | ContextUsage(k, _)
                     | Responding(k, _)
+                    | ModelProgress(k, _)
                     | Compacting(k, _)
                     | State(k, _)
                     | Recovery(k, ..)
@@ -2237,6 +2238,7 @@ impl Desktop {
                     }
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,
+                    ModelProgress(_, progress) => c.session.model_progress = progress,
                     Compacting(_, active) => c.session.compacting = active,
                     Route(_, route) => {
                         if c.composer.selection.as_ref() == Some(&route) {
