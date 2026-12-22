@@ -36,7 +36,11 @@ use crate::port::{
     Item, Section, Snapshot, ToolDetail,
     transcript::{Index, Source},
 };
-use e_native_ui::components::{motion::entrance, surface::Surface};
+use e_native_ui::components::{
+    glyph,
+    motion::{entrance, fade, hover_state, mix},
+    surface::Surface,
+};
 
 type Preview = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 use crate::typography::{mono, mono_font, text as type_size};
@@ -407,8 +411,6 @@ fn activity_row(
 
 pub(crate) mod callback;
 
-const TOOL_SUMMARY_HOVER: &str = "compact-tool-summary";
-
 #[derive(PartialEq)]
 struct ToolSummaryLabel {
     verb: SharedString,
@@ -434,6 +436,19 @@ impl ToolSummaryLabel {
         }
     }
 
+    fn count(count: usize) -> Self {
+        let unit = if count == 1 {
+            "tool call"
+        } else {
+            "tool calls"
+        };
+        Self {
+            verb: count.to_string().into(),
+            operand: tr("工具调用", unit).into(),
+            skill: None,
+        }
+    }
+
     fn text(&self) -> String {
         if let Some((name, path)) = &self.skill {
             path.as_ref().map_or_else(
@@ -447,9 +462,8 @@ impl ToolSummaryLabel {
         }
     }
 
-    fn render(&self, cx: &App) -> Div {
+    fn render(&self, verb: Rgba, cx: &App) -> Div {
         let colors = crate::theme::colors(cx);
-        let verb = rgb(colors.activity_detail);
         h_flex()
             .min_w_0()
             .child(
@@ -458,9 +472,6 @@ impl ToolSummaryLabel {
                     .max_w_full()
                     .truncate()
                     .text_color(verb)
-                    .group_hover(TOOL_SUMMARY_HOVER, |s| {
-                        s.text_color(rgb(colors.message_secondary))
-                    })
                     .child(self.verb.clone()),
             )
             .when_some(self.skill.as_ref(), |row, (name, path)| {
@@ -536,19 +547,21 @@ pub fn transcript(
             let open = range.is_empty();
             let mut summary = None;
             let (marker, label) = match fold {
-                Fold::Tools { count, .. } if open => {
-                    let unit = if count == 1 { "call" } else { "calls" };
-                    ("⌄", format!("{count} {}", tr("条调用", unit)))
-                }
-                Fold::Tools { latest, .. } => {
-                    let caption = ToolSummaryLabel::new(&items[latest], &chat.session.info.cwd);
+                Fold::Tools { count, latest } => {
+                    let latest = latest.filter(|_| !open);
+                    let caption = match latest {
+                        Some(latest) => {
+                            ToolSummaryLabel::new(&items[latest], &chat.session.info.cwd)
+                        }
+                        None => ToolSummaryLabel::count(count),
+                    };
                     let label = caption.text();
                     summary = Some((latest, caption));
-                    ("›", label)
+                    (None, label)
                 }
-                Fold::Middle(_) if open => ("⌃", tr("收起", "Collapse").to_owned()),
+                Fold::Middle(_) if open => (Some("⌃"), tr("收起", "Collapse").to_owned()),
                 Fold::Middle(count) => (
-                    "…",
+                    Some("…"),
                     format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
                 ),
                 Fold::Entries { count, live } => {
@@ -564,30 +577,66 @@ pub fn transcript(
                     } else {
                         ("›", "")
                     };
-                    (marker, format!("{count} {unit}{action}"))
+                    (Some(marker), format!("{count} {unit}{action}"))
                 }
             };
             let label: SharedString = label.into();
             let is_summary = summary.is_some();
-            let (text, duration) = if let Some((latest, caption)) = summary {
-                let text = reveal
-                    .tool_summary(
-                        token,
-                        chat.transcript.index.token(latest),
-                        caption,
-                        frame.animate,
-                        window,
+            let mut hit = div().id(("fold", token));
+            let emphasis = if is_summary {
+                let (amount, change) =
+                    window.with_element_namespace(("tool-fold-hover", key), |w| {
+                        let id = token.into();
+                        let (over, change) = hover_state(&id, w);
+                        (fade(("ink", token), over, 150., w, cx), change)
+                    });
+                hit = hit.on_hover(change);
+                amount * 0.25
+            } else {
+                hit = hit.hover(|s| s.text_color(rgb(colors.message)));
+                0.
+            };
+            let verb = mix(colors.activity_detail, colors.message_secondary, emphasis);
+            let render = |label: &ToolSummaryLabel| label.render(verb, cx);
+            let working = matches!(summary, Some((Some(_), _)))
+                && chat.session.status == crate::port::Status::Working;
+            let marker = if let Some(symbol) = marker {
+                activity_marker(Symbol(symbol), &frame.clock, cx)
+            } else {
+                let angle = window.with_element_namespace(("tool-fold-chevron", key), |w| {
+                    fade(token, open, 150., w, cx)
+                });
+                if working && angle == 0. {
+                    activity_marker(WorkingIndicator, &frame.clock, cx)
+                } else {
+                    activity_icon(
+                        h_flex().justify_center().child(
+                            glyph(Glyph::ChevronRight, 13.)
+                                .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
+                        ),
                         cx,
                     )
-                    .flex_1();
-                (text, tool_duration(&items[latest]))
-            } else {
-                (div().child(label.clone()), None)
+                }
+            };
+            let (text, duration) = match summary {
+                Some((_, caption)) if open => (render(&caption), None),
+                Some((latest, caption)) => {
+                    let text = reveal
+                        .tool_summary(
+                            token,
+                            latest.map(|i| chat.transcript.index.token(i)),
+                            caption,
+                            frame.animate,
+                            window,
+                            render,
+                        )
+                        .flex_1();
+                    (text, latest.and_then(|i| tool_duration(&items[i])))
+                }
+                None => (div().child(label.clone()), None),
             };
             stack = stack.child(
-                div()
-                    .id(("fold", token))
-                    .role(Role::Button)
+                hit.role(Role::Button)
                     .aria_expanded(open)
                     .aria_label(label.clone())
                     .when(!matches!(fold, Fold::Middle(_)), |el| {
@@ -597,7 +646,7 @@ pub fn transcript(
                     .flex()
                     .items_center()
                     .pl(px(ACTIVITY_PADDING))
-                    .child(activity_marker(Symbol(marker), &frame.clock, cx))
+                    .child(marker)
                     .opacity(opacity)
                     .cursor_pointer()
                     .text_size(type_size(13.))
@@ -605,13 +654,13 @@ pub fn transcript(
                     .when(matches!(fold, Fold::Middle(_)), |el| {
                         el.text_color(rgb(colors.activity_detail))
                     })
-                    .hover(|s| s.text_color(rgb(colors.message)))
                     .when(is_summary, |el| {
-                        el.group(TOOL_SUMMARY_HOVER)
-                            .text_size(mono(cx, 13.))
+                        el.text_size(mono(cx, 13.))
                             .line_height(mono(cx, ACTIVITY_HEIGHT))
-                            .text_color(rgb(colors.activity))
-                            .tooltip(e_native_ui::components::tooltip(label))
+                            .text_color(mix(colors.activity, colors.message, emphasis))
+                    })
+                    .when(is_summary && !open, |el| {
+                        el.tooltip(e_native_ui::components::tooltip(label))
                     })
                     .child(text)
                     .when_some(duration, |el, duration| el.child(elapsed(duration, cx)))

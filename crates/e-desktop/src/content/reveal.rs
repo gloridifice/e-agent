@@ -177,11 +177,11 @@ impl Reveal {
     pub(super) fn tool_summary(
         &self,
         group: usize,
-        latest: usize,
+        latest: Option<usize>,
         label: ToolSummaryLabel,
         animate: bool,
         window: &mut Window,
-        cx: &App,
+        render: impl Fn(&ToolSummaryLabel) -> Div,
     ) -> Div {
         window.with_element_namespace(("tool-summary", self.key), |window| {
             window.with_global_id(group.into(), |id, window| {
@@ -191,7 +191,9 @@ impl Reveal {
                             None
                         } else if previous.latest == latest {
                             previous.outgoing
-                        } else if latest >= self.previous_token && previous.label != label {
+                        } else if previous.label != label
+                            && latest.is_none_or(|latest| latest >= self.previous_token)
+                        {
                             Some((previous.label, Instant::now()))
                         } else {
                             None
@@ -200,7 +202,7 @@ impl Reveal {
                     let view = crate::motion::slide_label(
                         &label,
                         outgoing.as_ref().map(|(old, at)| (old, *at)),
-                        |label| label.render(cx),
+                        render,
                         window,
                     );
                     (
@@ -235,7 +237,7 @@ impl Reveal {
 }
 
 struct ToolSummary {
-    latest: usize,
+    latest: Option<usize>,
     label: ToolSummaryLabel,
     outgoing: Option<(ToolSummaryLabel, Instant)>,
 }
