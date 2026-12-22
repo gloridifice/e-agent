@@ -154,6 +154,24 @@ cargo install --locked --path crates/e-agent --root $root
 
 Require successful exit from each command. Separately extract the candidate terminal archive into an empty directory and repeat both smoke checks against the extracted files. Verify Desktop with its matching sibling service and disposable state. A workspace build alone does not exercise distribution layout.
 
+## Runtime qualification
+
+Use [runtime-qualify.mjs](../../tools/runtime-qualify.mjs) to collect evidence for [Agent compatibility](../specs/agent-admission.md). Start from a clean checkout with the pinned submodule. Install the terminal driver using `npm ci --prefix tools` and prepare the local CLIs and Desktop prerequisites before running their respective suites. Keep the evidence parent outside the repository.
+
+```powershell
+$qa = 'tools/runtime-qualify.mjs'
+$out = Join-Path ([System.IO.Path]::GetTempPath()) ('runtime-qa-' + [guid]::NewGuid())
+node $qa list
+node $qa offline --out $out
+node $qa native --dsh-launcher $env:E_TEST_DSH_LAUNCHER --claude-executable $claudeExe --out $out
+node $qa rendered --out $out
+node $qa performance --out $out
+```
+
+Use absolute paths to trusted launchers. `--only` selects comma-separated case IDs, not entire contracts. `offline` checks the production dependency graph, deterministic peers and scrubbed replay. `native` exercises installed CLIs with local test endpoints. `rendered` records fixture or service-connected Desktop observations; follow the Desktop review workflow on **each printed evidence directory**. Compare the visible operand and Preview against the requested operation, not just a successful reply marker. Record a visual issue even when the machine check passed. Do not edit machine results.
+
+Pass the generated run directories, not their common parent, to `node tools/runtime-qualify.mjs certify RUN_DIR [RUN_DIR ...]`. Use disjoint cases from the same clean revision, platform and architecture. Keep `run.json`, referenced logs and screenshots together. Inspect `matrix.json` for per-case observations and unresolved lanes. A scoped pass cannot certify a whole contract. Automated coverage is incomplete, notably for Cursor and Antigravity native loopback, full visual coverage and matched performance baselines. The certification command returns nonzero while mandatory evidence is missing. The deterministic CI check is not full certification.
+
 ## DSH compatibility gate
 
 The deterministic service test needs no installed DSH. To qualify a CLI upgrade on Windows, point `E_TEST_DSH_LAUNCHER` to the installed package's `lib/bin.js`. The native test uses an isolated DSH home and loopback Messages inference. It checks approvals, consecutive sends, descendant settlement, interruption and managed result ownership without using provider credentials.

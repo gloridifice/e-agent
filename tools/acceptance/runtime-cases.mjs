@@ -64,6 +64,7 @@ export const cases = [
   rendered('history-dsh', 'dsh', 'A08 A17', 'Native MCP history lookup'),
   rendered('approval-dsh', 'dsh', 'A05 A16 A17', 'Native denial and rendered review'),
   rendered('tools-pi', 'pi', 'A05 A15 A17', 'Native read, write, edit and command Preview'),
+  rendered('tools-dsh', 'dsh', 'A05 A15 A17', 'Native file read, filename and Preview, distinct from MCP history'),
   scenario('scrollback', 'performance', 'shared', 'A20', 'Deterministic projection order, bounded work and suffix count',
     rust('e-client', 'scrollback_stream_and_tool_workload_v1', '--lib'), { metric: 'projection' }),
   scenario('terminal-attach', 'performance', 'shared', 'A20', 'Cold attach and reconnect workload',
@@ -77,12 +78,15 @@ export const cases = [
 export const admission = adapters.flatMap(adapter => Object.keys(contracts).filter(id => id !== 'A20').flatMap(contract => {
   const layers = Number(contract.slice(1)) <= 12 ? ['native', 'tui', 'desktop']
     : contract === 'A17' ? ['tui', 'desktop'] : contract === 'A19' ? ['replay', 'native'] : ['native'];
-  return layers.map(layer => ({ adapter, contract, layer,
-    ...(contract === 'A19' && adapter === 'dsh' ? {
-      requires: [layer === 'native' ? 'dsh-tools' : 'dsh-read-replay'],
-      missing: 'Negotiated capabilities and permission callbacks are not covered by the read capture',
-    } : { requires: [], missing: 'No complete qualifying scenario in this lane' }),
-  }));
+  return layers.map(layer => {
+    const relevant = cases.filter(s => s.adapter === adapter && s.contracts.includes(contract) &&
+      (layer === s.mode || layer === s.frontend || (layer === 'native' && s.desktopMode === 'offline')));
+    const requires = relevant.map(s => s.id);
+    const missing = contract === 'A19' && adapter === 'dsh'
+      ? 'Negotiated capabilities and permission callbacks are not covered by the read capture'
+      : requires.length ? 'Partial coverage only; full contract evidence is outstanding' : 'No qualifying scenario in this lane';
+    return { adapter, contract, layer, requires, missing };
+  });
 }));
 
 admission.push({ adapter: 'shared', contract: 'A20', layer: 'performance',

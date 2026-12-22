@@ -58,6 +58,8 @@ test('nominal fixture and replay successes do not qualify missing native work', 
   assert.equal(result.comparisons[0].status, 'pass');
   assert.equal(result.rows.find(row => row.adapter === 'dsh' && row.contract === 'A19' && row.layer === 'native').status, 'unavailable');
   assert.equal(result.rows.find(row => row.contract === 'A20').status, 'unavailable');
+  outcomes.set('tools-dsh', { status: 'fail' });
+  assert.equal(matrix(outcomes).rows.find(row => row.adapter === 'dsh' && row.contract === 'A17' && row.layer === 'desktop').status, 'fail');
 });
 
 test('Desktop machine success cannot satisfy visual review or substitute fixture evidence for native', t => {
