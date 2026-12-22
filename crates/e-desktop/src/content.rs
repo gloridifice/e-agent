@@ -670,7 +670,7 @@ pub fn transcript(
                                         .cursor_pointer()
                                         .text_color(rgb(colors.activity_detail))
                                         .child(tr("查看日志", "Open log"))
-                                        .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
                                 )
                             },
                         ),

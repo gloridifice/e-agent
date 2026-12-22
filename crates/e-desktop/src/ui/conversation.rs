@@ -1210,7 +1210,7 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 line.id(SharedString::from(format!("command-log-{k}-{id}")))
                                     .cursor_pointer()
                                     .child(tr("查看日志", "Open log"))
-                                    .on_click(move |_, _, cx| cx.open_with_system(&path))
+                                    .on_click(move |_, _, cx| cx.reveal_path(&path))
                                     .into_any_element()
                             } else {
                                 line.child(model).into_any_element()
