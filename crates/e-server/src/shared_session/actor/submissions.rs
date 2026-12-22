@@ -12,15 +12,11 @@ impl Actor {
         delivery: PromptDelivery,
     ) -> anyhow::Result<Option<ServerMessage>> {
         use e_runtime::shared_session::RecoveryState;
-        match self.recovery_state() {
-            RecoveryState::CleanupUnconfirmed => {
-                anyhow::bail!("Cannot verify that the previous native work stopped")
-            }
-            RecoveryState::NeedsEnd => {
-                anyhow::bail!("Previous native work has not settled; stop it before sending")
-            }
-            _ => (),
-        }
+        // Live settlement barriers hold dispatch, not admission to the waiting queue.
+        ensure!(
+            self.recovery_state() != RecoveryState::CleanupUnconfirmed,
+            "Cannot verify that the previous native work stopped"
+        );
         let entry = self.prepare_submission(text, route, delivery, None)?;
         if owner.is_some_and(|(client, _)| self.subscriptions.scope(client).is_some()) {
             self.remember_prompt(&entry.text, entry.text.len()).await?;
@@ -72,12 +68,17 @@ impl Actor {
             !self.native_children_unverified,
             "Cannot verify that native collaboration stopped"
         );
+        ensure!(
+            !self.bindings.cleanup_unconfirmed(),
+            "Cannot verify that the previous native work stopped"
+        );
         if let Some(binding) = pending.binding {
-            self.lease
-                .as_ref()
-                .context("Missing recovery lease")?
-                .retire_failed_binding(binding, true)
-                .await?;
+            let lease = self.lease.as_ref().context("Missing recovery lease")?;
+            if self.dsh_recovery == recovery::DshRecovery::CleanupVerified {
+                lease.retire_stopped_dsh(binding).await?;
+            } else {
+                lease.retire_failed_binding(binding, true).await?;
+            }
         }
         self.enqueue_ordinary(pending.entry, Some(owner))?;
         self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))

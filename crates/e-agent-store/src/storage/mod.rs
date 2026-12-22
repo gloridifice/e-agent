@@ -579,8 +579,8 @@ impl Conversation {
         self.retire_binding(binding, confirmed, false).await
     }
 
-    /// The caller must have verified termination of the explicitly force-ended binding.
-    pub async fn retire_force_ended_dsh(&self, binding: BindingId) -> Result<()> {
+    /// Requires verified process cleanup and explicit user confirmation of recovery or force end.
+    pub async fn retire_stopped_dsh(&self, binding: BindingId) -> Result<()> {
         self.retire_binding(binding, true, true).await
     }
 
@@ -588,7 +588,7 @@ impl Conversation {
         &self,
         binding: BindingId,
         confirmed: bool,
-        force_dsh: bool,
+        stopped_dsh: bool,
     ) -> Result<()> {
         self.request(move |db, id| {
             let changed = db.sql.execute(
@@ -601,7 +601,7 @@ impl Conversation {
                  )
                  AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
                     WHERE conversation = ?1 AND (binding <> ?2 OR NOT ?3))",
-                params![id, binding, confirmed, force_dsh],
+                params![id, binding, confirmed, stopped_dsh],
             )?;
             if confirmed && changed != 1 {
                 return Err(Error::Conflict("Recovery no longer matches the failed native binding"));

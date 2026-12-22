@@ -9,6 +9,7 @@ pub(super) enum DshRecovery {
     #[default]
     Normal,
     Held,
+    CleanupVerified,
     ForceEnded,
 }
 
@@ -93,13 +94,13 @@ impl Actor {
             .await;
         if !self.bindings.cleanup_unconfirmed()
             && !self.native_children_unverified
-            && self.dsh_recovery == DshRecovery::Held
+            && self.dsh_recovery == DshRecovery::CleanupVerified
         {
             if let Some(binding) = force_dsh {
                 self.lease
                     .as_ref()
                     .context("Missing DSH conversation lease")?
-                    .retire_force_ended_dsh(binding)
+                    .retire_stopped_dsh(binding)
                     .await?;
                 self.dsh_recovery = DshRecovery::ForceEnded;
             }

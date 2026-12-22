@@ -2327,14 +2327,16 @@ impl Actor {
             );
         }
         self.finish_task_delivery(false).await?;
-        self.retire_pending_task_results().await?;
-        self.tasks.coordinator.retire_parent();
-        self.retire_binding(
-            "Stopped the local Antigravity worker without confirming native completion",
-            false,
-        )
-        .await;
-        Ok(())
+        if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
+            lease
+                .retire_failed_binding(log.task_parent().0, false)
+                .await?;
+        }
+        self.retire_cancelled_acp().await?;
+        self.bindings.require_send();
+        self.broadcast(Update::Notice(
+            "Stopped the local Antigravity worker. Native completion was not confirmed; the input was not replayed. Send a new message to continue with this history.".into(),
+        ))
     }
 
     async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
@@ -2354,10 +2356,6 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
-        self.retire_binding(error, true).await;
-    }
-
-    async fn retire_binding(&mut self, error: &str, stop_tasks: bool) {
         self.native_compaction = None;
         self.finish_start(Some(error));
         self.scheduler.take_recovery();
@@ -2440,22 +2438,29 @@ impl Actor {
         if self.backend == BackendId::Dsh {
             self.operations.retire_cancellation();
         }
+        let owned_dsh = self.backend == BackendId::Dsh
+            && self.log.is_some()
+            && self.bindings.worker().is_some();
         self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
+        if owned_dsh
+            && self.dsh_recovery == recovery::DshRecovery::Held
+            && !self.bindings.cleanup_unconfirmed()
+        {
+            self.dsh_recovery = recovery::DshRecovery::CleanupVerified;
+        }
         self.bindings.require_send();
-        if stop_tasks {
-            // Joining outstanding managed jobs does not report their process cleanup.
-            if self.tasks.coordinator.has_live_children() {
-                self.bindings.mark_cleanup_unconfirmed();
-            }
-            if let Err(error) = self.stop_tasks().await {
-                self.bindings.mark_cleanup_unconfirmed();
-                let _ = self.broadcast(Update::Failure(format!(
-                    "Could not reconcile shared tasks: {error}"
-                )));
-            }
+        // Joining outstanding managed jobs does not report their process cleanup.
+        if self.tasks.coordinator.has_live_children() {
+            self.bindings.mark_cleanup_unconfirmed();
+        }
+        if let Err(error) = self.stop_tasks().await {
+            self.bindings.mark_cleanup_unconfirmed();
+            let _ = self.broadcast(Update::Failure(format!(
+                "Could not reconcile shared tasks: {error}"
+            )));
         }
         let _ = self.broadcast(Update::Binding(None));
         let _ = self.broadcast(Update::Route(Route {
