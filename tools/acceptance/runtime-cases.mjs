@@ -40,6 +40,8 @@ export const cases = [
   fixture('cursor-acp', 'cursor', 'A01 A02 A04 A05 A13 A14 A16 A18', 'Cursor trust, exact routes, turns and uncertain recovery', cargo('e-agent', 'cursor_native')),
   fixture('dsh-acp', 'dsh', 'A01 A02 A04 A05 A10 A13 A14 A16 A18', 'DSH startup, reviews, handoff and unconfirmed work', dsh()),
   fixture('dsh-slow-start', 'dsh', 'A13', '32 s ACP initialize reaches service dispatch and settles', dsh('--slow-start')),
+  fixture('cursor-slow-start', 'cursor', 'A13', 'Delayed Cursor initialization survives both launch budgets', dsh('--slow-cursor-start')),
+  fixture('kernel-behavior', 'shared', 'A13 A14 A18', 'Startup, stop, settlement and cleanup invariants', cargo('e-agent-kernel', 'behavior')),
   scenario('dsh-read-replay', 'replay', 'dsh', 'A02 A14 A15 A19', 'Scrubbed DSH 0.2.2-rc.5 other-kind read, sparse completion and follow-up', dsh('--replay-tools'), { captureVersion: '0.2.2-rc.5' }),
   native('pi-route', 'pi', 'A01 A07 A08 A17', 'Exact temporary route, closure, checkpoint and two-page snapshot in a real PTY', terminal('pi-route'), asPty),
   native('pi-command', 'pi', 'A09 A14 A17', 'Installed Pi command input and result in a real PTY', terminal('pi-command'), asPty),

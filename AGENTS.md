@@ -13,6 +13,7 @@ Project guidance for coding agents. Human-facing documentation starts at [README
 - `crates/e-mobile/` — [iOS remote-only visitor](doco/guides/mobile-ios.md). Check its production graph separately from workspace builds.
 - `crates/e-server/` — session service, LAN gateway and native adapter composition. The `e-server` executable belongs to `e-agent`.
 - `crates/adapters/e-adapter-*/` — one native protocol implementation per crate. Do not import peer adapters or the host.
+- `crates/e-agent-kernel/` — deterministic timing, settlement and recovery rules, independent of concrete protocols and IO.
 - `crates/e-agent-adapter/` and `crates/e-agent-acp/` — shared native worker infrastructure and ACP protocol support.
 - `crates/e-agent-store/` — application storage, offline maintenance, artifacts and worktree tracking.
 - `crates/e-native-ui/` — shared GPUI controls, themes, assets and rich text rendering.
