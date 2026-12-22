@@ -77,19 +77,28 @@ export function verify(summary, scenario, run, row, dir) {
             sha256(artifact(dir, row.log)) !== summary.logSha256) throw Error('Missing matching successful invocation');
       }
     }
-    return { status: 'pass' };
+    return { status: 'pass', version: row.version };
   } catch {
     return { status: 'unavailable', reason: 'Missing or inconsistent runner evidence' };
   }
 }
 
 export function matrix(outcomes) {
-  const rows = admission.map(({ requires, ...row }) => {
+  const rows = admission.map(({ requires, missing, ...row }) => {
     const results = requires.map(id => outcomes.get(id)?.status ?? 'unavailable');
-    const status = results.includes('fail') ? 'fail' : results.length && results.every(value => value === 'pass') ? 'pass' : 'unavailable';
-    return { ...row, title: contracts[row.contract], status, requires,
-      ...(!requires.length && { reason: 'No complete qualifying scenario in this lane' }) };
+    const status = results.includes('fail') ? 'fail'
+      : !missing && results.length && results.every(value => value === 'pass') ? 'pass' : 'unavailable';
+    return { ...row, title: contracts[row.contract], status, requires, ...(missing && { reason: missing }) };
   });
   const requiredChecks = scenarios.map(s => ({ id: s.id, status: outcomes.get(s.id)?.status ?? 'unavailable' }));
-  return { rows, requiredChecks, certified: rows.every(row => row.status === 'pass') && requiredChecks.every(row => row.status === 'pass') };
+  const replay = outcomes.get('dsh-read-replay');
+  const native = outcomes.get('dsh-tools');
+  const paired = replay?.status === 'pass' && native?.status === 'pass' && replay.version && replay.version === native.version;
+  const comparisons = [{ adapter: 'dsh', contract: 'A19', scope: 'other-kind read',
+    captureVersion: replay?.version ?? null, nativeVersion: native?.version ?? null,
+    status: replay?.status === 'fail' || native?.status === 'fail' ? 'fail' : paired ? 'pass' : 'unavailable',
+    ...(!paired && { reason: 'Need passing replay and installed CLI evidence for the same exact version' }),
+  }];
+  return { rows, requiredChecks, comparisons, certified: rows.every(row => row.status === 'pass') &&
+    requiredChecks.every(row => row.status === 'pass') && comparisons.every(row => row.status === 'pass') };
 }

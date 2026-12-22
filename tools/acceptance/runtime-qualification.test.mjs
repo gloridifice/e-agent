@@ -48,10 +48,16 @@ test('the production graph rejects dormant, renamed and transitive reverse edges
 
 test('nominal fixture and replay successes do not qualify missing native work', () => {
   const outcomes = new Map(scenarios.filter(s => !['native', 'rendered'].includes(s.mode)).map(s => [s.id, { status: 'pass' }]));
+  outcomes.set('dsh-read-replay', { status: 'pass', version: '0.2.2-rc.5' });
+  assert.equal(matrix(outcomes).certified, false);
+  assert.equal(matrix(outcomes).comparisons[0].status, 'unavailable');
+  outcomes.set('dsh-tools', { status: 'pass', version: '0.2.3' });
+  assert.equal(matrix(outcomes).comparisons[0].status, 'unavailable');
+  outcomes.set('dsh-tools', { status: 'pass', version: '0.2.2-rc.5' });
   const result = matrix(outcomes);
-  assert.equal(result.certified, false);
-  assert.equal(result.rows.find(row => row.adapter === 'dsh' && row.contract === 'A19' && row.layer === 'replay').status, 'pass');
+  assert.equal(result.comparisons[0].status, 'pass');
   assert.equal(result.rows.find(row => row.adapter === 'dsh' && row.contract === 'A19' && row.layer === 'native').status, 'unavailable');
+  assert.equal(result.rows.find(row => row.contract === 'A20').status, 'unavailable');
 });
 
 test('Desktop machine success cannot satisfy visual review or substitute fixture evidence for native', t => {

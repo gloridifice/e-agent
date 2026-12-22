@@ -78,8 +78,14 @@ export const admission = adapters.flatMap(adapter => Object.keys(contracts).filt
   const layers = Number(contract.slice(1)) <= 12 ? ['native', 'tui', 'desktop']
     : contract === 'A17' ? ['tui', 'desktop'] : contract === 'A19' ? ['replay', 'native'] : ['native'];
   return layers.map(layer => ({ adapter, contract, layer,
-    requires: contract === 'A19' && adapter === 'dsh' ? [layer === 'native' ? 'dsh-tools' : 'dsh-read-replay'] : [],
+    ...(contract === 'A19' && adapter === 'dsh' ? {
+      requires: [layer === 'native' ? 'dsh-tools' : 'dsh-read-replay'],
+      missing: 'Negotiated capabilities and permission callbacks are not covered by the read capture',
+    } : { requires: [], missing: 'No complete qualifying scenario in this lane' }),
   }));
 }));
 
-admission.push({ adapter: 'shared', contract: 'A20', layer: 'performance', requires: ['scrollback', 'terminal-attach', 'tui-frames'] });
+admission.push({ adapter: 'shared', contract: 'A20', layer: 'performance',
+  requires: ['scrollback', 'terminal-attach', 'tui-frames'],
+  missing: 'No comparable multi-sample cold launch, streaming, peak memory and repeated-teardown baseline',
+});
