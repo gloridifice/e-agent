@@ -18,7 +18,7 @@ fn grouping(item: &Item) -> Group {
 pub enum Fold {
     Middle(usize),
     Entries { count: usize, live: bool },
-    Tools { count: usize, latest: usize },
+    Tools { count: usize, latest: Option<usize> },
 }
 
 impl Fold {
@@ -111,7 +111,7 @@ impl ActivityGroup {
             let fold = if self.tools != 0 {
                 Fold::Tools {
                     count: self.tools,
-                    latest: self.latest_tool,
+                    latest: live.then_some(self.latest_tool),
                 }
             } else {
                 if live && self.count == 1 {
@@ -215,7 +215,7 @@ mod tests {
     };
 
     #[test]
-    fn compact_keeps_latest_call_and_manual_expansion_after_closure() {
+    fn compact_shows_latest_until_closure_and_preserves_manual_expansion() {
         let read = Item::Tool {
             label: "Read a".into(),
             detail: Default::default(),
@@ -236,7 +236,7 @@ mod tests {
             folded[0].fold,
             Some(Fold::Tools {
                 count: 3,
-                latest: 3
+                latest: Some(3)
             })
         );
         assert_eq!(folded[0].items, 0..5);
@@ -251,7 +251,7 @@ mod tests {
             closed[0].fold,
             Some(Fold::Tools {
                 count: 4,
-                latest: 5
+                latest: None
             })
         );
         assert_eq!(closed[1].items, 6..7);
@@ -265,7 +265,7 @@ mod tests {
             single[0].fold,
             Some(Fold::Tools {
                 count: 1,
-                latest: 0
+                latest: Some(0)
             })
         );
     }
@@ -311,7 +311,7 @@ mod tests {
             plan[1].fold,
             Some(Fold::Tools {
                 count: 2,
-                latest: 3
+                latest: Some(3)
             })
         );
         assert_eq!(

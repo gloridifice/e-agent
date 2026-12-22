@@ -278,8 +278,8 @@ impl Desktop {
                     .child(description(
                         if self.compact_tool_calls {
                             tr(
-                                "每组默认只显示最近一次工具调用，点击展开。",
-                                "Show the latest tool call in each group. Click to expand.",
+                                "进行中显示最近一次工具调用，分组结束后显示调用数。点击展开。",
+                                "Show the latest tool call until the group closes, then show its count. Click to expand.",
                             )
                         } else {
                             tr(
