@@ -46,8 +46,63 @@ impl SessionCallback {
 /// A single native turn owns these ordered ledger rows. The leading task scopes
 /// its receipt and any commands started by that turn.
 pub(super) struct CallbackBatch {
-    ids: Vec<TaskId>,
+    previews: Vec<CallbackPreview>,
     command: bool,
+    entered: bool,
+}
+
+pub struct CallbackPreview {
+    pub id: TaskId,
+    pub succeeded: bool,
+    pub first_line: Option<String>,
+}
+
+impl CallbackPreview {
+    fn from_task(task: &AppTask) -> Self {
+        let result = task.result_summary.as_deref();
+        let first_line = if task.target_agent == "command" {
+            result.and_then(|s| {
+                let summary: serde_json::Value = serde_json::from_str(s).ok()?;
+                Some(super::command::preview(
+                    task.child_state,
+                    summary["exit_code"]
+                        .as_i64()
+                        .and_then(|n| n.try_into().ok()),
+                    summary["elapsed_ms"].as_u64()?,
+                    std::path::Path::new(summary["log"].as_str()?),
+                ))
+            })
+        } else {
+            first_line(result)
+        };
+        Self {
+            id: task.id.clone(),
+            succeeded: task.child_state == State::Completed,
+            first_line,
+        }
+    }
+}
+
+pub(super) fn first_line(result: Option<&str>) -> Option<String> {
+    result
+        .filter(|text| !text.trim().is_empty())
+        .and_then(|text| {
+            text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+                .next()
+        })
+        .map(|line| {
+            line.chars()
+                .map(|c| {
+                    if c.is_control()
+                        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        })
 }
 
 impl CallbackBatch {
@@ -87,11 +142,42 @@ impl CallbackBatch {
                 TaskDeliveryState::Delivered,
             )
             .await?;
-        Ok(Some((Self { ids, command }, tasks)))
+        let previews = tasks.iter().map(CallbackPreview::from_task).collect();
+        Ok(Some((
+            Self {
+                previews,
+                command,
+                entered: false,
+            },
+            tasks,
+        )))
     }
 
     pub(super) fn lead(&self) -> &TaskId {
-        &self.ids[0]
+        &self.previews[0].id
+    }
+
+    pub(super) fn enter(&mut self) -> &[CallbackPreview] {
+        if std::mem::replace(&mut self.entered, true) {
+            &[]
+        } else {
+            &self.previews
+        }
+    }
+
+    fn ids(&self) -> Vec<TaskId> {
+        self.previews
+            .iter()
+            .map(|preview| preview.id.clone())
+            .collect()
+    }
+
+    pub(super) fn unentered_ids(&self) -> Vec<TaskId> {
+        if self.entered {
+            Vec::new()
+        } else {
+            self.ids()
+        }
     }
 
     pub(super) fn command_callback(&self) -> Option<&TaskId> {
@@ -105,7 +191,7 @@ impl CallbackBatch {
             TaskDeliveryState::Unreconciled
         };
         lease
-            .transition_task_deliveries(self.ids.clone(), TaskDeliveryState::Delivered, state)
+            .transition_task_deliveries(self.ids(), TaskDeliveryState::Delivered, state)
             .await?;
         Ok(())
     }
@@ -158,6 +244,30 @@ impl NativeDelivery {
 
     pub fn owns(&self, operation: Option<OperationId>) -> bool {
         operation.is_some() && self.operation == operation
+    }
+
+    pub fn enter(
+        &mut self,
+        operation: Option<OperationId>,
+        event: &AgentEvent,
+    ) -> &[CallbackPreview] {
+        if self.owns(operation)
+            && matches!(
+                event,
+                AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                    expects_run: true,
+                    ..
+                })
+            )
+        {
+            self.batch.enter()
+        } else {
+            &[]
+        }
+    }
+
+    pub fn unentered_ids(&self) -> Vec<TaskId> {
+        self.batch.unentered_ids()
     }
 
     pub fn observe(

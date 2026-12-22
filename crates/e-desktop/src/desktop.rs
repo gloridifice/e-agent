@@ -1703,6 +1703,7 @@ impl Desktop {
         self.layout.close(k);
         if let Some(c) = self.chats.get_mut(&k) {
             c.motion.flight = None;
+            c.motion.callbacks.cancel();
         }
         self.spacing.remove(&k);
         if self.current == k {
@@ -2121,6 +2122,7 @@ impl Desktop {
                     | Compacting(k, _)
                     | State(k, _)
                     | Transcript(k, ..)
+                    | Callback(k, ..)
                     | Children(k, _)
                     | CallbacksPaused(k, _)
                     | WorktreeCount(k, _)
@@ -2158,6 +2160,25 @@ impl Desktop {
                         }
                     }
                     return;
+                };
+                let other = if let Callback(_, rows, batch, tasks) = other {
+                    if !batch.reset()
+                        && c.viewport.at_end()
+                        && !c.viewport.manual_scroll
+                        && !cx.reduce_motion()
+                        && self.drag.is_none()
+                        && self
+                            .layout
+                            .docks()
+                            .iter()
+                            .any(|dock| dock.active == k && dock.folded.is_none())
+                    {
+                        c.motion.callbacks.begin(tasks);
+                    }
+                    c.session.children = rows;
+                    Transcript(k, batch)
+                } else {
+                    other
                 };
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
@@ -2199,6 +2220,7 @@ impl Desktop {
                         let (first, inserted) = match c.transcript.apply(batch) {
                             Applied::Ignore => return,
                             Applied::Resync(view) => {
+                                c.motion.callbacks.cancel();
                                 let commands = self.commands.clone();
                                 cx.spawn(async move |_, _| {
                                     let _ = commands.send(Command::Resync(k, view)).await;
@@ -2385,6 +2407,7 @@ impl Desktop {
                         ));
                     }
                     Disconnected(_, err) => {
+                        c.motion.callbacks.cancel();
                         c.media = None;
                         c.session.disconnected(err);
                         c.transcript.disconnected();

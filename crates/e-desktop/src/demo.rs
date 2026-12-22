@@ -94,6 +94,8 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
         TurnOutcome(String),
         ChildResult {
             #[serde(skip)]
+            task: Option<String>,
+            #[serde(skip)]
             command_log: Option<std::path::PathBuf>,
             label: String,
             succeeded: bool,
@@ -125,6 +127,8 @@ struct Fixture {
     #[serde(default)]
     children: Vec<ChildTaskStatus>,
     #[serde(default)]
+    callbacks_paused: bool,
+    #[serde(default)]
     waiting: Vec<e_runtime::shared_session::Submission>,
 }
 
@@ -138,7 +142,7 @@ struct DemoApproval {
 
 impl Fixture {
     fn activity(&self) -> Status {
-        if self.status == Status::Idle && !self.children.is_empty() {
+        if self.status == Status::Idle && self.children.iter().any(|task| !task.returning()) {
             Status::ChildrenOnly
         } else {
             self.status
@@ -155,18 +159,15 @@ impl Fixture {
         )
     }
 
-    fn child_rows(&self, key: Key) -> Event {
-        Event::Children(
-            key,
-            self.children
-                .iter()
-                .cloned()
-                .map(|task| ChildRow {
-                    task,
-                    waiting: false,
-                })
-                .collect(),
-        )
+    fn child_rows(&self) -> Vec<ChildRow> {
+        self.children
+            .iter()
+            .cloned()
+            .map(|task| ChildRow {
+                task,
+                waiting: false,
+            })
+            .collect()
     }
 }
 
@@ -423,6 +424,7 @@ impl Demo {
                     status: Status::Idle,
                     context: None,
                     children: vec![],
+                    callbacks_paused: false,
                     waiting: vec![],
                 });
                 batch.push(Event::TemporaryCreated(info, dock));
@@ -717,6 +719,7 @@ impl Demo {
                         status: Status::Idle,
                         context: None,
                         children: vec![],
+                        callbacks_paused: false,
                         waiting: vec![],
                     });
                     self.rows.len() - 1
@@ -761,7 +764,10 @@ impl Demo {
                     batch.push(Event::Responding(key, true));
                 }
                 if !r.children.is_empty() {
-                    batch.push(r.child_rows(key));
+                    batch.push(Event::Children(key, r.child_rows()));
+                }
+                if r.callbacks_paused {
+                    batch.push(Event::CallbacksPaused(key, true));
                 }
                 if r.status == Status::Blocked {
                     let review = match &r.approval {
@@ -959,7 +965,44 @@ impl Demo {
                 }
                 batch.push(r.queue(key));
             }
-            Command::ResumeCallbacks(key) => batch.push(Event::CallbacksPaused(key, false)),
+            Command::ResumeCallbacks(key) => {
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let r = &mut self.rows[i];
+                r.callbacks_paused = false;
+                batch.push(Event::CallbacksPaused(key, false));
+                let mut entered = Vec::new();
+                r.children.retain(|task| {
+                    if task.returning() {
+                        entered.push(task.task.clone());
+                        r.items.push(Item::ChildResult {
+                            task: Some(task.task.clone()),
+                            command_log: task.command_log.clone(),
+                            label: task.label.clone(),
+                            succeeded: true,
+                            summary: tr("模拟结果", "Fixture result").into(),
+                        });
+                    }
+                    !task.returning()
+                });
+                if !entered.is_empty() {
+                    let view = self.views.get_mut(&key).unwrap();
+                    if let Event::Transcript(_, transcript) =
+                        view.publish(key, r, TranscriptOrigin::Live, false)
+                    {
+                        batch.push(Event::Callback(key, r.child_rows(), transcript, entered));
+                    }
+                }
+            }
+            Command::DiscardCallback(key, id) => {
+                if let Some(&i) = self.active.get(&key) {
+                    let row = &mut self.rows[i];
+                    row.children
+                        .retain(|task| task.task != id || !task.returning());
+                    batch.push(Event::Children(key, row.child_rows()));
+                }
+            }
             Command::CancelChild(key, id) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
@@ -975,6 +1018,7 @@ impl Demo {
                 r.items.insert(
                     position,
                     Item::ChildResult {
+                        task: None,
                         command_log: None,
                         label: task.label,
                         succeeded: false,
@@ -984,7 +1028,7 @@ impl Demo {
                 let view = self.views.get_mut(&key).unwrap();
                 view.insert(position);
                 batch.extend([
-                    r.child_rows(key),
+                    Event::Children(key, r.child_rows()),
                     view.publish(key, r, TranscriptOrigin::Live, false),
                     Event::State(key, r.activity()),
                 ]);
@@ -995,7 +1039,7 @@ impl Demo {
                 };
                 if matches!(command, Command::StopAll(_)) {
                     self.rows[i].children.clear();
-                    batch.push(self.rows[i].child_rows(key));
+                    batch.push(Event::Children(key, self.rows[i].child_rows()));
                 }
                 self.pending.remove(&i);
                 self.rows[i].status = Status::Idle;

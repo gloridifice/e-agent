@@ -1,4 +1,5 @@
 use crate::{
+    content,
     desktop::Desktop,
     layout::{Dock, DropTarget, Edge, Id, Layout, Rect, Zone},
     motion::Transition,
@@ -577,7 +578,7 @@ impl Desktop {
                                 .session
                                 .children
                                 .iter()
-                                .filter(|child| child.task.command_log.is_none())
+                                .filter(|child| !child.task.command)
                                 .map(move |child| ((key, Some(child.task.task.clone())), 0.));
                             std::iter::once(((key, None), 0.)).chain(agents)
                         }),
@@ -942,7 +943,7 @@ impl Desktop {
         let task = &child.task;
         let colors = crate::theme::colors(cx);
         let (line, hover) = interactive(format!("tree-child:{key}:{id}"), w, cx);
-        let over = if c.connected && c.controller {
+        let over = if c.connected && c.controller && !task.returning() {
             hover
         } else {
             0.
@@ -1004,12 +1005,18 @@ impl Desktop {
                     .flex_1()
                     .gap(px(4.))
                     .child(div().min_w_0().truncate().child(task.label.clone()))
-                    .when(child.waiting, |name| {
+                    .when(task.returning(), |name| {
+                        name.child(content::callback::arrow(colors.text_secondary))
+                    })
+                    .when(!task.returning() && child.waiting, |name| {
                         name.child(status_icon(Status::Blocked, cx))
                     })
-                    .when(task.retrying && !child.waiting, |name| {
-                        name.child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
-                    }),
+                    .when(
+                        !task.returning() && task.retrying && !child.waiting,
+                        |name| {
+                            name.child(glyph(Glyph::RefreshCw, 13.).text_color(rgb(colors.warning)))
+                        },
+                    ),
             )
             .child(action)
     }
@@ -1703,7 +1710,10 @@ impl Render for Desktop {
             .tick(self.drag.is_none() && !cx.reduce_motion(), w);
         let searching = !self.search.read(cx).value().trim().is_empty();
         let working = self.chats.values().any(|c| {
-            !c.session.children.is_empty()
+            c.session
+                .children
+                .iter()
+                .any(|child| !child.task.returning())
                 || (c.session.status.session_working()
                     && (c.session.settled.is_none() || searching))
         });
@@ -1717,10 +1727,9 @@ impl Render for Desktop {
                     interval = interval.min(Duration::from_millis(100));
                 }
                 if !cx.reduce_motion()
-                    && c.session
-                        .children
-                        .iter()
-                        .any(|child| !child.waiting && child.task.command_log.is_some())
+                    && c.session.children.iter().any(|child| {
+                        !child.waiting && !child.task.returning() && child.task.command
+                    })
                 {
                     interval = interval.min(conversation::command_cursor().1);
                 }

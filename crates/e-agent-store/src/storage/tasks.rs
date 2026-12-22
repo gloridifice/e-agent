@@ -458,6 +458,27 @@ impl Conversation {
         .await
     }
 
+    pub async fn discard_pending_callback(
+        &self,
+        task: TaskId,
+        binding: BindingId,
+        epoch: i64,
+    ) -> Result<bool> {
+        self.request(move |db, id| {
+            let count = db.sql.execute(
+                "UPDATE app_tasks SET delivery_state = 'Unreconciled',
+                    dismissed_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+                    updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 WHERE conversation = ? AND id = ? AND parent_binding = ? AND parent_epoch = ?
+                   AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
+                   AND child_state IN ('Completed', 'Failed', 'Cancelled')
+                   AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ?1 AND deleted = 0)",
+                params![id, task, binding, epoch],
+            )?;
+            Ok(count == 1)
+        }).await
+    }
+
     /// Explicitly dispose of an unresolved delivery without claiming consumption.
     pub async fn dismiss_task(&self, task: TaskId) -> Result<()> {
         self.request(move |db, id| {

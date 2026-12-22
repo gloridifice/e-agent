@@ -346,6 +346,10 @@ pub enum RuntimeEventKind {
     SteerSending,
     /// The backend confirmed consumption of this operation in the enclosing run.
     SteerConsumed(crate::agent::TimelineRecord),
+    CallbackInput {
+        task: String,
+        receipt: String,
+    },
     Error(RuntimeError),
 }
 

@@ -218,6 +218,9 @@ pub enum Action {
     DismissTask {
         task: String,
     },
+    DiscardCallback {
+        task: String,
+    },
     RespondToChild {
         task: String,
         response: ChildResponse,
@@ -534,6 +537,16 @@ pub struct ChildTaskStatus {
     pub model: Option<String>,
     pub started_unix_ms: u64,
     pub retrying: bool,
+    #[serde(default)]
+    pub command: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_unix_ms: Option<u64>,
+}
+
+impl ChildTaskStatus {
+    pub fn returning(&self) -> bool {
+        self.finished_unix_ms.is_some()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -564,10 +577,23 @@ pub enum Update {
         label: String,
         succeeded: bool,
         first_line: Option<String>,
+        finished_unix_ms: Option<u64>,
     },
+    CallbackEntered(Vec<TaskReturn>),
+    CallbackDiscarded(Vec<String>),
     Submissions(Vec<Submission>),
     Notice(String),
     Failure(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReturn {
+    pub task: String,
+    pub label: String,
+    pub succeeded: bool,
+    pub first_line: Option<String>,
+    pub command_log: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

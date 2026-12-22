@@ -11,7 +11,7 @@ pub use bridge::{Action, Bridge, Caller, Request, Response};
 pub(crate) use child::confirm_launch;
 pub use child::{ChildOutcome, Launch};
 pub use command::command_log;
-pub use delivery::NativeDelivery;
+pub use delivery::{CallbackPreview, NativeDelivery};
 use interaction::Interactions;
 pub use interaction::{PendingInteraction, CONFIRM_PREFIX, QUESTION_PREFIX};
 pub use native_launch::NativeLaunch;
@@ -314,7 +314,7 @@ impl Delegation {
         reply: oneshot::Sender<Response>,
     ) -> anyhow::Result<()> {
         self.register_receiver(reply);
-        self.offer(lease, parent).await
+        self.offer(lease, parent).await.map(|_| ())
     }
 
     pub(crate) fn awaiting_receipt(&self) -> bool {
@@ -360,13 +360,17 @@ impl Delegation {
                 .is_some_and(|reply| !reply.is_closed())
     }
 
-    pub async fn offer(&mut self, lease: &Conversation, parent: &Parent) -> anyhow::Result<()> {
+    pub async fn offer(
+        &mut self,
+        lease: &Conversation,
+        parent: &Parent,
+    ) -> anyhow::Result<Vec<TaskId>> {
         if !self.can_offer() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let receipt = TaskId::random()?;
         let Some((batch, tasks)) = delivery::CallbackBatch::reserve(lease, parent).await? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let head = &tasks[0];
         self.offer = Some(Offer {
@@ -394,9 +398,18 @@ impl Delegation {
             .timing
             .offered(accepted);
         if !accepted {
-            self.expire(lease).await?;
+            return self.expire(lease).await;
         }
-        Ok(())
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn enter_pi_callback(&mut self, task: &str, receipt: &str) -> &[CallbackPreview] {
+        self.offer
+            .as_mut()
+            .filter(|offer| {
+                offer.batch.lead().as_str() == task && offer.receipt.as_str() == receipt
+            })
+            .map_or(&[], |offer| offer.batch.enter())
     }
 
     pub(crate) fn start_pi_followup(&mut self) {
@@ -409,17 +422,20 @@ impl Delegation {
         }
     }
 
-    pub(crate) async fn settle_pi_followup(&mut self, lease: &Conversation) -> anyhow::Result<()> {
+    pub(crate) async fn settle_pi_followup(
+        &mut self,
+        lease: &Conversation,
+    ) -> anyhow::Result<Vec<TaskId>> {
         let Some(offer) = self.offer.as_mut() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if !matches!(offer.followup, PiFollowup::Settled(_)) {
             offer.followup = PiFollowup::Settled(Instant::now() + Duration::from_secs(15));
         }
         if offer.receipt_received {
-            self.consume_pi_offer(lease).await?;
+            return self.consume_pi_offer(lease).await;
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     pub(crate) async fn receipt(
@@ -427,7 +443,7 @@ impl Delegation {
         lease: &Conversation,
         task: &TaskId,
         receipt: &str,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<(bool, Vec<TaskId>)> {
         let offer = self
             .offer
             .as_mut()
@@ -438,35 +454,32 @@ impl Delegation {
             "A result receipt is already awaiting settlement"
         );
         if matches!(offer.followup, PiFollowup::Settled(_)) {
-            self.consume_pi_offer(lease).await?;
-            return Ok(true);
+            return Ok((true, self.consume_pi_offer(lease).await?));
         }
         // Pi's agent_end may precede agent_settled by the entire native retry.
         offer.receipt_received = true;
-        Ok(false)
+        Ok((false, Vec::new()))
     }
 
-    async fn consume_pi_offer(&mut self, lease: &Conversation) -> anyhow::Result<()> {
+    async fn consume_pi_offer(&mut self, lease: &Conversation) -> anyhow::Result<Vec<TaskId>> {
         self.offer
             .as_ref()
             .expect("matched offer")
             .batch
             .finish(lease, true)
             .await?;
-        self.offer
-            .take()
-            .expect("matched offer")
-            .timing
-            .received(true);
-        Ok(())
+        let mut offer = self.offer.take().expect("matched offer");
+        offer.timing.received(true);
+        Ok(offer.batch.unentered_ids())
     }
 
-    pub async fn expire(&mut self, lease: &Conversation) -> anyhow::Result<()> {
+    pub async fn expire(&mut self, lease: &Conversation) -> anyhow::Result<Vec<TaskId>> {
         if let Some(mut offer) = self.offer.take() {
             offer.timing.received(false);
             offer.batch.finish(lease, false).await?;
+            return Ok(offer.batch.unentered_ids());
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     pub async fn next(&mut self, native_deadline: Option<Instant>) -> Progress {

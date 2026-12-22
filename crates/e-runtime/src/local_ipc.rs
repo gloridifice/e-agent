@@ -22,7 +22,7 @@ mod tests;
 
 pub use crate::session_frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
-pub const PROTOCOL_VERSION: u32 = 56;
+pub const PROTOCOL_VERSION: u32 = 57;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY: Duration = Duration::from_millis(40);

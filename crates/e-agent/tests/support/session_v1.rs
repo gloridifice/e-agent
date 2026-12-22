@@ -228,6 +228,8 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
                 model: None,
                 started_unix_ms: 10,
                 retrying: false,
+                command: false,
+                finished_unix_ms: None,
                 command_log: None,
                 worktree_branch: None,
             }],

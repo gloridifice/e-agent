@@ -1068,6 +1068,7 @@ pub(super) async fn scoped_handoff() {
                     label,
                     succeeded,
                     first_line,
+                    ..
                 } => {
                     assert!(succeeded);
                     assert_eq!(first_line.as_deref(), Some("child answer"));

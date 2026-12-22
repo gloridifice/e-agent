@@ -305,6 +305,8 @@ fn sidebar_reveals_an_offscreen_candidate_before_activation(cx: &mut TestAppCont
             worktree_branch: (!command).then(|| "feature/auth".into()),
             started_unix_ms: 1,
             retrying: false,
+            command,
+            finished_unix_ms: None,
         },
     };
     app.tx.try_send(Event::WorktreeCount(app.k, 2)).unwrap();

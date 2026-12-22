@@ -85,7 +85,7 @@ fn full_hybrid_handshake_rejects_forged_proofs_on_either_side() -> Result<()> {
         session.negotiated_cipher_suite().unwrap().suite(),
         CipherSuite::TLS13_AES_256_GCM_SHA384
     );
-    assert_eq!(session.alpn_protocol(), Some(b"e-remote/7".as_slice()));
+    assert_eq!(session.alpn_protocol(), Some(b"e-remote/8".as_slice()));
     assert_eq!(session.tls13_tickets_received(), 0);
 
     let forge = |identity: &Identity| Identity {

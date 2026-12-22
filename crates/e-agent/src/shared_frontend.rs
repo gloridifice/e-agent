@@ -738,7 +738,7 @@ const CALLBACKS_PAUSED: &str =
 
 fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item = ChildTaskStatus>) {
     let now = Instant::now();
-    for task in tasks {
+    for task in tasks.into_iter().filter(|task| !task.returning()) {
         let mut label = task.label;
         if let Some(branch) = task.worktree_branch {
             label.push_str(" ⑂ ");
@@ -1654,6 +1654,7 @@ impl Client {
                     label,
                     succeeded,
                     first_line,
+                    ..
                 } => {
                     let mut state = self.state.lock().unwrap();
                     let slot = state
@@ -1663,6 +1664,7 @@ impl Client {
                         state.push_task_return(&task, label, slot.unwrap_or_default(), first_line);
                     }
                 }
+                Update::CallbackEntered(_) | Update::CallbackDiscarded(_) => (),
                 Update::Submissions(entries) => self.install_submissions(entries),
                 Update::SubmissionEcho { submission, record } => {
                     self.state.lock().unwrap().routed_echo(submission, record);

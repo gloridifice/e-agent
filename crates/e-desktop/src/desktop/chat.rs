@@ -102,6 +102,7 @@ pub struct PreviewPane {
 pub struct Motion {
     pub old_title: Option<(String, Instant)>,
     pub flight: Option<crate::content::SendFlight>,
+    pub callbacks: crate::content::callback::Motion,
     pub return_to_bottom: Option<Transition<f32>>,
     pub fold_motion: Option<(std::ops::Range<usize>, Instant)>,
     pub previous_token: usize,
@@ -165,6 +166,7 @@ impl Chat {
             motion: Motion {
                 old_title: None,
                 flight: None,
+                callbacks: Default::default(),
                 return_to_bottom: None,
                 fold_motion: None,
                 previous_token: 0,

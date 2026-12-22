@@ -329,12 +329,14 @@ mod tests {
             Item::Answer("done".into()),
             Item::TurnOutcome("failed".into()),
             Item::ChildResult {
+                task: None,
                 label: "Review".into(),
                 succeeded: true,
                 summary: "Done".into(),
                 command_log: None,
             },
             Item::ChildResult {
+                task: None,
                 label: "WarmBuild".into(),
                 succeeded: false,
                 summary: "exit 101".into(),

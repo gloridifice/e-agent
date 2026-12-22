@@ -208,12 +208,7 @@ async fn run(
     if summary.to_string().len() > MAX_SUMMARY_BYTES {
         summary["output"] = json!("Output exceeds callback limit; read the log");
     }
-    let preview = format!(
-        "{} · {} · {}",
-        code.map_or_else(|| state.as_str().to_owned(), |n| format!("exit {n}")),
-        e_runtime::format_duration_ms(elapsed),
-        spec.log.display()
-    );
+    let preview = preview(state, code, elapsed, &spec.log);
     delivery::SessionCallback {
         state,
         result: Some(summary.to_string()),
@@ -225,4 +220,13 @@ async fn run(
         state,
         first_line: Some(preview),
     })
+}
+
+pub(super) fn preview(state: State, code: Option<i32>, elapsed: u64, log: &Path) -> String {
+    format!(
+        "{} · {} · {}",
+        code.map_or_else(|| state.as_str().to_owned(), |n| format!("exit {n}")),
+        e_runtime::format_duration_ms(elapsed),
+        log.display()
+    )
 }

@@ -693,6 +693,20 @@ async fn run(
                     switch_idle.send_replace(false);
                 }
                 if runtime.adapter.shared_extension_ui {
+                    if record.kind == "message_start" {
+                        if let Some((task, receipt)) = record.field("message").and_then(|msg| {
+                            (msg["role"] == "custom" && msg["customType"] == "pie-app-task-result").then_some(())?;
+                            let task = msg["details"]["task_id"].as_str()?;
+                            let receipt = msg["details"]["receipt"].as_str()?;
+                            [task, receipt].iter().all(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                                .then_some((task, receipt))
+                        }) {
+                            io.runtime_events.send(None, RuntimeEventKind::CallbackInput {
+                                task: task.into(), receipt: receipt.into(),
+                            }).await.map_err(|error| error.to_string())?;
+                            continue;
+                        }
+                    }
                     let (private, evidence) = steering.record(&record);
                     if private {
                         if let Some((operation, event)) = evidence {

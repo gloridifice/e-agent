@@ -241,6 +241,8 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
                     model: None,
                     started_unix_ms: 10,
                     retrying: false,
+                    command: false,
+                    finished_unix_ms: None,
                 }],
             },
             ServerMessage::SnapshotSubmissions {

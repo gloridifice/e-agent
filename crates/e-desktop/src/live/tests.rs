@@ -1651,6 +1651,8 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                     model: None,
                     started_unix_ms: 0,
                     retrying: false,
+                    command: false,
+                    finished_unix_ms: None,
                 }),
             })
             .await?;

@@ -154,6 +154,7 @@ impl Actor {
             | Action::ConfirmRecovery { .. }
             | Action::Interrupt
             | Action::StopAll
+            | Action::DiscardCallback { .. }
             | Action::AnswerQuestions { .. }
             | Action::CancelQuestions { .. } => true,
             Action::EditQueuedPrompt { submission, .. }

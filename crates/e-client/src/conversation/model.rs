@@ -67,6 +67,8 @@ pub enum Item {
     TurnOutcome(String),
     ChildResult {
         #[serde(skip)]
+        task: Option<String>,
+        #[serde(skip)]
         command_log: Option<std::path::PathBuf>,
         label: String,
         succeeded: bool,

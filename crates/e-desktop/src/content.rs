@@ -371,7 +371,10 @@ fn activity_row(
     row
 }
 
+pub(crate) mod callback;
+
 pub(crate) struct TranscriptFrame {
+    pub callbacks: callback::Frame,
     pub clock: AnimationClock,
     pub reveal: Reveal,
     pub flight: Option<BubbleFrame>,
@@ -618,11 +621,13 @@ pub fn transcript(
                 }
             }
             Item::ChildResult {
+                task,
                 command_log,
                 label,
                 succeeded,
                 summary,
             } => {
+                let flight = frame.callbacks.flight(task.as_deref());
                 let summary = if !summary.trim().is_empty() {
                     summary.as_str()
                 } else if *succeeded {
@@ -633,36 +638,36 @@ pub fn transcript(
                 stack = stack.child(
                     h_flex()
                         .w_full()
-                        .gap(px(7.))
-                        .font(mono_font(cx))
+                        .pl(px(ACTIVITY_PADDING))
+                        .gap(px(8.))
                         .text_size(mono(cx, 13.))
                         .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(rgb(if *succeeded {
+                            callback::result_head(
+                                label.clone(),
+                                if *succeeded {
                                     colors.success
                                 } else {
                                     colors.error
-                                }))
-                                .child("↩︎"),
-                        )
-                        .child(
-                            div()
-                                .max_w(relative(0.5))
-                                .truncate()
-                                .text_color(rgb(colors.text))
-                                .child(label.clone()),
+                                },
+                                flight,
+                                cx,
+                            )
+                            .max_w(relative(0.5)),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
+                                .font(mono_font(cx))
                                 .text_color(rgb(colors.activity_detail))
+                                .opacity(flight.map_or(1., callback::Flight::summary))
                                 .child(summary.to_owned()),
                         )
                         .when_some(
-                            command_log.clone().filter(|_| chat.remote.is_none()),
+                            command_log
+                                .clone()
+                                .filter(|_| chat.remote.is_none() && flight.is_none()),
                             |row, path| {
                                 row.child(
                                     div()

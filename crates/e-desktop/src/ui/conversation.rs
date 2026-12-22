@@ -115,6 +115,7 @@ impl Desktop {
             .min(rect.w);
         if full || cx.reduce_motion() || self.drag.is_some() {
             c.motion.flight = None;
+            c.motion.callbacks.cancel();
         }
         let mut body = div().flex().flex_1().min_h_0().relative().overflow_hidden();
         if rect.w - width > 1. {
@@ -333,6 +334,7 @@ fn transcript_frame(
     );
     // GPUI holds the list's mutable borrow while rendering rows.
     content::TranscriptFrame {
+        callbacks: c.motion.callbacks.frame(animate && c.viewport.at_end(), w),
         clock,
         reveal,
         flight,
@@ -404,6 +406,7 @@ fn chat(
             c.viewport.manual_scroll = true;
             c.motion.return_to_bottom = None;
             c.motion.flight = None;
+            c.motion.callbacks.cancel();
             cx.notify();
         }));
     let inset = f32::from(content::activity_text_inset(cx));
@@ -1049,7 +1052,7 @@ impl ChatFrame {
                 .flex_shrink_0()
                 .gap(px(6.))
                 .children(queue::strip(k, c, w, cx))
-                .children(child_rows(k, c, w, cx))
+                .children(child_rows(k, c, &transcript.callbacks, w, cx))
                 .child(if c.session.observing() {
                     takeover_bar(k, &c.session.takeover, w, cx)
                 } else {
@@ -1103,7 +1106,13 @@ fn command_icon(cx: &App) -> Div {
 
 const STRIP_ROW_HEIGHT: f32 = 22.;
 
-fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
+fn child_rows(
+    k: Key,
+    c: &Chat,
+    callbacks: &content::callback::Frame,
+    w: &mut Window,
+    cx: &Cx,
+) -> Option<Div> {
     let live = c
         .session
         .children
@@ -1156,15 +1165,24 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         active,
     } in slots
     {
-        let can_stop = active && c.session.connected && c.session.controller;
-        let icon = if waiting {
+        let flying = callbacks.flying(&id);
+        let returning = task.returning();
+        if !active && returning && !flying {
+            continue;
+        }
+        let can_act = active && c.session.connected && c.session.controller;
+        let icon = if returning {
+            content::callback::arrow(colors.warning)
+        } else if waiting {
             status_icon(Status::Blocked, cx)
-        } else if task.command_log.is_some() {
+        } else if task.command {
             row().flex_none().justify_center().child(command_icon(cx))
         } else {
             status_icon(Status::Working, cx)
         };
-        let state = if waiting {
+        let state = if returning {
+            tr("排队中", "Queued")
+        } else if waiting {
             tr("等待输入", "Waiting for input")
         } else if task.retrying {
             tr("重试中", "Retrying")
@@ -1187,12 +1205,16 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
             div()
                 .flex_none()
                 .overflow_hidden()
-                .opacity(opacity)
+                .opacity(if flying { 0. } else { opacity })
                 .h(type_size(STRIP_ROW_HEIGHT) * extent)
                 .child(
                     row()
+                        .relative()
                         .w_full()
                         .pl(px(content::ACTIVITY_PADDING))
+                        .when(active, |line| {
+                            line.child(callbacks.capture(id.clone()).absolute().inset_0())
+                        })
                         .h(type_size(STRIP_ROW_HEIGHT))
                         .text_color(rgb(colors.text_secondary))
                         .child(content::activity_icon(icon, cx))
@@ -1223,27 +1245,39 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 .font(mono_font(cx))
                                 .text_size(mono(cx, 11.))
                                 .child(elapsed_label(
-                                    now.saturating_sub(task.started_unix_ms) / 1000,
+                                    task.finished_unix_ms
+                                        .unwrap_or(now)
+                                        .saturating_sub(task.started_unix_ms)
+                                        / 1000,
                                 )),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .when(can_stop, |state| state.mr(px(8.)))
+                                .when(can_act, |state| state.mr(px(8.)))
                                 .text_color(color)
                                 .child(state),
                         )
-                        .when(can_stop, |line| {
+                        .when(can_act, |line| {
                             let id = task.task.clone();
                             line.child(
                                 tool(
                                     w,
                                     cx,
-                                    SharedString::from(format!("cancel-child-{k}-{id}")),
-                                    Glyph::Square,
+                                    SharedString::from(format!(
+                                        "{}-child-{k}-{id}",
+                                        if returning { "discard" } else { "cancel" }
+                                    )),
+                                    if returning {
+                                        Glyph::Close
+                                    } else {
+                                        Glyph::Square
+                                    },
                                     format!(
                                         "{}: {}",
-                                        if task.command_log.is_some() {
+                                        if returning {
+                                            tr("丢弃回调", "Discard callback")
+                                        } else if task.command {
                                             tr("停止命令", "Stop command")
                                         } else {
                                             tr("停止子代理", "Stop child agent")
@@ -1254,7 +1288,11 @@ fn child_rows(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                                 .on_click(click(
                                     cx,
                                     move |s, _, _| {
-                                        s.dispatch(Command::CancelChild(k, id.clone()));
+                                        s.dispatch(if returning {
+                                            Command::DiscardCallback(k, id.clone())
+                                        } else {
+                                            Command::CancelChild(k, id.clone())
+                                        });
                                     },
                                 )),
                             )

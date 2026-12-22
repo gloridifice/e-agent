@@ -6,7 +6,9 @@ use tokio::sync::watch;
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::ModelSelection,
-    shared_session::{ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, Update},
+    shared_session::{
+        ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, TaskReturn, Update,
+    },
     AgentEvent, AgentRequest, BackendId, Binding, ExecutionBoundary, OperationId, PromptInput,
 };
 use serde_json::{json, Value};
@@ -33,7 +35,7 @@ pub(super) struct Tasks {
     limits: std::collections::HashMap<TaskId, (RunId, ExecutionBoundary)>,
     pub coordinator: Delegation,
     pub decisions: Vec<ChildDecision>,
-    pub(super) live: Vec<ChildTaskStatus>,
+    displays: TaskDisplays,
     delivery: Option<NativeDelivery>,
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
@@ -43,7 +45,53 @@ pub(super) struct Tasks {
     started: bool,
 }
 
+#[derive(Default)]
+struct TaskDisplays {
+    rows: Vec<ChildTaskStatus>,
+    // A ledger result can be offered before the actor joins its finished job.
+    // Keep that row only for the terminal frontend's settlement update.
+    joined_later: std::collections::HashSet<String>,
+}
+
+impl TaskDisplays {
+    fn remove_callback(&mut self, id: &TaskId) -> Option<ChildTaskStatus> {
+        let i = self.rows.iter().position(|row| row.task == id.as_str())?;
+        if self.rows[i].returning() {
+            Some(self.rows.remove(i))
+        } else {
+            self.joined_later
+                .insert(id.as_str().into())
+                .then(|| self.rows[i].clone())
+        }
+    }
+
+    fn entered(&mut self, previews: &[delegation::CallbackPreview]) -> Vec<TaskReturn> {
+        previews
+            .iter()
+            .filter_map(|preview| {
+                let row = self.remove_callback(&preview.id)?;
+                Some(TaskReturn {
+                    task: row.task,
+                    label: row.label,
+                    succeeded: preview.succeeded,
+                    first_line: preview.first_line.clone(),
+                    command_log: row.command_log,
+                })
+            })
+            .collect()
+    }
+}
+
 impl Tasks {
+    pub(super) fn snapshot(&self) -> Vec<ChildTaskStatus> {
+        self.displays
+            .rows
+            .iter()
+            .filter(|row| !self.displays.joined_later.contains(&row.task))
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn await_start(&mut self, reply: watch::Sender<Startup>) {
         self.start_reply = Some(reply);
     }
@@ -82,15 +130,7 @@ impl Tasks {
         &mut self,
         lease: &Conversation,
         parent: &Parent,
-        backend: BackendId,
     ) -> anyhow::Result<Option<PromptInput>> {
-        if backend == BackendId::Pi {
-            if self.coordinator.can_offer() {
-                self.coordinator.offer(lease, parent).await?;
-                self.refresh_results(lease, parent).await?;
-            }
-            return Ok(None);
-        }
         let Some((delivery, prompt)) =
             NativeDelivery::begin(lease, parent, self.bridge.is_some()).await?
         else {
@@ -355,8 +395,10 @@ impl Actor {
                     .unwrap_or_default()
                     .as_millis() as u64,
                 retrying: false,
+                command: false,
+                finished_unix_ms: None,
             };
-            self.tasks.live.push(status.clone());
+            self.tasks.displays.rows.push(status.clone());
             self.broadcast(Update::ChildTask(status))?;
         }
         Ok(result)
@@ -375,9 +417,30 @@ impl Actor {
         Ok(task)
     }
 
+    pub(super) async fn discard_queued_callback(&mut self, task: &str) -> anyhow::Result<()> {
+        let task = TaskId::parse(task)?;
+        let parent = self.task_parent()?;
+        let lease = self.lease.as_ref().context("No saved application tasks")?;
+        ensure!(
+            lease
+                .discard_pending_callback(task.clone(), parent.binding.clone(), parent.epoch as i64)
+                .await?,
+            "Callback is no longer queued and cannot be discarded"
+        );
+        self.tasks.refresh_results(lease, &parent).await?;
+        self.discard_callbacks(vec![task])
+    }
+
     pub(super) async fn stop_children(&mut self) -> anyhow::Result<()> {
         let mut result = self.retire_pending_task_results().await;
-        let ids: Vec<_> = self.tasks.live.iter().map(|row| row.task.clone()).collect();
+        let ids: Vec<_> = self
+            .tasks
+            .displays
+            .rows
+            .iter()
+            .filter(|row| !row.returning())
+            .map(|row| row.task.clone())
+            .collect();
         for id in ids {
             match self.cancel_child(&id).await {
                 Ok(()) => {
@@ -648,9 +711,11 @@ impl Actor {
                             .unwrap_or_default()
                             .as_millis() as u64,
                         retrying: false,
+                        command: true,
+                        finished_unix_ms: None,
                     };
                     self.tasks.started = true;
-                    self.tasks.live.push(status.clone());
+                    self.tasks.displays.rows.push(status.clone());
                     self.broadcast(Update::ChildTask(status))?;
                     if self.backend == BackendId::Pi {
                         result["execute"] = json!(true);
@@ -737,7 +802,7 @@ impl Actor {
             }
             Action::Receipt { task_id, receipt } if matches!(caller, Caller::Pi { .. }) => {
                 let task = self.owned_task(parent, &task_id).await?;
-                let consumed = self
+                let (consumed, discarded) = self
                     .tasks
                     .coordinator
                     .receipt(
@@ -746,6 +811,7 @@ impl Actor {
                         &receipt,
                     )
                     .await?;
+                self.discard_callbacks(discarded)?;
                 let status = if consumed { "consumed" } else { "accepted" };
                 Ok(json!({"task_id": task.id, "status":status}))
             }
@@ -857,12 +923,10 @@ impl Actor {
     fn sync_child_activity(&mut self) -> anyhow::Result<()> {
         let mut changes = Vec::new();
         for (task, retrying, model) in self.tasks.coordinator.activity_statuses() {
-            if let Some(status) = self
-                .tasks
-                .live
-                .iter_mut()
-                .find(|status| status.task == task.as_str())
-            {
+            if let Some(status) = self.tasks.displays.rows.iter_mut().find(|status| {
+                status.task == task.as_str()
+                    && !self.tasks.displays.joined_later.contains(&status.task)
+            }) {
                 if status.retrying == retrying && (model.is_none() || status.model.is_some()) {
                     continue;
                 }
@@ -884,22 +948,87 @@ impl Actor {
         task: &TaskId,
         succeeded: bool,
         first_line: Option<String>,
+        awaiting_callback: bool,
     ) -> anyhow::Result<()> {
-        if let Some(index) = self
-            .tasks
-            .live
+        let displays = &mut self.tasks.displays;
+        if let Some(index) = displays
+            .rows
             .iter()
             .position(|status| status.task == task.as_str())
         {
-            let status = self.tasks.live.remove(index);
+            let already_left = displays.joined_later.remove(task.as_str());
+            let status = if awaiting_callback && !already_left {
+                let row = &mut displays.rows[index];
+                row.finished_unix_ms = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                );
+                row.retrying = false;
+                row.clone()
+            } else {
+                displays.rows.remove(index)
+            };
             self.broadcast(Update::ChildSettled {
                 task: status.task,
                 label: status.label,
                 succeeded,
                 first_line,
+                finished_unix_ms: status.finished_unix_ms,
             })?;
         }
         Ok(())
+    }
+
+    fn publish_callbacks(&mut self, rows: Vec<TaskReturn>) -> anyhow::Result<()> {
+        if !rows.is_empty() {
+            self.broadcast(Update::CallbackEntered(rows))?;
+        }
+        Ok(())
+    }
+
+    fn discard_callbacks(&mut self, ids: Vec<TaskId>) -> anyhow::Result<()> {
+        let rows: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.tasks.displays.remove_callback(id))
+            .map(|row| row.task)
+            .collect();
+        if !rows.is_empty() {
+            self.broadcast(Update::CallbackDiscarded(rows))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn discard_returning(&mut self) -> anyhow::Result<()> {
+        let mut discarded = Vec::new();
+        self.tasks.displays.rows.retain(|row| {
+            if row.returning() {
+                discarded.push(row.task.clone());
+            }
+            !row.returning()
+        });
+        if !discarded.is_empty() {
+            self.broadcast(Update::CallbackDiscarded(discarded))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_pi_callback(&mut self, task: &str, receipt: &str) -> anyhow::Result<()> {
+        let rows = self
+            .tasks
+            .displays
+            .entered(self.tasks.coordinator.enter_pi_callback(task, receipt));
+        self.publish_callbacks(rows)
+    }
+
+    pub(super) async fn settle_pi_callback(&mut self) -> anyhow::Result<()> {
+        let discarded = self
+            .tasks
+            .coordinator
+            .settle_pi_followup(self.lease.as_ref().expect("active lease"))
+            .await?;
+        self.discard_callbacks(discarded)
     }
 
     pub(super) async fn task_progress(&mut self, progress: Progress) -> anyhow::Result<()> {
@@ -916,24 +1045,29 @@ impl Actor {
                 let outcome = match result {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        self.settle_child_status(&task, false, None)?;
+                        self.settle_child_status(&task, false, None, false)?;
                         return Err(error);
                     }
                 };
+                let parent = self
+                    .task_parent()
+                    .ok()
+                    .filter(|parent| !stopped && Some(parent.epoch) == epoch);
+                let callback = matches!(
+                    outcome.state,
+                    TaskChildState::Completed | TaskChildState::Failed | TaskChildState::Cancelled
+                );
                 self.settle_child_status(
                     &task,
                     outcome.state == TaskChildState::Completed,
                     outcome.first_line,
+                    callback && parent.is_some(),
                 )?;
                 match outcome.state {
                     TaskChildState::Completed
                     | TaskChildState::Failed
                     | TaskChildState::Cancelled => {
-                        if let Some(parent) = self
-                            .task_parent()
-                            .ok()
-                            .filter(|parent| !stopped && Some(parent.epoch) == epoch)
-                        {
+                        if let Some(parent) = parent {
                             // Another completion can reserve this row before its job is joined.
                             self.tasks
                                 .refresh_results(self.lease.as_ref().expect("task lease"), &parent)
@@ -955,16 +1089,18 @@ impl Actor {
             Progress::Child(Err(error)) => {
                 if let Some(task) = self.tasks.coordinator.lost_child(error.id()) {
                     self.tasks.stopping.remove(task.as_str());
-                    self.settle_child_status(&task, false, None)?;
+                    self.settle_child_status(&task, false, None, false)?;
                 }
                 return Err(error.into());
             }
             Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,
             Progress::ReceiptExpired => {
-                self.tasks
+                let discarded = self
+                    .tasks
                     .coordinator
                     .expire(self.lease.as_ref().expect("committed lease"))
                     .await?;
+                self.discard_callbacks(discarded)?;
                 return self.broadcast(Update::Failure("Pi did not confirm a child result. Inspect history tasks; results are not replayed.".into()));
             }
             Progress::ActivityChanged => return self.sync_child_activity(),
@@ -999,15 +1135,16 @@ impl Actor {
             return Ok(());
         }
         let parent = self.task_parent()?;
-        let Some(prompt) = self
-            .tasks
-            .offer(
-                self.lease.as_ref().expect("committed lease"),
-                &parent,
-                self.backend,
-            )
-            .await?
-        else {
+        let lease = self.lease.as_ref().expect("committed lease");
+        if self.backend == BackendId::Pi {
+            if self.tasks.coordinator.can_offer() {
+                let discarded = self.tasks.coordinator.offer(lease, &parent).await?;
+                self.tasks.refresh_results(lease, &parent).await?;
+                self.discard_callbacks(discarded)?;
+            }
+            return Ok(());
+        }
+        let Some(prompt) = self.tasks.offer(lease, &parent).await? else {
             return Ok(());
         };
         match self
@@ -1033,6 +1170,13 @@ impl Actor {
         operation: Option<OperationId>,
         event: &AgentEvent,
     ) -> anyhow::Result<()> {
+        if let Some(delivery) = self.tasks.delivery.as_mut() {
+            let rows = self
+                .tasks
+                .displays
+                .entered(delivery.enter(operation, event));
+            self.publish_callbacks(rows)?;
+        }
         let settled = self.log.as_ref().is_some_and(|log| log.switch_ready());
         if let Some(consumed) = self
             .tasks
@@ -1047,9 +1191,11 @@ impl Actor {
 
     pub(super) async fn finish_task_delivery(&mut self, consumed: bool) -> anyhow::Result<()> {
         if let Some(delivery) = self.tasks.delivery.take() {
+            let discarded = delivery.unentered_ids();
             delivery
                 .finish(self.lease.as_ref().expect("committed lease"), consumed)
                 .await?;
+            self.discard_callbacks(discarded)?;
             if !consumed {
                 self.broadcast(Update::Failure(format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())))?;
             }
@@ -1059,12 +1205,13 @@ impl Actor {
 
     pub(super) async fn retire_pending_task_results(&mut self) -> anyhow::Result<()> {
         if let Ok(parent) = self.task_parent() {
-            let lease = self.lease.as_ref().expect("task lease");
+            let lease = self.lease.as_ref().expect("task lease").clone();
             while let Some(task) = lease
                 .pending_task_result(parent.binding.clone(), parent.epoch as i64)
                 .await?
             {
-                lease.retire_task_result(task.id).await?;
+                lease.retire_task_result(task.id.clone()).await?;
+                self.discard_callbacks(vec![task.id])?;
             }
         }
         self.tasks.pending_results = false;
@@ -1078,12 +1225,14 @@ impl Actor {
             if !self.tasks.decisions.is_empty() {
                 self.broadcast(Update::ChildDecisions(Vec::new()))?;
             }
-            for status in std::mem::take(&mut self.tasks.live) {
+            self.discard_returning()?;
+            for status in std::mem::take(&mut self.tasks.displays.rows) {
                 self.broadcast(Update::ChildSettled {
                     task: status.task,
                     label: status.label,
                     succeeded: false,
                     first_line: None,
+                    finished_unix_ms: None,
                 })?;
             }
             self.tasks = Tasks::default();

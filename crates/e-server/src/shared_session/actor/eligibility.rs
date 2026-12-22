@@ -138,6 +138,7 @@ pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
         Action::Interrupt
         | Action::StopAll
         | Action::ResumeCallbacks
+        | Action::DiscardCallback { .. }
         | Action::DismissTask { .. } => true,
         _ => false,
     }

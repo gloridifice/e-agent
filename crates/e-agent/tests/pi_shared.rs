@@ -483,9 +483,14 @@ async fn check_interrupt() {
         Some(Action::ResumeCallbacks),
         None,
     ] {
+        let scenario = match &resume {
+            Some(Action::ResumeCallbacks) => "explicit resume after discard",
+            Some(_) => "new submission",
+            None => "shutdown while paused",
+        };
         tokio::time::timeout(Duration::from_secs(30), interrupted_callbacks(resume))
             .await
-            .unwrap();
+            .unwrap_or_else(|_| panic!("timed out: {scenario}"));
     }
     println!("Pi interrupt: existing and late results deferred until admission or explicit resume");
 }
@@ -630,10 +635,15 @@ async fn interrupted_callbacks(resume: Option<Action>) {
     let mut paused = false;
     for _ in 0..state_events {
         if let ServerMessage::SnapshotChildTasks {
-            callbacks_paused, ..
+            callbacks_paused,
+            tasks,
         } = next(&mut observer).await
         {
             paused = callbacks_paused;
+            assert_eq!(tasks.len(), pending.len());
+            assert!(tasks.iter().all(|row| row.returning()
+                && row.command
+                && pending.iter().any(|task| task.id.as_str() == row.task)));
         }
     }
     assert!(paused);
@@ -662,6 +672,35 @@ async fn interrupted_callbacks(resume: Option<Action>) {
                 && task.delivery_state == TaskDeliveryState::Unreconciled));
         return;
     };
+    let discarded = refresh.then(|| pending[0].id.clone());
+    if let Some(id) = &discarded {
+        let discard = || Action::DiscardCallback {
+            task: id.as_str().into(),
+        };
+        assert_rejected(
+            &mut observer,
+            other.generation,
+            2,
+            binding,
+            discard(),
+            "Observer",
+        )
+        .await;
+        assert_eq!(
+            act(&mut client, generation, 3, binding, discard()).await,
+            None
+        );
+        let list = tasks().await.unwrap();
+        let task = list.iter().find(|task| &task.id == id).unwrap();
+        assert_eq!(task.delivery_state, TaskDeliveryState::Unreconciled);
+        assert!(task.dismissed_unix_ms.is_some());
+        assert!(task.result_summary.is_some());
+        fs::write(
+            temp.path().join("workspace/discarded-callback"),
+            id.as_str(),
+        )
+        .unwrap();
+    }
     if refresh {
         let edit = e_runtime::prompt::Edit {
             before: Default::default(),
@@ -675,7 +714,7 @@ async fn interrupted_callbacks(resume: Option<Action>) {
             act(
                 &mut client,
                 generation,
-                3,
+                4,
                 binding,
                 Action::SavePrompts {
                     edit: Box::new(edit)
@@ -688,7 +727,7 @@ async fn interrupted_callbacks(resume: Option<Action>) {
             act(
                 &mut client,
                 generation,
-                4,
+                5,
                 binding,
                 submit("after callbacks", PromptDelivery::Asap)
             )
@@ -699,11 +738,73 @@ async fn interrupted_callbacks(resume: Option<Action>) {
             .await
             .unwrap()
             .iter()
+            .filter(|t| Some(&t.id) != discarded.as_ref())
             .all(|t| t.delivery_state == TaskDeliveryState::Pending));
     }
-    assert_eq!(act(&mut client, generation, 5, binding, resume).await, None);
+    assert_eq!(act(&mut client, generation, 6, binding, resume).await, None);
     loop {
-        if matches!(next(&mut client).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "batch received"))
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::CallbackEntered(_),
+                ..
+            } => {
+                panic!("unmatched native input moved the return rows");
+            }
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+                ..
+            } if matches!(record.fact, TimelineFact::TurnStart) => break,
+            _ => {}
+        }
+    }
+    if refresh {
+        let reserved = pending
+            .iter()
+            .find(|t| Some(&t.id) != discarded.as_ref())
+            .unwrap();
+        assert_rejected(
+            &mut client,
+            generation,
+            7,
+            binding,
+            Action::DiscardCallback {
+                task: reserved.id.as_str().into(),
+            },
+            "Callback is no longer queued and cannot be discarded",
+        )
+        .await;
+    }
+    let workspace = temp.path().join("workspace");
+    fs::write(workspace.join("allow-batch-entry"), []).unwrap();
+    loop {
+        if let ServerMessage::Update {
+            update: Update::CallbackEntered(rows),
+            ..
+        } = next(&mut client).await
+        {
+            assert_eq!(rows.len(), pending.len() - usize::from(discarded.is_some()));
+            assert!(!rows
+                .iter()
+                .any(|row| discarded.as_ref().is_some_and(|id| id.as_str() == row.task)));
+            let delivered = tasks().await.unwrap();
+            assert!(rows.iter().all(|row| row.succeeded
+                && row.command_log.is_some()
+                && delivered.iter().any(|task| task.id.as_str() == row.task
+                    && task.delivery_state == TaskDeliveryState::Delivered)));
+            fs::write(workspace.join("finish-batch-turn"), []).unwrap();
+            break;
+        }
+    }
+    loop {
+        let message = next(&mut client).await;
+        assert!(!matches!(
+            message,
+            ServerMessage::Update {
+                update: Update::CallbackEntered(_),
+                ..
+            }
+        ));
+        if matches!(message, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "batch received"))
         {
             break;
         }
@@ -712,9 +813,20 @@ async fn interrupted_callbacks(resume: Option<Action>) {
         .await
         .unwrap()
         .iter()
+        .filter(|t| Some(&t.id) != discarded.as_ref())
         .all(|t| t.delivery_state == TaskDeliveryState::Consumed)
     {
         tokio::task::yield_now().await;
+    }
+    if let Some(id) = discarded {
+        let task = tasks()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        assert_eq!(task.delivery_state, TaskDeliveryState::Unreconciled);
+        assert!(task.dismissed_unix_ms.is_some());
     }
     if refresh {
         loop {
@@ -2164,9 +2276,26 @@ fn native_fixture(args: &[String]) {
                         let receiver = bridge.clone();
                         std::thread::spawn(move || {
                             let delivery = receiver.ok(json!({"action":"receive"}));
-                            assert_eq!(delivery["results"].as_array().unwrap().len(), 3);
+                            let discarded = fs::read_to_string("discarded-callback").ok();
+                            let results = delivery["results"].as_array().unwrap();
+                            assert_eq!(results.len(), 3 - usize::from(discarded.is_some()));
+                            if let Some(id) = discarded {
+                                assert!(results.iter().all(|result| result["task_id"] != id));
+                            }
+                            let start = |receipt: &str| {
+                                emit(json!({"type":"message_start", "message":{
+                                    "role":"custom", "customType":"pie-app-task-result",
+                                    "details":{"task_id":delivery["task_id"],"receipt":receipt}
+                                }}))
+                            };
                             emit(json!({"type":"agent_start"}));
+                            let receipt = delivery["receipt"].as_str().unwrap();
+                            start(&if receipt.starts_with('0') { "1" } else { "0" }.repeat(32));
                             emit(json!({"type":"turn_start"}));
+                            wait_for_file("allow-batch-entry");
+                            start(receipt);
+                            start(receipt);
+                            wait_for_file("finish-batch-turn");
                             finish_pi_turn("batch received");
                             receiver.ok(json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]}));
                         });

@@ -815,9 +815,10 @@ impl Actor {
                     measure(&children)?;
                     state.push(Arc::new(children));
                 }
-                if !self.tasks.live.is_empty() || self.tasks.callbacks_paused {
+                let child_tasks = self.tasks.snapshot();
+                if !child_tasks.is_empty() || self.tasks.callbacks_paused {
                     let tasks = ServerMessage::SnapshotChildTasks {
-                        tasks: self.tasks.live.clone(),
+                        tasks: child_tasks,
                         callbacks_paused: self.tasks.callbacks_paused,
                     };
                     measure(&tasks)?;
@@ -942,7 +943,12 @@ impl Actor {
                             "Remote link closed"
                         );
                     }
-                    if !matches!(action, Action::ConfirmRecovery { .. } | Action::Btw { .. }) {
+                    if !matches!(
+                        action,
+                        Action::ConfirmRecovery { .. }
+                            | Action::Btw { .. }
+                            | Action::DiscardCallback { .. }
+                    ) {
                         self.scheduler.take_recovery();
                     }
                     if !matches!(
@@ -952,6 +958,7 @@ impl Actor {
                             | Action::EditQueuedPrompt { .. }
                             | Action::RemoveQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
+                            | Action::DiscardCallback { .. }
                             | Action::DecideWorkspaceTrust { .. }
                             | Action::SavePrompts { .. }
                             | Action::SetPermissionLevel { .. }
@@ -1309,6 +1316,10 @@ impl Actor {
             }
             Action::CancelChild { task } => {
                 self.cancel_child(&task).await?;
+                return Ok(None);
+            }
+            Action::DiscardCallback { task } => {
+                self.discard_queued_callback(&task).await?;
                 return Ok(None);
             }
             Action::ResumeCallbacks => {
@@ -1796,6 +1807,9 @@ impl Actor {
                     log.anchor_input(operation, anchor);
                 }
             }
+            RuntimeEventKind::CallbackInput { task, receipt } if self.backend == BackendId::Pi => {
+                self.observe_pi_callback(&task, &receipt)?;
+            }
             RuntimeEventKind::SteeringAvailable => {
                 ensure!(
                     (self.backend == BackendId::Pi && operation.is_none())
@@ -2116,10 +2130,7 @@ impl Actor {
                     }
                 }
                 if pi_finished {
-                    self.tasks
-                        .coordinator
-                        .settle_pi_followup(self.lease.as_ref().expect("active lease"))
-                        .await?;
+                    self.settle_pi_callback().await?;
                 } else if is_pi
                     && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
                     if matches!(record.fact, e_runtime::agent::TimelineFact::RunStarted))

@@ -203,26 +203,7 @@ pub(super) async fn run(
             .append(RecordContent::RunOutcome { outcome })
             .await;
     }
-    let first_line = result
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-        .and_then(|text| {
-            text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-                .next()
-        })
-        .map(|line| {
-            line.chars()
-                .map(|c| {
-                    if c.is_control()
-                        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .collect::<String>()
-        });
+    let first_line = super::delivery::first_line(result.as_deref());
     super::delivery::SessionCallback {
         state,
         result,

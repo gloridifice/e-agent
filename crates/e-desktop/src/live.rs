@@ -737,6 +737,7 @@ async fn run(
             | Command::StopAll(key)
             | Command::ResumeCallbacks(key)
             | Command::CancelChild(key, _)
+            | Command::DiscardCallback(key, _)
             | Command::SavePrompts(key, _)
             | Command::SetPermissionLevel(key, _)
             | Command::SetSessionPermission(key, _)
@@ -1308,6 +1309,16 @@ impl Client {
         Ok(())
     }
 
+    fn child_rows(&self) -> Vec<crate::port::ChildRow> {
+        self.tasks
+            .iter()
+            .map(|task| crate::port::ChildRow {
+                waiting: !task.returning() && self.decisions.waiting_for(&task.task),
+                task: task.clone(),
+            })
+            .collect()
+    }
+
     async fn publish_state(&mut self) -> Result<()> {
         let context = self
             .context_window
@@ -1318,15 +1329,9 @@ impl Client {
             self.out.send(Event::ContextUsage(self.key, label)).await?;
         }
         if self.tasks_changed || (self.decisions.changed && !self.tasks.is_empty()) {
-            let rows = self
-                .tasks
-                .iter()
-                .map(|task| crate::port::ChildRow {
-                    waiting: self.decisions.waiting_for(&task.task),
-                    task: task.clone(),
-                })
-                .collect();
-            self.out.send(Event::Children(self.key, rows)).await?;
+            self.out
+                .send(Event::Children(self.key, self.child_rows()))
+                .await?;
             self.tasks_changed = false;
         }
         if self.decisions.changed {
@@ -1344,7 +1349,7 @@ impl Client {
             || self.transcript.busy()
         {
             Status::Working
-        } else if !self.tasks.is_empty() {
+        } else if self.tasks.iter().any(|task| !task.returning()) {
             Status::ChildrenOnly
         } else if self.agent == AgentStatus::Error {
             Status::Failed
@@ -1546,6 +1551,7 @@ impl Client {
                 }
                 Some(Action::CancelChild { task })
             }
+            Command::DiscardCallback(_, task) => Some(Action::DiscardCallback { task }),
             Command::StopAll(_) => Some(Action::StopAll),
             Command::ResumeCallbacks(_) => Some(Action::ResumeCallbacks),
             Command::Interrupt(_) => Some(
@@ -1920,18 +1926,41 @@ impl Client {
             }
             Update::ChildSettled {
                 task,
-                label,
-                succeeded,
-                first_line,
+                finished_unix_ms,
+                ..
             } => {
-                let log = self
-                    .tasks
-                    .iter()
-                    .find(|entry| entry.task == task)
-                    .and_then(|entry| entry.command_log.clone());
-                self.tasks.retain(|entry| entry.task != task);
+                if finished_unix_ms.is_some() {
+                    if let Some(row) = self.tasks.iter_mut().find(|row| row.task == task) {
+                        row.finished_unix_ms = finished_unix_ms;
+                        row.retrying = false;
+                    }
+                } else {
+                    self.tasks.retain(|row| row.task != task);
+                }
                 self.tasks_changed = true;
-                self.transcript.settle(label, succeeded, first_line, log);
+            }
+            Update::CallbackEntered(results) => {
+                self.tasks
+                    .retain(|row| !results.iter().any(|result| result.task == row.task));
+                let animate = if self.transcript.replaying {
+                    Vec::new()
+                } else {
+                    results.iter().map(|result| result.task.clone()).collect()
+                };
+                self.transcript.callback(results);
+                let rows = self.child_rows();
+                let batch = self.batch(false);
+                self.out
+                    .send(Event::Responding(key, self.transcript.responding()))
+                    .await?;
+                self.out
+                    .send(Event::Callback(key, rows, batch, animate))
+                    .await?;
+                self.tasks_changed = false;
+            }
+            Update::CallbackDiscarded(tasks) => {
+                self.tasks.retain(|row| !tasks.contains(&row.task));
+                self.tasks_changed = true;
             }
         }
         Ok(())

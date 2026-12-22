@@ -12,7 +12,7 @@ use e_runtime::{
     },
     shared_session::{
         BtwExchange, BtwState, HistoryEntry, HistoryFact, Submission, SubmissionPhase,
-        SubmissionProgress, ToolFacts, ToolStatus,
+        SubmissionProgress, TaskReturn, ToolFacts, ToolStatus,
     },
     tool_snapshot::ToolSnapshot,
     transcript_key::{RowKey, Scope},
@@ -568,24 +568,26 @@ impl Transcript {
         self.dirty();
     }
 
-    pub fn settle(
-        &mut self,
-        label: String,
-        succeeded: bool,
-        first_line: Option<String>,
-        command_log: Option<std::path::PathBuf>,
-    ) {
-        self.result = if succeeded {
-            crate::conversation::Status::Unread
-        } else {
-            crate::conversation::Status::Failed
-        };
-        self.fixed(Item::ChildResult {
-            command_log,
-            label,
-            succeeded,
-            summary: first_line.unwrap_or_default(),
-        });
+    pub fn callback(&mut self, results: Vec<TaskReturn>) {
+        if results.is_empty() {
+            return;
+        }
+        if !self.replaying {
+            self.result = if results.iter().any(|row| !row.succeeded) {
+                crate::conversation::Status::Failed
+            } else {
+                crate::conversation::Status::Unread
+            };
+        }
+        for row in results {
+            self.fixed(Item::ChildResult {
+                task: Some(row.task),
+                command_log: row.command_log,
+                label: row.label,
+                succeeded: row.succeeded,
+                summary: row.first_line.unwrap_or_default(),
+            });
+        }
         self.dirty();
     }
 

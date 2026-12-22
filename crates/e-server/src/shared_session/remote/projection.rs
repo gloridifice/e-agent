@@ -2,7 +2,9 @@
 use super::*;
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, CatalogEvent, ModelSelection},
-    shared_session::{AttachMode, ChildTaskStatus, Route, Submission, SubmissionDisplay},
+    shared_session::{
+        AttachMode, ChildTaskStatus, Route, Submission, SubmissionDisplay, TaskReturn,
+    },
     tool_observation::sensitive,
 };
 
@@ -274,6 +276,8 @@ fn child(task: &ChildTaskStatus) -> ChildTaskStatus {
         model: None,
         started_unix_ms: task.started_unix_ms,
         retrying: task.retrying,
+        command: task.command,
+        finished_unix_ms: task.finished_unix_ms,
         command_log: None,
         worktree_branch: None,
     }
@@ -307,13 +311,30 @@ fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
         Update::ChildTask(task) => Update::ChildTask(child(task)),
         Update::CallbacksPaused(paused) => Update::CallbacksPaused(*paused),
         Update::ChildSettled {
-            task, succeeded, ..
+            task,
+            succeeded,
+            finished_unix_ms,
+            ..
         } => Update::ChildSettled {
             task: task.clone(),
             label: "Task".into(),
             succeeded: *succeeded,
             first_line: None,
+            finished_unix_ms: *finished_unix_ms,
         },
+        Update::CallbackEntered(results) => Update::CallbackEntered(
+            results
+                .iter()
+                .map(|result| TaskReturn {
+                    task: result.task.clone(),
+                    label: "Task".into(),
+                    succeeded: result.succeeded,
+                    first_line: None,
+                    command_log: None,
+                })
+                .collect(),
+        ),
+        Update::CallbackDiscarded(tasks) => Update::CallbackDiscarded(tasks.clone()),
         Update::Submissions(entries) => Update::Submissions(queue(entries, receipts)),
         Update::Failure(_) => Update::Failure("Remote operation failed".into()),
         Update::Btw { .. }

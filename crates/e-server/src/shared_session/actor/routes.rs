@@ -210,6 +210,7 @@ impl Actor {
             span.finish(retired.is_ok());
         }
         self.log = Some(ready.log);
+        self.discard_returning()?;
         self.tasks
             .replace_parent(binding, ready.bridge, ready.aliases);
         self.pi_decision_ids.clear();
