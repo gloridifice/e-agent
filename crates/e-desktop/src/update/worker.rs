@@ -33,12 +33,23 @@ pub(super) struct Prepared {
     pub(super) tag: String,
 }
 
+pub(super) enum PrepareError {
+    Transfer(anyhow::Error),
+    Unavailable(anyhow::Error),
+}
+
+impl From<anyhow::Error> for PrepareError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
 impl Prepared {
     pub(super) fn prepare(
         plan: &Plan,
         offer: &Offer,
         mut progress: impl FnMut(Progress),
-    ) -> Result<Self> {
+    ) -> Result<Self, PrepareError> {
         let old = plan.trust.verify(&offer.old)?;
         let new = plan.trust.verify(&offer.new)?;
         new.check_upgrade(&old, &plan.tag)?;
@@ -46,25 +57,38 @@ impl Prepared {
         let dir = tempfile::Builder::new()
             .prefix(files::STAGE_PREFIX)
             .rand_bytes(12)
-            .tempdir_in(&plan.install)?;
+            .tempdir_in(&plan.install)
+            .context("Cannot stage the update in this installation")?;
         files::fixed_directory(dir.path())?;
         let (name, asset) = new.archive()?;
         let path = dir.path().join("client.zip");
-        let mut zip = files::new_file(&path)?;
-        progress(Progress::Transfer(0));
+        let mut zip = files::new_file(&path).map_err(PrepareError::Transfer)?;
+        let source = plan
+            .source
+            .archive(&new.tag, &name)
+            .map_err(PrepareError::Transfer)?;
         let mut last = 0;
-        asset.transfer(plan.source.archive(&new.tag, &name)?, &mut zip, |done| {
-            let percent = (done * 100 / asset.size) as u8;
-            if percent != last {
-                progress(Progress::Transfer(percent));
-                last = percent;
-            }
-        })?;
-        zip.sync_all()?;
+        asset
+            .transfer(source, &mut zip, |done| {
+                let percent = (done * 100 / asset.size) as u8;
+                if percent != last {
+                    progress(Progress::Transfer(percent));
+                    last = percent;
+                }
+            })
+            .map_err(|error| {
+                if error.is::<io::Error>() {
+                    PrepareError::Transfer(error)
+                } else {
+                    PrepareError::Unavailable(error)
+                }
+            })?;
+        zip.sync_all()
+            .map_err(|error| PrepareError::Transfer(error.into()))?;
         drop(zip);
         progress(Progress::Verify);
         new.extract(&path, &dir.path().join(IMAGE))?;
-        fs::remove_file(path)?;
+        fs::remove_file(path).context("Cannot remove the staged update archive")?;
         write_signed(dir.path(), "baseline", &offer.old)?;
         write_signed(dir.path(), "target", &offer.new)?;
         copy_verified(

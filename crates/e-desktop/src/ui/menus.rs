@@ -141,8 +141,6 @@ impl Op {
             MenuMark::Checked
         } else {
             match self {
-                #[cfg(all(windows, target_arch = "x86_64"))]
-                Self::RestartUpdate(_) => MenuMark::Icon(Glyph::RefreshCw),
                 Self::Add => MenuMark::Icon(Glyph::Folder),
                 Self::UsageStatistics => MenuMark::Icon(Glyph::ChartNoAxesColumn),
                 Self::New => MenuMark::Icon(Glyph::Plus),
@@ -1164,6 +1162,86 @@ impl Desktop {
         }
         rows
     }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn update_menu(&self, p: Point<Pixels>, w: &mut Window, cx: &Cx) -> AnyElement {
+        use yummy_gpui::kit::component::ActiveTheme;
+
+        let Some(confirmation) = self.update_confirmation(cx) else {
+            return div().into_any_element();
+        };
+        let colors = crate::theme::colors(cx);
+        let theme = cx.theme();
+        let opened = self.opened_menu;
+        let rem = w.rem_size();
+        let intro_height = rem * 5.;
+        let row_height = px(32.).max((rem * (13. / 16.)).max(theme.mono_font_size) * 1.5 + px(6.));
+        let gap = px(4.);
+        let count = confirmation.choices.len();
+        let selected = count.checked_sub(1).map(|last| self.menu_index.min(last));
+        let highlights =
+            crate::motion::SlidingHighlights::new("update-restart-highlights", selected, w);
+        let body = column()
+            .child(
+                column()
+                    .h(intro_height)
+                    .p(px(10.))
+                    .gap(px(5.))
+                    .child(div().child(format!(
+                        "{} · {}",
+                        tr("更新已验证", "Update verified"),
+                        confirmation.tag,
+                    )))
+                    .child(div().text_color(rgb(if confirmation.notice.is_some() {
+                        colors.warning
+                    } else {
+                        colors.text_secondary
+                    })).child(confirmation.notice.unwrap_or_else(|| tr(
+                        "只替换桌面程序，服务和数据不变。",
+                        "Only Desktop will restart. The service and your data stay in place.",
+                    )))),
+            )
+            .child(
+                column()
+                    .relative()
+                    .gap(gap)
+                    .child(highlights.layer(
+                        theme.secondary_hover.into(),
+                        theme.secondary_active.opacity(0.6).into(),
+                        px(7.),
+                    ))
+                    .children(confirmation.choices.iter().copied().enumerate().map(|(i, choice)| {
+                        highlights.item(i, row().id(i))
+                            .role(Role::Button)
+                            .aria_label(choice.label())
+                            .h(row_height)
+                            .px(px(10.))
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .child(glyph(Glyph::RefreshCw, 15.))
+                            .child(div().truncate().child(choice.label()))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                if s.opened_menu == opened && s.active_menu() == Some(Menu::DesktopUpdate) {
+                                    s.execute(Op::RestartUpdate(choice), w, cx);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            );
+        let height =
+            intro_height + row_height * count as f32 + gap * count.saturating_sub(1) as f32;
+        options_popup("update-restart-menu", Vec::new(), opened, None)
+            .at(point(p.x, p.y.max(px(self.viewport.y))))
+            .header(body, size(rem * 23., height))
+            .on_dismiss(cx.listener(move |s, _, w, cx| {
+                if s.opened_menu == opened && s.active_menu() == Some(Menu::DesktopUpdate) {
+                    s.dismiss_menu(w, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn overlay(
         &self,
         m: Menu,
@@ -1183,6 +1261,8 @@ impl Desktop {
             }
             Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
             Menu::Effort(k) => return self.effort_popup(k, p, w, cx),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Menu::DesktopUpdate => return self.update_menu(p, w, cx),
             _ => {}
         }
         let (rows, actions): (Vec<_>, Vec<_>) = self
@@ -1277,32 +1357,6 @@ impl Desktop {
                 ),
                 size(px(250.), px(40.)),
             );
-        }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if m == Menu::DesktopUpdate
-            && let Some(confirmation) = self.update_confirmation(cx)
-        {
-            return list
-                .header(
-                    column()
-                        .p(px(10.))
-                        .gap(px(5.))
-                        .child(div().child(format!(
-                            "{} · {}",
-                            tr("更新已验证", "Update verified"),
-                            confirmation.tag,
-                        )))
-                        .child(div().text_color(rgb(if confirmation.notice.is_some() {
-                            colors.warning
-                        } else {
-                            colors.text_secondary
-                        })).child(confirmation.notice.unwrap_or_else(|| tr(
-                            "只替换桌面程序，服务和数据不变。",
-                            "Only Desktop will restart. The service and your data stay in place.",
-                        )))),
-                    size(w.rem_size() * 23., w.rem_size() * 5.),
-                )
-                .into_any_element();
         }
         if let Menu::ConfirmTerminal(k) = m {
             list = list.header(

@@ -1,6 +1,6 @@
 use super::{
     Discovery, LOCAL_RECHECK, Offer, Plan, REMOTE_RECHECK, RestartMode,
-    worker::{Prepared, Progress},
+    worker::{PrepareError, Prepared, Progress},
 };
 use crate::{
     desktop::Desktop,
@@ -21,7 +21,8 @@ enum State {
     Transfer(u8),
     Verify,
     Ready(Prepared),
-    Problem(String),
+    RetryTransfer(Box<Offer>, String),
+    Unavailable(String),
     Restarting,
 }
 
@@ -180,8 +181,8 @@ impl Desktop {
             let next = match check.await {
                 Ok(Discovery::Current) => State::Quiet,
                 Ok(Discovery::Offered(offer)) => State::Available(offer),
-                Ok(Discovery::Blocked(reason)) => State::Problem(reason),
-                Err(error) if local || manual => State::Problem(format!("{error:#}")),
+                Ok(Discovery::Blocked(reason)) => State::Unavailable(reason),
+                Err(error) if local || manual => State::Unavailable(format!("{error:#}")),
                 Err(error) => {
                     eprintln!("Desktop update discovery: {error:#}");
                     State::Quiet
@@ -214,21 +215,21 @@ impl Desktop {
                 self.popup(Menu::DesktopUpdate, w, cx);
                 return;
             }
-            State::Problem(reason) => {
+            State::Unavailable(reason) => {
                 self.update_report(reason.clone());
                 self.check_update(true, cx);
             }
-            State::Available(_) => {
-                let State::Available(offer) =
-                    std::mem::replace(&mut self.update.state, State::Transfer(0))
-                else {
-                    unreachable!()
+            State::Available(_) | State::RetryTransfer(..) => {
+                let offer = match std::mem::replace(&mut self.update.state, State::Transfer(0)) {
+                    State::Available(offer) | State::RetryTransfer(offer, _) => offer,
+                    _ => unreachable!(),
                 };
                 let (tx, rx) = async_channel::bounded(4);
                 let task = cx.background_executor().spawn(async move {
-                    Prepared::prepare(&plan, &offer, |p| {
+                    let result = Prepared::prepare(&plan, &offer, |p| {
                         let _ = tx.send_blocking(p);
-                    })
+                    });
+                    (offer, result)
                 });
                 cx.spawn(async move |view, cx| {
                     while let Ok(progress) = rx.recv().await {
@@ -245,11 +246,16 @@ impl Desktop {
                             return;
                         }
                     }
-                    let finished = task.await;
+                    let (offer, finished) = task.await;
                     let _ = view.update(cx, |s, cx| {
                         s.update.state = match finished {
                             Ok(ready) => State::Ready(ready),
-                            Err(err) => State::Problem(format!("{err:#}")),
+                            Err(PrepareError::Transfer(err)) => {
+                                State::RetryTransfer(offer, format!("{err:#}"))
+                            }
+                            Err(PrepareError::Unavailable(err)) => {
+                                State::Unavailable(format!("{err:#}"))
+                            }
                         };
                         cx.notify();
                     });
@@ -312,12 +318,28 @@ impl Desktop {
                 ),
                 true,
             ),
-            State::Problem(reason) => (
+            State::RetryTransfer(_, reason) => (
                 colors.error,
                 None,
                 format!(
                     "{}: {reason}",
-                    tr("无法更新，点击重试", "Cannot update; click to retry")
+                    if local {
+                        tr("复制失败，点击重试", "Copy failed; click to retry")
+                    } else {
+                        tr("下载失败，点击重试", "Download failed; click to retry")
+                    }
+                ),
+                true,
+            ),
+            State::Unavailable(reason) => (
+                colors.error,
+                None,
+                format!(
+                    "{}: {reason}",
+                    tr(
+                        "无法安装更新，点击重新检查",
+                        "Cannot install update; click to check again"
+                    )
                 ),
                 true,
             ),
@@ -416,7 +438,7 @@ impl Desktop {
         match ready.start(plan, mode) {
             Ok(()) => w.remove_window(),
             Err(err) => {
-                self.update.state = State::Problem(format!("{err:#}"));
+                self.update.state = State::Unavailable(format!("{err:#}"));
                 self.menu = None;
                 cx.notify();
             }
