@@ -97,7 +97,7 @@ async fn first_image_request_replays_only_shared_successful_reads() -> Result<()
         .0,
     );
     actor.lease = Some(chat);
-    let worker = e_runtime::spawn_runtime(
+    let worker = e_runtime::spawn_dispatch_runtime(
         Binding {
             instance: 1,
             epoch: 1,

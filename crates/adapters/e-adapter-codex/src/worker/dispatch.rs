@@ -341,7 +341,7 @@ pub(crate) fn spawn(
             || launch.policy != LaunchPolicy::NativeDefault
         {
             return Err(blocked(
-                "Managed staged Codex requires a native launch and one I/O-free permission source",
+                "Managed Codex requires a native launch and one I/O-free permission source",
             ));
         }
         let source = source.clone();

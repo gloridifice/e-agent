@@ -1,8 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
 use e_runtime::{
-    agent::ModelSelection, spawn_dispatch_runtime, spawn_runtime, BackendId, LaunchPolicy,
-    LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
+    agent::ModelSelection, spawn_dispatch_runtime, BackendId, LaunchPolicy, LaunchRequest,
+    RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
 mod permission;
@@ -36,49 +36,21 @@ pub struct ClaudeFactory {
     pub executable: Option<PathBuf>,
 }
 
-impl RuntimeFactory for ClaudeFactory {
-    fn backend(&self) -> BackendId {
-        BackendId::Claude
-    }
-
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        self.open_with_parent::<()>(launch, None)
-    }
-}
-
 type StdioHelper =
     fn(&e_runtime::HostMcpServer) -> std::io::Result<e_agent_adapter::mcp::StdioHelper>;
 type Parent<T> = (e_agent_adapter::mcp::ParentMcp<T>, StdioHelper);
 
 impl ClaudeFactory {
-    pub fn open_with_parent<T: Send + Sync + 'static>(
-        &self,
-        launch: LaunchRequest,
-        parent: Option<Parent<T>>,
-    ) -> Result<RuntimeHandle, RuntimeError> {
-        self.open_binding(launch, parent, false)
-    }
-
-    /// Stage 3 entry point. The receiver must reduce complete operation batches.
     pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
         self.open_dispatch_with_parent::<()>(launch, None)
     }
 
     pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
         &self,
-        launch: LaunchRequest,
-        parent: Option<Parent<T>>,
-    ) -> Result<RuntimeHandle, RuntimeError> {
-        self.open_binding(launch, parent, true)
-    }
-
-    fn open_binding<T: Send + Sync + 'static>(
-        &self,
         mut launch: LaunchRequest,
         parent: Option<Parent<T>>,
-        dispatch: bool,
     ) -> Result<RuntimeHandle, RuntimeError> {
-        if launch.execution.enforcement(self.backend()).is_none()
+        if launch.execution.enforcement(BackendId::Claude).is_none()
             || (launch.execution == e_runtime::ExecutionBoundary::Native
                 && !matches!(launch.policy, LaunchPolicy::NativeDefault))
             || launch.continuation.is_some()
@@ -105,26 +77,10 @@ impl ClaudeFactory {
             )
         })?;
         let explicit = executable(self.executable.clone())?;
-        if dispatch {
-            let table = session::live::manifest()?;
-            Ok(spawn_dispatch_runtime(launch.binding, |endpoint| {
-                session::run(
-                    session::Endpoint::Dispatch(endpoint, table),
-                    launch,
-                    explicit,
-                    parent,
-                )
-            }))
-        } else {
-            Ok(spawn_runtime(launch.binding, |endpoint| {
-                session::run(
-                    session::Endpoint::Legacy(endpoint),
-                    launch,
-                    explicit,
-                    parent,
-                )
-            }))
-        }
+        let table = session::live::manifest()?;
+        Ok(spawn_dispatch_runtime(launch.binding, |endpoint| {
+            session::run(endpoint, table, launch, explicit, parent)
+        }))
     }
 }
 

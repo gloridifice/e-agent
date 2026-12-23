@@ -487,8 +487,6 @@ fn prompt(
                     turn: u64::from(turn),
                     step: 0,
                     operation: key.operation,
-                    clock: PromptClock::new(BACKEND, Instant::now().into_std()),
-                    cancel: None,
                     user_text: Some(display),
                     carries_guidance,
                     unanswered_decline: false,

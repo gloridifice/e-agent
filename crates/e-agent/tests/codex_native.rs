@@ -1,3 +1,6 @@
+#[path = "support/dispatch.rs"]
+mod direct;
+use direct::Probe;
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -886,7 +889,7 @@ fn factory() -> CodexFactory {
     CodexFactory::new(std::env::current_exe().unwrap()).with_approval_review()
 }
 
-async fn next(runtime: &mut RuntimeHandle) -> RuntimeEvent {
+async fn next(runtime: &mut Probe) -> RuntimeEvent {
     let event = tokio::time::timeout(Duration::from_secs(8), runtime.recv())
         .await
         .expect("fixture event timeout")
@@ -895,10 +898,7 @@ async fn next(runtime: &mut RuntimeHandle) -> RuntimeEvent {
     event
 }
 
-async fn until(
-    runtime: &mut RuntimeHandle,
-    accepts: impl Fn(&RuntimeEvent) -> bool,
-) -> RuntimeEvent {
+async fn until(runtime: &mut Probe, accepts: impl Fn(&RuntimeEvent) -> bool) -> RuntimeEvent {
     loop {
         let event = next(runtime).await;
         if accepts(&event) {
@@ -911,22 +911,15 @@ async fn until(
     }
 }
 
-async fn send(runtime: &RuntimeHandle, op: u64, command: impl Into<RuntimeCommand>) {
-    runtime
-        .command_sender()
-        .send(CommandEnvelope {
-            operation: OperationId(op),
-            command: command.into(),
-        })
-        .await
-        .unwrap();
+async fn send(runtime: &Probe, op: u64, command: impl Into<RuntimeCommand>) {
+    runtime.submit(OperationId(op), command.into());
 }
 
-async fn agent(runtime: &RuntimeHandle, op: u64, command: AgentRequest) {
+async fn agent(runtime: &Probe, op: u64, command: AgentRequest) {
     send(runtime, op, RuntimeCommand::Agent(command)).await;
 }
 
-async fn input(runtime: &RuntimeHandle, op: u64, text: &str) {
+async fn input(runtime: &Probe, op: u64, text: &str) {
     agent(
         runtime,
         op,
@@ -937,11 +930,7 @@ async fn input(runtime: &RuntimeHandle, op: u64, text: &str) {
     .await;
 }
 
-async fn approval(
-    runtime: &mut RuntimeHandle,
-    action: ApprovalAction,
-    detail: &str,
-) -> ApprovalKey {
+async fn approval(runtime: &mut Probe, action: ApprovalAction, detail: &str) -> ApprovalKey {
     let event = until(runtime, |event| {
         matches!(
             event.kind,
@@ -965,11 +954,11 @@ async fn approval(
     review.key
 }
 
-async fn withdrawn(runtime: &mut RuntimeHandle, expected: &ApprovalKey) {
+async fn withdrawn(runtime: &mut Probe, expected: &ApprovalKey) {
     until(runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })) if key == expected)).await;
 }
 
-async fn activity(runtime: &mut RuntimeHandle, id: &str) -> e_runtime::agent::ToolActivity {
+async fn activity(runtime: &mut Probe, id: &str) -> e_runtime::agent::ToolActivity {
     let event = until(runtime, |event| {
         assert!(
             !matches!(
@@ -992,7 +981,7 @@ async fn activity(runtime: &mut RuntimeHandle, id: &str) -> e_runtime::agent::To
 }
 
 async fn lifecycle() {
-    let mut runtime = factory().open(launch()).unwrap();
+    let mut runtime = Probe::new(factory().open_dispatch(launch()).unwrap());
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models { providers, .. })) if providers[0].models[0].id == "fixture-model")).await;
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Continuation(c) if c.source_id == "thread" && c.resume_ref == "thread")).await;
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Ready(c) if matches!(c.approvals, Support::Available { .. }) && !matches!(c.host_tools, Support::Available { .. }))).await;
@@ -1125,10 +1114,9 @@ async fn lifecycle() {
     until(&mut runtime, |e| e.operation == Some(OperationId(7)) && matches!(&e.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Rejected)).await;
     agent(&runtime, 8, AgentRequest::Interrupt).await;
     input(&runtime, 9, "must-not-be-sent").await;
-    until(&mut runtime, |e| {
-        assert!(!matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle)))));
-        e.operation == Some(OperationId(9)) && matches!(&e.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Rejected)
-    }).await;
+    runtime
+        .expect_hold(9, operation::HoldReason::Stopping)
+        .await;
     std::fs::write(&interrupt_gate, []).unwrap();
     until(&mut runtime, |e| {
         assert!(!matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(r.fact, TimelineFact::RetryFinished { .. })));
@@ -1180,7 +1168,7 @@ async fn lifecycle() {
 }
 
 async fn unsolicited_route_change() {
-    let mut runtime = factory().open(launch()).unwrap();
+    let mut runtime = Probe::new(factory().open_dispatch(launch()).unwrap());
     until(&mut runtime, |e| {
         matches!(e.kind, RuntimeEventKind::Ready(_))
     })
@@ -1208,7 +1196,7 @@ async fn parent_context() {
                 resume_ref: source.into(),
             });
         }
-        let mut runtime = factory().open(request).unwrap();
+        let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         if source == Some("restricted") {
             let event = next(&mut runtime).await;
             assert!(matches!(&event.kind, RuntimeEventKind::Error(error)
@@ -1247,7 +1235,7 @@ async fn continuation_and_policy() {
             resume_ref: source.into(),
             source_id: source.into(),
         });
-        let mut runtime = factory().open(request).unwrap();
+        let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         if source == "saved" {
             until(
                 &mut runtime,
@@ -1287,12 +1275,12 @@ async fn continuation_and_policy() {
             let mut with_mcp = request.clone();
             with_mcp.host_mcp = Some(host_mcp());
             assert!(
-                matches!(factory().open(with_mcp), Err(e) if e.kind == RuntimeErrorKind::Rejected)
+                matches!(factory().open_dispatch(with_mcp), Err(e) if e.kind == RuntimeErrorKind::Rejected)
             );
             let mut with_guidance = request.clone();
             with_guidance.system_guidance = vec!["Parent-only instructions".into()];
             assert!(
-                matches!(factory().open(with_guidance), Err(e) if e.kind == RuntimeErrorKind::Rejected)
+                matches!(factory().open_dispatch(with_guidance), Err(e) if e.kind == RuntimeErrorKind::Rejected)
             );
         }
         let violations: &[&str] = match (execution, effective) {
@@ -1311,7 +1299,7 @@ async fn continuation_and_policy() {
                 model: model.into(),
                 reasoning_effort: None,
             });
-            let mut runtime = factory().open(widened).unwrap();
+            let mut runtime = Probe::new(factory().open_dispatch(widened).unwrap());
             let event = next(&mut runtime).await;
             assert!(
                 matches!(&event.kind, RuntimeEventKind::Error(error)
@@ -1321,7 +1309,7 @@ async fn continuation_and_policy() {
             );
             assert!(runtime.shutdown().await.is_err());
         }
-        let mut runtime = factory().open(request).unwrap();
+        let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Ready(c) if c.history_export == Support::Unsupported && c.execution == effective && !c.full_access)).await;
         input(&runtime, 20, "fixture-child").await;
         until(&mut runtime, |e| {

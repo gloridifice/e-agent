@@ -3,6 +3,27 @@ use e_runtime::operation::{
     Attempt, Batch, DecisionKey, DecisionKind, Fact, HoldReason, Refusal, Revoker, Scope, Target,
 };
 
+async fn until(
+    runtime: &mut RuntimeHandle,
+    accepts: impl Fn(&RuntimeEvent) -> bool,
+) -> RuntimeEvent {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let event = runtime.recv().await.expect("fixture worker closed");
+            assert_eq!(event.binding, BINDING);
+            if accepts(&event) {
+                return event;
+            }
+            assert!(
+                !matches!(event.kind, RuntimeEventKind::Error(_)),
+                "unexpected error: {event:?}"
+            );
+        }
+    })
+    .await
+    .expect("fixture event timeout")
+}
+
 fn submit(
     runtime: &RuntimeHandle,
     id: u64,

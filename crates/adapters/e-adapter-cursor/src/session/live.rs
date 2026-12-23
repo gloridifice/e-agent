@@ -565,7 +565,7 @@ fn prompt(
                     "session/prompt",
                     json!({"sessionId":wire.id,"prompt":[acp::text_block(text_block)]}),
                 )?;
-                s.prompt = Some((key, Prompt::new(id, key.operation, text.into())));
+                s.prompt = Some((key, Prompt::new(id, text.into())));
                 s.writing_prompt.set(None);
                 s.closed_on_stop = None;
                 // A retired stop can leave its not-yet-committed denials superseded.

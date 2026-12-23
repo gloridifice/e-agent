@@ -1,10 +1,10 @@
 use super::*;
-use e_runtime::spawn_runtime;
+use e_runtime::spawn_dispatch_runtime;
 
 #[tokio::test]
 async fn uncertain_source_retirement_does_not_authorize_candidate_dispatch() -> anyhow::Result<()> {
     let mut bindings = Bindings::open(None).await?;
-    let source = spawn_runtime(
+    let source = spawn_dispatch_runtime(
         Binding {
             instance: 1,
             epoch: 1,
@@ -18,7 +18,7 @@ async fn uncertain_source_retirement_does_not_authorize_candidate_dispatch() -> 
         },
     );
     bindings.install(source, None).await?;
-    let candidate = spawn_runtime(
+    let candidate = spawn_dispatch_runtime(
         Binding {
             instance: 1,
             epoch: 2,
@@ -63,7 +63,7 @@ async fn process_cleanup_not_run_error_controls_the_recovery_hold() -> anyhow::R
             Weak::new(),
         )
         .await?;
-        let worker = spawn_runtime(
+        let worker = spawn_dispatch_runtime(
             Binding {
                 instance: instance as u64 + 1,
                 epoch: 1,

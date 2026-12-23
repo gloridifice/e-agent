@@ -4,7 +4,10 @@ mod ledger;
 mod manifest;
 mod outbox;
 mod routes;
-pub use crate::features::Feature;
+pub enum Feature<H> {
+    Supported(H),
+    Unsupported,
+}
 pub use driver::{Cleanup, Driver};
 pub use e_agent_kernel::gate::{Class, Owner, Step};
 use e_agent_kernel::gate::{Fault, OperationGate};

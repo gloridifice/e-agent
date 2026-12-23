@@ -26,12 +26,6 @@ pub(super) struct McpAdapter {
     browser: Option<(String, String, Instant, bool)>,
 }
 
-impl McpAdapter {
-    pub(super) fn settled(&self) -> bool {
-        self.pending.is_none() && self.browser.is_none()
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Get,

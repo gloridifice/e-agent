@@ -1,3 +1,6 @@
+#[path = "support/dispatch.rs"]
+mod direct;
+use direct::Probe;
 use std::{
     io::{self, BufRead, Write},
     time::Duration,
@@ -89,10 +92,7 @@ fn factory() -> AntigravityFactory {
         .with_permission_review()
 }
 
-async fn until(
-    runtime: &mut RuntimeHandle,
-    accepts: impl Fn(&RuntimeEvent) -> bool,
-) -> RuntimeEvent {
+async fn until(runtime: &mut Probe, accepts: impl Fn(&RuntimeEvent) -> bool) -> RuntimeEvent {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let event = runtime.recv().await.expect("fixture worker closed");
@@ -110,18 +110,11 @@ async fn until(
     .expect("fixture event timeout")
 }
 
-async fn send(runtime: &RuntimeHandle, op: u64, request: AgentRequest) {
-    runtime
-        .command_sender()
-        .send(CommandEnvelope {
-            operation: OperationId(op),
-            command: RuntimeCommand::Agent(request),
-        })
-        .await
-        .unwrap();
+async fn send(runtime: &Probe, op: u64, request: AgentRequest) {
+    runtime.submit(OperationId(op), RuntimeCommand::Agent(request));
 }
 
-async fn input(runtime: &RuntimeHandle, op: u64, text: &str) {
+async fn input(runtime: &Probe, op: u64, text: &str) {
     send(
         runtime,
         op,
@@ -132,11 +125,11 @@ async fn input(runtime: &RuntimeHandle, op: u64, text: &str) {
     .await;
 }
 
-async fn decision(runtime: &RuntimeHandle, op: u64, key: ApprovalKey, decision: ApprovalDecision) {
+async fn decision(runtime: &Probe, op: u64, key: ApprovalKey, decision: ApprovalDecision) {
     send(runtime, op, AgentRequest::DecideApproval { key, decision }).await;
 }
 
-async fn approval(runtime: &mut RuntimeHandle, detail: &str) -> ApprovalKey {
+async fn approval(runtime: &mut Probe, detail: &str) -> ApprovalKey {
     let event = until(runtime, |event| {
         matches!(
             event.kind,
@@ -164,16 +157,16 @@ async fn approval(runtime: &mut RuntimeHandle, detail: &str) -> ApprovalKey {
     review.key
 }
 
-async fn withdrawn(runtime: &mut RuntimeHandle, expected: &ApprovalKey) {
+async fn withdrawn(runtime: &mut Probe, expected: &ApprovalKey) {
     until(runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })) if key == expected)).await;
 }
 
-async fn settlement(runtime: &mut RuntimeHandle, op: u64, confirmed: bool) {
+async fn settlement(runtime: &mut Probe, op: u64, confirmed: bool) {
     until(runtime, |e| e.operation == Some(OperationId(op)) && matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed: actual, .. })) if *actual == confirmed)).await;
 }
 
 async fn lifecycle() {
-    let mut runtime = factory().open(launch()).unwrap();
+    let mut runtime = Probe::new(factory().open_dispatch(launch()).unwrap());
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(s))) if s.protocol_version == Some(1) && s.mode.as_deref() == Some("fixture-mode"))).await;
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models { current: Some(model), .. })) if model.model == "fixture-model")).await;
     until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Ready(c) if matches!(c.approvals, Support::Available { .. }) && !matches!(c.history_export, Support::Available { .. }))).await;
@@ -292,20 +285,21 @@ async fn lifecycle() {
     input(&runtime, 6, "fixture-background").await;
     settlement(&mut runtime, 6, false).await;
     input(&runtime, 7, "must-not-be-sent").await;
-    until(&mut runtime, |e| {
-        assert!(!matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle)))));
-        e.operation == Some(OperationId(7)) && matches!(&e.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Rejected)
-    }).await;
+    runtime
+        .expect_hold(7, operation::HoldReason::Recovery)
+        .await;
     runtime.shutdown().await.unwrap();
 }
 
 async fn standalone_full() {
     let mut launch = launch();
     launch.policy = LaunchPolicy::FullAccess;
-    let mut runtime = AntigravityFactory::with_executable(std::env::current_exe().unwrap())
-        .unwrap()
-        .open(launch)
-        .unwrap();
+    let mut runtime = Probe::new(
+        AntigravityFactory::with_executable(std::env::current_exe().unwrap())
+            .unwrap()
+            .open_dispatch(launch)
+            .unwrap(),
+    );
     until(&mut runtime, |e| {
         matches!(e.kind, RuntimeEventKind::Ready(_))
     })
@@ -330,7 +324,7 @@ async fn partial_route() {
     let mut launch = launch();
     launch.cwd = root.path().join("partial-route-acp");
     std::fs::create_dir(&launch.cwd).unwrap();
-    let mut runtime = factory().open(launch).unwrap();
+    let mut runtime = Probe::new(factory().open_dispatch(launch).unwrap());
     until(&mut runtime, |e| {
         matches!(e.kind, RuntimeEventKind::Ready(_))
     })
@@ -360,7 +354,7 @@ async fn partial_route() {
 }
 
 async fn disconnect_after_admission() {
-    let mut runtime = factory().open(launch()).unwrap();
+    let mut runtime = Probe::new(factory().open_dispatch(launch()).unwrap());
     until(&mut runtime, |event| {
         matches!(event.kind, RuntimeEventKind::Ready(_))
     })
@@ -377,14 +371,14 @@ async fn disconnect_after_admission() {
     })
     .await;
     until(&mut runtime, |event| match &event.kind {
-        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
-            confirmed,
-            ..
-        })) => {
-            assert_eq!(event.operation, Some(OperationId(1)));
-            assert!(!confirmed, "stdout EOF cannot confirm native settlement");
+        RuntimeEventKind::Error(error) => {
+            assert_eq!(error.kind, RuntimeErrorKind::Uncertain);
+            assert_eq!(event.operation, None, "transport loss retires the binding");
             true
         }
+        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+            ..
+        })) => panic!("stdout EOF cannot supply a native settlement"),
         RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
             assert!(!matches!(record.fact, TimelineFact::RunFinished));
             false
@@ -392,8 +386,10 @@ async fn disconnect_after_admission() {
         _ => false,
     })
     .await;
-    until(&mut runtime, |event| matches!(&event.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Uncertain)).await;
-    assert!(runtime.shutdown().await.is_err());
+    assert_eq!(
+        runtime.join().await.unwrap_err().kind,
+        RuntimeErrorKind::Uncertain
+    );
 }
 
 async fn continuation_and_absence() {
@@ -404,7 +400,7 @@ async fn continuation_and_absence() {
             resume_ref: source.into(),
             source_id: source.into(),
         });
-        let mut runtime = factory().open(request).unwrap();
+        let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         if source == "saved" {
             until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(s))) if s.id == source && s.status == AgentStatus::Waiting)).await;
             until(&mut runtime, |e| {
@@ -423,10 +419,12 @@ async fn continuation_and_absence() {
         std::env::consts::EXE_SUFFIX
     ));
     assert!(!missing.exists());
-    let mut runtime = AntigravityFactory::with_executable(missing)
-        .unwrap()
-        .open(launch())
-        .unwrap();
+    let mut runtime = Probe::new(
+        AntigravityFactory::with_executable(missing)
+            .unwrap()
+            .open_dispatch(launch())
+            .unwrap(),
+    );
     until(
         &mut runtime,
         |e| matches!(&e.kind, RuntimeEventKind::Error(error) if error.message.contains("agy")),
@@ -451,7 +449,7 @@ async fn parent_guidance() {
             bearer_token: "fixture-token".into(),
         });
         request.system_guidance = vec![GUIDANCE.into()];
-        let mut runtime = factory().open(request).unwrap();
+        let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         until(&mut runtime, |e| {
             matches!(e.kind, RuntimeEventKind::Ready(_))
         })

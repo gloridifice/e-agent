@@ -1,4 +1,4 @@
-//! Pi's staged worker. The ordered operation-batch consumer must be installed before cutover.
+//! Pi RPC operation dispatch and native evidence.
 mod branch;
 mod compact;
 mod foreground;
@@ -9,6 +9,7 @@ mod reverse;
 mod review;
 mod route;
 mod steering;
+pub(super) use steering::COMMAND as STEER_COMMAND;
 mod text;
 mod transport;
 

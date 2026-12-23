@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -42,9 +41,8 @@ async fn main() {
             linked_stop().await;
             conflicting_route().await;
             retirement_without_replay("peer-exit").await;
-            legacy_reviews().await;
-            staged_reviews(false).await;
-            staged_reviews(true).await;
+            managed_reviews(false).await;
+            managed_reviews(true).await;
             reverse_during_stop().await;
             definitive_rejections().await;
             retry_clock().await;
@@ -686,61 +684,6 @@ async fn retirement_without_replay(mode: &str) {
     assert_eq!(dir.writes("turn/start"), 1);
 }
 
-async fn legacy_reviews() {
-    let dir = Workspace::new("legacy-reviews");
-    let level = Arc::new(Mutex::new(PermissionLevel::Full));
-    let live = level.clone();
-    let mut request = launch(&dir);
-    request.policy = LaunchPolicy::Managed(LivePermissions::new(move || *live.lock().unwrap()));
-    let mut handle = fixture().open(request).unwrap();
-    ready(&mut handle).await;
-    submit(&handle, 1, input("reviews"), Target::BindingOnly);
-    let mut count = 0;
-    loop {
-        match event(&mut handle).await.kind {
-            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
-                review: Some(review),
-                ..
-            })) => {
-                count += 1;
-                match count {
-                    1 | 2 | 4 => {
-                        assert_eq!(review.automation, Some(ToolOperation::CurrentRequestOnly))
-                    }
-                    3 => assert_eq!(review.automation, Some(ToolOperation::Grant)),
-                    5 => assert!(matches!(
-                        review.automation,
-                        Some(ToolOperation::Command { .. })
-                    )),
-                    _ => panic!("unexpected review"),
-                }
-                if count == 4 {
-                    *level.lock().unwrap() = PermissionLevel::Manual;
-                }
-                if count == 5 {
-                    *level.lock().unwrap() = PermissionLevel::Full;
-                }
-                // The service chooses one-time approvals; assert actual bytes in the peer.
-                submit(
-                    &handle,
-                    (count + 1) as u64,
-                    agent(AgentRequest::DecideApproval {
-                        key: review.key,
-                        decision: ApprovalDecision::Approve,
-                    }),
-                    Target::BindingOnly,
-                );
-            }
-            kind if is_idle(&kind) => break,
-            RuntimeEventKind::Error(error) => panic!("legacy review worker failed: {error}"),
-            _ => {}
-        }
-    }
-    assert_eq!(count, 5);
-    clean(handle).await;
-    assert_eq!(dir.writes("reverse reply"), 9);
-}
-
 async fn installed() {
     let exe = CodexFactory::locate_executable().expect("installed Codex executable");
     for execution in [ExecutionBoundary::Native, ExecutionBoundary::ReadOnly] {
@@ -919,11 +862,11 @@ async fn written(handle: &mut RuntimeHandle, id: u64) {
     .await;
 }
 
-async fn staged_reviews(child: bool) {
+async fn managed_reviews(child: bool) {
     let dir = Workspace::new(if child {
         "child-reviews"
     } else {
-        "staged-reviews"
+        "parent-reviews"
     });
     let levels = CodexPermissions::new(PermissionLevel::Full);
     let factory = if child {
@@ -1312,7 +1255,7 @@ fn log(method: &str) {
 fn peer() {
     let mode = fs::read_to_string("case").unwrap();
     let restricted = mode == "restricted";
-    let managed_reviews = matches!(mode.as_str(), "staged-reviews" | "child-reviews");
+    let managed_reviews = matches!(mode.as_str(), "parent-reviews" | "child-reviews");
     let stop_reviews = mode == "stop-reviews";
     let cwd = std::env::current_dir().unwrap();
     let thread = json!({"id":THREAD,"cwd":cwd,"preview":"fixture","status":{"type":"idle"},"createdAt":1,"environments":[{"environmentId":"local","cwd":cwd}]});
@@ -1463,7 +1406,7 @@ fn peer() {
                     }
                 } else if stop_reviews && turns == 1 {
                     question(1);
-                } else if mode == "legacy-reviews" || managed_reviews && turns == 1 {
+                } else if managed_reviews && turns == 1 {
                     review_id = 1;
                     review(review_id, &cwd);
                 } else {
@@ -1575,7 +1518,7 @@ fn peer() {
                 }
                 _ => unreachable!(),
             },
-            "reverse reply" if mode == "legacy-reviews" || managed_reviews => {
+            "reverse reply" if managed_reviews => {
                 assert_eq!(id, &json!(review_id));
                 match review_id {
                     1 | 2 | 5 => assert_eq!(msg["result"], json!({"decision":"accept"})),

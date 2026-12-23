@@ -161,30 +161,6 @@ pub struct PiAdapter {
 }
 
 impl PiAdapter {
-    pub(crate) fn switch_idle(&self) -> bool {
-        self.last_attached_session.is_some()
-            && !self.is_streaming
-            && !self.retry.busy()
-            && self.active_compaction_id.is_none()
-            && self.pending_compaction.is_none()
-            && self.pending_prompt_admissions.is_empty()
-            && self.pending_command_states.is_empty()
-            && self.pending_new.is_empty()
-            && self.pending_resume.is_none()
-            && self.pending_fork.is_none()
-            && self.pending_reload.is_none()
-            && self.pending_interrupt.is_none()
-            && self.configuration_request.is_none()
-            && self.deferred_requests.is_empty()
-            && self.pending_skill_prompt.is_none()
-            && self.pending_command_prompt.is_none()
-            && self.pending_prompt_state.is_none()
-            && self.pending_queue.prompts.is_empty()
-            && self.pending_queue.operation.is_none()
-            && self.mcp.settled()
-            && self.extension_ui.is_empty()
-    }
-
     pub fn native_session_id(&self) -> &str {
         &self.session_id
     }
@@ -312,38 +288,6 @@ impl PiAdapter {
     pub fn with_compaction_model_path(mut self, path: std::path::PathBuf) -> Self {
         self.compaction_model_path = Some(path);
         self
-    }
-
-    pub(super) fn interrupt_deadline(&self) -> Option<std::time::Instant> {
-        self.pending_interrupt.as_ref().and(self.interrupt_due)
-    }
-
-    pub(super) fn extension_deadline(&self) -> Option<std::time::Instant> {
-        self.extension_expiry
-            .as_ref()
-            .filter(|(id, _)| self.extension_ui.contains_key(id))
-            .map(|(_, at)| *at)
-    }
-
-    pub(super) fn expire_extension(&mut self) -> Option<AgentEvent> {
-        if self.extension_deadline()? > std::time::Instant::now() {
-            return None;
-        }
-        let (request_id, _) = self.extension_expiry.take()?;
-        let (binding, _) = self.permission_hook.as_ref()?;
-        let event = match self.extension_ui.remove(&request_id)? {
-            PendingExtensionUi::Confirm => InteractionEvent::ApprovalWithdrawn {
-                key: e_runtime::ApprovalKey {
-                    binding: *binding,
-                    request_id,
-                },
-            },
-            _ => InteractionEvent::QuestionResolved {
-                request_id,
-                outcome: "expired".into(),
-            },
-        };
-        Some(AgentEvent::Interaction(event))
     }
 
     pub fn mcp_deadline(&self) -> Option<std::time::Instant> {
@@ -690,7 +634,10 @@ impl PiAdapter {
                     .and_then(Value::as_str)
                     == Some("builtin:mcp");
             }
-            if matches!(name, "fork" | "clone" | super::shared_steering::COMMAND) {
+            if matches!(
+                name,
+                "fork" | "clone" | super::dispatch_worker::STEER_COMMAND
+            ) {
                 continue;
             }
             if name == RELOAD_COMMAND {

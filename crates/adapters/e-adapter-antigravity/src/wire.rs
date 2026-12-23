@@ -109,12 +109,6 @@ impl NativeCapabilities {
             .as_ref()
             .is_some_and(|caps| caps.list.is_some())
     }
-
-    pub(crate) fn close(&self) -> bool {
-        self.session_capabilities
-            .as_ref()
-            .is_some_and(|caps| caps.close.is_some())
-    }
 }
 
 #[derive(Deserialize)]
@@ -127,7 +121,6 @@ pub(crate) struct PromptCapabilities {
 pub(crate) struct SessionCapabilities {
     resume: Option<serde_json::Map<String, Value>>,
     list: Option<serde_json::Map<String, Value>>,
-    close: Option<serde_json::Map<String, Value>>,
 }
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(

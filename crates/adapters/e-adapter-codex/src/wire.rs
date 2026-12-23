@@ -1,10 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use e_agent_adapter::{
-    jsonl::{self, ReadError},
-    writer::{FrameWriter, WriteTicket},
-};
+use e_agent_adapter::jsonl::{self, ReadError};
 use e_runtime::{RuntimeError, RuntimeErrorKind::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,16 +42,10 @@ pub(crate) enum Frame {
 
 pub(crate) struct Wire {
     process: Process,
-    input: Input,
+    input: ChildStdin,
     output: BufReader<ChildStdout>,
     record: Vec<u8>,
     next: i64,
-}
-
-enum Input {
-    Direct(ChildStdin),
-    Staged(FrameWriter<ChildStdin>),
-    Moving,
 }
 
 pub(super) struct Reader {
@@ -80,21 +71,11 @@ pub(super) async fn cleanup(process: Process) -> Result<(), RuntimeError> {
 
 impl Wire {
     pub(super) fn into_dispatch(self) -> (ChildStdin, Reader, Process, i64) {
-        let Input::Direct(input) = self.input else {
-            unreachable!("dispatch transfers directly from exclusive startup")
-        };
         let reader = Reader {
             output: self.output,
             record: self.record,
         };
-        (input, reader, self.process, self.next)
-    }
-
-    pub(super) fn enable_legacy_staging(&mut self) {
-        let Input::Direct(input) = std::mem::replace(&mut self.input, Input::Moving) else {
-            unreachable!("legacy staging starts after exclusive startup")
-        };
-        self.input = Input::Staged(FrameWriter::new(input));
+        (self.input, reader, self.process, self.next)
     }
 
     pub(crate) fn spawn(executable: &Path, cwd: &Path) -> Result<Self, RuntimeError> {
@@ -116,7 +97,7 @@ impl Wire {
             .ok_or_else(|| fault("Missing Codex stdout"))?;
         Ok(Self {
             process,
-            input: Input::Direct(input),
+            input,
             output: BufReader::new(output),
             record: Vec::new(),
             next: 0,
@@ -130,15 +111,6 @@ impl Wire {
     }
 
     pub(crate) async fn read(&mut self) -> Result<Frame, RuntimeError> {
-        if let Input::Staged(input) = &mut self.input {
-            if input.pending() {
-                tokio::select! {
-                    biased;
-                    written = input.finish() => written.map_err(|_| fault("Could not complete Codex stdin frame"))?,
-                    frame = Self::read_record(&mut self.output, &mut self.record) => return frame,
-                }
-            }
-        }
         Self::read_record(&mut self.output, &mut self.record).await
     }
 
@@ -178,18 +150,6 @@ impl Wire {
         Ok(id)
     }
 
-    pub(crate) async fn stage_request(
-        &mut self,
-        method: &'static str,
-        params: Value,
-        ticket: Option<WriteTicket>,
-    ) -> Result<Id, RuntimeError> {
-        self.finish_write().await?;
-        let id = self.request_id()?;
-        self.stage(json!({"id":id,"method":method,"params":params}), ticket)?;
-        Ok(id)
-    }
-
     fn request_id(&mut self) -> Result<Id, RuntimeError> {
         self.next = self
             .next
@@ -216,10 +176,6 @@ impl Wire {
         self.write(json!({"method":"initialized"})).await
     }
 
-    pub(crate) async fn reply(&mut self, id: Id, response: Value) -> Result<(), RuntimeError> {
-        self.write(json!({"id":id,"result":response})).await
-    }
-
     pub(crate) async fn refuse(&mut self, id: Id) -> Result<(), RuntimeError> {
         self.write(
             json!({"id":id,"error":{"code":-32601,"message":"Unsupported Codex server request"}}),
@@ -227,7 +183,7 @@ impl Wire {
         .await
     }
 
-    // Exclusive startup, detached probes and the legacy worker only.
+    // Exclusive startup and detached probes only.
     pub(crate) async fn exchange(
         &mut self,
         method: &'static str,
@@ -253,42 +209,15 @@ impl Wire {
     }
 
     async fn write(&mut self, message: Value) -> Result<(), RuntimeError> {
-        if let Input::Direct(input) = &mut self.input {
-            let bytes = encode(&message)?;
-            return time::timeout(RPC_TIMEOUT, async {
-                input.write_all(&bytes).await?;
-                input.flush().await
-            })
-            .await
-            .map_err(|_| fault("Codex stdin deadline elapsed"))?
-            .map_err(|_| fault("Could not complete Codex stdin frame"));
-        }
-        self.finish_write().await?;
-        self.stage(message, None)?;
-        self.finish_write().await
-    }
-
-    fn stage(&mut self, message: Value, ticket: Option<WriteTicket>) -> Result<(), RuntimeError> {
-        let Input::Staged(input) = &mut self.input else {
-            unreachable!("only the legacy writer accepts staging tickets")
-        };
-        input
-            .stage(
-                encode(&message)?,
-                time::Instant::now() + RPC_TIMEOUT,
-                ticket,
-            )
-            .map_err(|_| fault("Could not stage Codex stdin frame"))
-    }
-
-    pub(super) async fn finish_write(&mut self) -> Result<(), RuntimeError> {
-        let Input::Staged(input) = &mut self.input else {
-            unreachable!("only the legacy writer has a pending write to finish")
-        };
-        input
-            .finish()
-            .await
-            .map_err(|_| fault("Could not complete Codex stdin frame"))
+        let input = &mut self.input;
+        let bytes = encode(&message)?;
+        return time::timeout(RPC_TIMEOUT, async {
+            input.write_all(&bytes).await?;
+            input.flush().await
+        })
+        .await
+        .map_err(|_| fault("Codex stdin deadline elapsed"))?
+        .map_err(|_| fault("Could not complete Codex stdin frame"));
     }
 }
 

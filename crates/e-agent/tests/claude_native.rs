@@ -79,7 +79,7 @@ fn main() {
 async fn read_only() {
     use e_runtime::{
         AgentRequest, CommandEnvelope, ExecutionBoundary, LaunchPolicy, LaunchRequest, OperationId,
-        PromptInput, RuntimeCommand, RuntimeEventKind, RuntimeFactory,
+        PromptInput, RuntimeCommand, RuntimeEventKind,
     };
     let root = tempfile::tempdir().unwrap();
     let factory = e_server::composition::claude::ClaudeFactory {
@@ -89,7 +89,7 @@ async fn read_only() {
         let cwd = root.path().join(scenario);
         fs::create_dir(&cwd).unwrap();
         let mut worker = factory
-            .open(LaunchRequest {
+            .open_dispatch(LaunchRequest {
                 binding: Binding {
                     instance: 1,
                     epoch: 1,
@@ -108,19 +108,27 @@ async fn read_only() {
             match worker.recv().await.unwrap().kind {
                 RuntimeEventKind::Ready(_) => worker
                     .command_sender()
-                    .send(CommandEnvelope {
+                    .try_send(CommandEnvelope {
                         operation: OperationId(1),
                         command: RuntimeCommand::Agent(AgentRequest::Input {
                             prompt: PromptInput::text("inspect"),
                         }),
                     })
-                    .await
                     .unwrap(),
-                RuntimeEventKind::Agent(AgentEvent::Interaction(
-                    InteractionEvent::PromptSettlement {
-                        confirmed: true, ..
-                    },
-                )) => {
+                RuntimeEventKind::Operations(batch)
+                    if batch.facts.iter().any(|item| {
+                        item.key.is_some_and(|k| k.operation == OperationId(1))
+                            && matches!(
+                                item.fact.as_evidence(),
+                                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                                    InteractionEvent::PromptSettlement {
+                                        confirmed: true,
+                                        ..
+                                    }
+                                )))
+                            )
+                    }) =>
+                {
                     assert_eq!(scenario, "read-only");
                     worker.shutdown().await.unwrap();
                     break;

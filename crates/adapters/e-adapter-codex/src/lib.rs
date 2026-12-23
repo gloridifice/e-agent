@@ -20,8 +20,7 @@ mod worker;
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::ModelProvider, spawn_runtime_with_main_stop, BackendId, LaunchRequest, RuntimeError,
-    RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
+    agent::ModelProvider, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
 async fn same_workspace(requested: &Path, reported: &Path) -> bool {
@@ -141,13 +140,12 @@ impl CodexFactory {
         Ok(())
     }
 
-    /// Staged endpoint for operation-batch consumers. Do not connect ordered receivers.
     pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
         self.validate_launch(&launch)?;
         worker::dispatch::spawn(self.clone(), launch, None)
     }
 
-    /// Managed staged endpoint. Supply `NativeDefault` in the launch request and
+    /// Managed endpoint. Supply `NativeDefault` in the launch request and
     /// an I/O-free effective-level source here, never the ordered resolver.
     pub fn open_dispatch_managed(
         &self,
@@ -196,33 +194,5 @@ impl CodexFactory {
             ));
         }
         Ok(())
-    }
-}
-
-impl RuntimeFactory for CodexFactory {
-    fn backend(&self) -> BackendId {
-        BackendId::Codex
-    }
-
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        self.validate_launch(&launch)?;
-        let executable = self.executable.clone();
-        let command_approvals = self.command_approvals;
-        let shared_steering = self.shared_steering;
-        let delegated_child = self.delegated_child;
-        Ok(spawn_runtime_with_main_stop(
-            launch.binding,
-            move |endpoint, main_stop| {
-                worker::run(
-                    executable,
-                    command_approvals,
-                    shared_steering,
-                    delegated_child,
-                    launch,
-                    endpoint,
-                    main_stop,
-                )
-            },
-        ))
     }
 }

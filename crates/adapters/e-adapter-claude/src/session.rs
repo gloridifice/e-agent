@@ -1,9 +1,6 @@
 pub(super) mod live;
 mod progress;
-use e_agent_kernel::{
-    progress::Activity,
-    timing::{startup_budget, StopClock},
-};
+use e_agent_kernel::{progress::Activity, timing::startup_budget};
 use e_runtime::agent::progress::Phase;
 use std::{
     collections::{HashMap, HashSet},
@@ -15,9 +12,9 @@ use e_runtime::{
         ActivityState, AgentStatus, AttachedSession, CatalogEvent, InteractionEvent, MessageSource,
         ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
-    wait_for_deadline, AgentEvent, AgentRequest, ApprovalDecision, ApprovalKey, BackendId,
-    Capabilities, CommandEnvelope, LaunchRequest, OperationId, RuntimeCommand, RuntimeEndpoint,
-    RuntimeError, RuntimeErrorKind, RuntimeEventKind, RuntimeEventSender, Support,
+    wait_for_deadline, AgentEvent, ApprovalDecision, ApprovalKey, BackendId, Capabilities,
+    LaunchRequest, OperationId, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
+    RuntimeEventSender, Support,
 };
 use serde_json::{json, Value};
 use tokio::time::{timeout, timeout_at, Instant};
@@ -124,26 +121,16 @@ fn usage_distinguishes_missing_limits_from_spent_and_unused_windows() {
         .any(|w| w.minutes == 10080 && w.remaining == 100));
 }
 
-pub(super) enum Endpoint {
-    Legacy(RuntimeEndpoint),
-    Dispatch(
-        e_runtime::DispatchEndpoint,
-        std::sync::Arc<e_agent_adapter::dispatch::Features<live::Claude>>,
-    ),
-}
-
 pub(super) async fn run<T>(
-    endpoint: Endpoint,
+    endpoint: e_runtime::DispatchEndpoint,
+    table: std::sync::Arc<e_agent_adapter::dispatch::Features<live::Claude>>,
     launch: LaunchRequest,
     explicit: Option<PathBuf>,
     parent: Option<super::Parent<T>>,
 ) -> Result<()> {
     let budget = startup_budget(BackendId::Claude, Instant::now().into_std());
     let exe = transport::locate(explicit)?;
-    let (events, mut shutdown) = match &endpoint {
-        Endpoint::Legacy(ep) => (ep.events.clone(), ep.shutdown.clone()),
-        Endpoint::Dispatch(ep, _) => (ep.events.clone(), ep.shutdown.clone()),
-    };
+    let (events, mut shutdown) = (endpoint.events.clone(), endpoint.shutdown.clone());
     if *shutdown.borrow() {
         return Ok(());
     }
@@ -175,20 +162,9 @@ pub(super) async fn run<T>(
                 .map(Some)
         } => outcome,
     };
-    match (outcome, endpoint) {
-        (Ok(Some(state)), Endpoint::Dispatch(endpoint, table)) => {
-            live::drive(pipe, endpoint, state, table).await
-        }
-        (Ok(Some(state)), Endpoint::Legacy(mut endpoint)) => {
-            let outcome = tokio::select! {
-                biased;
-                _ = shutdown.wait_for(|stop| *stop) => Ok(()),
-                outcome = serve(&mut pipe, &mut endpoint, state) => outcome,
-            };
-            pipe.close().await?;
-            outcome
-        }
-        (outcome, _) => {
+    match outcome {
+        Ok(Some(state)) => live::drive(pipe, endpoint, state, table).await,
+        outcome => {
             pipe.close().await?;
             outcome.map(drop)
         }
@@ -403,34 +379,6 @@ async fn ready<T>(
     Ok(state)
 }
 
-async fn serve(
-    pipe: &mut Transport,
-    endpoint: &mut RuntimeEndpoint,
-    mut state: Session,
-) -> Result<()> {
-    loop {
-        let deadline = state
-            .active
-            .as_ref()
-            .and_then(Active::deadline)
-            .map(Instant::into_std);
-        tokio::select! {
-            _ = wait_for_deadline(deadline) => return Err(error(RuntimeErrorKind::Uncertain,
-                "Claude Code did not confirm prompt admission, interruption or settlement; native work was not retried")),
-            _ = wait_for_deadline(state.active.as_ref().and_then(Active::refresh_due)) => {},
-            frame = pipe.recv() => state.receive(pipe, frame?).await?,
-            command = endpoint.commands.recv() => match command {
-                Some(command) => state.command(pipe, command).await?,
-                None => return Ok(()),
-            },
-        }
-        if let Some(active) = &mut state.stream.active {
-            active.publish_progress(&state.events).await?;
-        }
-        state.settle().await?;
-    }
-}
-
 struct Session {
     stream: Stream,
     events: RuntimeEventSender,
@@ -463,7 +411,6 @@ impl std::ops::DerefMut for Session {
 }
 
 struct Active {
-    op: OperationId,
     turn: u64,
     input_id: String,
     input: String,
@@ -511,7 +458,6 @@ struct Pending {
 struct Interrupt {
     id: String,
     acknowledged: bool,
-    deadline: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -537,10 +483,9 @@ impl LifecycleEnd {
 }
 
 impl Active {
-    fn new(op: OperationId, turn: u64, input_id: String, input: String) -> Self {
+    fn new(turn: u64, input_id: String, input: String) -> Self {
         let now = Instant::now();
         Self {
-            op,
             turn,
             input_id,
             input,
@@ -562,26 +507,6 @@ impl Active {
             tools: HashMap::new(),
             reviews: Default::default(),
         }
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.interrupted
-            .as_ref()
-            .map(|i| i.deadline)
-            .into_iter()
-            .chain((!self.admitted).then_some(self.admission))
-            .chain(self.lifecycle_due)
-            .chain(
-                self.tools
-                    .values()
-                    .filter_map(|tool| match tool.authorization {
-                        ToolAuthorization::AwaitingNonExecution(deadline) if !tool.finished => {
-                            Some(deadline)
-                        }
-                        _ => None,
-                    }),
-            )
-            .min()
     }
 
     fn message(&mut self, id: &str) -> Result<&mut Message> {
@@ -621,11 +546,6 @@ impl Session {
         self.events.send(op, RuntimeEventKind::Agent(event)).await
     }
 
-    async fn status(&self, status: AgentStatus) -> Result<()> {
-        self.emit(None, AgentEvent::Session(SessionEvent::Status(status)))
-            .await
-    }
-
     async fn catalog(&self, op: Option<OperationId>) -> Result<()> {
         self.emit(
             op,
@@ -636,119 +556,7 @@ impl Session {
         )
         .await
     }
-
-    async fn reject(&self, operation: OperationId, err: RuntimeError) -> Result<()> {
-        self.events
-            .send(Some(operation), RuntimeEventKind::Error(err))
-            .await
-    }
-
-    async fn command(&mut self, pipe: &mut Transport, frame: CommandEnvelope) -> Result<()> {
-        let op = frame.operation;
-        match frame.command {
-            RuntimeCommand::Agent(AgentRequest::Input { prompt }) if self.active.is_none() => {
-                let Some(input) = prompt.plain_text().filter(|s| super::ordinary_text(s)) else {
-                    return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code only accepts ordinary text, not native slash commands")).await;
-                };
-                self.turn = self.turn.checked_add(1).ok_or_else(invalid)?;
-                let id = request_id()?;
-                self.emit(Some(op), AgentEvent::Interaction(InteractionEvent::PromptDispatched {
-                    record_id: None, request_id: id.clone(), session_id: self.session.clone(),
-                })).await?;
-                self.status(AgentStatus::Running).await?;
-                timeline(&self.events, op, TimelineFact::RunStarted).await?;
-                timeline(&self.events, op, TimelineFact::TurnStart).await?;
-                pipe.send(&json!({"type":"user", "uuid":id, "session_id":self.session,
-                    "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
-                self.active = Some(Active::new(op, self.turn, id, input.into()));
-                Ok(())
-            }
-            RuntimeCommand::Agent(AgentRequest::Interrupt) => {
-                let Some(active) = self.active.as_mut().filter(|active| active.interrupted.is_none() && active.terminal.is_none()) else {
-                    return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code has no interruptible owned turn")).await;
-                };
-                let id = request_id()?;
-                active.interrupted = Some(Interrupt { id: id.clone(), acknowledged: false, deadline: StopClock::start(BackendId::Claude, Instant::now().into_std()).deadline().into() });
-                pipe.send(&json!({"type":"control_request", "request_id":id, "request":{"subtype":"interrupt"}})).await?;
-                self.withdraw().await
-            }
-            RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) => {
-                let pending = self.stream.active.as_mut().filter(|a| a.interrupted.is_none() && a.terminal.is_none())
-                    .filter(|_| key.binding == self.events.binding())
-                    .filter(|a| a.reviews.front().is_some_and(|p| p.id == key.request_id))
-                    .and_then(|a| a.reviews.pop_front());
-                let Some(pending) = pending else {
-                    return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code approval is no longer pending")).await;
-                };
-                let allowed = decision == ApprovalDecision::Approve;
-                decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await?;
-                self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
-                self.publish_front().await
-            }
-            RuntimeCommand::Agent(AgentRequest::ModelGet | AgentRequest::Ping) if self.active.is_none() => self.catalog(Some(op)).await,
-            RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.active.is_none() => {
-                let requested = ModelSelection { provider, model, reasoning_effort };
-                if !valid_route(&requested) || !self.catalog.accepts(&requested) {
-                    return self.reject(op, route_error()).await;
-                }
-                // Do not reuse the old route after an ambiguous mutation.
-                self.route = self.catalog.select(pipe, &self.session, self.version, &self.route, &requested).await?;
-                self.catalog(Some(op)).await
-            }
-            _ => self.reject(op, error(RuntimeErrorKind::Unsupported,
-                "Unsupported Claude Code operation; use ordinary shared text, one-time tool reviews or interrupt")).await,
-        }
-    }
-
-    async fn receive(&mut self, pipe: &mut Transport, frame: Value) -> Result<()> {
-        let kind = text(&frame, "type").ok_or_else(invalid)?;
-        match kind {
-            "control_request" => return self.review(pipe, frame).await,
-            "control_cancel_request" => {
-                self.remove_reviews(|p| text(&frame, "request_id") == Some(&p.id))
-                    .await?;
-                return Ok(());
-            }
-            "control_response" => {
-                let response = frame.get("response").ok_or_else(invalid)?;
-                let id = text(response, "request_id").ok_or_else(invalid)?;
-                if let Some(interrupt) = self
-                    .active
-                    .as_mut()
-                    .and_then(|a| a.interrupted.as_mut())
-                    .filter(|i| i.id == id)
-                {
-                    if interrupt.acknowledged || text(response, "subtype") != Some("success") {
-                        return Err(invalid());
-                    }
-                    interrupt.acknowledged = true;
-                } else if !self.approvals.contains(id) {
-                    return Err(invalid());
-                }
-                return Ok(());
-            }
-            "keep_alive" => return Ok(()),
-            _ => {}
-        }
-        let workspace = reported_workspace(&frame).await;
-        let mut effects = Vec::new();
-        self.stream.reduce_native(
-            &frame,
-            workspace.as_deref(),
-            &self.route.model,
-            &mut effects,
-        )?;
-        let op = self.active.as_ref().map(|a| a.op);
-        for effect in effects {
-            if let Some(id) = effect.closed_tool {
-                self.remove_reviews(|p| p.tool_id == id).await?;
-            }
-            self.emit(op, effect.event).await?;
-        }
-        Ok(())
-    }
 }
-
 impl Stream {
     fn reduce_native(
         &mut self,
@@ -1127,160 +935,11 @@ impl Stream {
     }
 }
 
-impl Session {
-    async fn review(&mut self, pipe: &mut Transport, frame: Value) -> Result<()> {
-        let id = text(&frame, "request_id")
-            .filter(|id| valid_id(id))
-            .ok_or_else(invalid)?;
-        if self.approvals.len() >= 4096 || !self.approvals.insert(id.into()) {
-            return Err(invalid());
-        }
-        let pending = match self
-            .stream
-            .prepare_review(&frame, self.events.binding(), false)
-        {
-            Ok(pending) => pending,
-            Err(reason) => {
-                decision_reply(pipe, id, None).await?;
-                if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
-                    self.emit(
-                        Some(active.op),
-                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
-                            reason,
-                        )),
-                    )
-                    .await?;
-                }
-                return Ok(());
-            }
-        };
-        let active = self.active.as_mut().expect("active review turn");
-        active.reviews.push_back(pending);
-        if active.reviews.len() == 1 {
-            self.publish_front().await?;
-        }
-        Ok(())
-    }
-
-    async fn publish_front(&self) -> Result<()> {
-        if let Some(active) = &self.active {
-            if let Some(pending) = active.reviews.front() {
-                self.emit(
-                    Some(active.op),
-                    AgentEvent::Interaction(pending.event.clone()),
-                )
-                .await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn withdraw(&mut self) -> Result<()> {
-        self.remove_reviews(|_| true).await
-    }
-
-    async fn remove_reviews(&mut self, matches: impl Fn(&Pending) -> bool) -> Result<()> {
-        let Some(active) = self.active.as_mut() else {
-            return Ok(());
-        };
-        let visible = active
-            .reviews
-            .front()
-            .filter(|p| matches(p))
-            .map(|p| p.id.clone());
-        active.reviews.retain(|p| !matches(p));
-        if let Some(request_id) = visible {
-            let key = ApprovalKey {
-                binding: self.events.binding(),
-                request_id,
-            };
-            self.emit(
-                None,
-                AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key }),
-            )
-            .await?;
-            self.publish_front().await?;
-        }
-        Ok(())
-    }
-
-    async fn settle(&mut self) -> Result<()> {
-        let Some(active) = self.active.as_ref() else {
-            return Ok(());
-        };
-        let Some(end) = active.terminal else {
-            return Ok(());
-        };
-        if active.interrupted.as_ref().is_some_and(|i| !i.acknowledged) {
-            return Ok(());
-        }
-        if active.lifecycle_due.is_some() {
-            return Ok(());
-        }
-        let auth = active.auth_error;
-        if !active.admitted || active.tools.values().any(|tool| !tool.finished) {
-            return Err(if auth {
-                auth_error()
-            } else {
-                error(
-                    RuntimeErrorKind::Uncertain,
-                    "Claude Code returned without confirming native input or outstanding tool settlement; native work was not retried",
-                )
-            });
-        }
-        self.withdraw().await?;
-        let active = self.active.take().expect("owned terminal result");
-        let failed = matches!(end, End::Error) || active.native_error;
-        timeline(
-            &self.events,
-            active.op,
-            TimelineFact::TurnEnd {
-                reason: Some(
-                    match end {
-                        End::Aborted => "cancelled",
-                        _ if failed => "error",
-                        _ => "end_turn",
-                    }
-                    .into(),
-                ),
-                error_message: (!auth && failed).then(|| {
-                    if active.rate_limited {
-                        "Claude Code reported a rate limit; check your usage before sending again"
-                            .into()
-                    } else {
-                        "Claude Code reported a model or execution error".into()
-                    }
-                }),
-                error_code: None,
-            },
-        )
-        .await?;
-        timeline(&self.events, active.op, TimelineFact::RunFinished).await?;
-        self.emit(
-            Some(active.op),
-            AgentEvent::Interaction(InteractionEvent::PromptSettlement {
-                request_id: active.input_id,
-                session_id: self.session.clone(),
-                confirmed: true,
-            }),
-        )
-        .await?;
-        if auth {
-            return Err(auth_error());
-        }
-        self.status(AgentStatus::Idle).await
-    }
-}
-
 fn auth_error() -> RuntimeError {
     error(
         RuntimeErrorKind::Rejected,
         "Claude Code authentication failed; sign in using the native CLI or configure authorized gateway authentication in the service environment, then restart e-server if it changed",
     )
-}
-
-async fn decision_reply(pipe: &mut Transport, id: &str, input: Option<Value>) -> Result<()> {
-    pipe.send(&decision_frame(id, input)).await
 }
 
 fn decision_frame(id: &str, input: Option<Value>) -> Value {
@@ -1478,12 +1137,6 @@ fn assistant(
 
 fn tool_result(id: &str, state: ActivityState) -> TimelineFact {
     e_runtime::tool_observation::ToolResult::default().project(id.into(), state, false)
-}
-
-async fn timeline(events: &RuntimeEventSender, op: OperationId, fact: TimelineFact) -> Result<()> {
-    events
-        .send(Some(op), RuntimeEventKind::Agent(timeline_event(fact)))
-        .await
 }
 
 fn timeline_event(fact: TimelineFact) -> AgentEvent {

@@ -15,8 +15,8 @@ use std::{
 };
 
 use e_runtime::{
-    spawn_dispatch_runtime, spawn_runtime, LaunchPolicy, LaunchRequest, RuntimeError,
-    RuntimeErrorKind, RuntimeHandle,
+    spawn_dispatch_runtime, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind,
+    RuntimeHandle,
 };
 use tokio::{process::Command, sync::oneshot};
 
@@ -30,22 +30,6 @@ const PROVIDER: &str = "cursor";
 const MISSING: &str = "Cursor Agent CLI not found; install the official Cursor Agent CLI or set EAGENT_CURSOR_EXECUTABLE to its absolute launcher path (not the Cursor IDE or Grok CLI)";
 const AUTH: &str = "Cursor Agent is not authenticated. Authenticate the native Cursor CLI outside e, then try a new send; e does not open a login flow";
 
-pub fn open(
-    executable: Option<PathBuf>,
-    launch: LaunchRequest,
-) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
-    open_with_parent::<()>(executable, launch, None)
-}
-
-pub fn open_with_parent<T: Send + Sync + 'static>(
-    executable: Option<PathBuf>,
-    launch: LaunchRequest,
-    parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
-) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
-    open_binding(executable, launch, parent, false)
-}
-
-/// Stage 3 entry point. The receiver must reduce complete operation batches.
 pub fn open_dispatch(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
@@ -57,15 +41,6 @@ pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
-) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
-    open_binding(executable, launch, parent, true)
-}
-
-fn open_binding<T: Send + Sync + 'static>(
-    executable: Option<PathBuf>,
-    launch: LaunchRequest,
-    parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
-    dispatch: bool,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
     if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
         return Err(error(
@@ -102,28 +77,10 @@ fn open_binding<T: Send + Sync + 'static>(
     }
     let executable = configured_launcher(executable)?;
     let (review, retry) = oneshot::channel();
-    let worker = if dispatch {
-        let manifest = session::live::manifest()?;
-        spawn_dispatch_runtime(launch.binding, |endpoint| {
-            session::run(
-                executable,
-                launch,
-                review,
-                session::Endpoint::Dispatch(endpoint, manifest),
-                parent,
-            )
-        })
-    } else {
-        spawn_runtime(launch.binding, |endpoint| {
-            session::run(
-                executable,
-                launch,
-                review,
-                session::Endpoint::Legacy(endpoint),
-                parent,
-            )
-        })
-    };
+    let manifest = session::live::manifest()?;
+    let worker = spawn_dispatch_runtime(launch.binding, |endpoint| {
+        session::run(executable, launch, review, endpoint, manifest, parent)
+    });
     Ok((worker, retry))
 }
 

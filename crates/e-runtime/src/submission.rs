@@ -127,30 +127,25 @@ pub struct DispatchEndpoint {
 }
 type Tickets = std::sync::Mutex<Vec<SubmissionTicket>>;
 #[derive(Clone)]
-enum Transport {
-    Ordered(mpsc::Sender<CommandEnvelope>),
-    Scoped {
-        binding: Binding,
-        tickets: Arc<Tickets>,
-        ordinary: mpsc::Sender<Submission>,
-        control: mpsc::Sender<Submission>,
-        stop: mpsc::Sender<Submission>,
-    },
+pub struct CommandSender {
+    binding: Binding,
+    tickets: Arc<Tickets>,
+    ordinary: mpsc::Sender<Submission>,
+    control: mpsc::Sender<Submission>,
+    stop: mpsc::Sender<Submission>,
 }
-#[derive(Clone)]
-pub struct CommandSender(Transport);
 pub(crate) fn channels(binding: Binding) -> (CommandSender, Ports) {
     let (ordinary, a) = mpsc::channel(COMMAND_CAPACITY);
     let (control, b) = mpsc::channel(CONTROL_CAPACITY);
     let (stop, c) = mpsc::channel(1);
     (
-        CommandSender(Transport::Scoped {
+        CommandSender {
             binding,
             tickets: Arc::default(),
             ordinary,
             control,
             stop,
-        }),
+        },
         Ports {
             ordinary: a,
             control: b,
@@ -159,48 +154,27 @@ pub(crate) fn channels(binding: Binding) -> (CommandSender, Ports) {
     )
 }
 impl CommandSender {
-    pub(crate) fn ordered(sender: mpsc::Sender<CommandEnvelope>) -> Self {
-        Self(Transport::Ordered(sender))
-    }
     pub async fn closed(&self) {
-        match &self.0 {
-            Transport::Ordered(tx) => tx.closed().await,
-            Transport::Scoped { ordinary, .. } => ordinary.closed().await,
-        }
+        self.ordinary.closed().await
     }
     pub fn is_closed(&self) -> bool {
-        match &self.0 {
-            Transport::Ordered(tx) => tx.is_closed(),
-            Transport::Scoped { ordinary, .. } => ordinary.is_closed(),
-        }
+        self.ordinary.is_closed()
     }
     pub fn capacity(&self) -> usize {
-        match &self.0 {
-            Transport::Ordered(tx) => tx.capacity(),
-            Transport::Scoped { ordinary, .. } => ordinary.capacity(),
-        }
+        self.ordinary.capacity()
     }
     pub fn try_reserve(&self, lane: Lane) -> Result<CommandPermit<'_>, SubmitError> {
-        Ok(CommandPermit(match &self.0 {
-            Transport::Ordered(tx) => Permit::Ordered(tx.try_reserve()?),
-            Transport::Scoped {
-                binding,
-                tickets,
-                ordinary,
-                control,
-                stop,
-            } => Permit::Scoped(
-                *binding,
-                tickets,
-                lane,
-                match lane {
-                    Lane::Ordinary => ordinary,
-                    Lane::Control => control,
-                    Lane::Stop => stop,
-                }
-                .try_reserve()?,
-            ),
-        }))
+        let port = match lane {
+            Lane::Ordinary => &self.ordinary,
+            Lane::Control => &self.control,
+            Lane::Stop => &self.stop,
+        };
+        Ok(CommandPermit {
+            binding: self.binding,
+            tickets: &self.tickets,
+            lane,
+            permit: port.try_reserve()?,
+        })
     }
     pub fn try_submit(
         &self,
@@ -208,7 +182,7 @@ impl CommandSender {
         target: Target,
         authorization: Option<Authorization>,
         linked: Option<SubmissionTicket>,
-    ) -> Result<Option<SubmissionTicket>, SubmitError> {
+    ) -> Result<SubmissionTicket, SubmitError> {
         self.try_reserve(Lane::of(&envelope.command))?.submit(
             envelope,
             target,
@@ -220,16 +194,6 @@ impl CommandSender {
         self.try_submit(envelope, Target::BindingOnly, None, None)
             .map(drop)
     }
-    pub async fn send(&self, envelope: CommandEnvelope) -> Result<(), SubmitError> {
-        match &self.0 {
-            Transport::Ordered(tx) => CommandPermit(Permit::Ordered(
-                tx.reserve().await.map_err(|_| SubmitError::Closed)?,
-            ))
-            .submit(envelope, Target::BindingOnly, None, None)
-            .map(drop),
-            Transport::Scoped { .. } => self.try_send(envelope),
-        }
-    }
     pub fn try_interrupt(&self, operation: OperationId, target: Target) -> Result<(), SubmitError> {
         let envelope = CommandEnvelope {
             operation,
@@ -237,23 +201,13 @@ impl CommandSender {
         };
         self.try_submit(envelope, target, None, None).map(drop)
     }
-    pub(crate) fn interrupt_admitted(
-        &self,
-        operation: OperationId,
-        prompt: OperationId,
-    ) -> Result<(), SubmitError> {
-        let target = match self.0 {
-            Transport::Ordered(_) => Target::BindingOnly,
-            Transport::Scoped { .. } => Target::Prompt(prompt),
-        };
-        self.try_interrupt(operation, target)
-    }
 }
-enum Permit<'a> {
-    Ordered(mpsc::Permit<'a, CommandEnvelope>),
-    Scoped(Binding, &'a Tickets, Lane, mpsc::Permit<'a, Submission>),
+pub struct CommandPermit<'a> {
+    binding: Binding,
+    tickets: &'a Tickets,
+    lane: Lane,
+    permit: mpsc::Permit<'a, Submission>,
 }
-pub struct CommandPermit<'a>(Permit<'a>);
 impl CommandPermit<'_> {
     pub fn submit(
         self,
@@ -261,79 +215,66 @@ impl CommandPermit<'_> {
         target: Target,
         authorization: Option<Authorization>,
         linked: Option<SubmissionTicket>,
-    ) -> Result<Option<SubmissionTicket>, SubmitError> {
-        match self.0 {
-            Permit::Ordered(p) => {
-                if matches!(envelope.command, RuntimeCommand::NativeControl(_))
-                    || authorization.is_some()
-                    || linked.is_some()
-                    || target != Target::BindingOnly
-                {
-                    return Err(SubmitError::Invalid);
-                }
-                p.send(envelope);
-                Ok(None)
-            }
-            Permit::Scoped(binding, tickets, lane, p) => {
-                let mut book = tickets.lock().map_err(|_| SubmitError::Closed)?;
-                book.retain(|t| t.pending());
-                let link_id = match (&envelope.command, target) {
+    ) -> Result<SubmissionTicket, SubmitError> {
+        let Self {
+            binding,
+            tickets,
+            lane,
+            permit,
+        } = self;
+        let mut book = tickets.lock().map_err(|_| SubmitError::Closed)?;
+        book.retain(|t| t.pending());
+        let link_id = match (&envelope.command, target) {
+            (RuntimeCommand::Agent(AgentRequest::Interrupt), Target::Prompt(id)) => Some(id),
+            (RuntimeCommand::CancelSteer { target }, _) => Some(*target),
+            _ => None,
+        };
+        let linked = linked.or_else(|| book.iter().find(|t| Some(t.operation) == link_id).cloned());
+        if lane != Lane::of(&envelope.command)
+            || authorization
+                .as_ref()
+                .is_some_and(|a| !a.valid_for(binding, envelope.operation))
+        {
+            return Err(SubmitError::Invalid);
+        }
+        if let Some(t) = &linked {
+            if t.binding != binding
+                || !match (&envelope.command, target) {
                     (RuntimeCommand::Agent(AgentRequest::Interrupt), Target::Prompt(id)) => {
-                        Some(id)
+                        t.operation == id && t.link == Link::Prompt
                     }
-                    (RuntimeCommand::CancelSteer { target }, _) => Some(*target),
-                    _ => None,
-                };
-                let linked =
-                    linked.or_else(|| book.iter().find(|t| Some(t.operation) == link_id).cloned());
-                if lane != Lane::of(&envelope.command)
-                    || authorization
-                        .as_ref()
-                        .is_some_and(|a| !a.valid_for(binding, envelope.operation))
-                {
-                    return Err(SubmitError::Invalid);
-                }
-                if let Some(t) = &linked {
-                    if t.binding != binding
-                        || !match (&envelope.command, target) {
-                            (
-                                RuntimeCommand::Agent(AgentRequest::Interrupt),
-                                Target::Prompt(id),
-                            ) => t.operation == id && t.link == Link::Prompt,
-                            (RuntimeCommand::CancelSteer { target }, _) => {
-                                t.operation == *target && t.link == Link::Steer
-                            }
-                            _ => false,
-                        }
-                    {
-                        return Err(SubmitError::Invalid);
+                    (RuntimeCommand::CancelSteer { target }, _) => {
+                        t.operation == *target && t.link == Link::Steer
                     }
+                    _ => false,
                 }
-                let link = match &envelope.command {
-                    RuntimeCommand::Agent(AgentRequest::Input { .. }) => Link::Prompt,
-                    RuntimeCommand::Agent(AgentRequest::Steer { .. }) => Link::Steer,
-                    _ => Link::Other,
-                };
-                let ticket = SubmissionTicket {
-                    binding,
-                    operation: envelope.operation,
-                    link,
-                    state: Arc::new(AtomicU8::new(0)),
-                };
-                if link != Link::Other {
-                    book.push(ticket.clone());
-                }
-                drop(book);
-                p.send(Submission {
-                    envelope,
-                    target,
-                    authorization,
-                    ticket: ticket.clone(),
-                    linked,
-                    accepted: tokio::time::Instant::now(),
-                });
-                Ok(Some(ticket))
+            {
+                return Err(SubmitError::Invalid);
             }
         }
+        let link = match &envelope.command {
+            RuntimeCommand::Agent(AgentRequest::Input { .. }) => Link::Prompt,
+            RuntimeCommand::Agent(AgentRequest::Steer { .. }) => Link::Steer,
+            _ => Link::Other,
+        };
+        let ticket = SubmissionTicket {
+            binding,
+            operation: envelope.operation,
+            link,
+            state: Arc::new(AtomicU8::new(0)),
+        };
+        if link != Link::Other {
+            book.push(ticket.clone());
+        }
+        drop(book);
+        permit.send(Submission {
+            envelope,
+            target,
+            authorization,
+            ticket: ticket.clone(),
+            linked,
+            accepted: tokio::time::Instant::now(),
+        });
+        Ok(ticket)
     }
 }

@@ -176,7 +176,8 @@ pub(crate) struct TurnError {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScopedTurn {
-    pub thread_id: String,
+    #[serde(rename = "threadId")]
+    _thread_id: String,
     pub turn: Turn,
 }
 
@@ -187,17 +188,11 @@ pub(crate) struct TurnReply {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ScopedItem {
-    pub thread_id: String,
-    pub turn_id: String,
-    pub item: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct Delta {
-    pub thread_id: String,
-    pub turn_id: String,
+    #[serde(rename = "threadId")]
+    _thread_id: String,
+    #[serde(rename = "turnId")]
+    _turn_id: String,
     pub item_id: String,
     pub delta: String,
 }

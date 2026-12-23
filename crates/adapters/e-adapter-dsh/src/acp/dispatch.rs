@@ -539,7 +539,6 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                         operation: key.operation,
                         text: Some(text.to_owned()),
                         next_message: 0,
-                        clock: PromptClock::new(BACKEND, Instant::now().into_std()),
                         tools: HashMap::new(),
                         settled: Default::default(),
                         approvals: Default::default(),

@@ -94,7 +94,6 @@ impl Worker {
                 None,
             )
             .unwrap()
-            .unwrap()
     }
 
     fn authorized(&self, id: u64, cmd: RuntimeCommand, target: Target, scope: Scope) -> Revoker {

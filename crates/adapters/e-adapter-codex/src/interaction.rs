@@ -9,17 +9,6 @@ use e_runtime::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::wire::{Id, Wire};
-
-pub(crate) struct Pending {
-    pub wire_id: Id,
-    pub local_id: String,
-    pub item_id: String,
-    pub kind: Kind,
-    pub answered: bool,
-    pub full_only: bool,
-}
-
 pub(crate) enum Kind {
     Approval(Option<Value>),
     Questions(Vec<NativeQuestion>),
@@ -567,13 +556,6 @@ pub(crate) fn refusal_result(method: &str) -> Option<Value> {
         }
         _ => return None,
     })
-}
-
-pub(crate) async fn decline(wire: &mut Wire, id: Id, method: &str) -> Result<(), RuntimeError> {
-    match refusal_result(method) {
-        Some(result) => wire.reply(id, result).await,
-        None => wire.refuse(id).await,
-    }
 }
 
 pub(crate) fn answers(

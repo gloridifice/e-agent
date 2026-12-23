@@ -7,15 +7,6 @@ impl Active {
         self.activity.refresh_due()
     }
 
-    pub(super) async fn publish_progress(&mut self, events: &RuntimeEventSender) -> Result<()> {
-        if let Some(event) = self.progress_event(false) {
-            events
-                .send(Some(self.op), RuntimeEventKind::Agent(event))
-                .await?;
-        }
-        Ok(())
-    }
-
     pub(super) fn progress_event(&mut self, stopping: bool) -> Option<AgentEvent> {
         let visible = !stopping
             && self.interrupted.is_none()

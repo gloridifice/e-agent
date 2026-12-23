@@ -11,7 +11,7 @@ use e_runtime::{
 };
 use serde_json::{json, Value};
 
-/// Binding-local input for staged dispatch. The service owns updates and revokes
+/// Binding-local input for dispatch. The service owns updates and revokes
 /// obsolete decision witnesses before publishing a changed effective level.
 #[derive(Clone)]
 pub struct CodexPermissions(Arc<AtomicU8>);

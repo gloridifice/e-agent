@@ -1,18 +1,16 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, PromptClock, StartupStage};
+use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, StartupStage};
 use e_runtime::{
     agent::{
         dsh_notice, ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
         MessageSource, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
         ToolCapability,
     },
-    spawn_runtime,
     tool_observation::{Operand, Shell, ToolCall, ToolInvocation, ToolResult},
-    AgentEvent, AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey,
-    ApprovalReview, ApprovalScope, BackendId, Binding, Capabilities, HostMcpServer, OperationId,
-    RuntimeCommand, RuntimeEndpoint, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
-    RuntimeHandle, Support,
+    AgentEvent, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey, ApprovalReview,
+    ApprovalScope, BackendId, Binding, Capabilities, HostMcpServer, OperationId, RuntimeError,
+    RuntimeErrorKind, RuntimeEventKind, RuntimeHandle, Support,
 };
 use serde_json::{json, Value};
 use tokio::time::Instant;
@@ -61,19 +59,6 @@ pub(super) fn command(
     cmd
 }
 
-pub fn open(
-    binding: Binding,
-    cwd: PathBuf,
-    executable: Option<PathBuf>,
-    initial_route: Option<ModelSelection>,
-    host_mcp: Option<HostMcpServer>,
-    guidance: Option<e_agent_adapter::mcp::Guidance>,
-) -> RuntimeHandle {
-    spawn_runtime(binding, |endpoint| {
-        run(cwd, executable, initial_route, host_mcp, guidance, endpoint)
-    })
-}
-
 fn launch_transport(
     cwd: &std::path::Path,
     executable: Option<PathBuf>,
@@ -97,49 +82,11 @@ fn launch_transport(
     })
 }
 
-async fn run(
-    cwd: PathBuf,
-    executable: Option<PathBuf>,
-    initial_route: Option<ModelSelection>,
-    host_mcp: Option<HostMcpServer>,
-    guidance: Option<e_agent_adapter::mcp::Guidance>,
-    mut endpoint: RuntimeEndpoint,
-) -> Result<(), RuntimeError> {
-    let mut io = launch_transport(&cwd, executable)?;
-    let mut stop = endpoint.shutdown.clone();
-    let mut unsettled = false;
-    let outcome = tokio::select! {
-        biased;
-        _ = stop.wait_for(|stop| *stop) => Ok(None),
-        result = drive(&mut io, &cwd, initial_route, host_mcp, guidance, &mut unsettled, &mut endpoint) => result,
-    };
-    io.close().await.map_err(|cause| {
-        error(
-            RuntimeErrorKind::CleanupUnconfirmed,
-            format!("DSH ACP process-tree teardown could not be verified: {cause}"),
-        )
-    })?;
-    // A Unix tool can start in a new session or scope outside our process group.
-    // Group disappearance alone cannot certify cancellation of an unsettled turn.
-    if cfg!(unix) && unsettled {
-        return Err(error(
-            RuntimeErrorKind::CleanupUnconfirmed,
-            "DSH ACP stopped its process group, but could not verify termination of work outside the group; this conversation remains held",
-        ));
-    }
-    if let Some((session, prompt)) = outcome? {
-        // Only this settlement releases the actor's cancellation fence.
-        settle(&endpoint, &session, prompt, "cancelled", false).await?;
-    }
-    Ok(())
-}
-
 struct Prompt {
     id: u64,
     operation: OperationId,
     text: Option<String>,
     next_message: u64,
-    clock: PromptClock,
     tools: HashMap<String, Tool>,
     settled: std::collections::HashSet<String>,
     approvals: std::collections::VecDeque<Pending>,
@@ -302,146 +249,6 @@ async fn prepare(
     Ok((session, catalog, instructions))
 }
 
-async fn drive(
-    io: &mut Transport,
-    cwd: &std::path::Path,
-    initial_route: Option<ModelSelection>,
-    host_mcp: Option<HostMcpServer>,
-    guidance: Option<e_agent_adapter::mcp::Guidance>,
-    unsettled: &mut bool,
-    ep: &mut RuntimeEndpoint,
-) -> Result<Option<(String, Prompt)>, RuntimeError> {
-    let (session, mut catalog, instructions) =
-        prepare(io, cwd, initial_route, host_mcp, guidance, &ep.events).await?;
-    let mut instructed = false;
-    let mut active: Option<Prompt> = None;
-    let mut requests = std::collections::HashSet::new();
-    loop {
-        let cancel_at = active.as_ref().and_then(|prompt| prompt.clock.deadline());
-        tokio::select! {
-            _ = e_runtime::wait_for_deadline(cancel_at) => {
-                return Err(err("DSH ACP did not return the matching cancelled prompt reply"));
-            }
-            command = ep.commands.recv() => {
-                let Some(command) = command else { return Ok(None) };
-                let op = command.operation;
-                match command.command {
-                    RuntimeCommand::Agent(AgentRequest::Input { prompt }) if active.is_none() && prompt.plain_text().is_some_and(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT) => {
-                        let text = prompt.plain_text().unwrap().to_owned();
-                        let (native_text, delivered) = e_runtime::delegation_guidance::acp_prompt_with_instructions(&text, &instructions, instructed);
-                        if native_text.len() > MAX_TEXT { return Err(err("DSH ACP input with guidance exceeds the prompt limit")); }
-                        *unsettled = true;
-                        let id = io.prompt(&session, vec![acp::text_block(native_text)]).await?;
-                        instructed = delivered;
-                        requests.clear();
-                        active = Some(Prompt { id, operation: op, text: Some(text), next_message: 0, clock: PromptClock::new(BACKEND, Instant::now().into_std()), tools: HashMap::new(), settled: Default::default(), approvals: Default::default(), decisions: 0 });
-                        interaction(ep, op, InteractionEvent::PromptDispatched { record_id: None, request_id: id.to_string(), session_id: session.clone() }).await?;
-                        status(ep, op, AgentStatus::Running).await?;
-                    }
-                    RuntimeCommand::Agent(AgentRequest::ModelGet) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
-                    RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if active.is_none() => {
-                        let target = ModelSelection { provider, model, reasoning_effort };
-                        match select_route(io, &session, &mut catalog, &target, None).await {
-                            Ok(()) => publish_catalog(ep, Some(op), catalog.as_ref()).await?,
-                            Err(error) if error.kind == RuntimeErrorKind::Rejected => ep.events.send(Some(op), RuntimeEventKind::Error(error)).await?,
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    RuntimeCommand::Agent(AgentRequest::Interrupt) if active.as_ref().is_some_and(|p| !p.clock.stopping()) => {
-                        let p = active.as_mut().unwrap();
-                        p.clock.request_stop(BACKEND, Instant::now().into_std());
-                        io.cancel_prompt(&session).await?;
-                        p.cancel_reviews(io, ep, |_| true).await?;
-                    }
-                    RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) if active.as_ref().and_then(|p| p.approvals.front()).is_some_and(|p| p.key == key) => {
-                        let p = active.as_mut().unwrap();
-                        let pending = p.approvals.pop_front().unwrap();
-                        let declined = Acp::declined(&pending.event, decision);
-                        let selected = match decision {
-                            ApprovalDecision::Approve => Some(pending.allow.as_str()),
-                            ApprovalDecision::Deny if declined => None,
-                            ApprovalDecision::Deny => pending.deny.as_deref(),
-                        };
-                        io.send(&permission(pending.id.clone(), selected)).await?;
-                        withdraw(ep, p.operation, &pending).await?;
-                        if declined {
-                            interaction(ep, p.operation, e_agent_adapter::permission::review_declined("conflicting DSH tool evidence")).await?;
-                        }
-                        p.publish(ep).await?;
-                    }
-                    _ => ep.events.send(Some(op), RuntimeEventKind::Error(error(RuntimeErrorKind::Unsupported, "DSH ACP cannot perform this operation on the current binding"))).await?,
-                }
-            }
-            frame = io.recv() => match frame? {
-                Frame::Reply { id, result } => {
-                    let Some(p) = active.take().filter(|p| p.id == id) else { return Err(err("Unexpected DSH ACP reply ID")) };
-                    let result = result.map_err(|cause| match cause.code {
-                        -32000 => err(dsh_notice::AUTH),
-                        code => err(format!("DSH ACP prompt settlement unconfirmed (RPC {code})")),
-                    })?;
-                    let reason = result["stopReason"].as_str().unwrap_or_default();
-                    if let Some(pending) = p.approvals.front() { withdraw(ep, p.operation, pending).await?; }
-                    if reason == "cancelled" {
-                        return Ok(Some((session, p)));
-                    }
-                    if p.clock.stopping() || !matches!(reason, "end_turn" | "max_tokens" | "max_turn_requests" | "refusal") || !p.tools.is_empty() || !p.approvals.is_empty() {
-                        return Err(err("DSH ACP did not confirm settlement of the owned prompt and its work"));
-                    }
-                    *unsettled = false;
-                    settle(ep, &session, p, reason, true).await?;
-                }
-                Frame::Notification { method, params } if method == acp::UPDATE => {
-                    let Some(update_state) = acp::owned_update::<acp::TolerantUpdates>(&params, &session)? else { continue };
-                    if update_state["sessionUpdate"] == "config_option_update" {
-                        let refreshed = Catalog::parse(update_state).flatten().filter(|fresh| {
-                            catalog.as_ref().is_none_or(|confirmed| confirmed.current == fresh.current)
-                        }).ok_or_else(|| route_uncertain("DSH reported a different or unverified model outside an owned route request"))?;
-                        catalog = Some(refreshed);
-                        publish_catalog(ep, None, catalog.as_ref()).await?;
-                    } else if let Some(p) = active.as_mut().filter(|p| !p.clock.stopping()) {
-                        update(io, ep, &session, p, update_state).await?;
-                    }
-                }
-                Frame::Notification { method, params } if method == "$/cancelRequest" => {
-                    if let Some(p) = active.as_mut() { p.cancel_reviews(io, ep, |d| d.id == params["id"]).await?; }
-                }
-                Frame::Notification { .. } => (),
-                Frame::Call { id, method, params } if method == "session/request_permission" => {
-                    let fresh = requests.len() < 4096 && requests.insert(id.clone());
-                    let Some(p) = active.as_mut().filter(|p| !p.clock.stopping() && params["sessionId"] == session) else {
-                        io.send(&permission(id, None)).await?;
-                        continue;
-                    };
-                    if !fresh && p.approvals.iter().any(|pending| pending.id == id) {
-                        p.cancel_reviews(io, ep, |pending| pending.id == id).await?;
-                        interaction(ep, p.operation, e_agent_adapter::permission::review_declined("repeated DSH tool request")).await?;
-                    } else if let Some(pending) = (fresh && p.approvals.len() < 32)
-                        .then(|| review(ep.events.binding(), p, id.clone(), &params)).flatten() {
-                        admitted(ep, &session, p).await?;
-                        p.approvals.push_back(pending);
-                        if p.approvals.len() == 1 { p.publish(ep).await?; }
-                    } else {
-                        io.send(&permission(id, None)).await?;
-                        interaction(ep, p.operation, e_agent_adapter::permission::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
-                    }
-                }
-                Frame::Call { id, .. } => io.send(&rpc_error(id, -32601, "Unsupported DSH ACP client method")).await?,
-            }
-        }
-    }
-}
-
-async fn publish_catalog(
-    ep: &RuntimeEndpoint,
-    op: Option<OperationId>,
-    catalog: Option<&Catalog>,
-) -> Result<(), RuntimeError> {
-    if let Some(catalog) = catalog {
-        emit(ep, op, AgentEvent::Catalog(catalog.event())).await?;
-    }
-    Ok(())
-}
-
 fn route_uncertain(message: &str) -> RuntimeError {
     error(RuntimeErrorKind::Uncertain, message)
 }
@@ -564,105 +371,6 @@ async fn setup(
         -32601 => install_hint(dsh_notice::INCOMPATIBLE),
         code => err(format!("DSH --profile acp {method} failed (RPC {code})")),
     })
-}
-
-async fn admitted(ep: &RuntimeEndpoint, session: &str, p: &mut Prompt) -> Result<(), RuntimeError> {
-    let Some(text) = p.text.take() else {
-        return Ok(());
-    };
-    let kind = Some("user".to_owned());
-    fact(
-        ep,
-        p.operation,
-        TimelineFact::UserMessage {
-            content: vec![ContentBlock::Text(text.clone())],
-            text,
-            source_kind: kind.clone(),
-            source: MessageSource {
-                kind,
-                ..MessageSource::default()
-            },
-        },
-    )
-    .await?;
-    interaction(
-        ep,
-        p.operation,
-        InteractionEvent::PromptAdmission {
-            request_id: p.id.to_string(),
-            session_id: session.into(),
-            expects_run: true,
-        },
-    )
-    .await
-}
-
-async fn settle(
-    ep: &RuntimeEndpoint,
-    session: &str,
-    mut p: Prompt,
-    reason: &str,
-    idle: bool,
-) -> Result<(), RuntimeError> {
-    // A cancelled reply is not admission evidence if no run was observed.
-    if idle {
-        admitted(ep, session, &mut p).await?;
-    } else {
-        ep.events
-            .send(
-                Some(p.operation),
-                RuntimeEventKind::PromptCancelled {
-                    request_id: p.id.to_string(),
-                    session_id: session.into(),
-                },
-            )
-            .await?;
-    }
-    fact(
-        ep,
-        p.operation,
-        TimelineFact::TurnEnd {
-            reason: Some(reason.into()),
-            error_message: None,
-            error_code: None,
-        },
-    )
-    .await?;
-    interaction(
-        ep,
-        p.operation,
-        InteractionEvent::PromptSettlement {
-            request_id: p.id.to_string(),
-            session_id: session.into(),
-            confirmed: true,
-        },
-    )
-    .await?;
-    if idle {
-        status(ep, p.operation, AgentStatus::Idle).await?;
-    }
-    Ok(())
-}
-
-async fn update(
-    io: &mut Transport,
-    ep: &RuntimeEndpoint,
-    session: &str,
-    p: &mut Prompt,
-    update: &Value,
-) -> Result<(), RuntimeError> {
-    let mut facts = Vec::new();
-    let retire = project_update(p, update, &mut facts)?;
-    if let Some(id) = retire {
-        p.cancel_reviews(io, ep, |d| d.tool == id).await?;
-    }
-    if !facts.is_empty() {
-        admitted(ep, session, p).await?;
-        for projection in facts {
-            fact(ep, p.operation, projection).await?;
-        }
-    }
-    Ok(())
 }
 
 fn project_update<'a>(
@@ -797,35 +505,6 @@ fn project_update<'a>(
     Ok(retire)
 }
 
-impl Prompt {
-    async fn publish(&self, ep: &RuntimeEndpoint) -> Result<(), RuntimeError> {
-        if let Some(next) = self.approvals.front() {
-            interaction(ep, self.operation, next.event.clone()).await?;
-        }
-        Ok(())
-    }
-
-    async fn cancel_reviews(
-        &mut self,
-        io: &mut Transport,
-        ep: &RuntimeEndpoint,
-        matches: impl Fn(&Pending) -> bool,
-    ) -> Result<(), RuntimeError> {
-        let removed = self.approvals.front().is_some_and(&matches);
-        if removed {
-            withdraw(ep, self.operation, &self.approvals[0]).await?;
-        }
-        while let Some(index) = self.approvals.iter().position(&matches) {
-            let pending = self.approvals.remove(index).expect("matched request");
-            io.send(&permission(pending.id, None)).await?;
-        }
-        if removed {
-            self.publish(ep).await?;
-        }
-        Ok(())
-    }
-}
-
 fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option<Pending> {
     let call = &params["toolCall"];
     let tool_id = identifier(&call["toolCallId"])?;
@@ -941,69 +620,6 @@ fn identifier(value: &Value) -> Option<&str> {
 
 fn permission(id: Value, selected: Option<&str>) -> Value {
     e_agent_acp::permission::Acp::response(&id, selected)
-}
-
-async fn withdraw(
-    ep: &RuntimeEndpoint,
-    op: OperationId,
-    pending: &Pending,
-) -> Result<(), RuntimeError> {
-    interaction(
-        ep,
-        op,
-        InteractionEvent::ApprovalWithdrawn {
-            key: pending.key.clone(),
-        },
-    )
-    .await
-}
-
-async fn status(
-    ep: &RuntimeEndpoint,
-    op: OperationId,
-    status: AgentStatus,
-) -> Result<(), RuntimeError> {
-    emit(
-        ep,
-        Some(op),
-        AgentEvent::Session(SessionEvent::Status(status)),
-    )
-    .await
-}
-
-async fn interaction(
-    ep: &RuntimeEndpoint,
-    op: OperationId,
-    event: InteractionEvent,
-) -> Result<(), RuntimeError> {
-    emit(ep, Some(op), AgentEvent::Interaction(event)).await
-}
-
-async fn fact(
-    ep: &RuntimeEndpoint,
-    op: OperationId,
-    fact: TimelineFact,
-) -> Result<(), RuntimeError> {
-    emit(
-        ep,
-        Some(op),
-        AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
-            fact,
-            sequence: None,
-            time_ms: None,
-            surface: None,
-            source_sequences: Vec::new(),
-        })),
-    )
-    .await
-}
-
-async fn emit(
-    ep: &RuntimeEndpoint,
-    op: Option<OperationId>,
-    event: AgentEvent,
-) -> Result<(), RuntimeError> {
-    ep.events.send(op, RuntimeEventKind::Agent(event)).await
 }
 
 fn err(text: impl Into<String>) -> RuntimeError {

@@ -133,7 +133,6 @@ fn submit(
             linked,
         )
         .unwrap()
-        .unwrap()
 }
 fn input(runtime: &Probe<'_>, id: u64, text: &str) -> SubmissionTicket {
     submit(

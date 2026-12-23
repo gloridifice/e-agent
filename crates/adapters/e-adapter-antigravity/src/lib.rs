@@ -12,8 +12,7 @@ mod wire;
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::ModelProvider, spawn_runtime, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind,
-    RuntimeFactory, RuntimeHandle,
+    agent::ModelProvider, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
 use self::catalog::PROVIDER;
@@ -139,7 +138,7 @@ impl AntigravityFactory {
     fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {
         validate_workspace(&launch.cwd)?;
         if launch.continuation.as_ref().is_some_and(|item| {
-            item.backend != self.backend()
+            item.backend != BackendId::Antigravity
                 || item.resume_ref != item.source_id
                 || !wire::valid_id(&item.resume_ref)
         }) {
@@ -162,7 +161,11 @@ impl AntigravityFactory {
                 ));
             }
         }
-        if launch.execution.enforcement(self.backend()).is_none() {
+        if launch
+            .execution
+            .enforcement(BackendId::Antigravity)
+            .is_none()
+        {
             return Err(error(
                 RuntimeErrorKind::Unsupported,
                 "Antigravity cannot enforce a scoped launch policy",
@@ -185,26 +188,6 @@ impl AntigravityFactory {
             ));
         }
         Ok(())
-    }
-}
-
-impl RuntimeFactory for AntigravityFactory {
-    fn backend(&self) -> BackendId {
-        BackendId::Antigravity
-    }
-
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
-        self.validate_launch(&launch)?;
-        let executable = self.executable.clone();
-        let permission_review = self.permission_review;
-        let managed = (
-            self.authenticate_managed,
-            self.managed_mcp_stdio.clone(),
-            self.prompts.clone(),
-        );
-        Ok(spawn_runtime(launch.binding, |endpoint| {
-            session::run(executable, launch, permission_review, managed, endpoint)
-        }))
     }
 }
 

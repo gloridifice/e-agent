@@ -136,7 +136,7 @@ async fn setup(
     let assets = if launch.execution == ExecutionBoundary::Native
         && (!launch.delegated_child || launch.shared_extension_ui)
     {
-        let assets = tokio::task::spawn_blocking(Assets::materialize_dispatch)
+        let assets = tokio::task::spawn_blocking(Assets::materialize)
             .await
             .map_err(|_| transport_error())?
             .map_err(|_| transport_error())?;

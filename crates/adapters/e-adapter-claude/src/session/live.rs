@@ -571,7 +571,7 @@ fn prompt(
                     deadline: Instant::now() + WRITE,
                 };
                 s.session.turn = s.session.turn.checked_add(1).ok_or_else(invalid)?;
-                let turn = Active::new(key.operation, s.session.turn, id.clone(), text.into());
+                let turn = Active::new(s.session.turn, id.clone(), text.into());
                 let admission = turn.admission;
                 s.session.active = Some(turn);
                 s.run = Some(key);
@@ -978,7 +978,6 @@ fn interrupt(
                 turn.interrupted = Some(Interrupt {
                     id: id.clone(),
                     acknowledged: false,
-                    deadline: Instant::now() + CONTROL_LIMIT,
                 });
                 action(&id, json!({"subtype":"interrupt"}))
             })

@@ -273,25 +273,35 @@ async fn native_model_readback() -> anyhow::Result<()> {
                     ..
                 })) => {
                     assert_eq!(current.as_ref(), Some(&selection));
-                    if event.operation == Some(operation) {
-                        return Ok(());
-                    }
                     confirmed_initial = true;
+                }
+                RuntimeEventKind::Operations(batch) => {
+                    for item in batch.facts {
+                        if item.key.is_some_and(|key| key.operation == operation) {
+                            match item.fact {
+                                e_runtime::operation::Fact::RouteConfirmed(current) => {
+                                    assert_eq!(current, selection);
+                                    return Ok(());
+                                }
+                                e_runtime::operation::Fact::Refused(reason) => {
+                                    anyhow::bail!("Cursor route refused: {reason:?}")
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
                 }
                 RuntimeEventKind::Ready(_) => {
                     assert!(confirmed_initial);
                     selection.reasoning_effort = Some("medium".into());
-                    worker
-                        .command_sender()
-                        .send(CommandEnvelope {
-                            operation,
-                            command: RuntimeCommand::Agent(AgentRequest::ModelSet {
-                                provider: selection.provider.clone(),
-                                model: selection.model.clone(),
-                                reasoning_effort: selection.reasoning_effort.clone(),
-                            }),
-                        })
-                        .await?;
+                    worker.command_sender().try_send(CommandEnvelope {
+                        operation,
+                        command: RuntimeCommand::Agent(AgentRequest::ModelSet {
+                            provider: selection.provider.clone(),
+                            model: selection.model.clone(),
+                            reasoning_effort: selection.reasoning_effort.clone(),
+                        }),
+                    })?;
                 }
                 RuntimeEventKind::WorkspaceTrustRequired => {
                     anyhow::bail!("the supplied workspace is not trusted; no trust was granted")
