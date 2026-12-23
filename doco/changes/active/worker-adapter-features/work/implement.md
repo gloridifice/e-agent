@@ -162,7 +162,7 @@ Each operation trait extends `Hooks<C>`; its object-safe registration takes `&se
 | Worker and transport driver | Process lifetime, command receiver, shutdown signal, native input stream, serialized output, event publication and supervised futures | No adapter-specific sequence such as how to verify a model change. |
 | Server | Conversation, controller, queue, confirmation scope, durable history and recovery policy | No live context, native connection or feature table. |
 
-For Pi, `PiAdapter` and the pending state in [shared_steering.rs](../../../../../crates/adapters/e-adapter-pi/src/shared_steering.rs) inform the state split. Keep `PiProcess` and its inbound stream outside the lock. For Codex, separate the active thread/turn and pending operations in [worker.rs](../../../../../crates/adapters/e-adapter-codex/src/worker.rs) from the process and reader in [wire.rs](../../../../../crates/adapters/e-adapter-codex/src/wire.rs). These are migration examples, not a requirement that the adapters use identical state fields.
+For Pi, `PiAdapter` and the pending state in [the steering reducer](../../../../../crates/adapters/e-adapter-pi/src/dispatch_worker/steering.rs) inform the state split. Keep `PiProcess` and its inbound stream outside the lock. For Codex, separate the active thread/turn and pending operations in [worker.rs](../../../../../crates/adapters/e-adapter-codex/src/worker.rs) from the process and reader in [wire.rs](../../../../../crates/adapters/e-adapter-codex/src/wire.rs). These are migration examples, not a requirement that the adapters use identical state fields.
 
 ### 3.2 Dispatch inventory
 
@@ -462,7 +462,7 @@ Before removing a server preflight, trace its positive, temporary, absent, rejec
 ### Migration order
 
 1. Introduce the internal result vocabulary, correlated refusal handling and shared dispatcher. Verify that a refusal cannot fall through to worker termination, parent-turn failure or generic submission rejection.
-2. Migrate [Pi](../../../../../crates/adapters/e-adapter-pi/src/session_worker.rs) and [Codex](../../../../../crates/adapters/e-adapter-codex/src/worker.rs) first. Keep Pi's [steering correlation](../../../../../crates/adapters/e-adapter-pi/src/shared_steering.rs) and Codex's acknowledgement/echo ordering. Keep immediate Pi enqueue, not a new staging queue.
+2. Migrate [Pi](../../../../../crates/adapters/e-adapter-pi/src/session_worker.rs) and [Codex](../../../../../crates/adapters/e-adapter-codex/src/worker.rs) first. Keep Pi's [steering correlation](../../../../../crates/adapters/e-adapter-pi/src/dispatch_worker/steering.rs) and Codex's acknowledgement/echo ordering. Keep immediate Pi enqueue, not a new staging queue.
 3. Migrate [Claude Code](../../../../../crates/adapters/e-adapter-claude/src/session.rs), [Cursor](../../../../../crates/adapters/e-adapter-cursor/src/session.rs), [Antigravity](../../../../../crates/adapters/e-adapter-antigravity/src/session.rs) and [DSH](../../../../../crates/adapters/e-adapter-dsh/src/acp.rs). Keep distinct protocol permissions and cancellation evidence. Do not infer identical behavior from shared ACP transport.
 4. Enable operation-first scheduling only after all affected workers return the agreed nonfatal refusals and the actor can settle those attempts. Remove superseded implementation gates and per-adapter unsupported boilerplate. Never issue both old and new commands for one request.
 
