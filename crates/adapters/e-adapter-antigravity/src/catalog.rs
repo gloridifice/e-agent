@@ -56,7 +56,7 @@ pub(crate) fn from_tsv(bytes: &[u8]) -> Result<Vec<ModelProvider>, RuntimeError>
     }])
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Catalog {
     pub model: Option<Selection>,
     exact_variants: bool,
@@ -64,12 +64,14 @@ pub(crate) struct Catalog {
     pub mode: Option<Selection>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Selection {
     config_id: Option<String>,
     pub current: String,
     choices: Vec<Choice>,
 }
 
+#[derive(Clone)]
 struct Choice {
     id: String,
     name: String,
@@ -131,7 +133,7 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
     Mode,
     Model,

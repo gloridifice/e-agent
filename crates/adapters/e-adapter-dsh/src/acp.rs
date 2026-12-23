@@ -22,6 +22,9 @@ use e_agent_acp::{rpc_error, session as acp, Frame, ProcessError, Transport};
 
 use super::catalog::{Catalog, EFFORT, MODEL};
 
+mod dispatch;
+pub use dispatch::open_dispatch;
+
 const BACKEND: BackendId = BackendId::Dsh;
 const CONFIG_LIMIT: Duration = Duration::from_secs(20);
 const MAX_TOOLS: usize = 128;
@@ -71,22 +74,18 @@ pub fn open(
     })
 }
 
-async fn run(
-    cwd: PathBuf,
+fn launch_transport(
+    cwd: &std::path::Path,
     executable: Option<PathBuf>,
-    initial_route: Option<ModelSelection>,
-    host_mcp: Option<HostMcpServer>,
-    guidance: Option<e_agent_adapter::mcp::Guidance>,
-    mut endpoint: RuntimeEndpoint,
-) -> Result<(), RuntimeError> {
+) -> Result<Transport, RuntimeError> {
     let hint = executable.as_ref().map(|path| format!(
         "DSH executable {} is not usable; configure an absolute launcher path in EAGENT_DSH_ACP_EXECUTABLE.",
         path.display()
     ));
     let executable = locate_executable(executable)
         .ok_or_else(|| install_hint(hint.as_deref().unwrap_or(dsh_notice::MISSING)))?;
-    let cmd = command(&executable, &cwd);
-    let mut io = Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
+    let cmd = command(&executable, cwd);
+    Transport::spawn(cmd, "DSH", 8 * 1024 * 1024).map_err(|cause| {
         let (stage, cause) = match cause {
             ProcessError::Spawn(cause) => ("launch", cause),
             ProcessError::Own(cause) => ("contain", cause),
@@ -95,7 +94,18 @@ async fn run(
             "Cannot {stage} {} --profile acp: {cause}",
             executable.display()
         ))
-    })?;
+    })
+}
+
+async fn run(
+    cwd: PathBuf,
+    executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
+    host_mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    mut endpoint: RuntimeEndpoint,
+) -> Result<(), RuntimeError> {
+    let mut io = launch_transport(&cwd, executable)?;
     let mut stop = endpoint.shutdown.clone();
     let mut unsettled = false;
     let outcome = tokio::select! {
@@ -202,15 +212,14 @@ struct Pending {
     deny: Option<String>,
 }
 
-async fn drive(
+async fn prepare(
     io: &mut Transport,
     cwd: &std::path::Path,
     initial_route: Option<ModelSelection>,
     host_mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
-    unsettled: &mut bool,
-    ep: &mut RuntimeEndpoint,
-) -> Result<Option<(String, Prompt)>, RuntimeError> {
+    events: &e_runtime::RuntimeEventSender,
+) -> Result<(String, Option<Catalog>, Vec<String>), RuntimeError> {
     let budget = startup_budget(BACKEND, Instant::now().into_std());
     let initialized = setup(
         io,
@@ -241,7 +250,6 @@ async fn drive(
         .transpose()
         .map_err(err)?
         .unwrap_or_default();
-    let mut instructed = false;
     let session = identifier(&created["sessionId"])
         .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?
         .to_owned();
@@ -251,27 +259,36 @@ async fn drive(
         select_route(io, &session, &mut catalog, &target, Some(budget)).await?;
     }
     let current = catalog.as_ref().map(|c| &c.current);
-    emit(
-        ep,
-        None,
-        AgentEvent::Session(SessionEvent::Attached(AttachedSession {
-            protocol_version: Some(1),
-            max_frame_bytes: None,
-            id: session.clone(),
-            status: AgentStatus::Idle,
-            provider: current.map(|m| m.provider.clone()),
-            model: current.map(|m| m.model.clone()),
-            mode: None,
-            title: None,
-            workspace: cwd.to_str().map(str::to_owned),
-        })),
-    )
-    .await?;
-    publish_catalog(ep, None, catalog.as_ref()).await?;
+    events
+        .send(
+            None,
+            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(
+                AttachedSession {
+                    protocol_version: Some(1),
+                    max_frame_bytes: None,
+                    id: session.clone(),
+                    status: AgentStatus::Idle,
+                    provider: current.map(|m| m.provider.clone()),
+                    model: current.map(|m| m.model.clone()),
+                    mode: None,
+                    title: None,
+                    workspace: cwd.to_str().map(str::to_owned),
+                },
+            ))),
+        )
+        .await?;
+    if let Some(catalog) = &catalog {
+        events
+            .send(
+                None,
+                RuntimeEventKind::Agent(AgentEvent::Catalog(catalog.event())),
+            )
+            .await?;
+    }
     let available = || Support::Available {
         constraints: Vec::new(),
     };
-    ep.events
+    events
         .send(
             None,
             RuntimeEventKind::Ready(Capabilities {
@@ -282,6 +299,21 @@ async fn drive(
             }),
         )
         .await?;
+    Ok((session, catalog, instructions))
+}
+
+async fn drive(
+    io: &mut Transport,
+    cwd: &std::path::Path,
+    initial_route: Option<ModelSelection>,
+    host_mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    unsettled: &mut bool,
+    ep: &mut RuntimeEndpoint,
+) -> Result<Option<(String, Prompt)>, RuntimeError> {
+    let (session, mut catalog, instructions) =
+        prepare(io, cwd, initial_route, host_mcp, guidance, &ep.events).await?;
+    let mut instructed = false;
     let mut active: Option<Prompt> = None;
     let mut requests = std::collections::HashSet::new();
     loop {
@@ -383,7 +415,12 @@ async fn drive(
                     if !fresh && p.approvals.iter().any(|pending| pending.id == id) {
                         p.cancel_reviews(io, ep, |pending| pending.id == id).await?;
                         interaction(ep, p.operation, e_agent_adapter::permission::review_declined("repeated DSH tool request")).await?;
-                    } else if !fresh || p.approvals.len() >= 32 || !review(ep, &session, p, id.clone(), &params).await? {
+                    } else if let Some(pending) = (fresh && p.approvals.len() < 32)
+                        .then(|| review(ep.events.binding(), p, id.clone(), &params)).flatten() {
+                        admitted(ep, &session, p).await?;
+                        p.approvals.push_back(pending);
+                        if p.approvals.len() == 1 { p.publish(ep).await?; }
+                    } else {
                         io.send(&permission(id, None)).await?;
                         interaction(ep, p.operation, e_agent_adapter::permission::review_declined("incomplete, repeated or excessive DSH tool request")).await?;
                     }
@@ -614,7 +651,27 @@ async fn update(
     p: &mut Prompt,
     update: &Value,
 ) -> Result<(), RuntimeError> {
+    let mut facts = Vec::new();
+    let retire = project_update(p, update, &mut facts)?;
+    if let Some(id) = retire {
+        p.cancel_reviews(io, ep, |d| d.tool == id).await?;
+    }
+    if !facts.is_empty() {
+        admitted(ep, session, p).await?;
+        for projection in facts {
+            fact(ep, p.operation, projection).await?;
+        }
+    }
+    Ok(())
+}
+
+fn project_update<'a>(
+    p: &mut Prompt,
+    update: &'a Value,
+    facts: &mut Vec<TimelineFact>,
+) -> Result<Option<&'a str>, RuntimeError> {
     let op = p.operation;
+    let mut retire = None;
     let projection = match update["sessionUpdate"].as_str() {
         Some("agent_message_chunk" | "agent_thought_chunk")
             if acp::is_text_block(&update["content"]) =>
@@ -658,12 +715,12 @@ async fn update(
             };
             let Some(id) = identifier(&update["toolCallId"]) else {
                 if !initial && state.is_none() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(err("Invalid DSH ACP tool identity"));
             };
             if p.settled.contains(id) {
-                return Ok(());
+                return Ok(None);
             }
             if initial {
                 let label = identifier(&update["title"])
@@ -688,7 +745,7 @@ async fn update(
             }
             let Some(tool) = p.tools.get_mut(id) else {
                 if state.is_none() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(err("Unowned DSH ACP tool completion"));
             };
@@ -717,13 +774,12 @@ async fn update(
                 })
             };
             if conflict || state.is_some() {
-                p.cancel_reviews(io, ep, |d| d.tool == id).await?;
+                retire = Some(id);
             }
-            if let Some(changed) = changed {
-                admitted(ep, session, p).await?;
-                fact(ep, op, changed).await?;
-            }
-            let Some(state) = state else { return Ok(()) };
+            facts.extend(changed);
+            let Some(state) = state else {
+                return Ok(retire);
+            };
             if p.settled.len() >= 4096 {
                 return Err(err("Excess DSH ACP tool identities"));
             }
@@ -735,10 +791,10 @@ async fn update(
             }
             .project(id.into(), state, false)
         }
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    admitted(ep, session, p).await?;
-    fact(ep, op, projection).await
+    facts.push(projection);
+    Ok(retire)
 }
 
 impl Prompt {
@@ -770,31 +826,19 @@ impl Prompt {
     }
 }
 
-async fn review(
-    ep: &RuntimeEndpoint,
-    session: &str,
-    p: &mut Prompt,
-    id: Value,
-    params: &Value,
-) -> Result<bool, RuntimeError> {
+fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option<Pending> {
     let call = &params["toolCall"];
-    let Some(tool_id) = identifier(&call["toolCallId"]) else {
-        return Ok(false);
-    };
-    let Some(tool) = p.tools.get_mut(tool_id) else {
-        return Ok(false);
-    };
+    let tool_id = identifier(&call["toolCallId"])?;
+    let tool = p.tools.get_mut(tool_id)?;
     if tool_id.starts_with("interaction_")
         || (!call["status"].is_null()
             && !matches!(call["status"].as_str(), Some("pending" | "in_progress")))
         || (!call["kind"].is_null() && !call["kind"].is_string())
         || (!call["title"].is_null() && !call["title"].is_string())
     {
-        return Ok(false);
+        return None;
     }
-    let Some((allow, deny)) = Acp::choices(&params["options"]) else {
-        return Ok(false);
-    };
+    let (allow, deny) = Acp::choices(&params["options"])?;
     use e_agent_acp::permission::{AcpCall, Handler};
     let kind = call["kind"].as_str().or(tool.kind.as_deref());
     let mut current = e_agent_acp::tool::Evidence::default();
@@ -805,7 +849,7 @@ async fn review(
         || (!internally_consistent
             && matches!(kind, Some("execute" | "read" | "edit" | "move" | "delete")))
     {
-        return Ok(false);
+        return None;
     }
     let label = call["title"].as_str().unwrap_or(&tool.label).to_owned();
     let conflict = !tool.evidence.observe(call)
@@ -816,12 +860,10 @@ async fn review(
     // Prior arguments may fill omissions only when the callback agrees with the announcement.
     let prior = tool.input.as_ref().filter(|_| !conflict);
     let raw = merged_input(prior, &call["rawInput"]);
-    let Some(input) = raw.as_ref().and_then(Value::as_object) else {
-        return Ok(false);
-    };
+    let input = raw.as_ref().and_then(Value::as_object)?;
     p.decisions += 1;
     let key = ApprovalKey {
-        binding: ep.events.binding(),
+        binding,
         request_id: format!("dsh-{}-{}", p.operation.0, p.decisions),
     };
     let mut review = ApprovalReview {
@@ -847,7 +889,7 @@ async fn review(
             .map(str::to_owned),
     };
     if !review.is_reviewable(&label) {
-        return Ok(false);
+        return None;
     }
     let command = tool.native_command
         && call.as_object().is_some_and(|c| c.len() == 1)
@@ -870,15 +912,12 @@ async fn review(
         exact: command && !input.contains_key("shell"),
     });
     // The live one-time DSH callback is sufficient for Full, not for inspection auto-approval.
-    let Ok(operation) = Acp::correlate(
+    review.automation = Acp::correlate(
         operation.or(Some(e_runtime::ToolOperation::Native)),
         conflict,
-    ) else {
-        return Ok(false);
-    };
-    review.automation = operation;
-    admitted(ep, session, p).await?;
-    p.approvals.push_back(Pending {
+    )
+    .ok()?;
+    Some(Pending {
         id,
         tool: tool_id.into(),
         key: key.clone(),
@@ -891,11 +930,7 @@ async fn review(
             reason: "Native DSH one-time permission".into(),
             review: Some(review),
         },
-    });
-    if p.approvals.len() == 1 {
-        p.publish(ep).await?;
-    }
-    Ok(true)
+    })
 }
 
 fn identifier(value: &Value) -> Option<&str> {

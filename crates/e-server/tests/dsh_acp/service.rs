@@ -28,6 +28,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "dispatch.rs"]
+mod dispatch;
+
 pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("--state-dir") => e_server::cli::main(),
@@ -39,6 +42,19 @@ pub fn main() -> ExitCode {
             run(native(flag), 100);
             ExitCode::SUCCESS
         }
+        Some("--dispatch") => {
+            run(dispatch::fixture(), 60);
+            ExitCode::SUCCESS
+        }
+        Some("--dispatch-native") => {
+            run(dispatch::native(), 60);
+            ExitCode::SUCCESS
+        }
+        Some("--dispatch-native-worker") => {
+            run(dispatch::native_worker(), 45);
+            ExitCode::SUCCESS
+        }
+        Some("--dispatch-descendant") => dispatch::descendant(),
         Some("--replay-tools") => {
             run(tool_replay(), 40);
             ExitCode::SUCCESS
@@ -63,6 +79,8 @@ pub fn main() -> ExitCode {
         None => {
             run(
                 async {
+                    println!("Staged live ACP endpoint");
+                    dispatch::fixture().await;
                     println!("Detached model discovery and confirmed ACP selection");
                     model_selection().await;
                     println!("Routed handoff");
@@ -2006,6 +2024,9 @@ fn peer() {
                         continue;
                     }
                     "cancel-early" => {
+                        if cwd.join("dispatch-tree").exists() {
+                            dispatch::spawn_descendant();
+                        }
                         cancelled = Some((id, input.into()));
                         continue;
                     }

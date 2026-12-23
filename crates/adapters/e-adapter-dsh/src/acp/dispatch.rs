@@ -1,0 +1,1258 @@
+//! Batch-emitting endpoint. The service still uses ordered ingress until cutover.
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
+
+use e_agent_adapter::dispatch as sdk;
+use e_agent_kernel::turn::Settlement;
+use e_runtime::{
+    operation::{Attempt, DecisionKey, DecisionKind, Fact, HoldReason, Refusal, Scope, Target},
+    DispatchEndpoint,
+};
+use sdk::{
+    Cause, Effect, Effects,
+    Feature::{Supported, Unsupported},
+    FeatureSlots, Incoming, McpSlots, Protocol, Slot,
+};
+
+use super::*;
+
+struct Dsh;
+type Lease<Q> = sdk::OpLease<Dsh, Q>;
+type Context = sdk::Context<Dsh>;
+type Hooks = sdk::Hooks<Dsh>;
+type View<'a> = sdk::View<'a, Dsh>;
+type Out = sdk::Frame<Dsh>;
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Rpc(Arc<str>, u64);
+
+struct State {
+    session: Arc<str>,
+    next_id: u64,
+    catalog: Option<Catalog>,
+    setter: Option<Setter>,
+    instructions: Vec<String>,
+    instructed: bool,
+    foreground: Option<Foreground>,
+    reverse: Reverse,
+}
+
+struct Foreground {
+    key: Attempt,
+    prompt: Prompt,
+    dispatched: bool,
+    guidance: bool,
+    stop: Option<Attempt>,
+    cancelled: bool,
+}
+
+struct Setter {
+    owner: Attempt,
+    expected: Setting,
+    notice: Option<ModelSelection>,
+}
+
+enum Setting {
+    Model(ModelSelection),
+    Effort(ModelSelection),
+    Default(ModelSelection, bool),
+}
+
+impl Setting {
+    fn confirms(&self, actual: &ModelSelection) -> bool {
+        let (target, check_effort) = match self {
+            Self::Model(target) => (target, false),
+            Self::Effort(target) => (target, true),
+            Self::Default(target, verify) => (target, *verify),
+        };
+        actual.provider == target.provider
+            && actual.model == target.model
+            && (!check_effort || actual.reasoning_effort == target.reasoning_effort)
+    }
+}
+
+#[derive(Default)]
+struct Reverse {
+    seen: HashSet<Value>,
+    next: u64,
+    refusals: HashMap<u64, Negative>,
+    prepared: HashMap<DecisionKey, Answer>,
+}
+
+struct Negative {
+    id: Value,
+    decision: Option<String>,
+    method_error: bool,
+}
+
+struct Answer {
+    owner: Attempt,
+    declined: bool,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Selector {
+    Session,
+    Reverse,
+}
+
+enum Message {
+    Reply(Result<Value, e_agent_acp::RpcError>),
+    Update(Value),
+    Withdraw(Value),
+    Reverse(Value, String, Value),
+}
+
+// Startup and live reducers deliberately share the same parsing and native review rules.
+impl Protocol for Dsh {
+    type State = State;
+    type Domain<'a> = Domain<'a>;
+    type Selector = Selector;
+    type Rpc = Rpc;
+    type Message = Message;
+    type Baseline = ();
+    const MAX_FRAME: usize = e_agent_acp::MAX_OUTBOUND_FRAME;
+    const MAX_RECEIPT: usize = 8 * 1024 * 1024;
+    const REQUIRE_VERIFIED_CANCELLATION: bool = true;
+    const REQUIRE_SETTLED_GROUP: bool = true;
+
+    fn domain(s: &mut State, slot: Slot) -> Domain<'_> {
+        match slot {
+            Slot::Prompt | Slot::Interrupt => Domain::Session(s),
+            Slot::ToolDecision => Domain::Decision(&mut s.foreground, &mut s.reverse),
+            Slot::ModelSet => {
+                Domain::Route(&s.session, &mut s.next_id, &mut s.catalog, &mut s.setter)
+            }
+            _ => Domain::Local,
+        }
+    }
+
+    fn validate(s: &State, slot: Slot, _: Target, scope: Option<&Scope>) -> Result<(), Refusal> {
+        if slot == Slot::ToolDecision
+            && !matches!(scope, Some(Scope::Decision(d)) if head(s.foreground.as_ref(), d).is_some())
+        {
+            return Err(Refusal::Failed(stale_review()));
+        }
+        Ok(())
+    }
+
+    fn permitted(s: &State, key: Attempt, slot: Slot, _: u64) -> bool {
+        match slot {
+            Slot::Prompt => s
+                .foreground
+                .as_ref()
+                .is_some_and(|p| p.key == key && !p.cancelled),
+            Slot::Interrupt => s.foreground.as_ref().is_some_and(|p| p.stop == Some(key)),
+            Slot::ModelSet => s.setter.as_ref().is_some_and(|r| r.owner == key),
+            Slot::ToolDecision => s.reverse.prepared.iter().any(|(decision, a)| {
+                a.owner == key && head(s.foreground.as_ref(), decision).is_some()
+            }),
+            _ => false,
+        }
+    }
+
+    fn take_refusal(s: &mut State, token: u64) -> sdk::Result<Option<Vec<u8>>> {
+        let Some(refusal) = s.reverse.refusals.remove(&token) else {
+            return Ok(None);
+        };
+        if let Some(request) = &refusal.decision {
+            s.reverse
+                .prepared
+                .retain(|decision, _| decision.request != *request);
+        }
+        refusal.encode().map(Some)
+    }
+
+    fn reply_written(
+        domain: Domain<'_>,
+        decision: &DecisionKey,
+    ) -> sdk::Result<Vec<InteractionEvent>> {
+        let Domain::Decision(foreground, reverse) = domain else {
+            return Err(unconfirmed());
+        };
+        let a = reverse.prepared.remove(decision).ok_or_else(unconfirmed)?;
+        // Native completion may have retired the head between the pipe write and flush.
+        reverse
+            .refusals
+            .retain(|_, n| n.decision.as_deref() != Some(&decision.request));
+        let Some(p) = foreground.as_mut().filter(|p| p.key == decision.owner) else {
+            return Ok(vec![]);
+        };
+        if head(Some(p), decision).is_none() {
+            return Ok(vec![]);
+        }
+        let review = p.prompt.approvals.pop_front().expect("matched head");
+        let mut events = vec![InteractionEvent::ApprovalWithdrawn { key: review.key }];
+        if a.declined {
+            events.push(e_agent_adapter::permission::review_declined(
+                "conflicting DSH tool evidence",
+            ));
+        }
+        events.extend(p.prompt.approvals.front().map(|next| next.event.clone()));
+        Ok(events)
+    }
+
+    fn bytes(f: &Fact) -> usize {
+        2048usize.saturating_add(match f {
+            Fact::Evidence(k) => match &**k {
+                RuntimeEventKind::Agent(e) => {
+                    serde_json::to_vec(e).map_or(usize::MAX, |b| b.len().saturating_mul(8))
+                }
+                RuntimeEventKind::PromptCancelled {
+                    request_id,
+                    session_id,
+                } => request_id.capacity() + session_id.capacity(),
+                RuntimeEventKind::NativeControlFinished => 0,
+                _ => usize::MAX,
+            },
+            Fact::RouteConfirmed(r) => {
+                r.provider.capacity()
+                    + r.model.capacity()
+                    + r.reasoning_effort.as_ref().map_or(0, String::capacity)
+            }
+            Fact::Refused(Refusal::Failed(e) | Refusal::Uncertain(e)) => e.message.capacity(),
+            _ => 0,
+        })
+    }
+}
+
+enum Domain<'a> {
+    Session(&'a mut State),
+    Decision(&'a mut Option<Foreground>, &'a mut Reverse),
+    Route(
+        &'a Arc<str>,
+        &'a mut u64,
+        &'a mut Option<Catalog>,
+        &'a mut Option<Setter>,
+    ),
+    Local,
+}
+
+fn make<Q>(
+    start: fn(Context, Lease<Q>, Q) -> sdk::Workflow,
+    register: fn(&mut Hooks),
+) -> sdk::Handler<Dsh, Q> {
+    sdk::Handler { start, register }
+}
+
+fn features() -> sdk::Result<Arc<sdk::Features<Dsh>>> {
+    static TABLE: OnceLock<sdk::Result<Arc<sdk::Features<Dsh>>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            sdk::Features::try_new(FeatureSlots {
+                prompt: make(prompt, |h| {
+                    h.response(prompt_reply);
+                    h.handle(Selector::Session, notice);
+                    h.handle(Selector::Reverse, reverse_call);
+                    h.transferable(prompt_transfer);
+                    h.on_timeout(|_, _, _| Err(unconfirmed()));
+                    h.on_cleanup(finalize_prompt);
+                }),
+                interrupt: make(interrupt, |h| {
+                    h.transferable(stop_transfer);
+                    h.on_timeout(|_, _, _| Err(unconfirmed()));
+                    h.on_cleanup(finalize_stop);
+                    h.observe(prove_stop);
+                }),
+                steering: Unsupported,
+                withdrawal: Unsupported,
+                clear_asap: Unsupported,
+                model_get: Supported(make(model_get, |_| {})),
+                model_set: Supported(make(model_set, |h| h.response(route_reply))),
+                ping: Unsupported,
+                capture_prompt_state: Unsupported,
+                record: Unsupported,
+                command: Unsupported,
+                compact: Unsupported,
+                compaction_route: Unsupported,
+                reload: Unsupported,
+                decide_approval: Supported(make(decide, |_| {})),
+                approval_answer: Unsupported,
+                answer_questions: Unsupported,
+                cancel_questions: Unsupported,
+                mcp: McpSlots {
+                    get: Unsupported,
+                    save: Unsupported,
+                    action: Unsupported,
+                    reload: Unsupported,
+                    continuation: Unsupported,
+                },
+                generate_text: Unsupported,
+                history: Unsupported,
+                export_history: Unsupported,
+                prepare_branch: Unsupported,
+                attach: Unsupported,
+                list_sessions: Unsupported,
+                new_input: Unsupported,
+                host_tool_response: Unsupported,
+            })
+            .map(Arc::new)
+        })
+        .clone()
+}
+
+/// Launch a native ACP binding for a batch-aware receiver. The caller owns the
+/// live permission broker and must submit the exact scoped one-time decision.
+pub fn open_dispatch(
+    binding: Binding,
+    cwd: PathBuf,
+    executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
+    host_mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+) -> sdk::Result<RuntimeHandle> {
+    let table = features()?;
+    Ok(e_runtime::spawn_dispatch_runtime(binding, move |ep| {
+        run(
+            table,
+            cwd,
+            executable,
+            initial_route,
+            host_mcp,
+            guidance,
+            ep,
+        )
+    }))
+}
+
+async fn run(
+    features: Arc<sdk::Features<Dsh>>,
+    cwd: PathBuf,
+    executable: Option<PathBuf>,
+    route: Option<ModelSelection>,
+    mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    ep: DispatchEndpoint,
+) -> sdk::Result<()> {
+    let mut shutdown = ep.shutdown.clone();
+    if *shutdown.borrow() {
+        return Ok(());
+    }
+    let mut io = launch_transport(&cwd, executable)?;
+    let setup = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stop| *stop) => Ok(None),
+        r = prepare(&mut io, &cwd, route, mcp, guidance, &ep.events) => r.map(Some),
+    };
+    let (session, catalog, instructions) = match setup {
+        Ok(Some(value)) => value,
+        other => {
+            io.close().await.map_err(|_| {
+                error(
+                    RuntimeErrorKind::CleanupUnconfirmed,
+                    "DSH startup cleanup unverified",
+                )
+            })?;
+            return other.map(|_| ());
+        }
+    };
+    let e_agent_acp::LiveTransport {
+        stdin,
+        mut stdout,
+        next_id,
+        cleanup,
+    } = io.into_live();
+    let session: Arc<str> = session.into();
+    let state = State {
+        session: session.clone(),
+        next_id,
+        catalog,
+        setter: None,
+        instructions,
+        instructed: false,
+        foreground: None,
+        reverse: Reverse::default(),
+    };
+    sdk::Driver::new(BACKEND, ep, features, state)
+        .run(
+            stdin,
+            move |tx| async move {
+                while let Some(frame) = stdout.recv().await {
+                    let item = match frame? {
+                        Frame::Reply { id, result } => {
+                            Incoming::Response(Rpc(session.clone(), id), Message::Reply(result))
+                        }
+                        Frame::Notification { method, params } if method == acp::UPDATE => {
+                            let Some(update) =
+                                acp::owned_update::<acp::TolerantUpdates>(&params, &session)?
+                            else {
+                                continue;
+                            };
+                            Incoming::Notification(
+                                vec![Selector::Session],
+                                Message::Update(update.clone()),
+                            )
+                        }
+                        Frame::Notification { method, params } if method == "$/cancelRequest" => {
+                            Incoming::Notification(
+                                vec![Selector::Session],
+                                Message::Withdraw(params["id"].clone()),
+                            )
+                        }
+                        Frame::Notification { .. } => continue,
+                        Frame::Call { id, method, params } => Incoming::Reverse(
+                            vec![Selector::Reverse],
+                            Message::Reverse(id, method, params),
+                        ),
+                    };
+                    if tx.send(item).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+            cleanup,
+            |_| CONFIG_LIMIT,
+        )
+        .await
+}
+
+fn encode(value: Value) -> sdk::Result<Vec<u8>> {
+    e_agent_adapter::jsonl::encode_frame(&value, Dsh::MAX_FRAME).map_err(|_| {
+        error(
+            RuntimeErrorKind::Rejected,
+            "DSH ACP frame exceeds its limit",
+        )
+    })
+}
+
+fn request(
+    session: &Arc<str>,
+    next: &mut u64,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> sdk::Result<(Out, u64)> {
+    let id = *next;
+    *next = id.checked_add(1).ok_or_else(unconfirmed)?;
+    Ok((
+        Out {
+            bytes: encode(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?,
+            rpc: Some(Rpc(session.clone(), id)),
+            deadline: Instant::now() + limit,
+        },
+        id,
+    ))
+}
+
+fn unconfirmed() -> RuntimeError {
+    route_uncertain("DSH ACP did not confirm the owned operation")
+}
+fn stale_review() -> RuntimeError {
+    error(
+        RuntimeErrorKind::Rejected,
+        "This DSH permission is no longer pending",
+    )
+}
+fn effect(key: Attempt, kind: RuntimeEventKind) -> Effect {
+    Effect::Project(key, Fact::evidence(kind))
+}
+fn evidence(e: AgentEvent) -> Fact {
+    Fact::evidence(RuntimeEventKind::Agent(e))
+}
+fn interact(key: Attempt, e: InteractionEvent) -> Effect {
+    Effect::Project(key, evidence(AgentEvent::Interaction(e)))
+}
+fn timeline(key: Attempt, fact: TimelineFact) -> Effect {
+    Effect::Project(
+        key,
+        evidence(AgentEvent::Timeline(TimelineEvent::Append(
+            TimelineRecord {
+                fact,
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: Vec::new(),
+            },
+        ))),
+    )
+}
+fn status_event(status: AgentStatus) -> AgentEvent {
+    AgentEvent::Session(SessionEvent::Status(status))
+}
+
+fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt) -> sdk::Workflow {
+    Box::pin(async move {
+        let key = lease.key();
+        let frame = lease
+            .transition(|d| {
+                let Domain::Session(s) = d else {
+                    return Err(unconfirmed());
+                };
+                let text = input
+                    .plain_text()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
+                    .ok_or_else(|| {
+                        error(
+                            RuntimeErrorKind::Rejected,
+                            "DSH ACP requires nonempty bounded plain text",
+                        )
+                    })?;
+                let (native, guidance) =
+                    e_runtime::delegation_guidance::acp_prompt_with_instructions(
+                        text,
+                        &s.instructions,
+                        s.instructed,
+                    );
+                if native.len() > MAX_TEXT {
+                    return Err(error(
+                        RuntimeErrorKind::Rejected,
+                        "DSH ACP input with guidance exceeds the prompt limit",
+                    ));
+                }
+                let (frame, id) = request(
+                    &s.session,
+                    &mut s.next_id,
+                    "session/prompt",
+                    json!({"sessionId":&*s.session,"prompt":[acp::text_block(native)]}),
+                    WRITE_LIMIT,
+                )?;
+                s.reverse.seen.clear();
+                s.reverse.prepared.clear();
+                s.foreground = Some(Foreground {
+                    key,
+                    dispatched: false,
+                    guidance,
+                    stop: None,
+                    cancelled: false,
+                    prompt: Prompt {
+                        id,
+                        operation: key.operation,
+                        text: Some(text.to_owned()),
+                        next_message: 0,
+                        clock: PromptClock::new(BACKEND, Instant::now().into_std()),
+                        tools: HashMap::new(),
+                        settled: Default::default(),
+                        approvals: Default::default(),
+                        decisions: 0,
+                    },
+                });
+                Ok(frame)
+            })
+            .and_then(|r| r);
+        match frame {
+            Ok(f) => lease.stage_prompt(f).await,
+            Err(e) => lease.fail(e),
+        }
+    })
+}
+
+fn prompt_transfer(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> sdk::Result<Effects> {
+    Ok(vec![])
+}
+
+fn interrupt(_: Context, mut lease: Lease<sdk::Interrupt>, _: sdk::Interrupt) -> sdk::Workflow {
+    Box::pin(async move {
+        let key = lease.key();
+        let staged = lease.transition(|d| {
+            let Domain::Session(s) = d else { return Err(unconfirmed()) };
+            let deadline = Instant::now() + WRITE_LIMIT;
+            let bytes = encode(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":&*s.session}}))?;
+            let mut refusals = Vec::new();
+            if let Some(p) = s.foreground.as_mut().filter(|p| p.key.run == key.run && !p.prompt.approvals.is_empty()) {
+                // A held native callback already proves the prompt was committed.
+                p.stop = Some(key);
+                for pending in &p.prompt.approvals {
+                    refusals.push(s.reverse.queue(pending.id.clone(), Some(pending.key.request_id.clone()), false)?);
+                }
+            }
+            Ok((bytes, deadline, refusals))
+        }).and_then(|r| r);
+        let (bytes, deadline, refusals) = match staged {
+            Ok(v) => v,
+            Err(e) => return lease.fail(e),
+        };
+        if refusals.is_empty() {
+            return lease
+                .stage_and_transfer(Out {
+                    bytes,
+                    rpc: None,
+                    deadline,
+                })
+                .await;
+        }
+        if let Err(e) = lease.send_one_way(bytes, deadline).await {
+            return lease.fail(e);
+        }
+        for token in refusals {
+            if let Err(e) = lease.refuse_reverse(token, deadline).await {
+                return lease.fail(e);
+            }
+        }
+        lease.handoff()
+    })
+}
+
+fn stop_transfer(domain: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sdk::Result<Effects> {
+    let (Domain::Session(s), Cause::Transfer(stop)) = (domain, view.cause) else {
+        return Err(unconfirmed());
+    };
+    let Some(p) = s.foreground.as_mut().filter(|p| {
+        Some(p.key) == view.foreground() && p.key.run == stop.run && view.committed(p.key)
+    }) else {
+        return Ok(vec![]);
+    };
+    p.stop = Some(stop);
+    Ok(vec![])
+}
+
+fn dispatched(s: &str, p: &mut Foreground, out: &mut Effects) {
+    if !std::mem::replace(&mut p.dispatched, true) {
+        out.push(interact(
+            p.key,
+            InteractionEvent::PromptDispatched {
+                record_id: None,
+                request_id: p.prompt.id.to_string(),
+                session_id: s.into(),
+            },
+        ));
+        out.push(Effect::Project(
+            p.key,
+            evidence(status_event(AgentStatus::Running)),
+        ));
+    }
+}
+
+fn admit(s: &str, instructed: &mut bool, p: &mut Foreground, out: &mut Effects) {
+    dispatched(s, p, out);
+    if let Some(text) = p.prompt.text.take() {
+        *instructed = p.guidance;
+        out.push(Effect::Admit(p.key));
+        let kind = Some("user".into());
+        out.push(timeline(
+            p.key,
+            TimelineFact::UserMessage {
+                content: vec![ContentBlock::Text(text.clone())],
+                text,
+                source_kind: kind.clone(),
+                source: MessageSource {
+                    kind,
+                    ..Default::default()
+                },
+            },
+        ));
+        out.push(interact(
+            p.key,
+            InteractionEvent::PromptAdmission {
+                request_id: p.prompt.id.to_string(),
+                session_id: s.into(),
+                expects_run: true,
+            },
+        ));
+    }
+}
+
+fn settlement(s: &str, p: &Foreground) -> Fact {
+    evidence(AgentEvent::Interaction(
+        InteractionEvent::PromptSettlement {
+            request_id: p.prompt.id.to_string(),
+            session_id: s.into(),
+            confirmed: true,
+        },
+    ))
+}
+fn turn_end(key: Attempt, reason: &str) -> Effect {
+    timeline(
+        key,
+        TimelineFact::TurnEnd {
+            reason: Some(reason.into()),
+            error_message: None,
+            error_code: None,
+        },
+    )
+}
+
+fn prompt_reply(
+    domain: Domain<'_>,
+    view: &View<'_>,
+    message: Option<&Message>,
+) -> sdk::Result<Effects> {
+    let (Domain::Session(s), Cause::Response(step), Some(Message::Reply(result))) =
+        (domain, view.cause, message)
+    else {
+        return Err(unconfirmed());
+    };
+    let p = s
+        .foreground
+        .as_mut()
+        .filter(|p| p.key == step.key)
+        .ok_or_else(unconfirmed)?;
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(cause)
+            if matches!(cause.code, -32601 | -32602 | -32000)
+                && p.prompt.text.is_some()
+                && !view.stopping() =>
+        {
+            s.foreground = None;
+            let text = if cause.code == -32000 {
+                dsh_notice::AUTH
+            } else {
+                "DSH rejected the prompt before admission"
+            };
+            return Ok(vec![Effect::RejectedBeforeAdmission(
+                step,
+                error(RuntimeErrorKind::Rejected, text),
+            )]);
+        }
+        Err(_) => return Err(unconfirmed()),
+    };
+    if reply
+        .get("sessionId")
+        .is_some_and(|session| session != &*s.session)
+    {
+        return Err(unconfirmed());
+    }
+    let reason = reply["stopReason"].as_str().unwrap_or_default();
+    let mut out = vec![];
+    if reason == "cancelled" {
+        if view.stopping() && !p.stop.is_some_and(|stop| view.committed(stop)) {
+            return Err(unconfirmed());
+        }
+        p.cancelled = true;
+        dispatched(&s.session, p, &mut out);
+        out.extend(withdraw(&mut s.reverse, p, |_| true, Retire::Stop)?);
+        out.push(Effect::Prove(step));
+        out.push(Effect::RequireVerifiedTeardown(p.key));
+        return Ok(out);
+    }
+    if view.stopping()
+        || !matches!(
+            reason,
+            "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
+        )
+        || !p.prompt.tools.is_empty()
+        || !p.prompt.approvals.is_empty()
+    {
+        return Err(unconfirmed());
+    }
+    // The candidate collects admission, turn end, settlement and idle in one batch.
+    admit(&s.session, &mut s.instructed, p, &mut out);
+    out.push(turn_end(p.key, reason));
+    out.push(Effect::Candidate(p.key, Settlement::Run, vec![]));
+    out.push(Effect::Prove(step));
+    out.push(Effect::Project(p.key, settlement(&s.session, p)));
+    out.push(Effect::Terminal(
+        p.key,
+        evidence(status_event(AgentStatus::Idle)),
+    ));
+    s.foreground = None;
+    Ok(out)
+}
+
+fn prove_stop(s: &State, view: &View<'_>, msg: &Message) -> sdk::Result<Effects> {
+    if !matches!((view.cause, msg), (Cause::Response(step), Message::Reply(Ok(v))) if s.foreground.as_ref().is_some_and(|p| p.key == step.key && p.cancelled && v["stopReason"] == "cancelled"))
+    {
+        return Ok(vec![]);
+    }
+    let Some(stop) = s.foreground.as_ref().and_then(|p| p.stop) else {
+        return Ok(vec![]);
+    };
+    let step = view
+        .step(stop)
+        .filter(|_| view.committed(stop))
+        .ok_or_else(unconfirmed)?;
+    Ok(vec![
+        Effect::Prove(step),
+        Effect::RequireVerifiedTeardown(stop),
+    ])
+}
+
+fn finalize_prompt(
+    domain: Domain<'_>,
+    view: &View<'_>,
+    _: Option<&Message>,
+) -> sdk::Result<Effects> {
+    let (Domain::Session(s), Cause::Cleanup(key, true)) = (domain, view.cause) else {
+        return Err(unconfirmed());
+    };
+    let p = s
+        .foreground
+        .take()
+        .filter(|p| p.key == key && p.cancelled)
+        .ok_or_else(unconfirmed)?;
+    Ok(vec![
+        Effect::Candidate(
+            key,
+            if p.prompt.text.is_none() {
+                Settlement::Run
+            } else {
+                Settlement::CancelledBeforeAdmission
+            },
+            vec![],
+        ),
+        effect(
+            key,
+            RuntimeEventKind::PromptCancelled {
+                request_id: p.prompt.id.to_string(),
+                session_id: s.session.to_string(),
+            },
+        ),
+        turn_end(key, "cancelled"),
+        Effect::Terminal(key, settlement(&s.session, &p)),
+    ])
+}
+
+fn finalize_stop(_: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sdk::Result<Effects> {
+    let Cause::Cleanup(key, true) = view.cause else {
+        return Err(unconfirmed());
+    };
+    Ok(vec![Effect::Terminal(
+        key,
+        Fact::evidence(RuntimeEventKind::NativeControlFinished),
+    )])
+}
+
+fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Result<Effects> {
+    let Domain::Session(s) = domain else {
+        return Err(unconfirmed());
+    };
+    let mut out = Vec::new();
+    let p = s
+        .foreground
+        .as_mut()
+        .filter(|p| Some(p.key) == view.foreground() && view.committed(p.key));
+    match msg {
+        Some(Message::Update(update)) if update["sessionUpdate"] == "config_option_update" => {
+            let fresh = Catalog::parse(update).flatten().ok_or_else(unconfirmed)?;
+            if s.setter
+                .as_ref()
+                .is_some_and(|r| !view.active(Slot::ModelSet).any(|key| key == r.owner))
+            {
+                s.setter = None;
+            }
+            if let Some(setter) = s.setter.as_mut() {
+                if !setter.expected.confirms(&fresh.current)
+                    && s.catalog
+                        .as_ref()
+                        .is_none_or(|prev| prev.current != fresh.current)
+                {
+                    return Err(unconfirmed());
+                }
+                if setter.expected.confirms(&fresh.current) {
+                    setter.notice = Some(fresh.current);
+                }
+            } else {
+                if s.catalog
+                    .as_ref()
+                    .is_some_and(|prev| prev.current != fresh.current)
+                {
+                    return Err(unconfirmed());
+                }
+                out.push(Effect::Binding(Box::new(RuntimeEventKind::Agent(
+                    AgentEvent::Catalog(fresh.event()),
+                ))));
+                s.catalog = Some(fresh);
+            }
+        }
+        Some(Message::Update(update)) => {
+            if let Some(p) = p.filter(|_| !view.stopping()) {
+                let mut facts = vec![];
+                if let Some(id) = project_update(&mut p.prompt, update, &mut facts)? {
+                    out.extend(withdraw(
+                        &mut s.reverse,
+                        p,
+                        |pending| pending.tool == id,
+                        Retire::Negative,
+                    )?);
+                }
+                if !facts.is_empty() {
+                    admit(&s.session, &mut s.instructed, p, &mut out);
+                    out.extend(facts.into_iter().map(|f| timeline(p.key, f)));
+                }
+            }
+        }
+        Some(Message::Withdraw(id)) => {
+            if let Some(p) = p {
+                out.extend(withdraw(
+                    &mut s.reverse,
+                    p,
+                    |pending| &pending.id == id,
+                    if view.stopping() {
+                        Retire::Stop
+                    } else {
+                        Retire::Negative
+                    },
+                )?);
+            }
+        }
+        _ => return Err(unconfirmed()),
+    }
+    Ok(out)
+}
+
+fn decision_key(key: Attempt, review: &Pending) -> DecisionKey {
+    DecisionKey {
+        owner: key,
+        kind: DecisionKind::Tool,
+        request: review.key.request_id.clone(),
+    }
+}
+
+fn head<'a>(p: Option<&'a Foreground>, d: &DecisionKey) -> Option<&'a Pending> {
+    let p = p.filter(|p| p.key == d.owner && p.stop.is_none())?;
+    p.prompt
+        .approvals
+        .front()
+        .filter(|r| r.key.request_id == d.request && p.prompt.tools.contains_key(&r.tool))
+}
+
+impl Negative {
+    fn encode(self) -> sdk::Result<Vec<u8>> {
+        encode(if self.method_error {
+            rpc_error(self.id, -32601, "Unsupported DSH ACP client method")
+        } else {
+            permission(self.id, None)
+        })
+    }
+}
+impl Reverse {
+    fn queue(
+        &mut self,
+        id: Value,
+        decision: Option<String>,
+        method_error: bool,
+    ) -> sdk::Result<u64> {
+        if self.refusals.len() >= 32 + e_runtime::CONTROL_CAPACITY {
+            return Err(unconfirmed());
+        }
+        self.next = self.next.checked_add(1).ok_or_else(unconfirmed)?;
+        self.refusals.insert(
+            self.next,
+            Negative {
+                id,
+                decision,
+                method_error,
+            },
+        );
+        Ok(self.next)
+    }
+
+    fn refuse(
+        &mut self,
+        id: Value,
+        decision: Option<String>,
+        method_error: bool,
+    ) -> sdk::Result<Effect> {
+        Ok(Effect::RefuseReverse {
+            token: self.queue(id, decision, method_error)?,
+            deadline: Instant::now() + WRITE_LIMIT,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Retire {
+    Negative,
+    Stop,
+}
+fn withdraw(
+    reverse: &mut Reverse,
+    p: &mut Foreground,
+    matches: impl Fn(&Pending) -> bool,
+    how: Retire,
+) -> sdk::Result<Effects> {
+    let mut out = vec![];
+    let head = p
+        .prompt
+        .approvals
+        .front()
+        .filter(|r| matches(r))
+        .map(|r| r.key.clone());
+    while let Some(index) = p.prompt.approvals.iter().position(&matches) {
+        let pending = p.prompt.approvals.remove(index).expect("matched review");
+        out.push(Effect::Close(decision_key(p.key, &pending)));
+        if head.as_ref() == Some(&pending.key) {
+            out.push(interact(
+                p.key,
+                InteractionEvent::ApprovalWithdrawn {
+                    key: pending.key.clone(),
+                },
+            ));
+        }
+        if matches!(how, Retire::Negative)
+            && !reverse
+                .refusals
+                .values()
+                .any(|r| r.decision.as_deref() == Some(&pending.key.request_id))
+        {
+            out.push(reverse.refuse(pending.id, Some(pending.key.request_id), false)?);
+        }
+    }
+    if head.is_some() {
+        out.extend(
+            p.prompt
+                .approvals
+                .front()
+                .map(|n| interact(p.key, n.event.clone())),
+        );
+    }
+    Ok(out)
+}
+
+fn reverse_call(
+    domain: Domain<'_>,
+    view: &View<'_>,
+    message: Option<&Message>,
+) -> sdk::Result<Effects> {
+    let (Domain::Session(s), Some(Message::Reverse(id, method, params))) = (domain, message) else {
+        return Err(unconfirmed());
+    };
+    if method != "session/request_permission" {
+        return Ok(vec![s.reverse.refuse(id.clone(), None, true)?]);
+    }
+    let Some(p) = s.foreground.as_mut().filter(|p| {
+        Some(p.key) == view.foreground()
+            && view.committed(p.key)
+            && !view.stopping()
+            && params["sessionId"] == *s.session
+    }) else {
+        return Ok(vec![s.reverse.refuse(id.clone(), None, false)?]);
+    };
+    if s.reverse.seen.len() >= 4096 {
+        return Err(unconfirmed());
+    }
+    let mut out = vec![];
+    if !s.reverse.seen.insert(id.clone()) {
+        if p.prompt.approvals.iter().any(|r| &r.id == id) {
+            out.extend(withdraw(
+                &mut s.reverse,
+                p,
+                |r| &r.id == id,
+                Retire::Negative,
+            )?);
+        } else if !s.reverse.refusals.values().any(|r| &r.id == id) {
+            out.push(s.reverse.refuse(id.clone(), None, false)?);
+        }
+    } else if let Some(pending) = (p.prompt.approvals.len() < 32)
+        .then(|| review(p.key.binding, &mut p.prompt, id.clone(), params))
+        .flatten()
+    {
+        admit(&s.session, &mut s.instructed, p, &mut out);
+        out.push(Effect::Open(decision_key(p.key, &pending)));
+        if p.prompt.approvals.is_empty() {
+            out.push(interact(p.key, pending.event.clone()));
+        }
+        p.prompt.approvals.push_back(pending);
+        return Ok(out);
+    } else {
+        out.push(s.reverse.refuse(id.clone(), None, false)?);
+    }
+    out.push(interact(
+        p.key,
+        e_agent_adapter::permission::review_declined(
+            "incomplete, repeated or excessive DSH tool request",
+        ),
+    ));
+    Ok(out)
+}
+
+fn decide(
+    _: Context,
+    lease: Lease<sdk::ToolDecision>,
+    sdk::ToolDecision(key, choice): sdk::ToolDecision,
+) -> sdk::Workflow {
+    Box::pin(async move {
+        let bytes = lease.decision().and_then(|d| {
+            lease
+                .transition(|domain| {
+                    let Domain::Decision(p, reverse) = domain else {
+                        return Err(unconfirmed());
+                    };
+                    let review = head(p.as_ref(), &d)
+                        .filter(|r| r.key == key)
+                        .ok_or_else(stale_review)?;
+                    let declined = Acp::declined(&review.event, choice);
+                    let selected = match choice {
+                        ApprovalDecision::Approve => Some(review.allow.as_str()),
+                        ApprovalDecision::Deny if declined => None,
+                        ApprovalDecision::Deny => review.deny.as_deref(),
+                    };
+                    let bytes = encode(permission(review.id.clone(), selected))?;
+                    if reverse.prepared.len() >= 32 + e_runtime::CONTROL_CAPACITY
+                        && !reverse.prepared.contains_key(&d)
+                    {
+                        return Err(unconfirmed());
+                    }
+                    reverse.prepared.insert(
+                        d,
+                        Answer {
+                            owner: lease.key(),
+                            declined,
+                        },
+                    );
+                    Ok(bytes)
+                })
+                .and_then(|r| r)
+        });
+        match bytes {
+            Ok(bytes) => lease.reply_once(bytes, Instant::now() + WRITE_LIMIT).await,
+            Err(e) => lease.fail(e),
+        }
+    })
+}
+
+fn model_get(ctx: Context, lease: Lease<sdk::ModelGet>, _: sdk::ModelGet) -> sdk::Workflow {
+    Box::pin(async move {
+        match ctx.read(|s| s.catalog.as_ref().map(Catalog::event)) {
+            Ok(Some(c)) => lease.finish(evidence(AgentEvent::Catalog(c))),
+            Ok(None) => lease.finish(Fact::Refused(Refusal::Unavailable {
+                reason: HoldReason::NotReady(e_runtime::operation::Condition::Route),
+                observed_revision: 0,
+            })),
+            Err(e) => lease.fail(e),
+        }
+    })
+}
+
+fn unavailable_route() -> RuntimeError {
+    error(
+        RuntimeErrorKind::Rejected,
+        "DSH did not advertise the requested model or reasoning effort",
+    )
+}
+
+fn model_set(
+    _: Context,
+    mut lease: Lease<sdk::ModelSet>,
+    sdk::ModelSet(target): sdk::ModelSet,
+) -> sdk::Workflow {
+    Box::pin(async move {
+        let result = select(&mut lease, target).await;
+        match result {
+            Ok(route) => lease.finish(Fact::RouteConfirmed(route)),
+            Err(e) if e.kind == RuntimeErrorKind::Uncertain => {
+                lease.finish(Fact::Refused(Refusal::Uncertain(e)))
+            }
+            Err(e) => lease.fail(e),
+        }
+    })
+}
+
+async fn select(
+    lease: &mut Lease<sdk::ModelSet>,
+    target: ModelSelection,
+) -> sdk::Result<ModelSelection> {
+    let (changes_model, value) = lease.transition(|d| {
+        let Domain::Route(_, _, catalog, _) = d else {
+            return Err(unconfirmed());
+        };
+        let c = catalog.as_ref().ok_or_else(unavailable_route)?;
+        Ok((
+            c.current.provider != target.provider || c.current.model != target.model,
+            c.value(&target).ok_or_else(unavailable_route)?.to_owned(),
+        ))
+    })??;
+    if changes_model {
+        set(lease, Setting::Model(target.clone()), MODEL, &value).await?;
+    }
+    let effort = lease.transition(|d| {
+        let Domain::Route(_, _, catalog, _) = d else {
+            return Err(unconfirmed());
+        };
+        let c = catalog.as_ref().ok_or_else(unconfirmed)?;
+        if let Some(wanted) = &target.reasoning_effort {
+            if !c.supports_effort(wanted) {
+                return Err(if changes_model {
+                    route_uncertain("DSH changed model without the requested reasoning effort")
+                } else {
+                    unavailable_route()
+                });
+            }
+            Ok((c.current.reasoning_effort.as_ref() != Some(wanted))
+                .then(|| (Setting::Effort(target.clone()), EFFORT, wanted.clone())))
+        } else if !changes_model && c.current.reasoning_effort.is_some() {
+            let reset = c.supports_effort("");
+            Ok(Some((
+                Setting::Default(target.clone(), reset),
+                if reset { EFFORT } else { MODEL },
+                if reset { String::new() } else { value },
+            )))
+        } else {
+            Ok(None)
+        }
+    })??;
+    if let Some((expected, option, value)) = effort {
+        set(lease, expected, option, &value).await?;
+    }
+    lease.transition(|d| {
+        let Domain::Route(_, _, catalog, _) = d else {
+            return Err(unconfirmed());
+        };
+        catalog
+            .as_ref()
+            .map(|c| c.current.clone())
+            .ok_or_else(unconfirmed)
+    })?
+}
+
+async fn set(
+    lease: &mut Lease<sdk::ModelSet>,
+    expected: Setting,
+    option: &str,
+    value: &str,
+) -> sdk::Result<()> {
+    let key = lease.key();
+    let frame = lease.transition(|d| {
+        let Domain::Route(session, next, _, setter) = d else {
+            return Err(unconfirmed());
+        };
+        let (frame, _) = request(
+            session,
+            next,
+            "session/set_config_option",
+            json!({"sessionId":&**session,"configId":option,"value":value}),
+            CONFIG_LIMIT,
+        )?;
+        *setter = Some(Setter {
+            owner: key,
+            expected,
+            notice: None,
+        });
+        Ok(frame)
+    })??;
+    lease.exchange(frame).await
+}
+
+fn route_reply(
+    domain: Domain<'_>,
+    view: &View<'_>,
+    message: Option<&Message>,
+) -> sdk::Result<Effects> {
+    let (Domain::Route(_, _, catalog, setter), Cause::Response(step), Some(Message::Reply(result))) =
+        (domain, view.cause, message)
+    else {
+        return Err(unconfirmed());
+    };
+    let planned = setter
+        .take()
+        .filter(|s| s.owner == step.key)
+        .ok_or_else(unconfirmed)?;
+    let Some(next) = result
+        .as_ref()
+        .ok()
+        .and_then(Catalog::parse)
+        .flatten()
+        .filter(|c| {
+            planned.expected.confirms(&c.current) && planned.notice.is_none_or(|n| n == c.current)
+        })
+    else {
+        return Ok(vec![Effect::Terminal(
+            step.key,
+            Fact::Refused(Refusal::Uncertain(route_uncertain(
+                "DSH did not confirm the requested route; no input was sent",
+            ))),
+        )]);
+    };
+    let event = next.event();
+    *catalog = Some(next);
+    Ok(vec![
+        Effect::Binding(Box::new(RuntimeEventKind::Agent(AgentEvent::Catalog(
+            event,
+        )))),
+        Effect::Prove(step),
+    ])
+}
