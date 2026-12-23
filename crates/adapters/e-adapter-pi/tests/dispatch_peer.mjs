@@ -69,7 +69,12 @@ for await (const line of input) {
       break;
     }
     case 'get_messages': response(command, {messages:[]}); break;
-    case 'get_session_stats': response(command, {sessionId, cost:0.125}); break;
+    case 'get_session_stats':
+      response(command, {
+        sessionId: printing.message === 'stats-foreign' ? 'old-session' : sessionId,
+        cost: printing.message === 'stats-invalid' ? -1 : 0.125,
+      });
+      break;
     case 'get_commands': response(command, {commands: [
       ...tag ? [{name:'__pie_shared_steer_v4', source:'extension'}] : [],
       {name:'fixture_title', source:'extension'},
@@ -193,6 +198,7 @@ for await (const line of input) {
       const message = {role:'user', content:[{type:'text', text:command.message}], timestamp: ++timestamp};
       out({type:'message_end', message});
       response(command, {disposition:'started'});
+      if (command.message.startsWith('stats-')) end();
       if (command.message === 'stop-with-extension') {
         out({type:'extension_ui_request', method:'select', id:'stop-question', title:'Which option?', options:['a','b']});
       }

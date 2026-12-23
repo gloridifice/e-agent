@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 
-pub(crate) const COMMAND: &str = "__pie_shared_steer_v4";
+pub(super) use crate::protocol::STEER_COMMAND as COMMAND;
 pub(super) const CUSTOM: &str = "pie-shared-steer";
 const LIMIT: Duration = Duration::from_secs(15);
 

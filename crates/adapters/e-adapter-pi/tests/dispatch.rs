@@ -562,6 +562,46 @@ async fn mcp_redirect(worker: &mut Worker, owner: Attempt) -> String {
 }
 
 #[tokio::test]
+async fn settlement_projects_only_the_owned_session_cost() {
+    let mut worker = Worker::start(1, true).await;
+    for (id, text, expected) in [
+        (1, "stats-valid", vec![Some(0.125)]),
+        (2, "stats-foreign", vec![]),
+        (3, "stats-invalid", vec![None]),
+    ] {
+        worker.prompt(id, text).await;
+        worker.until(settled).await;
+        let costs = worker
+            .seen
+            .iter()
+            .filter_map(|p| {
+                if let Some(RuntimeEventKind::Agent(AgentEvent::Session(
+                    e_runtime::agent::SessionEvent::Cost { session_id, usd },
+                ))) = evidence(p)
+                {
+                    assert_eq!(p.key.unwrap().operation, OperationId(id));
+                    assert_eq!(session_id, "native-session");
+                    Some(*usd)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(costs, expected);
+        worker.seen.clear();
+    }
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|cmd| cmd["type"] == "get_session_stats")
+            .count(),
+        3
+    );
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
     let mut a = Worker::start(1, true).await;
     let mut b = Worker::start(2, true).await;

@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 
-pub(super) const COMMAND: &str = "__pie_btw_v1";
+pub(super) use crate::protocol::TEXT_COMMAND as COMMAND;
 pub(super) const STATUS: &str = "pie-btw-v1";
 pub(super) const GENERATE: Handler<Pi, Generate> = Handler {
     start,

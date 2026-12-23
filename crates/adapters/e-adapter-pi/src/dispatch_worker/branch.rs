@@ -65,11 +65,7 @@ fn status(
     if value["sourceId"].as_str() != Some(d.wire.session.as_str()) {
         return Err(uncertain());
     }
-    if let Some(result) =
-        dn.state
-            .control
-            .record(record, &d.wire.session, std::time::Instant::now())
-    {
+    if let Some(result) = dn.state.control.record(record, &d.wire.session) {
         if !view.active(Slot::Branch).any(|owner| owner == key)
             || dn.state.result.replace(result).is_some()
         {
@@ -135,7 +131,7 @@ fn prepare(
                 let command = dn
                     .state
                     .control
-                    .begin_shared(&d.wire.session, anchor, std::time::Instant::now())
+                    .begin_shared(&d.wire.session, anchor)
                     .map_err(|_| stale())?;
                 Ok((
                     staging,

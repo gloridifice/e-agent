@@ -262,9 +262,6 @@ async fn seed_empty(
             return Err(transport_error());
         }
         let output = projector.record(record);
-        if !output.commands.is_empty() {
-            return Err(transport_error());
-        }
         events.extend(output.events);
     }
 }
@@ -291,7 +288,7 @@ async fn initialize(
         .session_dir
         .clone()
         .unwrap_or_else(|| crate::session_index::project_session_root(&launch.cwd));
-    let mut projector = PiAdapter::new(&launch.cwd, &session_root).with_ledger_owned_stats();
+    let mut projector = PiAdapter::new(&launch.cwd, &session_root);
     projector.shared_extension_ui = launch.shared_extension_ui;
     let mut startup_events = if let Some(Seed::Empty(parent)) = &profile.seed {
         seed_empty(output, reader, parent.clone(), &mut projector).await?
@@ -351,9 +348,6 @@ async fn initialize(
                 _ => return Err(transport_error()),
             }
             let projection = projector.record(record);
-            if !projection.commands.is_empty() {
-                return Err(transport_error());
-            }
             startup_events.extend(projection.events);
         };
         let data = record.field("data").ok_or_else(transport_error)?;
@@ -436,9 +430,6 @@ async fn initialize(
             _ => {}
         }
         let projection = projector.record(record);
-        if !projection.commands.is_empty() {
-            return Err(transport_error());
-        }
         startup_events.extend(projection.events);
     }
     let session = session.ok_or_else(transport_error)?;

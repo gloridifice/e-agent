@@ -9,7 +9,6 @@ mod reverse;
 mod review;
 mod route;
 mod steering;
-pub(super) use steering::COMMAND as STEER_COMMAND;
 mod text;
 mod transport;
 
@@ -22,7 +21,10 @@ use std::{
 
 use e_agent_adapter::dispatch::*;
 use e_runtime::{
-    agent::{AgentEvent, AgentStatus, SessionEvent},
+    agent::{
+        AgentEvent, AgentStatus, ContentBlock, SessionEvent, TimelineEvent, TimelineFact,
+        TimelineRecord,
+    },
     operation::*,
     BackendId, Binding, ExecutionBoundary, OperationId, RuntimeError, RuntimeErrorKind,
     RuntimeEventKind, RuntimeHandle,
@@ -374,8 +376,9 @@ impl Protocol for Pi {
             Fact::RouteConfirmed(route) => selection_bytes(route),
             Fact::BranchOffered(offer) => offer.payload_bytes(),
             Fact::Evidence(event) => match &**event {
+                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                | RuntimeEventKind::SteerConsumed(record) => record_bytes(record),
                 RuntimeEventKind::Agent(event) => serialized_bound(event),
-                RuntimeEventKind::SteerConsumed(record) => serialized_bound(record),
                 RuntimeEventKind::CapturedTool { record, payload } => {
                     serialized_bound(record).saturating_add(json_heap(payload))
                 }
@@ -427,6 +430,45 @@ impl Protocol for Pi {
         };
         size_of::<Projection>().saturating_add(heap)
     }
+}
+
+// User input is retained twice (plain text and content blocks). Charging the
+// generic JSON multiplier for both rejects valid near-limit submissions.
+fn record_bytes(record: &TimelineRecord) -> usize {
+    let TimelineFact::UserMessage {
+        text,
+        content,
+        source_kind,
+        source,
+    } = &record.fact
+    else {
+        return serialized_bound(record);
+    };
+    let metadata = [
+        source_kind,
+        &source.kind,
+        &source.form,
+        &source.summary,
+        &source.producer,
+    ];
+    size_of::<TimelineRecord>()
+        + record.source_sequences.capacity() * size_of::<u64>()
+        + text.capacity()
+        + metadata
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .sum::<usize>()
+        + content.capacity() * size_of::<ContentBlock>()
+        + content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text(s)
+                | ContentBlock::Reasoning(s)
+                | ContentBlock::Image { label: s } => s.capacity(),
+                ContentBlock::Custom { namespace, kind } => namespace.capacity() + kind.capacity(),
+            })
+            .sum::<usize>()
 }
 
 fn selection_bytes(route: &e_runtime::agent::ModelSelection) -> usize {

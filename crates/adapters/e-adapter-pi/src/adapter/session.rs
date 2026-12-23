@@ -8,10 +8,7 @@ use e_runtime::agent::{
 
 use serde_json::Value;
 
-use super::super::{
-    protocol::{RpcCommand, RpcResponse},
-    session_index,
-};
+use super::super::session_index;
 
 use super::{
     content::{assistant_fact, content_parts, content_text, usage_cost_usd_nanos, user_facts},
@@ -72,13 +69,10 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
         if adapter.shared_extension_ui {
             adapter.extension_ui.clear();
         }
-        adapter.mcp.available = false;
-        if adapter.last_attached_session.is_some() {
-            adapter.btw_available = false;
-        }
-        super::retry::reset(adapter);
+        adapter.mcp_available = false;
+        adapter.retry = Default::default();
     }
-    let status = if adapter.is_streaming || adapter.retry.busy() {
+    let status = if adapter.is_streaming {
         AgentStatus::Running
     } else {
         AgentStatus::Idle
@@ -89,14 +83,7 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
     // discards a pending `/new` draft on every `Attached` and would visibly
     // switch back to the retained session.
     adapter.last_attached_session = Some(session_key.clone());
-    let mut output = if switched {
-        adapter.pending_stats_request = None;
-        adapter.stats_refresh_queued = false;
-        adapter.pending_queue = super::queue::PendingQueue::default();
-        adapter.pending_prompt_admissions.clear();
-        adapter.pending_command_prompt = None;
-        adapter.pending_skill_prompt = None;
-        adapter.pending_command_states.clear();
+    if switched {
         // `Attached` already carries the title; mirror it in the dedup key
         // so the follow-up refresh does not emit a duplicate event.
         adapter.emitted_title = adapter.session_name.clone();
@@ -119,49 +106,7 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
         let mut output = AdapterOutput::event(AgentEvent::Session(SessionEvent::Status(status)));
         output.events.extend(title_events(adapter));
         output
-    };
-    output.merge(refresh_stats(adapter));
-    output
-}
-
-pub(super) fn refresh_stats(adapter: &mut PiAdapter) -> AdapterOutput {
-    if adapter.ledger_owns_stats || adapter.last_attached_session.is_none() {
-        return AdapterOutput::default();
     }
-    if adapter.pending_stats_request.is_some() {
-        adapter.stats_refresh_queued = true;
-        return AdapterOutput::default();
-    }
-    let id = adapter.request_id("stats");
-    adapter.pending_stats_request = Some(id.clone());
-    AdapterOutput::command(RpcCommand::GetSessionStats { id: Some(id) })
-}
-
-pub(super) fn stats_response(adapter: &mut PiAdapter, response: RpcResponse) -> AdapterOutput {
-    if response.id.is_none() || response.id != adapter.pending_stats_request {
-        return AdapterOutput::default();
-    }
-    adapter.pending_stats_request = None;
-    let mut output = AdapterOutput::default();
-    if response.success {
-        if let Some(data) = response.data.as_ref().filter(|data| {
-            data.get("sessionId").and_then(Value::as_str) == Some(adapter.session_id.as_str())
-        }) {
-            if let Some(session_id) = adapter.last_attached_session.clone() {
-                output.events.push(AgentEvent::Session(SessionEvent::Cost {
-                    session_id,
-                    usd: data
-                        .get("cost")
-                        .and_then(Value::as_f64)
-                        .filter(|cost| cost.is_finite() && *cost >= 0.0),
-                }));
-            }
-        }
-    }
-    if std::mem::take(&mut adapter.stats_refresh_queued) {
-        output.merge(refresh_stats(adapter));
-    }
-    output
 }
 
 /// Status-bar title: Pi's explicit session name when set, else the first

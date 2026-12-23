@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) const MCP_GET: &str = "__pie_mcp_get_v1";
+pub(crate) const MCP_SAVE: &str = "__pie_mcp_save_v1";
+pub(crate) const MCP_OPEN: &str = "__pie_mcp_open_v1";
+pub(crate) const STEER_COMMAND: &str = "__pie_shared_steer_v4";
+pub(crate) const TEXT_COMMAND: &str = "__pie_btw_v1";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RpcCommand {

@@ -513,9 +513,6 @@ fn notice(
         _ => return Err(uncertain()),
     }
     let output = d.projector.record(record.clone());
-    if !output.commands.is_empty() {
-        return Err(uncertain());
-    }
     let mut effects = Effects::new();
     if record.kind == "compaction_start" {
         effects.push(Effect::Project(p.key, Fact::ControlAccepted));

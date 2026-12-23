@@ -1032,9 +1032,6 @@ fn stream(
         }
         // The ledger accepts only stable binding observations without an owner.
         let output = domain.projector.record(record.clone());
-        if !output.commands.is_empty() {
-            return Err(uncertain());
-        }
         return Ok(output
             .events
             .into_iter()
@@ -1118,9 +1115,6 @@ fn stream(
 
 fn project(projector: &mut PiAdapter, key: Attempt, record: &RpcRecord) -> Result<Effects> {
     let projection = projector.record(record.clone());
-    if !projection.commands.is_empty() {
-        return Err(uncertain());
-    }
     let mut payload = match record.kind.as_str() {
         "tool_execution_start" => record.field("args"),
         "tool_execution_end" => record.field("result"),

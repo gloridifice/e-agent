@@ -5,9 +5,9 @@ use serde_json::json;
 use super::*;
 use crate::protocol::ExtensionUiResponse;
 
-pub(super) const GET: &str = "__pie_mcp_get_v1";
-pub(super) const SAVE: &str = "__pie_mcp_save_v1";
-pub(super) const OPEN: &str = "__pie_mcp_open_v1";
+pub(super) use crate::protocol::MCP_GET as GET;
+pub(super) use crate::protocol::MCP_OPEN as OPEN;
+pub(super) use crate::protocol::MCP_SAVE as SAVE;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) const CATALOG: Handler<Pi, McpGet> = Handler {

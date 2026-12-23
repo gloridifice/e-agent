@@ -1,17 +1,14 @@
-//! Stateful conversion between Pi RPC and provider-neutral `e-tui` contracts.
+//! Project Pi records into session, catalog and timeline evidence.
 
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
 
-use e_runtime::{
-    action::AgentRequest,
-    agent::{
-        timeline::{TimelineFact, TimelineRecord},
-        AgentEvent, AgentStatus, CatalogEvent, CommandDescriptor, InteractionEvent, SessionEvent,
-        Skill, TimelineEvent,
-    },
+use e_runtime::agent::{
+    timeline::{TimelineFact, TimelineRecord},
+    AgentEvent, AgentStatus, CatalogEvent, CommandDescriptor, InteractionEvent, SessionEvent,
+    Skill, TimelineEvent,
 };
 use serde_json::Value;
 
@@ -19,27 +16,17 @@ use super::protocol::{RpcCommand, RpcRecord};
 
 #[derive(Debug, Default)]
 pub struct AdapterOutput {
-    pub commands: Vec<RpcCommand>,
     pub events: Vec<AgentEvent>,
 }
 
 impl AdapterOutput {
-    fn command(command: RpcCommand) -> Self {
-        Self {
-            commands: vec![command],
-            events: Vec::new(),
-        }
-    }
-
     fn event(event: AgentEvent) -> Self {
         Self {
-            commands: Vec::new(),
             events: vec![event],
         }
     }
 
     fn merge(&mut self, mut other: Self) {
-        self.commands.append(&mut other.commands);
         self.events.append(&mut other.events);
     }
 }
@@ -52,49 +39,8 @@ enum PendingExtensionUi {
     Editor,
 }
 
-struct NewSubmission {
-    record_id: Option<u64>,
-    text: String,
-    model: Option<Value>,
-    thinking_level: Option<String>,
-}
-
-struct PendingSkillPrompt {
-    id: String,
-}
-
-/// Outstanding `/reload` step. Only the companion prompt can report that the
-/// reload itself failed; catalog reads raise no extension errors.
-struct PendingReload {
-    id: String,
-    step: ReloadStep,
-    error: Option<String>,
-}
-
-#[derive(PartialEq)]
-enum ReloadStep {
-    CompanionPrompt,
-    Catalog,
-}
-
 const FAST_STATUS_KEY: &str = "pi-effort-fast";
 pub const RELOAD_COMMAND: &str = "__pie_reload_v1";
-
-const MAX_PENDING_PROMPT_ADMISSIONS: usize = 64;
-
-#[derive(Clone)]
-struct PendingPromptAdmission {
-    session_id: String,
-    counted: bool,
-}
-
-struct PendingCommandState {
-    session_id: String,
-    command_id: String,
-    counted: bool,
-    required: bool,
-    failed: bool,
-}
 
 pub struct PiAdapter {
     cwd: PathBuf,
@@ -102,7 +48,6 @@ pub struct PiAdapter {
     next_id: u64,
     next_sequence: u64,
     current_turn: u64,
-    run_generation: u64,
     is_streaming: bool,
     retry: retry::RetryState,
     session_id: String,
@@ -112,26 +57,10 @@ pub struct PiAdapter {
     derived_title: Option<String>,
     /// Last title reported to the frontend; suppresses duplicate events.
     emitted_title: Option<String>,
-    /// Id of a prompt sent for a slash command; its response triggers the
-    /// same-session state refresh that observes extension-side renames.
     fast_enabled: bool,
-    pending_command_prompt: Option<String>,
-    pending_command_states: HashMap<String, PendingCommandState>,
-    pending_prompt_state: Option<(String, u64, String)>,
-    pending_interrupt: Option<String>,
-    interrupt_due: Option<std::time::Instant>,
-    interrupt_context: Option<(String, u64)>,
-    pending_prompt_admissions: HashMap<String, PendingPromptAdmission>,
-    pending_skill_prompt: Option<PendingSkillPrompt>,
-    compaction_model: Option<Value>,
-    compaction_model_path: Option<std::path::PathBuf>,
     reload_available: bool,
     side_available: bool,
-    btw_available: bool,
-    pending_text: HashMap<String, u64>,
-    pending_reload: Option<PendingReload>,
-    mcp: mcp::McpAdapter,
-    pending_compaction: Option<compaction::Pending>,
+    mcp_available: bool,
     active_compaction_model: Option<String>,
     active_compaction_id: Option<String>,
     active_compaction_automatic: Option<bool>,
@@ -140,24 +69,12 @@ pub struct PiAdapter {
     current_model: Option<Value>,
     available_models: Vec<Value>,
     thinking_level: Option<String>,
-    pending_new: HashMap<String, NewSubmission>,
-    pending_fork: Option<fork::Pending>,
-    pending_resume: Option<String>,
-    pending_model_effort: HashMap<String, Option<String>>,
-    configuration_request: Option<String>,
-    deferred_requests: std::collections::VecDeque<AgentRequest>,
     /// Pi emits both `tool_execution_end` and the durable `message_end` for
     /// one result. Retain the id only until that duplicate message arrives.
     pending_tool_result_messages: HashSet<String>,
     preparing_tools: HashMap<u64, tool::PreparingTool>,
     extension_ui: HashMap<String, PendingExtensionUi>,
     pub(crate) shared_extension_ui: bool,
-    pub(super) permission_hook: Option<(e_runtime::Binding, String)>,
-    extension_expiry: Option<(String, std::time::Instant)>,
-    pending_queue: queue::PendingQueue,
-    pending_stats_request: Option<String>,
-    stats_refresh_queued: bool,
-    ledger_owns_stats: bool,
 }
 
 impl PiAdapter {
@@ -186,14 +103,6 @@ impl PiAdapter {
         }
     }
 
-    pub fn session_index_root(&self, workspace: &str) -> PathBuf {
-        if std::path::Path::new(workspace) == self.cwd {
-            self.session_root.clone()
-        } else {
-            super::session_index::project_session_root(std::path::Path::new(workspace))
-        }
-    }
-
     pub fn new(cwd: impl Into<PathBuf>, session_root: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
@@ -201,30 +110,15 @@ impl PiAdapter {
             next_id: 1,
             next_sequence: 1,
             current_turn: 0,
-            run_generation: 0,
             is_streaming: false,
             retry: retry::RetryState::default(),
             session_id: "pi-starting".into(),
             session_name: None,
             derived_title: None,
             emitted_title: None,
-            pending_command_prompt: None,
-            pending_command_states: HashMap::new(),
-            pending_prompt_state: None,
-            pending_interrupt: None,
-            interrupt_due: None,
-            interrupt_context: None,
-            pending_prompt_admissions: HashMap::new(),
-            pending_skill_prompt: None,
-            compaction_model: None,
-            compaction_model_path: None,
             reload_available: false,
             side_available: false,
-            btw_available: false,
-            pending_text: HashMap::new(),
-            pending_reload: None,
-            mcp: mcp::McpAdapter::default(),
-            pending_compaction: None,
+            mcp_available: false,
             active_compaction_model: None,
             active_compaction_id: None,
             active_compaction_automatic: None,
@@ -234,28 +128,11 @@ impl PiAdapter {
             current_model: None,
             available_models: Vec::new(),
             thinking_level: None,
-            pending_new: HashMap::new(),
-            pending_fork: None,
-            pending_resume: None,
-            pending_model_effort: HashMap::new(),
-            configuration_request: None,
-            deferred_requests: std::collections::VecDeque::new(),
             pending_tool_result_messages: HashSet::new(),
             preparing_tools: HashMap::new(),
             extension_ui: HashMap::new(),
             shared_extension_ui: false,
-            permission_hook: None,
-            extension_expiry: None,
-            pending_queue: queue::PendingQueue::default(),
-            pending_stats_request: None,
-            stats_refresh_queued: false,
-            ledger_owns_stats: false,
         }
-    }
-
-    pub(super) fn with_ledger_owned_stats(mut self) -> Self {
-        self.ledger_owns_stats = true;
-        self
     }
 
     pub(super) fn dispatch_skill_echo(expanded: &str, name: &str, body: &str) -> bool {
@@ -272,7 +149,6 @@ impl PiAdapter {
     pub(super) fn dispatch_state(&mut self, data: &Value) -> Vec<AgentEvent> {
         let mut output = session::state_response(self, Some(data));
         output.merge(model::available_model_catalog(self));
-        debug_assert!(output.commands.is_empty());
         output.events
     }
 
@@ -285,125 +161,8 @@ impl PiAdapter {
         self.dispatch_state(data)
     }
 
-    pub fn with_compaction_model_path(mut self, path: std::path::PathBuf) -> Self {
-        self.compaction_model_path = Some(path);
-        self
-    }
-
-    pub fn mcp_deadline(&self) -> Option<std::time::Instant> {
-        mcp::deadline(self)
-    }
-
-    pub fn tick_mcp(&mut self, now: std::time::Instant) -> AdapterOutput {
-        let mut output = mcp::tick(self, now);
-        response::drain_deferred(self, &mut output);
-        output
-    }
-
     pub fn startup_commands(&mut self) -> Vec<RpcCommand> {
         self.refresh_commands()
-    }
-
-    pub fn request(&mut self, request: AgentRequest) -> AdapterOutput {
-        if self.pending_fork.is_some()
-            && matches!(
-                request.unwrapped(),
-                AgentRequest::Input { .. }
-                    | AgentRequest::Steer { .. }
-                    | AgentRequest::ClearAsap
-                    | AgentRequest::Command { .. }
-                    | AgentRequest::NewInput { .. }
-                    | AgentRequest::ModelSet { .. }
-                    | AgentRequest::ModelGet
-                    | AgentRequest::Ping
-                    | AgentRequest::CapturePromptState { .. }
-                    | AgentRequest::Attach { .. }
-            )
-        {
-            let message = "Wait for the fork/clone operation to finish";
-            return match request.unwrapped() {
-                AgentRequest::Steer { .. } => queue::event(
-                    self,
-                    Some(e_runtime::agent::AsapQueueOperation::Submit),
-                    Some(message.into()),
-                ),
-                AgentRequest::ClearAsap => queue::event(
-                    self,
-                    Some(e_runtime::agent::AsapQueueOperation::Clear),
-                    Some(message.into()),
-                ),
-                AgentRequest::CapturePromptState { record_id } => {
-                    prompt_state::failed(self, *record_id, message)
-                }
-                _ => AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Error {
-                    code: if matches!(request.unwrapped(), AgentRequest::Command { .. }) {
-                        "command-failed"
-                    } else {
-                        "input-failed"
-                    }
-                    .into(),
-                    message: message.into(),
-                })),
-            };
-        }
-        if (self.configuration_request.is_some()
-            || self.pending_interrupt.is_some()
-            || self.pending_resume.is_some()
-            || self.pending_queue.operation.is_some()
-            || self.pending_skill_prompt.is_some()
-            || self.pending_compaction.is_some())
-            && matches!(
-                request.unwrapped(),
-                AgentRequest::Input { .. }
-                    | AgentRequest::Steer { .. }
-                    | AgentRequest::ClearAsap
-                    | AgentRequest::Command { .. }
-                    | AgentRequest::NewInput { .. }
-                    | AgentRequest::ModelSet { .. }
-                    | AgentRequest::ModelGet
-                    | AgentRequest::Ping
-                    | AgentRequest::CapturePromptState { .. }
-                    | AgentRequest::Attach { .. }
-            )
-        {
-            if self.deferred_requests.len() >= 64 {
-                let operation = match request.unwrapped() {
-                    AgentRequest::Steer { .. } => {
-                        Some(e_runtime::agent::AsapQueueOperation::Submit)
-                    }
-                    AgentRequest::ClearAsap => Some(e_runtime::agent::AsapQueueOperation::Clear),
-                    _ => None,
-                };
-                if let Some(operation) = operation {
-                    return queue::event(
-                        self,
-                        Some(operation),
-                        Some("Too many requests waiting for the model/session change".into()),
-                    );
-                }
-                if let AgentRequest::CapturePromptState { record_id } = request.unwrapped() {
-                    return prompt_state::failed(
-                        self,
-                        *record_id,
-                        "Too many requests waiting for the model/session change",
-                    );
-                }
-                return AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Error {
-                    code: if matches!(request.unwrapped(), AgentRequest::NewInput { .. }) {
-                        "new-failed"
-                    } else {
-                        "input-failed"
-                    }
-                    .into(),
-                    message: "Too many requests waiting for the model/session change".into(),
-                }));
-            }
-            self.deferred_requests.push_back(request);
-            let mut output = AdapterOutput::default();
-            response::drain_deferred(self, &mut output);
-            return output;
-        }
-        request::route(self, request)
     }
 
     pub fn record(&mut self, record: RpcRecord) -> AdapterOutput {
@@ -411,11 +170,10 @@ impl PiAdapter {
             "response" => response::dispatch(self, record),
             "extension_ui_request" => extension::request(self, record),
             "agent_start" => {
-                self.run_generation = self.run_generation.wrapping_add(1);
                 self.pending_tool_result_messages.clear();
                 self.is_streaming = true;
-                let mut output = retry::started(self);
-                output.merge(self.timeline(TimelineFact::RunStarted));
+                retry::started(self);
+                let mut output = self.timeline(TimelineFact::RunStarted);
                 output.events.push(AgentEvent::Session(SessionEvent::Status(
                     AgentStatus::Running,
                 )));
@@ -432,15 +190,9 @@ impl PiAdapter {
                 output.merge(self.timeline(TimelineFact::RunFinished));
                 let aborted = record.bool("aborted") == Some(true);
                 output.merge(retry::native_settled(self, aborted));
-                output.merge(retry::settled(self, std::time::Instant::now(), aborted));
-                output.merge(session::refresh_stats(self));
-                output.events.push(AgentEvent::Session(SessionEvent::Status(
-                    if self.retry.busy() {
-                        AgentStatus::Running
-                    } else {
-                        AgentStatus::Idle
-                    },
-                )));
+                output
+                    .events
+                    .push(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle)));
                 output
             }
             "turn_start" => {
@@ -476,22 +228,13 @@ impl PiAdapter {
                             output.merge(tool::finish_preparations(self, state));
                         }
                     }
-                    output.merge(retry::message(self, message));
-                }
-                if record.field("message").is_some_and(|message| {
-                    matches!(
-                        message.get("role").and_then(Value::as_str),
-                        Some("assistant" | "toolResult")
-                    )
-                }) {
-                    output.merge(session::refresh_stats(self));
+                    retry::message(self, message);
                 }
                 output
             }
             "tool_execution_start" => tool::tool_start(self, &record),
             "tool_execution_end" => tool::tool_end(self, &record),
             "compaction_start" => {
-                let controls_open = compaction::manual_started(self, record.string("reason"));
                 let id = self.request_id("compaction");
                 let automatic = compaction::is_automatic(record.string("reason"));
                 self.active_compaction_id = Some(id.clone());
@@ -499,20 +242,16 @@ impl PiAdapter {
                 self.active_compaction_model = if automatic {
                     None
                 } else {
-                    compaction::active_model_name(self, record.string("reason"))
+                    self.current_model.as_ref().and_then(compaction::model_name)
                 };
-                let mut output = if automatic {
+                if automatic {
                     self.timeline(TimelineFact::AutoCompactionStarted { id })
                 } else {
                     self.timeline(TimelineFact::CompactionStarted {
                         id,
                         model_name: self.active_compaction_model.clone(),
                     })
-                };
-                if controls_open {
-                    response::drain_deferred(self, &mut output);
                 }
-                output
             }
             "compaction_end" => {
                 let error = record
@@ -550,21 +289,11 @@ impl PiAdapter {
                         summary: summary.chars().take(3000).collect(),
                     });
                 }
-                output.merge(session::refresh_stats(self));
                 output
             }
             "auto_retry_start" => retry::native_scheduled(self, &record),
             "auto_retry_end" => retry::native_finished(self, &record),
             "extension_error" => {
-                // An unrelated extension failing while the catalog steps are
-                // outstanding must not turn the reload into a failure; its own
-                // error event below still reaches the frontend.
-                if let Some(pending) = self.pending_reload.as_mut() {
-                    if pending.step == ReloadStep::CompanionPrompt {
-                        pending.error =
-                            Some(record.string("error").unwrap_or("Pi reload failed").into());
-                    }
-                }
                 AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Error {
                     code: "pi-extension".into(),
                     message: record
@@ -597,7 +326,6 @@ impl PiAdapter {
         let mut native_mcp = false;
         self.reload_available = false;
         self.side_available = false;
-        self.btw_available = false;
         for command in data
             .and_then(|data| data.get("commands"))
             .and_then(Value::as_array)
@@ -607,24 +335,22 @@ impl PiAdapter {
             let Some(name) = command.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            if name == btw::COMMAND {
-                self.btw_available =
-                    command.get("source").and_then(Value::as_str) == Some("extension");
+            if name == super::protocol::TEXT_COMMAND {
                 continue;
             }
             if name == super::side::COMMAND {
                 self.side_available = true;
                 continue;
             }
-            if name == mcp::GET {
+            if name == super::protocol::MCP_GET {
                 mcp_get = true;
                 continue;
             }
-            if name == mcp::SAVE {
+            if name == super::protocol::MCP_SAVE {
                 mcp_save = true;
                 continue;
             }
-            if name == mcp::OPEN {
+            if name == super::protocol::MCP_OPEN {
                 continue;
             }
             if name == "mcp" {
@@ -634,10 +360,7 @@ impl PiAdapter {
                     .and_then(Value::as_str)
                     == Some("builtin:mcp");
             }
-            if matches!(
-                name,
-                "fork" | "clone" | super::dispatch_worker::STEER_COMMAND
-            ) {
+            if matches!(name, "fork" | "clone" | super::protocol::STEER_COMMAND) {
                 continue;
             }
             if name == RELOAD_COMMAND {
@@ -678,14 +401,13 @@ impl PiAdapter {
             commands.retain(|command| command.name != "mcp");
         }
         let mut output = AdapterOutput {
-            commands: Vec::new(),
             events: vec![
                 AgentEvent::Catalog(CatalogEvent::Commands(commands)),
                 AgentEvent::Catalog(CatalogEvent::Skills(skills)),
             ],
         };
-        if self.mcp.available != available {
-            self.mcp.available = available;
+        if self.mcp_available != available {
+            self.mcp_available = available;
             output
                 .events
                 .push(AgentEvent::Mcp(e_runtime::mcp::McpEvent::Available(
@@ -730,28 +452,10 @@ impl PiAdapter {
         ]
     }
 
-    fn model_refresh_commands(&mut self) -> Vec<RpcCommand> {
-        vec![
-            RpcCommand::GetState {
-                id: Some(self.request_id("state")),
-            },
-            RpcCommand::GetAvailableModels {
-                id: Some(self.request_id("models")),
-            },
-        ]
-    }
-
     fn request_id(&mut self, prefix: &str) -> String {
         let id = self.next_id;
         self.next_id += 1;
         format!("pie-{prefix}-{id}")
-    }
-
-    fn unsupported(&self, message: &str) -> AdapterOutput {
-        AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Error {
-            code: "pi-unsupported".into(),
-            message: message.into(),
-        }))
     }
 
     fn protocol_error(&self, message: String) -> AdapterOutput {
@@ -762,26 +466,13 @@ impl PiAdapter {
     }
 }
 
-mod btw;
 mod compaction;
-#[cfg(test)]
-mod compaction_tests;
 mod content;
-#[cfg(test)]
-mod cost_tests;
 mod extension;
 pub use extension::UNSUPPORTED_SHARED_DECISION;
-mod fork;
-mod mcp;
 mod model;
 pub(crate) use model::normalize_model_providers;
-mod prompt_state;
 mod queue;
-#[cfg(test)]
-mod queue_tests;
-#[cfg(test)]
-mod reload_tests;
-mod request;
 mod response;
 mod retry;
 mod session;
@@ -790,14 +481,11 @@ mod tool;
 
 #[cfg(test)]
 mod tests {
-    use super::super::protocol::{ExtensionUiResponse, StreamingBehavior};
     use super::*;
     use super::{
         content::user_fact,
         tool::{tool_activity, tool_result_fact},
     };
-    use e_tui::action::PromptInput;
-    use e_tui::action::QuestionAnswer;
     use e_tui::{
         agent::{
             timeline::ContentBlock,
@@ -945,282 +633,6 @@ mod tests {
                         ContentBlock::Image { label: "image".into() },
                     ]
         ));
-    }
-
-    #[test]
-    fn streaming_prompt_uses_steering_behavior() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        adapter.record(record(serde_json::json!({"type":"agent_start"})));
-        let output = adapter.request(AgentRequest::Input {
-            prompt: e_tui::PromptInput::text("next"),
-        });
-        assert!(matches!(
-            output.commands.as_slice(),
-            [RpcCommand::Prompt {
-                streaming_behavior: Some(StreamingBehavior::Steer),
-                ..
-            }]
-        ));
-    }
-
-    #[test]
-    fn explicit_steer_request_uses_steering_behavior() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        let output = adapter.request(AgentRequest::Steer {
-            prompt: e_tui::PromptInput::text("next"),
-        });
-        assert!(matches!(
-            output.commands.as_slice(),
-            [RpcCommand::Prompt {
-                streaming_behavior: Some(StreamingBehavior::Steer),
-                ..
-            }]
-        ));
-    }
-
-    fn reply_first(adapter: &mut PiAdapter, output: &AdapterOutput, data: Value) -> AdapterOutput {
-        let command = serde_json::to_value(
-            output
-                .commands
-                .iter()
-                .find(|command| !matches!(command, RpcCommand::GetSessionStats { .. }))
-                .expect("foreground command"),
-        )
-        .unwrap();
-        adapter.record(record(serde_json::json!({
-            "type": "response", "id": command["id"], "command": command["type"],
-            "success": true, "data": data,
-        })))
-    }
-
-    #[test]
-    fn deferred_new_waits_for_success_before_prompt() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        let start = adapter.request(AgentRequest::NewInput {
-            mode: "pi".into(),
-            prompt: e_tui::PromptInput::text("first"),
-        });
-        let [RpcCommand::NewSession { id: Some(id) }] = start.commands.as_slice() else {
-            panic!("expected new_session")
-        };
-        let done = adapter.record(record(serde_json::json!({
-            "type":"response", "id":id, "command":"new_session", "success":true,
-            "data":{"cancelled":false}
-        })));
-        assert!(!done
-            .commands
-            .iter()
-            .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-        let ready = reply_first(&mut adapter, &done, serde_json::json!({"sessionId":"new"}));
-        assert!(ready.commands.iter().any(
-            |command| matches!(command, RpcCommand::Prompt { message, .. } if message == "first")
-        ));
-    }
-
-    #[test]
-    fn model_and_effort_settle_before_first_skill_materializes() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        adapter.current_model = Some(serde_json::json!({"provider":"p", "id":"B"}));
-        adapter.thinking_level = Some("low".into());
-        let selected = adapter.request(AgentRequest::ModelSet {
-            provider: "p".into(),
-            model: "A".into(),
-            reasoning_effort: Some("high".into()),
-        });
-        let queued = adapter.request(AgentRequest::NewInput {
-            mode: "pi".into(),
-            prompt: PromptInput::text("/skill review"),
-        });
-        assert!(queued.commands.is_empty());
-        let effort = reply_first(
-            &mut adapter,
-            &selected,
-            serde_json::json!({"provider":"p", "id":"A"}),
-        );
-        assert!(
-            matches!(effort.commands.as_slice(), [RpcCommand::SetThinkingLevel { level, .. }] if level == "high")
-        );
-        let refresh = reply_first(&mut adapter, &effort, Value::Null);
-        let create = reply_first(
-            &mut adapter,
-            &refresh,
-            serde_json::json!({
-                "sessionId":"old", "model":{"provider":"p", "id":"A"}, "thinkingLevel":"high"
-            }),
-        );
-        assert!(matches!(
-            create.commands.as_slice(),
-            [
-                RpcCommand::GetSessionStats { .. },
-                RpcCommand::NewSession { .. }
-            ]
-        ));
-        adapter.record(record(serde_json::json!({
-            "type":"response", "id":"late-state", "command":"get_state", "success":true,
-            "data":{"sessionId":"old", "model":{"provider":"p", "id":"B"}, "thinkingLevel":"low"}
-        })));
-        let restore_model = reply_first(
-            &mut adapter,
-            &create,
-            serde_json::json!({"cancelled":false}),
-        );
-        assert!(
-            matches!(restore_model.commands.as_slice(), [RpcCommand::SetModel { model_id, .. }] if model_id == "A")
-        );
-        let restore_effort = reply_first(
-            &mut adapter,
-            &restore_model,
-            serde_json::json!({"provider":"p", "id":"A"}),
-        );
-        assert!(
-            matches!(restore_effort.commands.as_slice(), [RpcCommand::SetThinkingLevel { level, .. }] if level == "high")
-        );
-        let refresh = reply_first(&mut adapter, &restore_effort, Value::Null);
-        assert!(!refresh
-            .commands
-            .iter()
-            .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-        let prompt = reply_first(
-            &mut adapter,
-            &refresh,
-            serde_json::json!({
-                "sessionId":"new", "model":{"provider":"p", "id":"A"}, "thinkingLevel":"high"
-            }),
-        );
-        assert!(
-            matches!(prompt.commands.as_slice(), [RpcCommand::GetSessionStats { .. }, RpcCommand::Prompt { message, .. }] if message == "/skill:review")
-        );
-        assert_eq!(adapter.current_model.as_ref().unwrap()["id"], "A");
-        assert_eq!(adapter.thinking_level.as_deref(), Some("high"));
-        assert!(adapter.configuration_request.is_none());
-    }
-
-    #[test]
-    fn skill_and_message_submit_together_in_existing_and_new_sessions() {
-        for drafting in [false, true] {
-            for prefix in ["/skill:review", "/skill review"] {
-                let mut adapter = PiAdapter::new(".", "sessions");
-                adapter.is_streaming = prefix == "/skill review";
-                let text = "检查  code\n  next line  ";
-                let line = format!("{prefix} \t\n {text}");
-                let skill = if drafting {
-                    let create = adapter.request(AgentRequest::NewInput {
-                        mode: "pi".into(),
-                        prompt: PromptInput::text(line),
-                    });
-                    let refresh = reply_first(
-                        &mut adapter,
-                        &create,
-                        serde_json::json!({"cancelled":false}),
-                    );
-                    reply_first(
-                        &mut adapter,
-                        &refresh,
-                        serde_json::json!({"sessionId":"new"}),
-                    )
-                } else {
-                    adapter.request(AgentRequest::Command {
-                        line,
-                        images: vec![],
-                    })
-                };
-                let prompts: Vec<_> = skill
-                    .commands
-                    .iter()
-                    .filter_map(|command| match command {
-                        RpcCommand::Prompt { message, .. } => Some(message.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                let expected = format!("/skill:review {text}");
-                assert_eq!(prompts, [expected.as_str()]);
-                assert!(adapter
-                    .request(AgentRequest::Attach {
-                        session_id: "later".into()
-                    })
-                    .commands
-                    .is_empty());
-                let admitted = reply_first(&mut adapter, &skill, Value::Null);
-                assert!(!admitted
-                    .commands
-                    .iter()
-                    .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-                assert_eq!(
-                    admitted
-                        .commands
-                        .iter()
-                        .filter(|command| matches!(command, RpcCommand::SwitchSession { session_path, .. } if session_path == "later"))
-                        .count(),
-                    1
-                );
-                assert!(adapter.pending_skill_prompt.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn skill_trailing_prompt_is_discarded_on_failure_interrupt_or_session_change() {
-        for reason in ["failure", "interrupt", "session-change"] {
-            let mut adapter = PiAdapter::new(".", "sessions");
-            let skill = adapter.request(AgentRequest::Command {
-                line: "/skill:review must not send".into(),
-                images: vec![],
-            });
-            let [RpcCommand::Prompt { id: Some(id), .. }] = skill.commands.as_slice() else {
-                panic!("expected skill prompt");
-            };
-            if reason == "interrupt" {
-                adapter.request(AgentRequest::Interrupt);
-            } else if reason == "session-change" {
-                adapter.record(record(serde_json::json!({
-                    "type":"response", "command":"get_state", "success":true,
-                    "data":{"sessionId":"another"}
-                })));
-            }
-            let result = adapter.record(record(serde_json::json!({
-                "type":"response", "id":id, "command":"prompt",
-                "success": reason != "failure", "error":"failed"
-            })));
-            assert!(!result
-                .commands
-                .iter()
-                .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-            assert!(adapter.pending_skill_prompt.is_none());
-        }
-    }
-
-    #[test]
-    fn skill_without_body_never_sends_an_empty_followup() {
-        for line in ["/skill:review", "/skill review \t\n "] {
-            let mut adapter = PiAdapter::new(".", "sessions");
-            let skill = adapter.request(AgentRequest::Command {
-                line: line.into(),
-                images: vec![],
-            });
-            assert!(matches!(skill.commands.as_slice(),
-                [RpcCommand::Prompt { message, .. }] if message == "/skill:review"
-            ));
-            let result = reply_first(&mut adapter, &skill, Value::Null);
-            assert!(!result
-                .commands
-                .iter()
-                .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-        }
-    }
-
-    #[test]
-    fn cancelled_new_session_never_sends_the_skill() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        let create = adapter.request(AgentRequest::NewInput {
-            mode: "pi".into(),
-            prompt: PromptInput::text("/skill:review"),
-        });
-        let cancelled = reply_first(&mut adapter, &create, serde_json::json!({"cancelled":true}));
-        assert!(cancelled.commands.is_empty());
-        assert!(
-            matches!(cancelled.events.as_slice(), [AgentEvent::Interaction(InteractionEvent::Error { code, .. })] if code == "new-failed")
-        );
-        assert!(adapter.configuration_request.is_none());
     }
 
     #[test]
@@ -1546,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn extension_select_round_trips_through_question() {
+    fn extension_select_projects_a_question() {
         let mut adapter = PiAdapter::new(".", "sessions");
         let output = adapter.record(record(serde_json::json!({
             "type":"extension_ui_request", "id":"u1", "method":"select",
@@ -1555,19 +967,6 @@ mod tests {
         assert!(matches!(
             &output.events[0],
             AgentEvent::Interaction(InteractionEvent::Question { request_id, .. }) if request_id == "u1"
-        ));
-        let answer = adapter.request(AgentRequest::AnswerQuestions {
-            request_id: "u1".into(),
-            answers: vec![QuestionAnswer {
-                id: "value".into(),
-                selected: vec!["B".into()],
-                custom: None,
-            }],
-        });
-        assert!(matches!(
-            answer.commands.as_slice(),
-            [RpcCommand::ExtensionUiResponse { id, response: ExtensionUiResponse::Value { value } }]
-                if id == "u1" && value == "B"
         ));
     }
 
@@ -1601,17 +1000,6 @@ mod tests {
         assert!(matches!(
             second.events.first(),
             Some(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle)))
-        ));
-
-        // An explicit attach resets the dedup key so re-attaching the current
-        // session still reports a real attach.
-        adapter.request(AgentRequest::Attach {
-            session_id: "sessions/a.jsonl".into(),
-        });
-        let third = adapter.record(get_state_record("s3", "sessions/a.jsonl"));
-        assert!(matches!(
-            third.events.first(),
-            Some(AgentEvent::Session(SessionEvent::Attached(_)))
         ));
     }
 
@@ -1666,117 +1054,5 @@ mod tests {
             renamed.events.first(),
             Some(AgentEvent::Session(SessionEvent::Status(_)))
         ));
-    }
-
-    #[test]
-    fn first_prompt_reports_its_title_immediately() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        adapter.record(unnamed_get_state("s1", "sessions/a.jsonl"));
-
-        let output = adapter.request(AgentRequest::Input {
-            prompt: PromptInput::text("Fix the login bug"),
-        });
-        assert!(matches!(
-            output.commands.first(),
-            Some(RpcCommand::Prompt { .. })
-        ));
-        assert_eq!(title_event(&output), Some(&"Fix the login bug".to_owned()));
-
-        // Later prompts keep the first message as the title.
-        let output = adapter.request(AgentRequest::Input {
-            prompt: PromptInput::text("And another thing"),
-        });
-        assert_eq!(title_event(&output), None);
-    }
-
-    #[test]
-    fn new_session_prompt_reports_its_title_once_the_switch_settles() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        adapter.record(unnamed_get_state("s1", "sessions/a.jsonl"));
-
-        let commands = adapter
-            .request(AgentRequest::NewInput {
-                mode: "chat".into(),
-                prompt: PromptInput::text("Fix the login bug"),
-            })
-            .commands;
-        assert!(matches!(
-            commands.as_slice(),
-            [RpcCommand::NewSession { .. }]
-        ));
-
-        let command = serde_json::to_value(&commands[0]).unwrap();
-        let output = adapter.record(record(serde_json::json!({
-            "type":"response", "id":command["id"], "command":"new_session", "success":true
-        })));
-        assert_eq!(title_event(&output), None);
-        assert!(matches!(
-            output.commands.first(),
-            Some(RpcCommand::SetModel { .. })
-        ));
-        let refresh = reply_first(
-            &mut adapter,
-            &output,
-            serde_json::json!({"provider":"openai", "id":"gpt-5"}),
-        );
-        assert!(matches!(
-            refresh.commands.first(),
-            Some(RpcCommand::GetState { .. })
-        ));
-        let attached = reply_first(
-            &mut adapter,
-            &refresh,
-            serde_json::json!({
-                "sessionId":"s2", "sessionFile":"sessions/b.jsonl", "isStreaming":false,
-                "model":{"provider":"openai", "id":"gpt-5"}
-            }),
-        );
-        assert!(attached
-            .commands
-            .iter()
-            .any(|command| matches!(command, RpcCommand::Prompt { .. })));
-        assert!(matches!(
-            attached.events.first(),
-            Some(AgentEvent::Session(SessionEvent::Attached(attached)))
-                if attached.title.is_none()
-        ));
-
-        // ...and the opening prompt's user message reports the title.
-        let output = adapter.record(record(serde_json::json!({
-            "type":"message_end", "message":{"role":"user","content":"Fix the login bug"}
-        })));
-        assert_eq!(title_event(&output), Some(&"Fix the login bug".to_owned()));
-    }
-
-    #[test]
-    fn command_prompt_refreshes_state_to_report_renames() {
-        let mut adapter = PiAdapter::new(".", "sessions");
-        adapter.record(unnamed_get_state("s1", "sessions/a.jsonl"));
-
-        let output = adapter.request(AgentRequest::Command {
-            line: "/name New name".into(),
-            images: Vec::new(),
-        });
-        assert!(matches!(
-            output.commands.as_slice(),
-            [RpcCommand::Prompt { .. }]
-        ));
-
-        let refresh = reply_first(&mut adapter, &output, Value::Null);
-        assert!(matches!(
-            refresh.commands.as_slice(),
-            [RpcCommand::GetState { .. }]
-        ));
-
-        let state = adapter.record(record(serde_json::json!({
-            "type":"response", "id":"s2", "command":"get_state", "success":true,
-            "data":{
-                "sessionId":"sess-1",
-                "sessionFile":"sessions/a.jsonl",
-                "sessionName":"New name",
-                "isStreaming":false
-            }
-        })));
-        assert_eq!(title_event(&state), Some(&"New name".to_owned()));
     }
 }

@@ -168,9 +168,6 @@ pub(super) async fn execute<Q>(lease: &mut OpLease<Pi, Q>, report_acceptance: bo
         let mut events = d.projector.dispatch_state(data);
         for response in [commands, models] {
             let output = d.projector.record(response);
-            if !output.commands.is_empty() {
-                return Err(uncertain());
-            }
             events.extend(output.events);
         }
         Ok(events)

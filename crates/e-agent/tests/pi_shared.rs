@@ -2536,11 +2536,15 @@ fn emit(value: Value) {
 }
 
 fn finish_pi_turn(text: &str) {
+    end_pi_turn(text);
+    emit(json!({"type":"agent_settled"}));
+}
+
+fn end_pi_turn(text: &str) {
     let assistant =
         json!({"role":"assistant","content":[{"type":"text","text":text}],"stopReason":"stop"});
     emit(json!({"type":"message_end","message":assistant}));
     emit(json!({"type":"turn_end","message":assistant}));
-    emit(json!({"type":"agent_settled"}));
 }
 
 fn codex_fixture() {

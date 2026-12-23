@@ -713,7 +713,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
         };
         match command {
             "get_state" => reply(
-                json!({"sessionId":"checkpoints-pi","sessionFile":session,"isStreaming":false,"model":model,"thinkingLevel":"off"}),
+                json!({"sessionId":"checkpoints-pi","sessionFile":session,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" => {
                 reply(json!({"commands":[{"name":"__pie_btw_v1","source":"extension"}]}))
@@ -831,7 +831,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                             json!({"type":"tool_execution_end","toolCallId":"tail-command","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":PRIVATE_OUTPUT}],"details":{"exitCode":7}}}),
                         );
                     }
-                    finish_pi_turn(REPLY);
+                    end_pi_turn(REPLY);
                     if text == "Early turn 2" {
                         emit(json!({"type":"compaction_start","reason":"threshold"}));
                         let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
@@ -843,6 +843,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                             );
                         }
                     }
+                    emit(json!({"type":"agent_settled"}));
                 }
             }
             _ => panic!("unexpected Pi request: {command}"),

@@ -1,4 +1,4 @@
-use e_runtime::{AgentRequest, ApprovalDecision, ApprovalKey, ToolOperation as Op};
+use e_runtime::ToolOperation as Op;
 
 /// Adapters bind requests to live native calls before passing their evidence here.
 /// Only use a native override if a subsequent turn can narrow it without killing work.
@@ -12,9 +12,6 @@ pub trait Handler {
 
     fn native_turn_policy(&self) -> bool {
         false
-    }
-    fn answer(&self, key: ApprovalKey, decision: ApprovalDecision) -> AgentRequest {
-        AgentRequest::DecideApproval { key, decision }
     }
 }
 

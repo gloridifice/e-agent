@@ -1,10 +1,8 @@
 //! Correlated, non-replacing preparation of an independent native conversation.
 
-use std::time::{Duration, Instant};
-
 use e_runtime::{
     agent::ModelSelection,
-    side::{SidePreparationResult, SideSessionKind, SideSessionSeed},
+    side::{SidePreparationResult, SideSessionSeed},
 };
 use serde::Deserialize;
 
@@ -22,31 +20,15 @@ pub(super) fn is_chooser(record: &RpcRecord) -> bool {
             .is_some_and(|title| title.starts_with(CHOOSER_PREFIX))
 }
 const MAX_CONTROL_BYTES: usize = 512 * 1024;
-const PREPARATION_TIMEOUT: Duration = Duration::from_secs(75);
-
-pub fn is_control_record(record: &RpcRecord) -> bool {
-    if record.kind == "response" {
-        return record
-            .string("id")
-            .is_some_and(|id| id.starts_with("pie-side-"));
-    }
-    record.kind == "extension_ui_request"
-        && extension_ui_request(record).is_ok_and(|request| {
-            request.method == "setStatus" && request.status_key.as_deref() == Some(STATUS_KEY)
-        })
-}
-
 struct Pending {
     id: String,
     source: String,
-    deadline: Option<Instant>,
 }
 
 #[derive(Default)]
 pub struct SideSessionControl {
     pending: Option<Pending>,
     next_id: u64,
-    destination: Option<std::path::PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -55,7 +37,6 @@ struct Control {
     outcome: String,
     message: Option<String>,
     session: Option<String>,
-    directory: Option<std::path::PathBuf>,
     persisted: Option<bool>,
     cwd: Option<String>,
     model: Option<Route>,
@@ -71,50 +52,16 @@ struct Route {
 }
 
 impl SideSessionControl {
-    pub fn take_destination(&mut self) -> Option<std::path::PathBuf> {
-        self.destination.take()
-    }
-
-    pub fn begin(
-        &mut self,
-        source: &str,
-        kind: SideSessionKind,
-        now: Instant,
-    ) -> Result<RpcCommand, String> {
-        let kind = match kind {
-            SideSessionKind::Clone => "clone",
-            SideSessionKind::New => "new",
-            SideSessionKind::Fork => "fork",
-            SideSessionKind::ForkLatest => "fork-latest",
-        };
-        self.begin_control(source, kind, None, now)
-    }
-
     pub(crate) fn begin_shared(
         &mut self,
         source: &str,
         before: Option<u64>,
-        now: Instant,
     ) -> Result<RpcCommand, String> {
-        self.begin_control(
-            source,
-            if before.is_some() {
-                "fork-anchor"
-            } else {
-                "clone-head"
-            },
-            before,
-            now,
-        )
-    }
-
-    fn begin_control(
-        &mut self,
-        source: &str,
-        kind: &str,
-        before: Option<u64>,
-        now: Instant,
-    ) -> Result<RpcCommand, String> {
+        let kind = if before.is_some() {
+            "fork-anchor"
+        } else {
+            "clone-head"
+        };
         if self.pending.is_some() {
             return Err("A side session is already being prepared".into());
         }
@@ -133,7 +80,6 @@ impl SideSessionControl {
         self.pending = Some(Pending {
             id: id.clone(),
             source: source.into(),
-            deadline: Some(now + PREPARATION_TIMEOUT),
         });
         Ok(RpcCommand::Prompt {
             id: Some(id),
@@ -142,31 +88,10 @@ impl SideSessionControl {
         })
     }
 
-    pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().and_then(|pending| pending.deadline)
-    }
-
-    pub fn expire(&mut self, now: Instant) -> Option<SidePreparationResult> {
-        if !self.deadline().is_some_and(|deadline| deadline <= now) {
-            return None;
-        }
-        self.pending = None;
-        Some(SidePreparationResult::Failed(
-            "Side session preparation timed out".into(),
-        ))
-    }
-
-    pub fn invalidate(&mut self) -> Option<SidePreparationResult> {
-        self.pending
-            .take()
-            .map(|_| SidePreparationResult::Cancelled)
-    }
-
     pub fn record(
         &mut self,
         record: &RpcRecord,
         current_source: &str,
-        now: Instant,
     ) -> Option<SidePreparationResult> {
         let pending = self.pending.as_ref()?;
         if pending.source != current_source {
@@ -174,17 +99,6 @@ impl SideSessionControl {
             return Some(SidePreparationResult::Failed(
                 "The source session changed during side preparation".into(),
             ));
-        }
-        if record.kind == "response" && record.string("id") == Some(pending.id.as_str()) {
-            if record.bool("success") != Some(true) {
-                let message = record
-                    .string("error")
-                    .unwrap_or("Pi rejected side session preparation")
-                    .to_owned();
-                self.pending = None;
-                return Some(SidePreparationResult::Failed(message));
-            }
-            return None;
         }
         if record.kind != "extension_ui_request" {
             return None;
@@ -220,18 +134,9 @@ impl SideSessionControl {
             ));
         }
         match control.outcome.as_str() {
-            "selecting" => {
-                self.pending.as_mut()?.deadline = None;
-                None
-            }
-            "preparing" => {
-                let pending = self.pending.as_mut()?;
-                pending.deadline = Some(now + PREPARATION_TIMEOUT);
-                None
-            }
+            "preparing" => None,
             _ => {
                 self.pending = None;
-                self.destination = control.directory.clone();
                 Some(match control.outcome.as_str() {
                     "cancelled" => SidePreparationResult::Cancelled,
                     "unavailable" => SidePreparationResult::Unavailable,
@@ -254,14 +159,6 @@ impl SideSessionControl {
 pub struct PreparedSideFile(Option<std::path::PathBuf>);
 
 impl PreparedSideFile {
-    pub async fn materialize(
-        seed: &mut SideSessionSeed,
-        directory: Option<std::path::PathBuf>,
-        staging_root: &std::path::Path,
-    ) -> Result<Option<Self>, String> {
-        Self::materialize_bounded(seed, directory, staging_root, u64::MAX).await
-    }
-
     pub(super) async fn materialize_bounded(
         seed: &mut SideSessionSeed,
         directory: Option<std::path::PathBuf>,
@@ -338,10 +235,6 @@ impl PreparedSideFile {
 
     pub fn commit(mut self) {
         self.0.take();
-    }
-
-    pub async fn cleanup(self) {
-        let _ = self.cleanup_verified().await;
     }
 
     pub(super) async fn cleanup_verified(mut self) -> std::io::Result<()> {

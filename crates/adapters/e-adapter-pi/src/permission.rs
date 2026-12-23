@@ -1,7 +1,6 @@
 use e_agent_adapter::permission::Handler as PermissionHandler;
 use e_runtime::{
-    AgentRequest, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey, ApprovalReview,
-    ApprovalScope, ToolOperation,
+    ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope, ToolOperation,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,12 +33,6 @@ impl PermissionHandler for Handler {
             _ => ToolOperation::Native,
         })
     }
-    fn answer(&self, key: ApprovalKey, decision: ApprovalDecision) -> AgentRequest {
-        AgentRequest::ApprovalAnswer {
-            id: key.request_id,
-            allow: decision == ApprovalDecision::Approve,
-        }
-    }
 }
 
 impl Handler {
@@ -52,10 +45,6 @@ impl Handler {
             !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
         };
         (identity(&call.id) && identity(&call.tool) && call.input.is_object()).then_some(call)
-    }
-
-    pub(super) fn hook_review(key: ApprovalKey, message: &str) -> Option<(String, ApprovalReview)> {
-        Self::review(key, Self::parse_call(message)?)
     }
 
     pub(super) fn review(key: ApprovalKey, call: Call) -> Option<(String, ApprovalReview)> {

@@ -226,7 +226,7 @@ fn models(_: Context<Pi>, mut lease: OpLease<Pi, ModelGet>, _: ModelGet) -> Work
                 let domain = route_domain(d)?;
                 domain.projector.dispatch_state(&data);
                 let normalized = domain.projector.record(reply);
-                if !normalized.commands.is_empty() || normalized.events.len() != 1 {
+                if normalized.events.len() != 1 {
                     return Err(uncertain());
                 }
                 Ok(agent(normalized.events.into_iter().next().unwrap()))
@@ -509,9 +509,6 @@ fn attach(_: Context<Pi>, mut lease: OpLease<Pi, Attach>, Attach(reference): Att
                 let domain = route_domain(d)?;
                 let mut events = domain.projector.dispatch_attachment(&data);
                 let snapshot = domain.projector.record(snapshot);
-                if !snapshot.commands.is_empty() {
-                    return Err(uncertain());
-                }
                 events.extend(snapshot.events);
                 Ok(events)
             })??;
