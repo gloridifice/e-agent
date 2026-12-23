@@ -74,9 +74,13 @@ impl MessageKind {
         }
     }
 
+    fn continues_callback(self) -> bool {
+        matches!(self, Self::Callback { continuation: true })
+    }
+
     pub(super) fn gap_after(self, previous: Option<&Row>) -> f32 {
-        if self == (Self::Callback { continuation: true }) {
-            4.
+        if self.continues_callback() {
+            Block::Activity.gap_after(Some(Block::Activity))
         } else {
             self.block().gap_after(previous.map(|row| row.kind.block()))
         }
@@ -91,6 +95,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub(super) fn grouped_callback(&self, next: Option<&Row>) -> bool {
+        self.kind.continues_callback() || next.is_some_and(|row| row.kind.continues_callback())
+    }
+
     pub fn is_activity(&self) -> bool {
         matches!(self.kind, MessageKind::Activity(_))
     }
@@ -307,8 +315,9 @@ mod tests {
             let index = i + usize::from(i >= 16);
             assert_eq!(row.items, index..index + 1);
             assert!(row.fold.is_none());
+            assert_eq!(row.grouped_callback(plan.get(i + 1)), i < 20);
             if let Some(previous) = plan[..i].last() {
-                let expected = if i == 16 || i == 20 { 16. } else { 4. };
+                let expected = if i == 16 || i == 20 { 16. } else { 0. };
                 assert_eq!(row.kind.gap_after(Some(previous)), expected, "row {i}");
             }
         }

@@ -852,6 +852,9 @@ pub fn transcript(
                         .pl(px(ACTIVITY_PADDING))
                         .gap(px(8.))
                         .text_size(mono(cx, 13.))
+                        .when(row.grouped_callback(rows.get(index + 1)), |line| {
+                            line.line_height(mono(cx, ACTIVITY_HEIGHT))
+                        })
                         .child(
                             callback::result_head(
                                 label.clone(),
