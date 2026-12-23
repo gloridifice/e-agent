@@ -16,6 +16,8 @@ let title;
 let sessionId = 'native-session';
 let sessionFile;
 let login, browser, extensionAbort;
+let compactAbort, stateAfterAbort = 0;
+const waitFor = async marker => { while (!existsSync(marker)) await delay(5); };
 const mcp = existsSync('simulate-oauth');
 const extension = process.argv.find(arg => arg.endsWith('pie-permission.mjs'));
 const tag = extension && readFileSync(extension, 'utf8').match(/const title = "([^"]+)"/)[1];
@@ -53,9 +55,16 @@ for await (const line of input) {
   const command = JSON.parse(line);
   appendFileSync('writes.jsonl', JSON.stringify(command) + '\n');
   switch (command.type) {
-    case 'get_state':
-      response(command, { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: !!compaction, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort });
+    case 'get_state': {
+      const snapshot = { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: !!compaction, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort };
+      if (stateAfterAbort && ++stateAfterAbort === 3) {
+        void (async () => {
+          await waitFor('release-stop-fence');
+          response(command, existsSync('bad-stop-fence') ? {...snapshot, pendingMessageCount: 1} : snapshot);
+        })();
+      } else response(command, snapshot);
       break;
+    }
     case 'get_messages': response(command, {messages:[]}); break;
     case 'get_session_stats': response(command, {sessionId, cost:0.125}); break;
     case 'get_commands': response(command, {commands: [
@@ -64,8 +73,21 @@ for await (const line of input) {
       {name:'__pie_btw_v1', source:'extension'},
       ...mcp ? ['mcp', '__pie_mcp_get_v1', '__pie_mcp_save_v1', '__pie_mcp_open_v1', '__pie_reload_v1'].map(name => ({name, source:'extension'})) : [],
     ]}); break;
-    case 'get_available_models': response(command, {models:[{provider:'fixture', id:'initial'}, {provider:'fixture', id:'updated'}]}); break;
-    case 'set_model': model = command.modelId; response(command, {provider:command.provider, id:model}); break;
+    case 'get_available_models': response(command, {models:['initial', 'updated', 'raced'].map(id => ({provider:'fixture', id}))}); break;
+    case 'set_model': {
+      const racing = existsSync('race-compaction');
+      if (racing && compactAbort && !stateAfterAbort) process.exit(1);
+      model = command.modelId;
+      if (racing && model === 'raced' && compaction) {
+        effort = 'low';
+        const applied = model;
+        void (async () => {
+          await waitFor('release-raced-model');
+          response(command, {provider:command.provider, id:applied});
+        })();
+      } else response(command, {provider:command.provider, id:model});
+      break;
+    }
     case 'set_thinking_level':
       if (command.level === 'max') response(command, undefined, false);
       else { effort = command.level; response(command, {level:effort}); }
@@ -206,13 +228,30 @@ for await (const line of input) {
           out({type:'compaction_start', reason:'manual'});
         })();
       } else out({type:'compaction_start', reason:'manual'});
+      if (existsSync('finish-compaction-naturally')) {
+        void (async () => {
+          await waitFor('finish-compaction');
+          if (compaction !== command) process.exit(1);
+          const result = {summary:'Fixture summary', firstKeptEntryId:'kept', tokensBefore:100};
+          compaction = undefined;
+          out({type:'compaction_end', reason:'manual', aborted:false, result});
+          response(command, result);
+        })();
+      }
       break;
     case 'abort':
       if (compaction) {
         out({type:'compaction_end', reason:'manual', aborted:true});
         response(compaction, undefined, false);
         compaction = undefined;
-        response(command);
+        if (existsSync('race-compaction')) {
+          compactAbort = command;
+          void (async () => {
+            await waitFor('release-compaction-abort');
+            stateAfterAbort = 1;
+            response(command);
+          })();
+        } else response(command);
         break;
       }
       if (!printing || stopped) process.exit(1);

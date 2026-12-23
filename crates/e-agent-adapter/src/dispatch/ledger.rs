@@ -538,12 +538,30 @@ impl<P: Protocol> Ledger<P> {
         }
         Ok(())
     }
+    fn yield_selection_restoration(&mut self, owner: Owner) -> Result<bool> {
+        if !self
+            .gate
+            .yield_selection_restoration(owner)
+            .map_err(fault)?
+        {
+            return Ok(false);
+        }
+        self.retire(owner)?;
+        self.refuse(owner.key, Refusal::Failed(invalid()))?;
+        Ok(true)
+    }
+    fn reject_unwritten_step(&mut self, owner: Owner) -> Result<()> {
+        if self.yield_selection_restoration(owner)? {
+            return Ok(());
+        }
+        self.finish(owner, Fact::Refused(Refusal::Failed(invalid())))
+    }
     fn commit(&mut self, step: Step, now: Instant, bytes: &[u8]) -> Result<bool> {
         let Ok(owner) = self.gate.can_commit(step) else {
             if let Some(o) = self.gate.owner(step.key).filter(|o| {
                 self.gate.current_step(*o) == Ok(step) && self.gate.phase(*o) == Ok(Phase::Queued)
             }) {
-                self.finish(o, Fact::Refused(Refusal::Failed(invalid())))?;
+                self.reject_unwritten_step(o)?;
             }
             return Ok(false);
         };
@@ -577,7 +595,7 @@ impl<P: Protocol> Ledger<P> {
                     || e.auth.as_mut().is_some_and(|a| !a.commit(step.key))
             }
         {
-            self.finish(owner, Fact::Refused(Refusal::Failed(invalid())))?;
+            self.reject_unwritten_step(owner)?;
             return Ok(false);
         }
         self.gate.commit(step).map_err(fault)?;
@@ -1540,7 +1558,10 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             };
             let step = match queued {
                 Ok(s) => s,
-                Err(Fault::Stale) => return Ok(None),
+                Err(Fault::Stale) => {
+                    l.yield_selection_restoration(self.owner)?;
+                    return Ok(None);
+                }
                 Err(_) => return Err(uncertain()),
             };
             if let Some(rpc) = frame.rpc {

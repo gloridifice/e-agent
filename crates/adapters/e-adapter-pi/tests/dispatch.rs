@@ -97,9 +97,9 @@ impl Worker {
             .unwrap()
     }
 
-    fn authorized(&self, id: u64, cmd: RuntimeCommand, target: Target, scope: Scope) {
+    fn authorized(&self, id: u64, cmd: RuntimeCommand, target: Target, scope: Scope) -> Revoker {
         let operation = OperationId(id);
-        let auth = Revoker::issue(self.runtime.binding(), operation, scope).1;
+        let (revoker, auth) = Revoker::issue(self.runtime.binding(), operation, scope);
         self.sender()
             .try_submit(
                 CommandEnvelope {
@@ -111,6 +111,7 @@ impl Worker {
                 None,
             )
             .unwrap();
+        revoker
     }
 
     fn withdraw(&self, id: u64, steer: &SubmissionTicket, run: RunKey, approved: bool) {
@@ -220,8 +221,13 @@ impl Worker {
     }
 
     async fn saw_write(&self, predicate: impl Fn(&Value) -> bool) {
+        self.saw_writes(|frames| frames.iter().any(&predicate))
+            .await;
+    }
+
+    async fn saw_writes(&self, predicate: impl Fn(&[Value]) -> bool) {
         tokio::time::timeout(Duration::from_secs(3), async {
-            while !self.writes().iter().any(&predicate) {
+            while !predicate(&self.writes()) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
@@ -986,11 +992,9 @@ async fn set_fixture_compaction_route(worker: &mut Worker) {
     );
 }
 
-#[tokio::test]
-async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection() {
+async fn compaction_with_confirmed_route(worker: &mut Worker) -> RunKey {
     use e_runtime::shared_session::NativeControl;
-    let mut worker = Worker::start(1, true).await;
-    set_fixture_compaction_route(&mut worker).await;
+    set_fixture_compaction_route(worker).await;
     worker.authorized(
         2,
         RuntimeCommand::NativeControl(NativeControl::Compact {
@@ -1000,36 +1004,185 @@ async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection
         Scope::Control,
     );
     let run = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(rec)))) if matches!(rec.fact, TimelineFact::CompactionStarted { .. }))).await.key.unwrap().run.unwrap();
+    nested_selection(worker, 3, run, "initial", "high");
+    worker
+        .until(|p| operation(p, 3) && route_confirmed(p, "initial", "high"))
+        .await;
+    run
+}
+
+fn nested_selection(worker: &Worker, id: u64, run: RunKey, model: &str, effort: &str) -> Revoker {
     worker.authorized(
-        3,
+        id,
         RuntimeCommand::Agent(AgentRequest::ModelSet {
             provider: "fixture".into(),
-            model: "initial".into(),
-            reasoning_effort: Some("high".into()),
+            model: model.into(),
+            reasoning_effort: Some(effort.into()),
         }),
         Target::Run(run),
         Scope::Reconcile {
             owner: OperationId(2),
         },
-    );
-    worker.until(|p| p.key.is_some_and(|k| k.operation == OperationId(3)) && matches!(&p.fact, Fact::RouteConfirmed(route) if route.model == "initial" && route.reasoning_effort.as_deref() == Some("high"))).await;
-    worker.interrupt(4, run).await;
-    assert!(worker
-        .seen
-        .iter()
-        .any(|p| p.key.is_some_and(|k| k.operation == OperationId(2))
-            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))));
-    let writes = worker.writes();
-    let abort = writes
-        .iter()
-        .position(|frame| frame["type"] == "abort")
-        .unwrap();
-    assert!(writes[abort + 1..]
-        .iter()
-        .any(|frame| frame["type"] == "set_thinking_level" && frame["level"] == "high"));
-    let run = worker.prompt(5, "after-compaction").await;
-    worker.interrupt(6, run).await;
-    worker.runtime.shutdown().await.unwrap();
+    )
+}
+
+fn operation(p: &Projection, id: u64) -> bool {
+    p.key.is_some_and(|k| k.operation == OperationId(id))
+}
+
+fn route_confirmed(p: &Projection, model: &str, effort: &str) -> bool {
+    matches!(&p.fact, Fact::RouteConfirmed(route) if route.provider == "fixture" && route.model == model && route.reasoning_effort.as_deref() == Some(effort))
+}
+
+#[tokio::test]
+async fn dispatch_compaction_stop_fences_a_partially_applied_selection() {
+    for bad_fence in [false, true] {
+        let mut worker = Worker::scripted(73, true, &["race-compaction"]).await;
+        let run = compaction_with_confirmed_route(&mut worker).await;
+        nested_selection(&worker, 4, run, "raced", "medium");
+        worker.saw_write(|f| f["modelId"] == "raced").await;
+        worker
+            .sender()
+            .try_interrupt(OperationId(5), Target::Run(run))
+            .unwrap();
+        worker.saw_write(|f| f["type"] == "abort").await;
+        std::fs::write(worker.root.path().join("release-raced-model"), []).unwrap();
+        worker
+            .until(|p| operation(p, 4) && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+            .await;
+        std::fs::write(worker.root.path().join("release-compaction-abort"), []).unwrap();
+
+        // First read verifies restoration; the independent stop read is still outstanding.
+        worker
+            .saw_writes(|frames| {
+                frames
+                    .iter()
+                    .skip_while(|f| f["type"] != "abort")
+                    .filter(|f| f["type"] == "get_state")
+                    .count()
+                    == 2
+            })
+            .await;
+        worker.send(
+            6,
+            AgentRequest::Input {
+                prompt: PromptInput::text("must-not-write"),
+            },
+            Target::BindingOnly,
+        );
+        worker
+            .until(|p| {
+                operation(p, 6) && matches!(p.fact, Fact::Refused(Refusal::Unavailable { .. }))
+            })
+            .await;
+        assert!(!worker.seen.iter().any(|p| operation(p, 5)
+            && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))));
+        let writes = worker.writes();
+        let abort = writes.iter().position(|f| f["type"] == "abort").unwrap();
+        assert_eq!(writes[abort + 1]["modelId"], "initial");
+        assert_eq!(writes[abort + 2]["level"], "high");
+        assert_eq!(writes[abort + 3]["type"], "get_state");
+        assert_eq!(writes[abort + 4]["type"], "get_state");
+        assert_eq!(writes.len(), abort + 5);
+        assert!(writes.iter().all(|f| f["level"] != "medium"));
+        if bad_fence {
+            std::fs::write(worker.root.path().join("bad-stop-fence"), []).unwrap();
+        }
+        std::fs::write(worker.root.path().join("release-stop-fence"), []).unwrap();
+        if bad_fence {
+            let mut released = false;
+            while let Some(event) =
+                tokio::time::timeout(Duration::from_secs(8), worker.runtime.recv())
+                    .await
+                    .unwrap()
+            {
+                if let RuntimeEventKind::Operations(batch) = event.kind {
+                    released |= batch.facts.iter().any(|p| {
+                        (operation(p, 5)
+                            && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished)))
+                            || (operation(p, 2)
+                                && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+                    });
+                }
+            }
+            assert!(!released);
+            assert_eq!(
+                worker.runtime.join().await.unwrap_err().kind,
+                e_runtime::RuntimeErrorKind::Uncertain
+            );
+            assert_eq!(worker.writes(), writes);
+        } else {
+            worker
+                .until(|p| {
+                    operation(p, 5)
+                        && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+                })
+                .await;
+            let run = worker.prompt(7, "after-compaction-fence").await;
+            worker.interrupt(8, run).await;
+            worker.runtime.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn dispatch_compaction_finalization_waits_for_the_admitted_selection() {
+    for revoked in [false, true] {
+        let mut worker = Worker::scripted(
+            74,
+            true,
+            &["race-compaction", "finish-compaction-naturally"],
+        )
+        .await;
+        let run = compaction_with_confirmed_route(&mut worker).await;
+        let auth = nested_selection(&worker, 4, run, "raced", "medium");
+        worker.saw_write(|f| f["modelId"] == "raced").await;
+        let before_end = worker.writes();
+        std::fs::write(worker.root.path().join("finish-compaction"), []).unwrap();
+        worker.until(|p| operation(p, 2) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(rec)))) if matches!(rec.fact, TimelineFact::CompactionFinished { .. }))).await;
+        nested_selection(&worker, 5, run, "updated", "off");
+        worker
+            .until(|p| {
+                operation(p, 5) && matches!(p.fact, Fact::Refused(Refusal::Unavailable { .. }))
+            })
+            .await;
+        assert_eq!(worker.writes(), before_end);
+        if revoked {
+            auth.revoke();
+        }
+        std::fs::write(worker.root.path().join("release-raced-model"), []).unwrap();
+        worker
+            .until(|p| {
+                operation(p, 4)
+                    && if revoked {
+                        matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+                    } else {
+                        route_confirmed(p, "raced", "medium")
+                    }
+            })
+            .await;
+        worker
+            .until(|p| {
+                operation(p, 2)
+                    && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+            })
+            .await;
+        let writes = worker.writes();
+        let suffix = &writes[before_end.len()..];
+        if revoked {
+            assert_eq!(suffix.len(), 3);
+            assert_eq!(suffix[0]["modelId"], "initial");
+            assert_eq!(suffix[1]["level"], "high");
+        } else {
+            assert_eq!(suffix.len(), 5);
+            assert_eq!(suffix[0]["level"], "medium");
+            assert_eq!(suffix[1]["type"], "get_state");
+            assert_eq!(suffix[2]["modelId"], "raced");
+            assert_eq!(suffix[3]["level"], "medium");
+        }
+        assert_eq!(suffix.last().unwrap()["type"], "get_state");
+        worker.runtime.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
