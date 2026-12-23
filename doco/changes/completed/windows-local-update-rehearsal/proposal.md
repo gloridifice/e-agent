@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-23T05:01:12Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-23T05:01:12Z completed-at=2026-12-23T05:51:46Z archived-at=- -->
 # windows-local-update-rehearsal
 
 ## Purpose
@@ -11,4 +11,4 @@ Exercise a signed Windows Desktop update and its native controls on one workstat
 - Configure ordinary published builds for their own remote channel; keep local selection out of Release and rehearsal signing trust out of published builds. No production publication, full-service maintenance, or complex session recovery.
 
 ## Result
-Pending — not completed.
+Delivered a signed, resettable portable Windows rehearsal and shared Desktop-only update path. Hidden native acceptance on disposable copies verified cancellation, tamper rejection, replacement, automatic restart into the new version without a repeated offer, and unchanged sibling binaries. Release excludes local selection. Online publication and upgrades requiring companion or service replacement remain outside this acceptance.
