@@ -1,5 +1,8 @@
 use crate::{theme, typography::text};
-use yummy_gpui::kit::{App, BoxShadow, Pixels, Rems, Rgba, Styled, px, rgb};
+use yummy_gpui::kit::{
+    App, BoxShadow, ElementId, IntoElement, Pixels, Rems, Rgba, Styled, px, rgb,
+};
+use yummy_gpui::{CollapsiblePanel, Panel};
 
 #[derive(Clone, Copy, Default)]
 pub enum ControlSize {
@@ -46,6 +49,28 @@ impl ControlSize {
 pub fn control_fill(cx: &App, hover: f32) -> Rgba {
     let c = theme::colors(cx);
     super::motion::mix(c.panel, c.text, 0.12 + hover * 0.05)
+}
+
+fn panel_surface<T: Styled>(frame: T, cx: &App) -> T {
+    frame
+        .min_w_0()
+        .bg(control_fill(cx, 0.))
+        .text_color(rgb(theme::colors(cx).text))
+        .rounded(ControlSize::Default.radius(cx))
+        .border_0()
+        .inset_stroke(cx)
+}
+
+pub fn panel(cx: &App) -> Panel {
+    panel_surface(Panel::new(), cx)
+}
+
+pub fn collapsible_panel(
+    id: impl Into<ElementId>,
+    title: impl IntoElement,
+    cx: &App,
+) -> CollapsiblePanel {
+    panel_surface(CollapsiblePanel::new(id).title(title), cx)
 }
 
 pub(super) fn inset(ink: Rgba) -> BoxShadow {

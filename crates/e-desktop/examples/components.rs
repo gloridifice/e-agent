@@ -9,7 +9,7 @@ use e_native_ui::{
         form, glyph, input, motion,
         navigation::navigation,
         popup, row, shortcut,
-        surface::{ControlSize, Surface},
+        surface::{ControlSize, Surface, collapsible_panel, panel},
     },
     theme::{self, Preset},
     typography::{self, Typography, text},
@@ -620,6 +620,25 @@ impl Gallery {
                 ),
                 cx,
             ))
+            .child(form::section(self.label("面板", "Panels"), cx))
+            .child(panel(cx).child(self.label("默认填满可用宽度", "Full width by default")))
+            .child(
+                panel(cx)
+                    .full_width(false)
+                    .child(self.label("按内容宽度显示", "Fit content")),
+            )
+            .child(
+                collapsible_panel("gallery-details", self.label("详细信息", "Details"), cx)
+                    .actions(
+                        button(w, cx, "panel-dialog")
+                            .child(self.label("打开对话框", "Open dialog"))
+                            .on_click(click(cx, |s, _, _| s.dialog = true)),
+                    )
+                    .child(self.label(
+                        "点击标题折叠面板，右侧按钮可独立操作。",
+                        "Click the title to collapse. The button works independently.",
+                    )),
+            )
             .child(form::section(self.label("对话框", "Dialog"), cx))
             .child(
                 button(w, cx, "show-dialog")
