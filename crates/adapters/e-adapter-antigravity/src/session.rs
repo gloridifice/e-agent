@@ -708,6 +708,12 @@ impl Session {
         let op = Some(operation);
         let command = match envelope.command {
             RuntimeCommand::Agent(command) => command,
+            RuntimeCommand::CancelSteer => {
+                return Err(error(
+                    RuntimeErrorKind::Unsupported,
+                    "Antigravity does not expose native steering",
+                ))
+            }
             RuntimeCommand::PrepareBranch { .. } => {
                 return Err(error(
                     RuntimeErrorKind::Unsupported,

@@ -704,7 +704,7 @@ impl Chat {
         })
     }
     pub(crate) fn can_interrupt(&self) -> bool {
-        self.session.status == Status::Working
+        (self.session.status == Status::Working || !self.session.waiting.is_empty())
             && self.session.connected
             && self.session.controller
             && (self.composer.pending.is_none()

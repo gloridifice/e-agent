@@ -1059,10 +1059,31 @@ impl Demo {
                     "Force End is unavailable in fixture conversations.",
                 ),
             )),
-            Command::StopAll(key) | Command::Interrupt(key) | Command::Decide(key, _, _) => {
+            Command::WithdrawAll(..) => {}
+            Command::StopAll(key)
+            | Command::StopMain(key)
+            | Command::Interrupt(key)
+            | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };
+                let row = &mut self.rows[i];
+                if matches!(command, Command::Interrupt(_)) && !row.waiting.is_empty() {
+                    let index = row
+                        .waiting
+                        .iter()
+                        .rposition(|entry| {
+                            entry.delivery == e_runtime::prompt_queue::PromptDelivery::Asap
+                        })
+                        .unwrap_or(row.waiting.len() - 1);
+                    row.waiting.remove(index);
+                    batch.push(row.queue(key));
+                    return batch;
+                }
+                if matches!(command, Command::StopMain(_)) {
+                    row.waiting.clear();
+                    batch.push(row.queue(key));
+                }
                 if matches!(command, Command::StopAll(_)) {
                     self.rows[i].children.clear();
                     batch.push(Event::Children(key, self.rows[i].child_rows()));

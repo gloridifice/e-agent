@@ -289,6 +289,8 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Agent(AgentRequest),
+    /// Target the original steer operation, not the enclosing run.
+    CancelSteer,
     HostToolResponse(HostToolResponse),
     ExportHistory(crate::HistoryExportRequest),
     PrepareBranch {
@@ -331,7 +333,9 @@ pub enum RuntimeEventKind {
     /// Live native retry status for the owning turn, not a transcript event.
     Retrying(bool),
     /// The current run demonstrated the native correlation required for steering.
-    SteeringAvailable,
+    SteeringAvailable {
+        clear_only: bool,
+    },
     /// Private evidence that the owned prompt was cancelled and worker cleanup verified.
     /// Does not establish prompt admission or replace the prompt settlement receipt.
     PromptCancelled {
@@ -344,8 +348,12 @@ pub enum RuntimeEventKind {
     NativeCompaction(NativeCompaction),
     NativeControlFinished,
     PreparedBranch(Option<NativeContinuation>),
-    /// The backend confirmed that this operation did not enter its steering queue.
+    /// The backend confirmed non-delivery (declined or individually withdrawn).
     SteerDeferred,
+    /// Withdrawal is unconfirmed; keep the original steer open for late evidence.
+    SteerWithdrawalUnconfirmed,
+    /// Native work settled without establishing whether the steer was consumed.
+    SteerUnresolved,
     /// The backend confirmed consumption of this operation in the enclosing run.
     SteerConsumed(crate::agent::TimelineRecord),
     CallbackInput {

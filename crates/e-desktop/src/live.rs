@@ -29,8 +29,7 @@ use e_runtime::{
         self, Attachment, Intent, PendingWrite, RequestKey, SendError, SessionClient,
     },
     shared_session::{
-        Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage,
-        Update, cancellable_submission,
+        Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage, Update,
     },
 };
 use tokio::task::JoinSet;
@@ -734,6 +733,8 @@ async fn run(
             | Command::Edit(key, ..)
             | Command::RemoveQueued(key, _)
             | Command::Interrupt(key)
+            | Command::StopMain(key)
+            | Command::WithdrawAll(key, _)
             | Command::StopAll(key)
             | Command::ForceEnd(key, _)
             | Command::ResumeCallbacks(key)
@@ -886,7 +887,7 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
-        Command::StopAll(_) | Command::ForceEnd(..) => {
+        Command::StopAll(_) | Command::StopMain(_) | Command::ForceEnd(..) => {
             Event::failure(NoticeSource::Local, Kind::Stop, Some(key), reason)
         }
         _ => Event::local_error(Some(key), reason),
@@ -968,7 +969,12 @@ async fn drive(
         if client.decisions.blocked() {
             out.send(Event::Decision(key, None)).await?;
         }
-        if let Some(request) = client.pending.take() {
+        for request in client
+            .pending
+            .take()
+            .into_iter()
+            .chain(client.main_stop.take())
+        {
             if request.stopping {
                 out.send(Event::failure(NoticeSource::Local, Kind::Stop, Some(key), tr(
                     "连接中断，无法确认停止结果。请检查会话，不会自动重试。",
@@ -1046,6 +1052,7 @@ struct Client {
     binding: Option<Binding>,
     directory: Arc<Directory>,
     pending: Option<Request>,
+    main_stop: Option<Request>,
     uploading: Option<String>,
     staging: JoinSet<std::io::Result<session_client::StagedFiles>>,
     history_remaining: usize,
@@ -1142,6 +1149,7 @@ impl Client {
             binding,
             directory: Arc::default(),
             pending: None,
+            main_stop: None,
             uploading: None,
             staging: JoinSet::new(),
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
@@ -1269,11 +1277,19 @@ impl Client {
                 Ok(command) = rx.recv() => self.command(subscription, command).await?,
                 delivery = subscription.next() => {
                     let delivery = delivery?;
-                    if let Some(owner) = &delivery.request {
-                        anyhow::ensure!(self.pending.as_ref().is_some_and(|request| &request.key == owner), "unmatched desktop reply");
-                    }
                     self.transcript.replaying = delivery.replayed;
-                    self.inbound(delivery.message).await?;
+                    if delivery.request.as_ref().is_some_and(|owner| self.main_stop.as_ref().is_some_and(|stop| &stop.key == owner)) {
+                        let ServerMessage::Reply { error, .. } = delivery.message else { bail!("unexpected stop reply") };
+                        self.main_stop = None;
+                        if let Some(error) = error {
+                            self.out.send(Event::failure(NoticeSource::Service, Kind::Stop, Some(self.key), error)).await?;
+                        }
+                    } else {
+                        if let Some(owner) = &delivery.request {
+                            anyhow::ensure!(self.pending.as_ref().is_some_and(|request| &request.key == owner), "unmatched desktop reply");
+                        }
+                        self.inbound(delivery.message).await?;
+                    }
                     subscription.commit(delivery.token)?;
                 },
             }
@@ -1441,8 +1457,12 @@ impl Client {
                 ))
                 .await?;
         }
+        let main_stop = matches!(command, Command::StopMain(_));
         let deciding = matches!(command, Command::Decide(..));
-        let stopping = matches!(command, Command::StopAll(_) | Command::ForceEnd(..));
+        let stopping = matches!(
+            command,
+            Command::StopAll(_) | Command::StopMain(_) | Command::ForceEnd(..)
+        );
         let failure_kind = if stopping {
             Kind::Stop
         } else {
@@ -1492,7 +1512,7 @@ impl Client {
                 "命令目录或会话已切换，请重新确认",
                 "Commands or session changed. Confirm again.",
             ))
-        } else if matches!(&command, Command::Edit(_, target, _) | Command::RemoveQueued(_, target) if !target.entry.editable() || !self.waiting.iter().any(|row| row.same_revision(target)))
+        } else if matches!(&command, Command::Edit(_, target, _) | Command::RemoveQueued(_, target) if (matches!(command, Command::Edit(..)) && !target.entry.editable()) || !self.waiting.iter().any(|row| row.same_revision(target)))
         {
             Some(tr(
                 "排队消息已变更，操作未执行",
@@ -1503,10 +1523,12 @@ impl Client {
                 "当前只读，请先接管会话",
                 "Read-only. Take control of this session first.",
             ))
-        } else if self
-            .pending
-            .as_ref()
-            .is_some_and(|request| !request.recovering || !deciding)
+        } else if self.main_stop.is_some()
+            || (!main_stop
+                && self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|request| !request.recovering || !deciding))
         {
             Some(tr(
                 "请等待上一个请求确认",
@@ -1596,9 +1618,10 @@ impl Client {
                     text: replacement,
                 })
             }
-            Command::RemoveQueued(_, target) => Some(Action::RemoveQueuedPrompt {
-                submission: target.entry.id,
-                expected: target.entry.text.clone(),
+            Command::RemoveQueued(_, target) => Some(target.entry.withdrawal()),
+            Command::WithdrawAll(_, review) => Some(Action::WithdrawAsap {
+                submission: review.submission,
+                confirmation: Some(review.token),
             }),
             Command::CancelChild(_, task) => {
                 if !self.tasks.iter().any(|row| row.task == task) {
@@ -1607,15 +1630,25 @@ impl Client {
                 Some(Action::CancelChild { task })
             }
             Command::DiscardCallback(_, task) => Some(Action::DiscardCallback { task }),
+            Command::StopMain(_) => Some(Action::StopMain),
             Command::StopAll(_) => Some(Action::StopAll),
             Command::ForceEnd(..) => Some(Action::ForceEnd),
             Command::ResumeCallbacks(_) => Some(Action::ResumeCallbacks),
-            Command::Interrupt(_) => Some(
-                cancellable_submission(&self.transcript.queue)
-                    .map_or(Action::Interrupt, |submission| Action::CancelQueuedPrompt {
-                        submission,
-                    }),
-            ),
+            Command::Interrupt(_) => {
+                // A dispatched prompt already owns a transcript row; a native steer
+                // can also be Dispatched but stays queued until consumption.
+                let mut queued = self.transcript.queue.iter().rev().filter(|entry| {
+                    entry.display.is_none()
+                        || entry.phase != e_runtime::shared_session::SubmissionPhase::Dispatched
+                });
+                Some(
+                    queued
+                        .clone()
+                        .find(|entry| entry.delivery == PromptDelivery::Asap)
+                        .or_else(|| queued.next())
+                        .map_or(Action::Interrupt, |entry| entry.withdrawal()),
+                )
+            }
             Command::Rename(_, title) => Some(Action::Rename { title }),
             Command::TakeControl(_) => None,
             Command::SavePrompts(_, edit) => Some(Action::SavePrompts { edit }),
@@ -1705,7 +1738,12 @@ impl Client {
                     .await?;
             }
         }
-        self.pending = Some(Request {
+        let slot = if main_stop {
+            &mut self.main_stop
+        } else {
+            &mut self.pending
+        };
+        *slot = Some(Request {
             cancel_trust,
             key,
             deciding,
@@ -1781,6 +1819,14 @@ impl Client {
             }
             ServerMessage::Update { update, .. } => {
                 self.update(update).await?;
+            }
+            ServerMessage::WithdrawalRequired { review, .. } => {
+                self.pending.take().context("missing withdrawal request")?;
+                if self.main_stop.is_none() {
+                    self.out
+                        .send(Event::ConfirmWithdrawal(self.key, review))
+                        .await?;
+                }
             }
             ServerMessage::RecoveryRequired { id } => {
                 let request = self

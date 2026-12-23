@@ -92,6 +92,7 @@ impl Desktop {
             Menu::ConfirmChatPanels(..)
             | Menu::ConfirmDelete(_)
             | Menu::ConfirmTerminal(_)
+            | Menu::ConfirmWithdrawal(..)
             | Menu::ConfirmForceEnd(..) => h.menu(tr("确认操作", "Confirmation")),
             _ => h.menu(tr("菜单", "Menu")),
         }

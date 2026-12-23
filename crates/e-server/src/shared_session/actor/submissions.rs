@@ -296,6 +296,16 @@ impl Actor {
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
         self.finish_start(Some(error));
+        if let Some(id) = self
+            .scheduler
+            .discarded
+            .filter(|id| self.scheduler.head().is_some_and(|head| head.id == *id))
+        {
+            self.scheduler.remove(id);
+            let _ = self.publish_queue();
+            let _ = self.broadcast(Update::Failure(error.to_owned()));
+            return;
+        }
         if !self.scheduler.fail(error, uncertain) {
             let _ = self.broadcast(Update::Failure(error.to_owned()));
             return;
@@ -350,6 +360,32 @@ impl Actor {
         self.publish_change(undo)
     }
 
+    pub(super) async fn discard_main_input(&mut self) -> anyhow::Result<()> {
+        self.scheduler.discard_waiting_tail();
+        if self.workspace_trust.is_some() {
+            self.fail_workspace_trust("Workspace trust cancelled; the message was not sent")
+                .await;
+        }
+        let Some(id) = self.scheduler.head().map(|entry| entry.id) else {
+            return Ok(());
+        };
+        if self.scheduler.steer().is_some()
+            || self.scheduler.prompt().is_some()
+            || self.operations.record().is_some()
+        {
+            self.scheduler.discarded = Some(id);
+        } else {
+            if let Some(control) = self.operations.route_mut() {
+                control.submission = None;
+            }
+            self.scheduler.remove(id);
+            if let Err(error) = self.bindings.cancel_preparation().await {
+                self.broadcast(Update::Failure(error.to_string()))?;
+            }
+        }
+        self.publish_queue()
+    }
+
     pub(super) async fn cancel_submission(&mut self, id: u64) -> anyhow::Result<()> {
         if self
             .workspace_trust
@@ -361,6 +397,22 @@ impl Actor {
             return Ok(());
         }
         let cleanup = match self.scheduler.cancellation(id)? {
+            Cancellation::Withdraw(operation) => {
+                ensure!(
+                    !self.bindings.cleanup_unconfirmed(),
+                    "Native process cleanup could not be verified"
+                );
+                self.bindings
+                    .worker()
+                    .context("No active worker")?
+                    .command_sender()
+                    .try_send(CommandEnvelope {
+                        operation,
+                        command: RuntimeCommand::CancelSteer,
+                    })
+                    .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
+                return self.phase(SubmissionPhase::CancellingSteer);
+            }
             Cancellation::Head => {
                 ensure!(
                     self.backend != BackendId::Dsh || !self.bindings.starting(),
@@ -583,7 +635,11 @@ impl Actor {
         let operation = self.dispatch_submission(head.id, request).await?;
         if steer {
             self.scheduler.steering(operation);
-            return self.phase(SubmissionPhase::Dispatched);
+            return self.phase(if self.evidence.clear_only {
+                SubmissionPhase::Steering
+            } else {
+                SubmissionPhase::Dispatched
+            });
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);

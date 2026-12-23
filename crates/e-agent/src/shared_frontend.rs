@@ -1447,6 +1447,7 @@ impl Client {
     ) -> anyhow::Result<Option<AfterCommit>> {
         match message {
             ServerMessage::Attached { .. }
+            | ServerMessage::WithdrawalRequired { .. }
             | ServerMessage::SnapshotEvent { .. }
             | ServerMessage::SnapshotChildDecisions { .. }
             | ServerMessage::SnapshotChildTasks { .. }

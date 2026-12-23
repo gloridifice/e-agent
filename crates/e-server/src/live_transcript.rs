@@ -447,6 +447,13 @@ impl LiveTranscript {
         Ok(())
     }
 
+    pub(crate) fn leave_steer_uncertain(&mut self, op: OperationId) -> storage::Result<()> {
+        self.pending_steer
+            .take_if(|input| input.op == op)
+            .ok_or(storage::Error::Conflict("Unowned steering settlement"))?;
+        Ok(())
+    }
+
     pub(crate) async fn consume_steer(&mut self, op: OperationId) -> storage::Result<()> {
         let input = self
             .pending_steer

@@ -128,13 +128,13 @@ function registerApplicationDelegation(pi) {
     },
   });
   tool("e_capabilities", "capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", {});
-  tool("e_delegate", "delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up.", {
+  tool("e_delegate", "delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up. Specify either worktree or cwd, never both. Omit the unused field entirely, even if empty. Omit both to inherit the parent's execution directory.", {
     agent: { type: "string", enum: JSON.parse(bridgeTargets) },
     execution: { type: "string", enum: ["read_only", "workspace_write"], description: "Omit for normal tasks, including code edits. To restrict native permissions, choose from the target's optional_execution_limits in e_capabilities. workspace_write is a restriction, not a prerequisite for editing." },
     prompt: { type: "string", minLength: 1, maxLength: 16384 },
     label: { type: "string", minLength: 1, maxLength: 20, description: "Choose a short task name for the status strip (letters or digits only)." },
-    worktree: { type: "string", description: "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree." },
-    cwd: { type: "string", description: "Compatibility option: path to an existing worktree root of the parent's Git project, absolute or relative to the parent cwd. Do not combine with worktree." },
+    worktree: { type: "string", description: "Existing worktree of the parent's Git project, by exact directory name or absolute path. Does not create a worktree. Omit cwd when using worktree." },
+    cwd: { type: "string", description: "Existing worktree root of the parent's Git project, absolute or relative to the parent cwd. Omit worktree when using cwd." },
     model: { type: "string", description: "Exact provider/model-id for the target agent. If omitted, inherits the current parent model for the same agent when available; otherwise uses the target's native selection." },
     reasoning_effort: { type: "string", description: "Native reasoning effort for the specified model, where supported." },
   }, ["agent", "prompt"]);
@@ -210,8 +210,25 @@ export function registerManagedDelegation(pi) {
 }
 
 function registerSharedSteering(pi) {
-  const command = "__pie_shared_steer_v3";
+  const command = "__pie_shared_steer_v4";
+  const customType = "pie-shared-steer";
+  const withdrawn = new Set();
+  let pending;
   let active = false;
+  // Pi has no selective dequeue. Revoke the ID before finalization, redact it
+  // before persistence, and omit its empty entry on every later model request.
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "custom" || message.customType !== customType) return;
+    const id = message.details?.id;
+    if (pending === id) pending = undefined;
+    if (withdrawn.delete(id)) {
+      return { message: { ...message, content: [], details: { id, withdrawn: true } } };
+    }
+  });
+  pi.on("context", ({ messages }) => {
+    const kept = messages.filter(m => !(m.role === "custom" && m.customType === customType && m.details?.withdrawn === true));
+    if (kept.length !== messages.length) return { messages: kept };
+  });
   const finish = () => { active = false; };
   pi.on("agent_start", () => { active = true; });
   pi.on("agent_end", finish);
@@ -219,18 +236,29 @@ function registerSharedSteering(pi) {
   pi.registerCommand(command, {
     description: "Internal application steering",
     handler: async (args, ctx) => {
-      const { id, text } = JSON.parse(args);
+      const { id, text, cancel } = JSON.parse(args);
       if (typeof id !== "string" || !/^e-steer-[0-9a-f]{32}$/.test(id)) {
         throw new Error("Invalid steering identity");
       }
-      if (typeof text !== "string" || !text.trim()) {
+      if (cancel === true) {
+        if (pending !== id) {
+          ctx.ui.setStatus(command, `${id} too_late`);
+          return;
+        }
+        withdrawn.add(id);
+        pending = undefined;
+        ctx.ui.setStatus(command, `${id} withdrawn`);
+        return;
+      }
+      if (typeof text !== "string" || !text.trim() || pending || withdrawn.has(id)) {
         throw new Error("Invalid steering input");
       }
       if (!active || ctx.isIdle()) {
         ctx.ui.setStatus(command, `${id} deferred`);
         return;
       }
-      pi.sendMessage({ customType: "pie-shared-steer", content: text, display: false, details: { id } },
+      pending = id;
+      pi.sendMessage({ customType, content: text, display: false, details: { id } },
         { deliverAs: "steer", triggerTurn: true });
       ctx.ui.setStatus(command, `${id} sending`);
     },

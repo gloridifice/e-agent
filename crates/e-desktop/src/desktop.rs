@@ -2019,6 +2019,11 @@ impl Desktop {
             _ => None,
         };
         match e {
+            ConfirmWithdrawal(k, review) => {
+                if self.current == k {
+                    self.popup(Menu::ConfirmWithdrawal(k, review), w, cx);
+                }
+            }
             SetupScan(token, installed, configured) => {
                 self.setup_scan(token, Some(installed), configured)
             }

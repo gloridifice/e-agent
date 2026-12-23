@@ -153,12 +153,15 @@ impl Actor {
             Action::Submit { .. }
             | Action::ConfirmRecovery { .. }
             | Action::Interrupt
+            | Action::StopMain
             | Action::StopAll
             | Action::DiscardCallback { .. }
             | Action::AnswerQuestions { .. }
             | Action::CancelQuestions { .. } => true,
             Action::EditQueuedPrompt { submission, .. }
             | Action::RemoveQueuedPrompt { submission, .. }
+            | Action::WithdrawAsap { submission, .. }
+            | Action::WithdrawAfterTurn { submission }
             | Action::CancelQueuedPrompt { submission } => {
                 self.scheduler.ordinary(*submission).is_some()
             }

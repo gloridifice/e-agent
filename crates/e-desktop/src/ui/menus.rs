@@ -54,6 +54,7 @@ pub enum Menu {
     ConfirmTerminal(Key),
     ConfirmChatPanels(Key, ChatClose),
     ConfirmForceEnd(Key, EndFence),
+    ConfirmWithdrawal(Key, e_runtime::shared_session::WithdrawalReview),
     SessionPanels(Key),
     ReturnPanel(Key),
     RemoteModels(Key, bool),
@@ -88,6 +89,7 @@ enum Op {
     StopTerminal(Key),
     StopChatPanels(Key, ChatClose),
     RequestForceEnd(Key),
+    WithdrawAll(Key, e_runtime::shared_session::WithdrawalReview),
     ForceEnd(Key, EndFence),
     SelectPanel(Key, PanelTab),
     SizePanels(Key, bool),
@@ -154,6 +156,7 @@ impl Op {
                 | Self::Delete
                 | Self::StopTerminal(_)
                 | Self::StopChatPanels(..)
+                | Self::WithdrawAll(..)
                 | Self::ForceEnd(..) => MenuMark::Destructive,
                 _ => MenuMark::Plain,
             }
@@ -636,6 +639,10 @@ impl Desktop {
             Op::Terminal(place) => self.new_terminal(place, w, cx),
             Op::StopTerminal(k) => self.close_panel(k, w, cx),
             Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
+            Op::WithdrawAll(k, review) => {
+                self.dispatch(Command::WithdrawAll(k, review));
+                self.restore_menu_focus(w, cx);
+            }
             Op::RequestForceEnd(k) => self.request_force_end(k, w, cx),
             Op::ForceEnd(k, fence) => {
                 self.restore_menu_focus(w, cx);
@@ -995,6 +1002,10 @@ impl Desktop {
                     Op::StopTerminal(k),
                 );
             }
+            Menu::ConfirmWithdrawal(k, review) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                add(tr("全部撤回", "Withdraw all"), Op::WithdrawAll(k, review));
+            }
             Menu::ConfirmForceEnd(k, fence) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 if self.chats.get(&k).and_then(|chat| chat.can_force_end()) == Some(fence) {
@@ -1290,6 +1301,7 @@ impl Desktop {
             Menu::ConfirmDelete(_)
             | Menu::ConfirmTerminal(_)
             | Menu::ConfirmChatPanels(..)
+            | Menu::ConfirmWithdrawal(..)
             | Menu::ConfirmForceEnd(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
             Menu::Permissions(_) => list.above(p, px(6.)),
@@ -1375,6 +1387,21 @@ impl Desktop {
                     tr("终端任务仍在运行", "Terminal tasks are still running")
                 )),
                 size(w.rem_size() * 25., w.rem_size() * 3.),
+            );
+        } else if let Menu::ConfirmWithdrawal(_, review) = m {
+            let mut agent = review.agent.display_name().to_owned();
+            agent[..1].make_ascii_uppercase();
+            let count = review.count;
+            list = list.header(
+                div().p(px(10.)).child(
+                    tr(
+                        "由于 {agent} 限制，这会撤回所有插入消息（{count} 条）",
+                        "{agent} only supports withdrawing all steering messages ({count}).",
+                    )
+                    .replace("{agent}", &agent)
+                    .replace("{count}", &count.to_string()),
+                ),
+                size(w.rem_size() * 28., w.rem_size() * 4.),
             );
         } else if let Menu::ConfirmForceEnd(k, _) = m {
             list = list.header(

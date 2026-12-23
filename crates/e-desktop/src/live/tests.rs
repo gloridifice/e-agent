@@ -1038,26 +1038,81 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     }
     ipc.send(&ServerMessage::Update {
         sequence: 1,
-        update: Update::Submissions(vec![e_runtime::shared_session::Submission {
-            id: 40,
-            route: Route {
-                backend: BackendId::Pi,
-                model: None,
+        update: Update::Submissions(vec![
+            e_runtime::shared_session::Submission {
+                id: 41,
+                route: Route {
+                    backend: BackendId::Pi,
+                    model: None,
+                },
+                delivery: PromptDelivery::Asap,
+                text: "in flight".into(),
+                record: None,
+                phase: e_runtime::shared_session::SubmissionPhase::Dispatched,
+                agent_transition: false,
+                display: None,
             },
-            delivery: PromptDelivery::AfterTurn,
-            text: "original".into(),
-            record: None,
-            phase: e_runtime::shared_session::SubmissionPhase::Waiting,
-            agent_transition: false,
-            display: None,
-        }]),
+            e_runtime::shared_session::Submission {
+                id: 40,
+                route: Route {
+                    backend: BackendId::Pi,
+                    model: None,
+                },
+                delivery: PromptDelivery::AfterTurn,
+                text: "original".into(),
+                record: None,
+                phase: e_runtime::shared_session::SubmissionPhase::Waiting,
+                agent_transition: false,
+                display: None,
+            },
+        ]),
     })
     .await?;
     let Event::Queue(1, entries) = next(&events).await else {
         panic!("no waiting submission")
     };
+    commands.send(Command::Interrupt(1)).await?;
+    let Some(ClientMessage::Act {
+        id: withdrawal,
+        action:
+            Action::WithdrawAsap {
+                submission: 41,
+                confirmation: None,
+            },
+        ..
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("Esc skipped the in-flight steer")
+    };
+    commands.send(Command::StopMain(1)).await?;
+    let Some(ClientMessage::Act {
+        id: stop,
+        action: Action::StopMain,
+        ..
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("stop blocked by withdrawal or attempted another cancellation")
+    };
+    ipc.send(&ServerMessage::Reply {
+        id: stop,
+        error: None,
+    })
+    .await?;
+    ipc.send(&ServerMessage::Reply {
+        id: withdrawal,
+        error: Some("too late".into()),
+    })
+    .await?;
+    loop {
+        if let Event::Notification(notice) =
+            timeout(Duration::from_secs(5), events.recv()).await??
+        {
+            assert_eq!(notice.text, "too late");
+            break;
+        }
+    }
     commands
-        .send(Command::Edit(1, entries[0].clone(), "edited".into()))
+        .send(Command::Edit(1, entries[1].clone(), "edited".into()))
         .await?;
     let Some(ClientMessage::Act {
         id,

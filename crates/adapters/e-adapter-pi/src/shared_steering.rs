@@ -9,7 +9,8 @@ use tokio::sync::mpsc;
 
 use super::protocol::{RpcCommand, RpcRecord};
 
-pub(super) const COMMAND: &str = "__pie_shared_steer_v3";
+pub(super) const COMMAND: &str = "__pie_shared_steer_v4";
+const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 const CUSTOM: &str = "pie-shared-steer";
 const REQUEST: &str = "e-steer-";
 
@@ -25,14 +26,27 @@ struct Pending {
     id: String,
     text: String,
     ack_by: Option<Instant>,
+    cancelling: bool,
+    cancel_by: Option<Instant>,
     settled: bool,
+}
+
+impl Pending {
+    fn withdrawal(&self) -> RpcCommand {
+        RpcCommand::Prompt {
+            id: Some(format!("{}-cancel", self.id)),
+            message: format!("/{COMMAND} {}", json!({"id": self.id, "cancel": true})),
+            streaming_behavior: None,
+        }
+    }
 }
 
 type Evidence = (Option<OperationId>, RuntimeEventKind);
 
 impl Steering {
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref()?.ack_by
+        let pending = self.pending.as_ref()?;
+        pending.ack_by.or(pending.cancel_by)
     }
 
     pub async fn send(
@@ -62,10 +76,41 @@ impl Steering {
             operation,
             id,
             text: text.into(),
-            ack_by: Some(Instant::now() + Duration::from_secs(15)),
+            ack_by: Some(Instant::now() + ACK_TIMEOUT),
+            cancelling: false,
+            cancel_by: None,
             settled: false,
         });
         Ok(None)
+    }
+
+    pub fn interrupt(&mut self, rpc: &mpsc::Sender<RpcCommand>) {
+        if let Some(pending) = &mut self.pending {
+            if !pending.cancelling && rpc.try_send(pending.withdrawal()).is_ok() {
+                pending.cancelling = true;
+            }
+        }
+    }
+
+    pub async fn cancel(
+        &mut self,
+        operation: OperationId,
+        rpc: &mpsc::Sender<RpcCommand>,
+    ) -> Result<(), String> {
+        let Some(pending) = self
+            .pending
+            .as_mut()
+            .filter(|pending| pending.operation == operation && !pending.cancelling)
+        else {
+            // Consumption or deferral may already be on its way to the actor.
+            return Ok(());
+        };
+        rpc.send(pending.withdrawal())
+            .await
+            .map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
+        pending.cancelling = true;
+        pending.cancel_by = Some(Instant::now() + ACK_TIMEOUT);
+        Ok(())
     }
 
     pub fn record(&mut self, record: &RpcRecord) -> (bool, Option<Evidence>) {
@@ -86,8 +131,10 @@ impl Steering {
                 self.active = true;
                 return (
                     false,
-                    self.available
-                        .then_some((None, RuntimeEventKind::SteeringAvailable)),
+                    self.available.then_some((
+                        None,
+                        RuntimeEventKind::SteeringAvailable { clear_only: true },
+                    )),
                 );
             }
             ("agent_end" | "agent_settled", _) => {
@@ -96,12 +143,7 @@ impl Steering {
                     if let Some(pending) = &mut self.pending {
                         pending.settled = true;
                         if pending.ack_by.is_none() {
-                            return (
-                                false,
-                                self.uncertain(
-                                    "Pi settled without confirming steering consumption",
-                                ),
-                            );
+                            return (false, self.unresolved());
                         }
                     }
                 }
@@ -126,24 +168,21 @@ impl Steering {
                 if let Some(pending) = &mut self.pending {
                     let status = record
                         .string("statusText")
-                        .and_then(|text| text.split_once(' '));
-                    match status.filter(|(id, _)| *id == pending.id) {
-                        Some((_, "deferred")) if pending.ack_by.is_some() => {
+                        .and_then(|text| text.split_once(' '))
+                        .filter(|(id, _)| *id == pending.id)
+                        .map(|(_, status)| status);
+                    match (status, pending.ack_by, pending.cancelling) {
+                        (Some("withdrawn"), None, true) | (Some("deferred"), Some(_), _) => {
                             let pending = self.pending.take().unwrap();
                             return (
                                 true,
                                 Some((Some(pending.operation), RuntimeEventKind::SteerDeferred)),
                             );
                         }
-                        Some((_, "sending")) if pending.ack_by.is_some() => {
+                        (Some("sending"), Some(_), _) => {
                             pending.ack_by = None;
                             if pending.settled {
-                                return (
-                                    true,
-                                    self.uncertain(
-                                        "Pi settled without confirming steering consumption",
-                                    ),
-                                );
+                                return (true, self.unresolved());
                             }
                         }
                         _ => {}
@@ -151,11 +190,14 @@ impl Steering {
                 }
                 return (true, None);
             }
-            ("message_end", _) => {
+            ("message_start" | "message_end", _) => {
                 if let Some(message) = record.field("message").filter(|msg| {
                     msg.get("role").and_then(Value::as_str) == Some("custom")
                         && msg.get("customType").and_then(Value::as_str) == Some(CUSTOM)
                 }) {
+                    if record.kind == "message_start" {
+                        return (true, None);
+                    }
                     if let Some(pending) = &self.pending {
                         if message.pointer("/details/id").and_then(Value::as_str)
                             == Some(&pending.id)
@@ -203,11 +245,25 @@ impl Steering {
     }
 
     pub fn expire(&mut self, now: Instant) -> Option<Evidence> {
-        let pending = self.pending.as_ref()?;
+        let pending = self.pending.as_mut()?;
         if pending.ack_by.is_some_and(|deadline| now >= deadline) {
             return self.uncertain("Pi steering admission timed out");
         }
+        if pending.cancel_by.is_some_and(|deadline| now >= deadline) {
+            pending.cancel_by = None;
+            return Some((
+                Some(pending.operation),
+                RuntimeEventKind::SteerWithdrawalUnconfirmed,
+            ));
+        }
         None
+    }
+
+    fn unresolved(&mut self) -> Option<Evidence> {
+        Some((
+            Some(self.pending.take()?.operation),
+            RuntimeEventKind::SteerUnresolved,
+        ))
     }
 
     fn uncertain(&mut self, message: &str) -> Option<Evidence> {

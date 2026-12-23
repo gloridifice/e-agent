@@ -972,10 +972,13 @@ impl Actor {
                             | Action::EditQueuedPrompt { .. }
                             | Action::RemoveQueuedPrompt { .. }
                             | Action::CancelQueuedPrompt { .. }
+                            | Action::WithdrawAsap { .. }
+                            | Action::WithdrawAfterTurn { .. }
                             | Action::DiscardCallback { .. }
                             | Action::DecideWorkspaceTrust { .. }
                             | Action::ForceEnd
                             | Action::StopAll
+                            | Action::StopMain
                             | Action::SavePrompts { .. }
                             | Action::SetPermissionLevel { .. }
                             | Action::SetSessionPermission { .. }
@@ -1072,19 +1075,71 @@ impl Actor {
                             self.scheduler.remove_waiting(submission, &expected)?;
                             self.publish_queue()
                         }
+                        Action::WithdrawAfterTurn { submission } => {
+                            self.scheduler
+                                .target(submission, PromptDelivery::AfterTurn)?;
+                            self.cancel_submission(submission).await
+                        }
+                        Action::WithdrawAsap {
+                            submission,
+                            confirmation,
+                        } => {
+                            let target = self.scheduler.target(submission, PromptDelivery::Asap)?;
+                            if target.phase == SubmissionPhase::Steering && self.evidence.clear_only
+                            {
+                                let owner = (client, generation);
+                                if let Some(token) = confirmation {
+                                    let ids = self
+                                        .scheduler
+                                        .confirm_withdrawal(owner, submission, token)?;
+                                    self.cancel_submission(submission).await?;
+                                    self.scheduler.clearing(ids);
+                                } else {
+                                    let review = self.scheduler.review_withdrawal(
+                                        owner,
+                                        submission,
+                                        self.backend,
+                                    )?;
+                                    private_reply =
+                                        Some(ServerMessage::WithdrawalRequired { id, review });
+                                }
+                                Ok(())
+                            } else {
+                                ensure!(
+                                    confirmation.is_none(),
+                                    "Steering queue changed. Confirm again."
+                                );
+                                self.cancel_submission(submission).await
+                            }
+                        }
                         Action::CancelQueuedPrompt { submission } => {
+                            ensure!(
+                                !self
+                                    .scheduler
+                                    .head()
+                                    .is_some_and(|head| head.id == submission
+                                        && head.phase == SubmissionPhase::Steering),
+                                "Native withdrawal requires confirmation"
+                            );
                             self.cancel_submission(submission).await
                         }
                         Action::StopAll => self.stop_all().await,
                         Action::ForceEnd => self.force_end().await,
-                        Action::Interrupt => {
+                        Action::Interrupt | Action::StopMain => {
                             // No native event can release a callback until this actor action returns.
-                            if self.act(Action::Interrupt).await?.is_some()
-                                && self.tasks.has_callback_work()
-                            {
+                            let stopping = matches!(action, Action::StopMain);
+                            let interrupt = self.act(action).await;
+                            // Send first: candidate shutdown can wait or fail. Still discard
+                            // queued input if the active worker rejected interruption.
+                            let cleanup = if stopping {
+                                self.discard_main_input().await
+                            } else {
+                                Ok(())
+                            };
+                            if interrupt?.is_some() && self.tasks.has_callback_work() {
                                 self.set_callbacks_paused(true)?;
                             }
-                            Ok(())
+                            cleanup
                         }
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
@@ -1288,7 +1343,7 @@ impl Actor {
             match head.phase {
                 // This input is no longer withdrawable. Leave its delivery facts alone.
                 SubmissionPhase::Uncertain | SubmissionPhase::Dispatched => (),
-                SubmissionPhase::CancellingSteer => (),
+                SubmissionPhase::Steering | SubmissionPhase::CancellingSteer => (),
                 _ => self.cancel_submission(head.id).await?,
             }
             if self.scheduler.steer().is_some() {
@@ -1335,6 +1390,8 @@ impl Actor {
             | Action::EditQueuedPrompt { .. }
             | Action::RemoveQueuedPrompt { .. }
             | Action::CancelQueuedPrompt { .. }
+            | Action::WithdrawAsap { .. }
+            | Action::WithdrawAfterTurn { .. }
             | Action::SwitchWorkspace { .. } => {
                 unreachable!("handled by the session owner")
             }
@@ -1378,8 +1435,15 @@ impl Actor {
                 self.answer_child(&task, response)?;
                 return Ok(None);
             }
-            Action::Interrupt => {
+            Action::Interrupt | Action::StopMain => {
+                let stopping = matches!(action, Action::StopMain);
                 self.withdraw_history_access("cancelled");
+                if stopping
+                    && (self.scheduler.interrupt_operation().is_some()
+                        || self.operations.cancellation().is_some())
+                {
+                    return Ok(None);
+                }
                 ensure!(
                     self.operations.mcp().is_none(),
                     "Close or cancel the MCP operation before interrupting"
@@ -1393,17 +1457,26 @@ impl Actor {
                     return Ok(None);
                 }
                 ensure!(
-                    self.scheduler.steer().is_none()
+                    (stopping || self.scheduler.steer().is_none())
                         && self.scheduler.interrupt_operation().is_none(),
                     "Wait for outstanding native input or interruption"
                 );
+                let in_flight =
+                    self.scheduler.steer().is_some() || self.scheduler.prompt().is_some();
+                if stopping
+                    && !in_flight
+                    && self.status == AgentStatus::Idle
+                    && !self.antigravity_work_unconfirmed()
+                {
+                    return Ok(None);
+                }
                 if self.backend == BackendId::Dsh {
                     ensure!(
                         self.operations.cancellation().is_none(),
                         "DSH ACP cancellation is already pending"
                     );
                     ensure!(
-                        self.status != AgentStatus::Idle,
+                        stopping || self.status != AgentStatus::Idle,
                         "No active native work to interrupt"
                     );
                     let operation = self.dispatch(AgentRequest::Interrupt).await?;
@@ -1411,13 +1484,15 @@ impl Actor {
                         .start(Barrier::Cancellation(DshCancellation::Requested))?;
                     return Ok(Some(operation));
                 }
-                if self.antigravity_work_unconfirmed() && self.scheduler.is_empty() {
+                if self.antigravity_work_unconfirmed()
+                    && (self.scheduler.is_empty() || (stopping && !in_flight))
+                {
                     self.stop_unsettled_antigravity().await?;
                     return Ok(None);
                 }
-                let before_echo = self.can_interrupt_before_echo();
+                let before_echo = self.can_interrupt_before_echo() || (stopping && in_flight);
                 ensure!(
-                    self.scheduler.is_empty() || before_echo,
+                    stopping || self.scheduler.is_empty() || before_echo,
                     "Cancel waiting prompts before interrupting; use Force End if native work remains held"
                 );
                 ensure!(
@@ -1889,13 +1964,51 @@ impl Actor {
             RuntimeEventKind::PiRunAborted if self.backend == BackendId::Pi => {
                 self.fail_callback_display();
             }
-            RuntimeEventKind::SteeringAvailable => {
+            RuntimeEventKind::SteeringAvailable { clear_only } => {
+                self.evidence.clear_only = clear_only;
                 ensure!(
                     (self.backend == BackendId::Pi && operation.is_none())
                         || self.log.as_ref().is_some_and(|log| log.owns(operation)),
                     "Unexpected native steering capability"
                 );
                 self.evidence.set_steering(true);
+            }
+            RuntimeEventKind::SteerUnresolved => {
+                let steer = self
+                    .scheduler
+                    .steer()
+                    .filter(|steer| Some(*steer) == operation)
+                    .context("Unexpected steering settlement")?;
+                let id = self
+                    .scheduler
+                    .head()
+                    .map(|head| head.id)
+                    .filter(|id| Some(*id) == self.scheduler.discarded)
+                    .context("The agent settled without confirming steering consumption")?;
+                self.log
+                    .as_mut()
+                    .context("No steering transcript")?
+                    .leave_steer_uncertain(steer)?;
+                self.scheduler.finish_flight();
+                self.scheduler.remove(id);
+                self.publish_queue()?;
+                self.broadcast(Update::Notice(
+                    "Steering consumption is unknown. The message was not resent.".into(),
+                ))?;
+            }
+            RuntimeEventKind::SteerWithdrawalUnconfirmed => {
+                if operation.is_some()
+                    && self.scheduler.steer() == operation
+                    && self
+                        .scheduler
+                        .head()
+                        .is_some_and(|head| Some(head.id) != self.scheduler.discarded)
+                {
+                    self.broadcast(Update::Notice(
+                        "Steering withdrawal was not confirmed. The message may still be consumed."
+                            .into(),
+                    ))?;
+                }
             }
             RuntimeEventKind::SteerDeferred => {
                 let steer = self
@@ -1930,11 +2043,19 @@ impl Actor {
                     .context("No steering transcript")?
                     .consume_steer(steer)
                     .await?;
-                let submission = self
+                let head = self
                     .scheduler
                     .head()
-                    .context("Missing steering submission")?
-                    .id;
+                    .context("Missing steering submission")?;
+                let submission = head.id;
+                if head.phase == SubmissionPhase::CancellingSteer
+                    && self.scheduler.discarded != Some(submission)
+                {
+                    self.broadcast(Update::Notice(
+                        "The agent already consumed this message before it could be withdrawn."
+                            .into(),
+                    ))?;
+                }
                 self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
                 if let (
                     Some(head),
@@ -2276,7 +2397,13 @@ impl Actor {
                     self.scheduler.finish_flight();
                     self.record_consumed();
                     if self.operations.record().is_none() {
-                        self.set_callbacks_paused(false)?;
+                        if !self
+                            .scheduler
+                            .head()
+                            .is_some_and(|head| Some(head.id) == self.scheduler.discarded)
+                        {
+                            self.set_callbacks_paused(false)?;
+                        }
                         self.consumed_submission()?;
                     }
                 }

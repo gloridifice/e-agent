@@ -148,6 +148,19 @@ async function replyFor(ctx, messages, dsh = false) {
     return 'QA_CHILD_OK';
   }
   if (question.includes('QA_INDEPENDENT') && !question.includes('e_spawn_session')) return 'QA_INDEPENDENT';
+  if (ctx.kind === 'steering') {
+    if (messages.some(m => textOf(m).includes('QA_WITHDRAW'))) throw Error('withdrawn steering reached Pi model');
+    if (question === 'QA_NATIVE_FOLLOW') {
+      ctx.nativeFollow = true;
+      return 'QA_FOLLOW_OK';
+    }
+    if (question.includes('QA_STEER')) {
+      if (n) return results[0].match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_FILE';
+      ctx.slowRequest = true;
+      await ctx.hold.promise;
+      return call('read', { path: 'marker.txt' });
+    }
+  }
   if (question.includes('QA_SLOW')) {
     ctx.slowRequest = true;
     await delay(ctx.kind === 'interrupt' ? 12000 : ctx.kind === 'queued' ? 8500 : dsh ? 5500 : 1800);
@@ -289,6 +302,20 @@ export async function loopback(ctx, env) {
     });
     mkdirSync(env.PI_CODING_AGENT_DIR);
     if (ctx.kind === 'approval') env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
+    if (ctx.kind === 'steering') {
+      // An unrelated native follow-up would be lost by clear_queue, unlike the server's AfterTurn.
+      const extensions = join(env.PI_CODING_AGENT_DIR, 'extensions');
+      mkdirSync(extensions);
+      writeFileSync(join(extensions, 'follow.ts'), `export default function (pi) {
+        let sent = false;
+        pi.on('message_end', ({message}) => {
+          if (sent || message.role !== 'user') return;
+          sent = true;
+          pi.sendMessage({customType:'probe', content:'QA_NATIVE_FOLLOW', display:false},
+            {deliverAs:'followUp', triggerTurn:true});
+        });
+      }`);
+    }
     if (ctx.kind === 'withdraw') {
       env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
       // Only this disposable Pi worker exits, while its synthetic write awaits review.

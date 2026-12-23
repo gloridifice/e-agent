@@ -202,8 +202,17 @@ pub enum Action {
     CancelQueuedPrompt {
         submission: u64,
     },
+    WithdrawAsap {
+        submission: u64,
+        confirmation: Option<[u8; 16]>,
+    },
+    WithdrawAfterTurn {
+        submission: u64,
+    },
     Interrupt,
     StopAll,
+    /// Discard pending input and interrupt only the main run.
+    StopMain,
     ForceEnd,
     ResumeCallbacks,
     DelegateCodex {
@@ -311,7 +320,27 @@ pub struct Submission {
     pub display: Option<SubmissionDisplay>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithdrawalReview {
+    pub token: [u8; 16],
+    pub submission: u64,
+    pub count: usize,
+    pub agent: BackendId,
+}
+
 impl Submission {
+    pub fn withdrawal(&self) -> Action {
+        match self.delivery {
+            PromptDelivery::Asap => Action::WithdrawAsap {
+                submission: self.id,
+                confirmation: None,
+            },
+            PromptDelivery::AfterTurn => Action::WithdrawAfterTurn {
+                submission: self.id,
+            },
+        }
+    }
+
     pub fn editable(&self) -> bool {
         self.display.is_none()
             && matches!(
@@ -401,24 +430,20 @@ impl RecoveryState {
 }
 
 pub fn cancellable_submission(entries: &[Submission]) -> Option<u64> {
-    if entries
-        .first()
-        .is_some_and(|entry| entry.phase == SubmissionPhase::CancellingSteer)
-    {
-        return None;
-    }
-    let eligible = |entry: &&Submission| {
-        !matches!(
-            entry.phase,
-            SubmissionPhase::Configuring | SubmissionPhase::Dispatched | SubmissionPhase::Uncertain
-        )
-    };
     entries
         .iter()
         .rev()
-        .filter(eligible)
         .find(|entry| entry.delivery == PromptDelivery::Asap)
-        .or_else(|| entries.iter().rev().find(eligible))
+        .or_else(|| entries.last())
+        .filter(|entry| {
+            !matches!(
+                entry.phase,
+                SubmissionPhase::Configuring
+                    | SubmissionPhase::Dispatched
+                    | SubmissionPhase::Uncertain
+                    | SubmissionPhase::CancellingSteer
+            )
+        })
         .map(|entry| entry.id)
 }
 
@@ -522,6 +547,10 @@ pub enum ServerMessage {
     },
     RecoveryRequired {
         id: u64,
+    },
+    WithdrawalRequired {
+        id: u64,
+        review: WithdrawalReview,
     },
     WorkspaceTrustRequired {
         review: WorkspaceTrustReview,

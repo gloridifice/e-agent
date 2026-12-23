@@ -80,6 +80,7 @@ pub(super) struct Evidence {
     pub pi_mcp: bool,
     steering: Eligible,
     steering_ready: bool,
+    pub clear_only: bool,
 }
 
 impl Default for Evidence {
@@ -91,6 +92,7 @@ impl Default for Evidence {
             pi_mcp: false,
             steering: Err(Hold::Unavailable),
             steering_ready: false,
+            clear_only: false,
         }
     }
 }
@@ -136,6 +138,7 @@ pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
                 )
         }
         Action::Interrupt
+        | Action::StopMain
         | Action::StopAll
         | Action::ResumeCallbacks
         | Action::DiscardCallback { .. }

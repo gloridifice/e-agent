@@ -67,6 +67,8 @@ pub enum Intent {
 }
 
 enum Expected {
+    StopMain,
+    Withdrawal,
     Ordinary,
     Submit,
     Branch,
@@ -187,6 +189,14 @@ impl Requests {
                     cancel: matches!(request, McpRequest::Cancel { .. }),
                 }
             }
+            Some(Action::StopMain)
+                if !self
+                    .replies
+                    .iter()
+                    .any(|r| matches!(r.expected, Expected::StopMain)) =>
+            {
+                Expected::StopMain
+            }
             _ if self
                 .replies
                 .iter()
@@ -197,6 +207,9 @@ impl Requests {
             Some(Action::Submit { .. }) => Expected::Submit,
             Some(Action::Branch { .. }) => Expected::Branch,
             Some(Action::BranchChoices) => Expected::Choices,
+            Some(Action::WithdrawAsap {
+                confirmation: None, ..
+            }) => Expected::Withdrawal,
             Some(Action::AcquireLocalShell) if self.shell.is_some() => {
                 return Err(invalid("local shell already held"))
             }
@@ -248,6 +261,7 @@ impl Requests {
         let id = match message {
             ServerMessage::Reply { id, .. }
             | ServerMessage::Branched { id, .. }
+            | ServerMessage::WithdrawalRequired { id, .. }
             | ServerMessage::BranchChoices { id, .. }
             | ServerMessage::RecoveryRequired { id } => *id,
             ServerMessage::WorkspaceTrustRequired { review }
@@ -298,12 +312,10 @@ impl Requests {
             (ServerMessage::RecoveryRequired { .. }, Expected::Submit) if current => {
                 self.recovery = Some(id)
             }
-            (ServerMessage::Branched { .. }, Expected::Branch)
+            (ServerMessage::WithdrawalRequired { .. }, Expected::Withdrawal)
+            | (ServerMessage::Branched { .. }, Expected::Branch)
             | (ServerMessage::BranchChoices { .. }, Expected::Choices)
-                if current =>
-            {
-                ()
-            }
+                if current => {}
             (ServerMessage::Reply { error: Some(_), .. }, _) => (),
             (ServerMessage::Reply { .. }, Expected::Shell) if current => {
                 self.shell = Some((request.generation, id))
@@ -322,7 +334,10 @@ impl Requests {
                     self.mcp = Some(local);
                 }
             }
-            (ServerMessage::Reply { .. }, Expected::Ordinary | Expected::Submit) => (),
+            (
+                ServerMessage::Reply { .. },
+                Expected::Ordinary | Expected::Submit | Expected::Withdrawal | Expected::StopMain,
+            ) => (),
             _ => return Err(invalid("wrong session reply class or owner")),
         }
         Ok(Some(self.key(id)))

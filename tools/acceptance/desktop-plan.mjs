@@ -129,13 +129,15 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     }
     const sends = !a
       ? []
-      : kind === 'handoff' && full
-        ? [a, b, a]
-        : ['handoff', 'switch', 'spawn', 'reject', 'queued', 'late'].includes(kind)
-          ? [a, b]
-          : ['chat', 'history', 'interrupt', 'queue', 'pause', 'approval'].includes(kind)
-            ? [a, a]
-            : [a];
+      : kind === 'steering'
+        ? [a, a, a]
+        : kind === 'handoff' && full
+          ? [a, b, a]
+          : ['handoff', 'switch', 'spawn', 'reject', 'queued', 'late'].includes(kind)
+            ? [a, b]
+            : ['chat', 'history', 'interrupt', 'queue', 'pause', 'approval'].includes(kind)
+              ? [a, a]
+              : [a];
     const policy = {
       sends,
       children: launch === 'child' ? (kind === 'parallel' ? [b, b] : [kind === 'late' ? a : b]) : [],
@@ -161,6 +163,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
       add('guard', a, null, true, full);
       add('missing', a, null, true, full);
       add('withdraw', a, null, true, full);
+      add('steering', a, null, true, full);
       add(
         'reject',
         a,

@@ -79,54 +79,57 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
             if active
                 && c.session.controller
                 && c.composer.queue_edit.is_none()
-                && let Some(target) = c
-                    .session
-                    .waiting
-                    .iter()
-                    .find(|q| q.entry.id == id && q.entry.editable())
+                && let Some(target) = c.session.waiting.iter().find(|q| q.entry.id == id)
             {
                 let remove = target.clone();
                 let target = target.clone();
-                let actions = row().ml(px(8.)).flex_shrink_0().w(px(52.));
+                let editable = target.entry.editable();
+                let actions =
+                    row()
+                        .ml(px(8.))
+                        .flex_shrink_0()
+                        .w(px(if editable { 52. } else { 26. }));
                 line = line.child(actions.opacity(hover).when(hover > 0., |r| {
-                    r.child(
-                        tool(
-                            w,
-                            cx,
-                            SharedString::from(format!("edit-queued-{k}-{id}")),
-                            Glyph::Pencil,
-                            tr("编辑排队消息", "Edit queued message"),
+                    r.when(editable, |r| {
+                        r.child(
+                            tool(
+                                w,
+                                cx,
+                                SharedString::from(format!("edit-queued-{k}-{id}")),
+                                Glyph::Pencil,
+                                tr("编辑排队消息", "Edit queued message"),
+                            )
+                            .on_click(click(cx, move |s, w, cx| {
+                                let Some(chat) = s.chats.get_mut(&k) else {
+                                    return;
+                                };
+                                if chat.composer.queue_edit.is_some()
+                                    || !chat.session.controller
+                                    || !chat
+                                        .session
+                                        .waiting
+                                        .iter()
+                                        .any(|item| item.same_revision(&target))
+                                {
+                                    return;
+                                }
+                                let draft =
+                                    citations::editable(&target.entry.text, &chat.session.info.id);
+                                let editor = cx.new(|cx| {
+                                    let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
+                                    field.set_value(draft, w, cx);
+                                    field
+                                });
+                                cx.focus_view(&editor, w);
+                                chat.composer.queue_edit = Some(QueueEdit {
+                                    target: target.clone(),
+                                    editor,
+                                    saving: false,
+                                    error: None,
+                                });
+                            })),
                         )
-                        .on_click(click(cx, move |s, w, cx| {
-                            let Some(chat) = s.chats.get_mut(&k) else {
-                                return;
-                            };
-                            if chat.composer.queue_edit.is_some()
-                                || !chat.session.controller
-                                || !chat
-                                    .session
-                                    .waiting
-                                    .iter()
-                                    .any(|item| item.same_revision(&target))
-                            {
-                                return;
-                            }
-                            let draft =
-                                citations::editable(&target.entry.text, &chat.session.info.id);
-                            let editor = cx.new(|cx| {
-                                let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
-                                field.set_value(draft, w, cx);
-                                field
-                            });
-                            cx.focus_view(&editor, w);
-                            chat.composer.queue_edit = Some(QueueEdit {
-                                target: target.clone(),
-                                editor,
-                                saving: false,
-                                error: None,
-                            });
-                        })),
-                    )
+                    })
                     .child(
                         tool_with_hover(
                             w,

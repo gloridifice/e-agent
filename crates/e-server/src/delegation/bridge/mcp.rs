@@ -216,14 +216,14 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
             "execution": {"type":"string", "enum":super::LIMITS.map(|(key, _)| key), "description":"Omit for normal tasks, including code edits. To restrict native permissions, choose from the target's optional_execution_limits in e_capabilities. workspace_write is a restriction, not a prerequisite for editing."},
             "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_BYTES},
             "label": {"type": "string", "minLength": 1, "maxLength": 20, "description": "Choose a short task name for the status strip (letters or digits only)."},
-            "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Omit to inherit the parent's execution directory. Does not create a worktree."},
-            "cwd": {"type": "string", "description": "Compatibility option: path to an existing worktree root of the parent's Git project, absolute or relative to the parent cwd. Do not combine with worktree."},
+            "worktree": {"type": "string", "description": "Existing worktree of the parent's Git project, by exact directory name or absolute path. Does not create a worktree. Omit cwd when using worktree."},
+            "cwd": {"type": "string", "description": "Existing worktree root of the parent's Git project, absolute or relative to the parent cwd. Omit worktree when using cwd."},
             "model": {"type": "string", "description": "Exact provider/model-id for the target agent. If omitted, inherits the current parent model for the same agent when available; otherwise uses the target's native selection."},
             "reasoning_effort": {"type": "string", "description": "Native reasoning effort for the specified model, where supported."}
     });
     let mut tools=vec![
         tool("e_capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", json!({}), &[]),
-        tool("e_delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up.", delegate_properties, &["agent", "prompt"]),
+        tool("e_delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up. Specify either worktree or cwd, never both. Omit the unused field entirely, even if empty. Omit both to inherit the parent's execution directory.", delegate_properties, &["agent", "prompt"]),
         tool("e_task_status", "Inspect an application task by ID without consuming its result. Do not poll.", task.clone(), &["task_id"]),
         tool("e_task_cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", task.clone(), &["task_id"]),
     ];

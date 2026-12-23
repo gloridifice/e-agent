@@ -1633,7 +1633,7 @@ fn composer(
                 .when(sendable || busy, |button| {
                     button.cursor_pointer().on_click(click(cx, move |s, w, cx| {
                         if busy {
-                            s.dispatch(Command::Interrupt(k));
+                            s.dispatch(Command::StopMain(k));
                         } else {
                             s.send(k, e_runtime::prompt_queue::PromptDelivery::Asap, w, cx);
                         }

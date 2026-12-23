@@ -183,16 +183,59 @@ async fn next(client: &mut Connection) -> ServerMessage {
 }
 
 async fn check_steering() {
-    tokio::time::timeout(Duration::from_secs(12), steering())
-        .await
-        .expect("shared Pi did not steer and defer within the fixture run");
+    for stop in [None, Some(false), Some(true)] {
+        tokio::time::timeout(Duration::from_secs(12), steering(stop))
+            .await
+            .expect("shared Pi did not steer and settle within the fixture run");
+    }
 }
 
-async fn steering() {
+async fn withdrawal_review(
+    client: &mut Connection,
+    generation: u64,
+    id: u64,
+    binding: Binding,
+    submission: u64,
+    count: usize,
+) -> Action {
+    client
+        .send(&ClientMessage::Act {
+            generation,
+            id,
+            binding: Some(binding),
+            action: Action::WithdrawAsap {
+                submission,
+                confirmation: None,
+            },
+        })
+        .await
+        .unwrap();
+    loop {
+        match next(client).await {
+            ServerMessage::WithdrawalRequired { id: got, review } => {
+                assert_eq!(
+                    (got, review.submission, review.count),
+                    (id, submission, count)
+                );
+                return Action::WithdrawAsap {
+                    submission,
+                    confirmation: Some(review.token),
+                };
+            }
+            ServerMessage::Reply { error, .. } => panic!("expected confirmation, got {error:?}"),
+            _ => {}
+        }
+    }
+}
+
+async fn steering(stop: Option<bool>) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("steering-fixture"), []).unwrap();
+    if stop.is_some() {
+        fs::write(cwd.join("hold-withdrawal"), []).unwrap();
+    }
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
@@ -248,7 +291,7 @@ async fn steering() {
     while !echo(next(&mut client).await, "hold run") {}
     for (id, text, delivery) in [
         (2, "keep after turn", PromptDelivery::AfterTurn),
-        (3, "inside run", PromptDelivery::Asap),
+        (3, "withdraw while running", PromptDelivery::Asap),
     ] {
         assert_eq!(
             act(
@@ -262,7 +305,7 @@ async fn steering() {
             None
         );
     }
-    let after_turn = loop {
+    let (steer, after_turn) = loop {
         if let ServerMessage::Update {
             update: Update::Submissions(entries),
             ..
@@ -271,33 +314,203 @@ async fn steering() {
             let [asap, after_turn] = entries.as_slice() else {
                 continue;
             };
-            if asap.text == "inside run" && asap.phase == SubmissionPhase::Dispatched {
+            if asap.text == "withdraw while running" && asap.phase != SubmissionPhase::Queued {
                 assert!(
                     asap.display.is_none(),
                     "unconsumed steering left the queue strip"
                 );
                 assert_eq!(asap.delivery, PromptDelivery::Asap);
-                assert_eq!(cancellable_submission(&entries), Some(after_turn.id));
+                assert_eq!(cancellable_submission(&entries), Some(asap.id));
                 assert_eq!(after_turn.text, "keep after turn");
-                break after_turn.id;
+                break (asap.id, after_turn.id);
             }
         }
     };
+    if let Some(pending) = stop {
+        if pending {
+            let confirmed =
+                withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+            assert_eq!(
+                act(&mut client, control.generation, 5, binding, confirmed).await,
+                None
+            );
+        } else {
+            assert_eq!(
+                act(
+                    &mut client,
+                    control.generation,
+                    4,
+                    binding,
+                    submit("newer AT", PromptDelivery::AfterTurn)
+                )
+                .await,
+                None
+            );
+            client
+                .send(&ClientMessage::Act {
+                    generation: control.generation,
+                    id: 5,
+                    binding: Some(binding),
+                    action: Action::WithdrawAfterTurn {
+                        submission: after_turn,
+                    },
+                })
+                .await
+                .unwrap();
+            let mut exact = false;
+            loop {
+                match next(&mut client).await {
+                    ServerMessage::Update {
+                        update: Update::Submissions(entries),
+                        ..
+                    } => {
+                        exact = matches!(entries.as_slice(), [first, last] if first.id == steer && last.text == "newer AT");
+                    }
+                    ServerMessage::Reply { id: 5, error } => {
+                        assert_eq!(error, None);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(exact, "targeted withdrawal must preserve both neighbors");
+        }
+        client
+            .send(&ClientMessage::Act {
+                generation: control.generation,
+                id: 6,
+                binding: Some(binding),
+                action: Action::StopMain,
+            })
+            .await
+            .unwrap();
+        let mut cleared = false;
+        let mut accepted = false;
+        loop {
+            match next(&mut client).await {
+                ServerMessage::Update {
+                    update: Update::Submissions(entries),
+                    ..
+                } => {
+                    if cleared {
+                        assert!(entries.is_empty(), "discarded input returned");
+                    }
+                    cleared |= entries.is_empty();
+                }
+                ServerMessage::Reply { id: 6, error } => {
+                    assert_eq!(error, None);
+                    accepted = true;
+                }
+                ServerMessage::Update {
+                    update: Update::SubmissionEcho { .. },
+                    ..
+                } => panic!("interruption fabricated consumption"),
+                ServerMessage::Update {
+                    update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+                    ..
+                } if matches!(record.fact, TimelineFact::RunFinished) => break,
+                _ => {}
+            }
+        }
+        assert!(accepted && cleared);
+        assert_eq!(
+            act(
+                &mut client,
+                control.generation,
+                7,
+                binding,
+                submit("next run", PromptDelivery::AfterTurn)
+            )
+            .await,
+            None
+        );
+        loop {
+            let msg = next(&mut client).await;
+            assert!(
+                !matches!(
+                    msg,
+                    ServerMessage::Update {
+                        update: Update::Binding(_),
+                        ..
+                    }
+                ),
+                "stopping discarded steering retired the binding"
+            );
+            if echo(msg, "next run") {
+                break;
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(cwd.join("native-wire")).unwrap(),
+            "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\nabort\nnext run\n"
+        );
+        return;
+    }
+    let stale = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
     assert_eq!(
         act(
             &mut client,
             control.generation,
-            4,
+            5,
             binding,
-            Action::CancelQueuedPrompt {
+            submit("later steer", PromptDelivery::Asap)
+        )
+        .await,
+        None
+    );
+    assert!(act(&mut client, control.generation, 6, binding, stale)
+        .await
+        .unwrap()
+        .contains("queue changed"));
+    let confirmed = withdrawal_review(&mut client, control.generation, 7, binding, steer, 2).await;
+    assert_eq!(
+        act(&mut client, control.generation, 8, binding, confirmed).await,
+        None
+    );
+    loop {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Submissions(entries),
+                ..
+            } if !entries.iter().any(|entry| entry.id == steer) => {
+                assert!(matches!(entries.as_slice(), [entry] if entry.id == after_turn));
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::SubmissionEcho { submission, .. },
+                ..
+            } => {
+                assert_ne!(submission, steer);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            9,
+            binding,
+            Action::WithdrawAfterTurn {
                 submission: after_turn
             },
         )
         .await,
         None
     );
-    fs::write(cwd.join("consume-steering"), []).unwrap();
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            10,
+            binding,
+            submit("inside run", PromptDelivery::Asap),
+        )
+        .await,
+        None
+    );
     let mut displayed = false;
+    let mut raced = false;
     loop {
         let msg = next(&mut client).await;
         assert!(
@@ -309,11 +522,35 @@ async fn steering() {
             ..
         } = &msg
         {
-            displayed |= entries
-                .iter()
-                .any(|entry| entry.text == "inside run" && entry.display.is_some());
+            if let [entry] = entries.as_slice() {
+                if entry.phase == SubmissionPhase::Steering {
+                    assert_eq!(entry.text, "inside run");
+                    let confirmed = withdrawal_review(
+                        &mut client,
+                        control.generation,
+                        11,
+                        binding,
+                        entry.id,
+                        1,
+                    )
+                    .await;
+                    assert_eq!(
+                        act(&mut client, control.generation, 12, binding, confirmed).await,
+                        None
+                    );
+                }
+                displayed |= entry.text == "inside run" && entry.display.is_some();
+            }
+        }
+        if let ServerMessage::Update {
+            update: Update::Notice(notice),
+            ..
+        } = &msg
+        {
+            raced |= notice.contains("already consumed");
         }
         if echo(msg, "inside run") {
+            assert!(raced, "a lost withdrawal race must be reported");
             assert!(displayed, "consumed steering did not enter the transcript");
             break;
         }
@@ -322,7 +559,7 @@ async fn steering() {
         act(
             &mut client,
             control.generation,
-            7,
+            13,
             binding,
             submit("next run", PromptDelivery::Asap)
         )
@@ -364,7 +601,7 @@ async fn steering() {
         act(
             &mut client,
             control.generation,
-            8,
+            14,
             binding,
             submit("unverified", PromptDelivery::Asap)
         )
@@ -395,7 +632,7 @@ async fn steering() {
     );
     assert_eq!(
         fs::read_to_string(cwd.join("native-wire")).unwrap(),
-        "start\nhold run\nsteer inside run\nsteer next run\nnext run\nsteer unverified\n"
+        "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\nsteer inside run\nsteer next run\nnext run\nsteer unverified\n"
     );
     server.kill().await.unwrap();
 }
@@ -2227,9 +2464,10 @@ fn native_fixture(args: &[String]) {
     }
     let mut late_command = None;
     let mut managed = None;
+    let mut pending_steer = None;
     let steer_status = |id: &str, disposition: &str| {
         emit(
-            json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v3","statusText":format!("{id} {disposition}")}),
+            json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v4","statusText":format!("{id} {disposition}")}),
         );
     };
     for line in io::stdin().lock().lines() {
@@ -2245,7 +2483,7 @@ fn native_fixture(args: &[String]) {
                 json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" if steering => {
-                reply(json!({"commands":[{"name":"__pie_shared_steer_v3","source":"extension"}]}))
+                reply(json!({"commands":[{"name":"__pie_shared_steer_v4","source":"extension"}]}))
             }
             "get_commands" => reply(json!({"commands":[]})),
             "get_messages" => reply(json!({"messages":[]})),
@@ -2270,9 +2508,27 @@ fn native_fixture(args: &[String]) {
             "prompt" => {
                 if steering {
                     let text = request["message"].as_str().unwrap();
-                    if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v3 ") {
+                    if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v4 ") {
                         let payload: Value = serde_json::from_str(payload).unwrap();
                         let id = payload["id"].as_str().unwrap();
+                        if payload["cancel"] == true {
+                            let (pending, text) = pending_steer.take().unwrap();
+                            assert_eq!(id, pending);
+                            assert_eq!(request["id"], format!("{id}-cancel"));
+                            if text == "inside run" {
+                                emit(
+                                    json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
+                                );
+                                steer_status(id, "too_late");
+                            } else {
+                                writeln!(wire, "withdraw exact steer").unwrap();
+                                if !cwd.join("hold-withdrawal").exists() {
+                                    steer_status(id, "withdrawn");
+                                }
+                            }
+                            reply(json!({"disposition":"handled"}));
+                            continue;
+                        }
                         assert_eq!(request["id"], id);
                         let text = payload["text"].as_str().unwrap();
                         writeln!(wire, "steer {text}").unwrap();
@@ -2286,11 +2542,8 @@ fn native_fixture(args: &[String]) {
                         );
                         reply(json!({"disposition":"handled"}));
                         match text {
-                            "inside run" => {
-                                wait_for_file("consume-steering");
-                                emit(
-                                    json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
-                                );
+                            "withdraw while running" | "inside run" => {
+                                pending_steer = Some((id.to_owned(), text.to_owned()));
                             }
                             "next run" => finish_pi_turn("fixture original run settled"),
                             "unverified" => {
@@ -2425,6 +2678,12 @@ fn native_fixture(args: &[String]) {
                 emit(
                     json!({"type":"extension_ui_request","id":"confirm-1","method":"confirm","title":"Continue fixture?","message":"Exact native reason"}),
                 );
+            }
+            "abort" if steering => {
+                writeln!(wire, "abort").unwrap();
+                emit(json!({"type":"turn_end","message":{"stopReason":"aborted"}}));
+                emit(json!({"type":"agent_settled","aborted":true}));
+                reply(json!({}));
             }
             "abort" if late_command.is_some() => {
                 emit(json!({"type":"turn_end","message":{"stopReason":"aborted"}}));

@@ -594,6 +594,9 @@ impl Actor {
         let operation = envelope.operation;
         let command = match envelope.command {
             RuntimeCommand::Agent(command) => command,
+            RuntimeCommand::CancelSteer => {
+                return Err(unsupported("Codex cannot withdraw native steering"))
+            }
             RuntimeCommand::ExportHistory(request) => {
                 return self.export_history(wire, operation, request).await
             }
@@ -1241,7 +1244,10 @@ impl Actor {
                 .expect("qualified turn")
                 .steering_available = true;
             self.output
-                .send(Some(operation), RuntimeEventKind::SteeringAvailable)
+                .send(
+                    Some(operation),
+                    RuntimeEventKind::SteeringAvailable { clear_only: false },
+                )
                 .await?;
         }
         Ok(())
@@ -1252,12 +1258,6 @@ impl Actor {
         wire: &mut Wire,
         operation: OperationId,
     ) -> Result<(), RuntimeError> {
-        if self.steer.is_some() {
-            return Err(RuntimeError::new(
-                Rejected,
-                "Wait for Codex steering consumption before interrupting",
-            ));
-        }
         if self.interrupt.is_some() {
             return Err(RuntimeError::new(
                 Rejected,
@@ -1957,8 +1957,14 @@ impl Actor {
         if let Some(id) = self.active.take().and_then(|active| active.id) {
             self.remember_turn(id);
         }
-        self.interrupt = None;
-        if self.steer.take().is_some() {
+        let interrupted = self.interrupt.take().is_some();
+        if let Some(steer) = self.steer.take() {
+            if interrupted {
+                return self
+                    .output
+                    .send(Some(steer.operation), RuntimeEventKind::SteerUnresolved)
+                    .await;
+            }
             return Err(uncertain(
                 "Codex ended the turn without confirming steering consumption; do not replay it",
             ));

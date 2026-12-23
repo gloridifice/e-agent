@@ -322,6 +322,30 @@ export async function exercise(ctx) {
       c.tools.some((t) => t.success === false && (t.op === 'read' || t.label.toLowerCase() === 'read')),
       'missing failed read evidence',
     );
+  } else if (kind === 'steering') {
+    writeFileSync(join(cwd, 'marker.txt'), token);
+    ctx.hold = Promise.withResolvers();
+    await send('QA_STEER: Read marker.txt and reply with its code.');
+    await until((s) => s.chat?.busy && ctx.slowRequest);
+    await send('Reply only QA_NEXT. No tools.', 'ctrl-enter');
+    await until((s) => s.chat.queued === 1);
+    await send('QA_WITHDRAW');
+    await until((s) => s.chat.queued === 2 && s.chat.phase === 'steering', 5000);
+    await capture('Pi steering ahead of AfterTurn');
+    await key('escape');
+    await until((s) => s.menu && s.chat.queued === 2, 5000);
+    await capture('Pi withdrawal requires confirmation');
+    await key('escape');
+    await until((s) => !s.menu && s.chat.queued === 2 && s.chat.busy, 5000);
+    await key('escape');
+    await until((s) => s.menu && s.chat.queued === 2, 5000);
+    await key('down');
+    await key('enter');
+    await until((s) => s.chat.busy && s.chat.queued === 1, 5000);
+    await capture('Esc preserved AfterTurn');
+    ctx.hold.resolve();
+    const c = await answer(a, 'QA_NEXT', 2);
+    check(ctx.nativeFollow && c.answers.includes(token), 'steering withdrawal lost the run or native follow-up');
   } else if (['interrupt', 'queue', 'queued'].includes(kind)) {
     await send(
       kind === 'queued'

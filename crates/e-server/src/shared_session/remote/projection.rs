@@ -88,6 +88,10 @@ pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) 
                 .map(|entry| timeline::history(entry, receipts))
                 .collect(),
         },
+        M::WithdrawalRequired { id, review } => M::WithdrawalRequired {
+            id: *id,
+            review: *review,
+        },
         M::RecoveryRequired { id } => M::RecoveryRequired { id: *id },
         M::Reply { id, error } => M::Reply {
             id: *id,

@@ -1,7 +1,7 @@
 use super::*;
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
-    shared_session::{cancellable_submission, SubmissionDisplay, SwitchNotice},
+    shared_session::{SubmissionDisplay, SwitchNotice, WithdrawalReview},
 };
 
 const MAX_QUEUED_PROMPTS: usize = 4;
@@ -10,6 +10,10 @@ const MAX_QUEUED_PROMPTS: usize = 4;
 pub(super) struct Scheduler {
     queue: Vec<Submission>,
     pub interrupt_after_steer: bool,
+    // Retain correlation for late native evidence, never offer this input again.
+    pub discarded: Option<u64>,
+    withdrawal: Option<Withdrawal>,
+    clearing: Vec<u64>,
     last_id: u64,
     recovery: Option<Recovery>,
     flight: Option<Flight>,
@@ -21,6 +25,12 @@ pub(super) struct Scheduler {
     trust_owners: Vec<(u64, (u64, u64))>,
     frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
     declined_trust: Option<u64>,
+}
+
+struct Withdrawal {
+    owner: (u64, u64),
+    review: WithdrawalReview,
+    ids: Vec<u64>,
 }
 
 struct SubmissionTiming {
@@ -71,6 +81,7 @@ pub(super) enum Decision {
 }
 
 pub(super) enum Cancellation {
+    Withdraw(OperationId),
     Head,
     Waiting,
 }
@@ -133,6 +144,7 @@ impl Scheduler {
     pub fn project(&self, mut agent: Option<BackendId>) -> Vec<Submission> {
         self.queue
             .iter()
+            .filter(|entry| Some(entry.id) != self.discarded)
             .cloned()
             .map(|mut entry| {
                 entry.agent_transition = agent.is_some_and(|agent| agent != entry.route.backend);
@@ -308,20 +320,95 @@ impl Scheduler {
         Ok(())
     }
 
+    pub fn target(&self, id: u64, delivery: PromptDelivery) -> anyhow::Result<&Submission> {
+        self.queue
+            .iter()
+            .find(|entry| {
+                entry.id == id && entry.delivery == delivery && Some(id) != self.discarded
+            })
+            .context("Message is no longer in this queue")
+    }
+
+    fn asap_ids(&self) -> Vec<u64> {
+        self.queue
+            .iter()
+            .filter(|entry| {
+                entry.delivery == PromptDelivery::Asap && Some(entry.id) != self.discarded
+            })
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    pub fn review_withdrawal(
+        &mut self,
+        owner: (u64, u64),
+        submission: u64,
+        agent: BackendId,
+    ) -> anyhow::Result<WithdrawalReview> {
+        let ids = self.asap_ids();
+        let mut token = [0; 16];
+        getrandom::fill(&mut token)
+            .map_err(|_| anyhow::anyhow!("Cannot create withdrawal confirmation"))?;
+        let review = WithdrawalReview {
+            token,
+            submission,
+            count: ids.len(),
+            agent,
+        };
+        self.withdrawal = Some(Withdrawal { owner, review, ids });
+        Ok(review)
+    }
+
+    pub fn confirm_withdrawal(
+        &mut self,
+        owner: (u64, u64),
+        submission: u64,
+        token: [u8; 16],
+    ) -> anyhow::Result<Vec<u64>> {
+        let pending = self
+            .withdrawal
+            .take()
+            .filter(|pending| {
+                pending.owner == owner
+                    && pending.review.token == token
+                    && pending.review.submission == submission
+                    && pending.ids == self.asap_ids()
+            })
+            .context("Steering queue changed. Confirm again.")?;
+        Ok(pending.ids)
+    }
+
+    pub fn clearing(&mut self, ids: Vec<u64>) {
+        self.clearing = ids;
+    }
+
     pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {
         ensure!(
-            cancellable_submission(&self.queue) == Some(id),
+            Some(id) != self.discarded
+                && self.queue.iter().any(|entry| entry.id == id
+                    && !matches!(
+                        entry.phase,
+                        SubmissionPhase::Configuring
+                            | SubmissionPhase::Dispatched
+                            | SubmissionPhase::Uncertain
+                            | SubmissionPhase::CancellingSteer
+                    )),
             "No matching cancellable submission"
         );
         let head = self.head().expect("cancellable entry");
-        Ok(if head.id != id {
+        Ok(if head.id != id || head.editable() {
             Cancellation::Waiting
+        } else if head.phase == SubmissionPhase::Steering {
+            Cancellation::Withdraw(self.steer().context("Missing steering operation")?)
         } else {
             Cancellation::Head
         })
     }
 
     pub fn remove(&mut self, id: u64) {
+        if self.discarded == Some(id) {
+            self.discarded = None;
+        }
         self.queue.retain(|entry| entry.id != id);
         self.timings.retain(|trace| trace.id != id);
         if self.deferred == Some(id) {
@@ -335,8 +422,7 @@ impl Scheduler {
                 .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched),
             "Unowned submission consumption"
         );
-        let id = self.queue.remove(0).id;
-        self.timings.retain(|trace| trace.id != id);
+        self.remove(self.queue[0].id);
         Ok(())
     }
 
@@ -421,6 +507,7 @@ impl Scheduler {
     }
 
     pub fn finish_flight(&mut self) -> bool {
+        self.clearing.clear();
         self.admission = None;
         self.flight.take().is_some()
     }
@@ -471,9 +558,15 @@ impl Scheduler {
             .context("Missing deferred submission")?;
         self.flight = None;
         self.admission = None;
-        if self.interrupt_after_steer {
-            let id = self.queue.remove(0).id;
-            self.timings.retain(|trace| trace.id != id);
+        if self.interrupt_after_steer
+            || Some(head.id) == self.discarded
+            || head.phase == SubmissionPhase::CancellingSteer
+        {
+            let id = head.id;
+            self.remove(id);
+            for id in std::mem::take(&mut self.clearing) {
+                self.remove(id);
+            }
         } else {
             self.deferred = Some(head.id);
             head.phase = SubmissionPhase::Waiting;
@@ -524,7 +617,11 @@ impl Scheduler {
         };
         if matches!(
             head.phase,
-            SubmissionPhase::Failed | SubmissionPhase::Uncertain | SubmissionPhase::Dispatched
+            SubmissionPhase::Failed
+                | SubmissionPhase::Uncertain
+                | SubmissionPhase::Dispatched
+                | SubmissionPhase::Steering
+                | SubmissionPhase::CancellingSteer
         ) {
             return Ok(Hold);
         }
