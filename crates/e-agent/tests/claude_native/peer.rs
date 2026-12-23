@@ -250,15 +250,32 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 let grant = msg["response"]["response"]["behavior"] == "allow";
                 match requested {
                     "unknown-consent" => assert!(!grant),
-                    "Glob" | "Bash" | "Agent" | "mcp__fixture__check" => {
-                        assert!(grant);
-                        assert_eq!(
-                            msg["response"]["response"]["updatedInput"]["pattern"],
-                            "**/*"
-                        );
+                    "Glob"
+                    | "Bash"
+                    | "Agent"
+                    | "mcp__fixture__check"
+                    | "UnfamiliarTool"
+                    | "UnfamiliarChildTool"
+                    | "AskUserQuestion" => {
+                        assert_eq!(grant, requested != "AskUserQuestion");
+                        if grant {
+                            assert_eq!(
+                                msg["response"]["response"]["updatedInput"],
+                                json!({"pattern":"**/*","path":cwd.parent()})
+                            );
+                            assert!(msg["response"]["response"]
+                                .get("updatedPermissions")
+                                .is_none());
+                        }
+                        let parent = (requested == "UnfamiliarChildTool").then_some("launch-child");
                         emit(
-                            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":format!("tool_{turn}"),"content":"ok"}]}}),
+                            json!({"type":"user","parent_tool_use_id":parent,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":format!("tool_{turn}"),"is_error":!grant,"content":"ok"}]}}),
                         );
+                        if let Some(parent) = parent {
+                            emit(
+                                json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":parent,"content":"ok"}]}}),
+                            );
+                        }
                         result(true, "completed");
                     }
                     "review-1" | "review-2" | "review-3" => {
@@ -444,11 +461,24 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 }
                 if let Some(name) = input.strip_prefix("native permission ") {
                     let id = format!("tool_{turn}");
-                    let args = json!({"pattern":"**/*","path":cwd.parent()});
+                    let args = if name == "AskUserQuestion" {
+                        json!({"questions":[{"question":"Which option?","header":"Choice","options":[{"label":"First","description":"First option"},{"label":"Second","description":"Second option"}],"multiSelect":false}]})
+                    } else {
+                        json!({"pattern":"**/*","path":cwd.parent()})
+                    };
+                    let parent = (name == "UnfamiliarChildTool").then_some("launch-child");
+                    if let Some(parent) = parent {
+                        emit(
+                            json!({"type":"assistant","message":{"id":mid,"content":[{"type":"tool_use","id":parent,"name":"Agent","input":{}}]}}),
+                        );
+                        stream(json!({"type":"message_stop"}));
+                    }
                     emit(
-                        json!({"type":"assistant","message":{"id":mid,"content":[{"type":"tool_use","id":id,"name":name,"input":args}]}}),
+                        json!({"type":"assistant","parent_tool_use_id":parent,"message":{"id":if parent.is_some() {format!("{mid}_child")} else {mid},"content":[{"type":"tool_use","id":id,"name":name,"input":args}]}}),
                     );
-                    stream(json!({"type":"message_stop"}));
+                    if parent.is_none() {
+                        stream(json!({"type":"message_stop"}));
+                    }
                     emit(
                         json!({"type":"control_request","request_id":name,"request":{"subtype":"can_use_tool","tool_use_id":id,"tool_name":name,"input":args,"blocked_path":cwd.parent()}}),
                     );

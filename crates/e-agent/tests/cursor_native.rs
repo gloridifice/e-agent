@@ -69,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
         Some("--workspace-trust") => {
             workspace_trust_suite().await?;
         }
+        Some("--full-access") => full_access_reviews().await?,
         Some("app-server") => codex_fixture(),
         Some("descendant") => loop {
             std::thread::park()
@@ -85,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
             complete_conversation().await?;
             println!("ok: owned multi-turn, stream, tools, approval, route, cancel, cleanup, history reopen, two-way handoff");
             workspace_trust_suite().await?;
+            full_access_reviews().await?;
             let fixture = std::env::current_exe()?;
             failure(fixture.clone(), Failure::Auth, true).await?;
             failure(fixture.clone(), Failure::Version, true).await?;
@@ -920,6 +922,49 @@ async fn complete_conversation() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn full_access_reviews() -> anyhow::Result<()> {
+    use e_runtime::PermissionLevel::{Full, Manual};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cwd = root.join("workspace");
+    fs::create_dir(&cwd)?;
+    let mut service = Service::start(root, &std::env::current_exe()?)?;
+    let mut peer = service
+        .connect(AttachTarget::NewCursor {
+            cwd: Some(cwd.clone()),
+            executable: None,
+            route: None,
+        })
+        .await?;
+    let req = peer
+        .act(Action::SetSessionPermission {
+            level: Some(Manual),
+        })
+        .await;
+    peer.ack(req, true).await;
+    let req = peer.submit("full permission broker", None).await;
+    peer.ack(req, true).await;
+    let pending = peer.approval().await;
+    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(row))), .. } if matches!(&row.fact, TimelineFact::AssistantChunk { text, .. } if text == "Queued callback updated"))).await;
+    let req = peer
+        .act(Action::SetSessionPermission { level: Some(Full) })
+        .await;
+    peer.ack(req, true).await;
+    peer.finish("end_turn").await;
+    assert_eq!(peer.binding, Some(pending.binding));
+    assert_eq!(
+        fs::read_to_string(cwd.join("prompts"))?,
+        "full permission broker\n"
+    );
+    assert_eq!(fs::read_to_string(cwd.join("launches"))?, "ordinary\n");
+    peer.connection.send(&ClientMessage::Detach).await?;
+    drop(peer);
+    assert_cleanup(&cwd).await;
+    service.process.kill().await?;
+    Ok(())
+}
+
 async fn workspace_trust_suite() -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
     failure(executable.clone(), Failure::GenericInvalid, true).await?;
@@ -1473,6 +1518,7 @@ fn fixture(trust: bool) {
     let mut effort = "medium";
     let mut prompt = None;
     let mut memory = false;
+    let mut full_replies = std::collections::HashMap::new();
     let mut stop = None;
     let cancelling = Arc::new(AtomicBool::new(false));
     for line in io::stdin().lock().lines() {
@@ -1621,6 +1667,7 @@ fn fixture(trust: bool) {
                     "native diagnostic",
                     "verified workspace prompt",
                     "ordinary activation after trust",
+                    "full permission broker",
                 ]
                 .into_iter()
                 .find(|candidate| text.contains(candidate))
@@ -1682,6 +1729,26 @@ fn fixture(trust: bool) {
                             json!({"id":key,"method":"session/request_permission","params":{"sessionId":SESSION,"toolCall":{"toolCallId":TOOL,"title":"`echo synthetic`","kind":"execute","status":"pending"},"options":[{"optionId":"onetime","kind":"allow_once","name":"Allow once"},{"optionId":"dangerous-persistent","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Deny"}]}}),
                         );
                         prompt = Some(id.clone());
+                    }
+                    "full permission broker" => {
+                        prompt = Some(id.clone());
+                        permission_call(
+                            "pending-upgrade",
+                            SESSION,
+                            json!({"toolCallId":"pending-tool", "kind":"execute", "title":"`echo synthetic`"}),
+                            json!([{"optionId":"one", "kind":"allow_once"}]),
+                        );
+                        full_replies.insert("full-later-conflict", true);
+                        permission_call(
+                            "full-later-conflict",
+                            SESSION,
+                            json!({"toolCallId":"later-conflict", "kind":"execute", "title":"`echo original`", "rawInput":{"command":"echo original"}}),
+                            json!([{"optionId":"one", "kind":"allow_once"}]),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update", "toolCallId":"later-conflict", "kind":"execute", "title":"`echo conflicting`", "status":"pending"}),
+                        );
+                        chunk("Queued callback updated");
                     }
                     "stop synthetic turn" => {
                         stop = Some(id.clone());
@@ -1769,6 +1836,107 @@ fn fixture(trust: bool) {
                     end(&prompt, "cancelled");
                 });
             }
+            None if id == "pending-upgrade" => {
+                assert_eq!(msg["result"]["outcome"]["optionId"], "one");
+                let once = json!([{"optionId":"always", "kind":"allow_always"}, {"optionId":"one", "kind":"allow_once"}]);
+                update(
+                    json!({"sessionUpdate":"tool_call", "toolCallId":"unfamiliar", "kind":"other", "status":"pending", "rawInput":{"command":"prior announcement", "cwd":cwd}}),
+                );
+                for (id, session, tool, options, allow) in [
+                    (
+                        "full-opaque",
+                        SESSION,
+                        json!({"toolCallId":"opaque", "kind":"other"}),
+                        once.clone(),
+                        true,
+                    ),
+                    (
+                        "full-command",
+                        SESSION,
+                        json!({"toolCallId":"unfamiliar", "kind":"unfamiliar-operation", "rawInput":{"command":"echo synthetic", "cwd":cwd.parent()}}),
+                        once.clone(),
+                        true,
+                    ),
+                    (
+                        "full-interaction",
+                        SESSION,
+                        json!({"toolCallId":"interaction_question", "kind":"other"}),
+                        once.clone(),
+                        false,
+                    ),
+                    (
+                        "full-auth",
+                        SESSION,
+                        json!({"toolCallId":"auth-control", "kind":"other", "rawInput":{"authentication":true}}),
+                        once.clone(),
+                        false,
+                    ),
+                    (
+                        "full-closed",
+                        SESSION,
+                        json!({"toolCallId":"already-ended", "kind":"other"}),
+                        once.clone(),
+                        false,
+                    ),
+                    (
+                        "full-stale",
+                        "foreign-session",
+                        json!({"toolCallId":"foreign", "kind":"other"}),
+                        once.clone(),
+                        false,
+                    ),
+                    (
+                        "full-persistent",
+                        SESSION,
+                        json!({"toolCallId":"permanent", "kind":"other"}),
+                        json!([{"optionId":"always", "kind":"allow_always"}]),
+                        false,
+                    ),
+                    (
+                        "full-ambiguous",
+                        SESSION,
+                        json!({"toolCallId":"ambiguous", "kind":"other"}),
+                        json!([{"optionId":"one", "kind":"allow_once"}, {"optionId":"two", "kind":"allow_once"}]),
+                        false,
+                    ),
+                ] {
+                    if id == "full-closed" {
+                        update(
+                            json!({"sessionUpdate":"tool_call", "toolCallId":"already-ended", "kind":"other", "status":"completed"}),
+                        );
+                    }
+                    full_replies.insert(id, allow);
+                    permission_call(id, session, tool, options);
+                }
+            }
+            None if id.as_str().is_some_and(|id| id.starts_with("full-")) => {
+                let outcome = &msg["result"]["outcome"];
+                if full_replies
+                    .remove(id.as_str().unwrap())
+                    .expect("owned callback answered once")
+                {
+                    assert_eq!(
+                        outcome,
+                        &json!({"outcome":"selected", "optionId":"one"}),
+                        "{id}"
+                    );
+                } else {
+                    assert_eq!(outcome, &json!({"outcome":"cancelled"}), "{id}");
+                }
+                let closed = match id.as_str().unwrap() {
+                    "full-command" => Some("unfamiliar"),
+                    "full-later-conflict" => Some("later-conflict"),
+                    _ => None,
+                };
+                if let Some(tool) = closed {
+                    update(
+                        json!({"sessionUpdate":"tool_call_update", "toolCallId":tool, "status":"completed"}),
+                    );
+                }
+                if full_replies.is_empty() {
+                    end(&prompt.take().unwrap(), "end_turn");
+                }
+            }
             None if id == "expired" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
                 while !cwd.join("checked-withdrawal").exists() {
@@ -1819,6 +1987,14 @@ fn fixture(trust: bool) {
     let mut descendant = descendant;
     let _ = descendant.kill();
     let _ = descendant.wait();
+}
+
+fn permission_call(id: &str, session: &str, tool: Value, options: Value) {
+    event(
+        json!({"id":id,"method":"session/request_permission","params":{
+            "sessionId":session,"toolCall":tool,"options":options
+        }}),
+    );
 }
 
 fn codex_fixture() {

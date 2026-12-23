@@ -1080,7 +1080,15 @@ async fn owned_turns() {
         fs::read_to_string(cwd.join("owned.txt")).unwrap(),
         "synthetic edit"
     );
-    for name in ["Glob", "Bash", "Agent", "mcp__fixture__check"] {
+    for name in [
+        "Glob",
+        "Bash",
+        "Agent",
+        "mcp__fixture__check",
+        "UnfamiliarTool",
+        "UnfamiliarChildTool",
+        "AskUserQuestion",
+    ] {
         let id = client
             .action(with_model(&format!("native permission {name}")))
             .await;

@@ -292,7 +292,6 @@ struct Session {
 }
 
 struct Decision {
-    event: InteractionEvent,
     request: Value,
     review: tools::Review,
 }
@@ -659,6 +658,9 @@ impl Session {
         self.admit(out).await?;
         let tool = &params["toolCall"];
         let conflict = if let Some(tool_id) = tools::call_id(&tool["toolCallId"]) {
+            if self.decisions.iter().any(|d| d.review.tool_id == tool_id) {
+                return transport.send(&tools::permission(id, None)).await;
+            }
             let p = self.turn.as_mut().expect("owned permission");
             if !p.evidence.contains_key(tool_id) && p.evidence.len() >= TOOL_LIMIT {
                 return transport.send(&tools::permission(id, None)).await;
@@ -667,23 +669,12 @@ impl Session {
         } else {
             false
         };
-        if conflict {
-            self.withdraw_matching(transport, out, |d| tool["toolCallId"] == d.review.tool_id)
-                .await?;
-        }
+        let key = self.approval_key(out)?;
         let p = self.turn.as_ref().expect("owned permission");
-        self.decision_seq = self
-            .decision_seq
-            .checked_add(1)
-            .ok_or_else(|| error(Kind::Transport, "Cursor decision identity limit"))?;
-        let key = ApprovalKey {
-            binding: out.binding(),
-            request_id: format!("cursor-{}", self.decision_seq),
-        };
         let review = if self.decisions.len() >= 32 {
             Err("the Cursor permission queue is full")
         } else {
-            match tools::review(key, &params) {
+            match tools::review(key, &params, conflict) {
                 Ok(review) if p.closed(&review.tool_id) => Err("the Cursor tool already ended"),
                 Ok(review)
                     if p.evidence
@@ -708,47 +699,31 @@ impl Session {
             }
         };
         use e_agent_acp::permission::{AcpCall, Handler};
-        let exact = tool["rawInput"]["cwd"].is_string()
-            && tool["rawInput"]["command"].is_string()
-            && tool["_meta"].is_null()
-            && tool["name"].is_null()
-            && params["_meta"].is_null()
-            && !review.tool_id.starts_with("interaction_")
-            && !p
-                .tools
-                .get(&review.tool_id)
-                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
-        let operation = Acp.operation(AcpCall {
-            kind: tool["kind"].as_str(),
-            command: tool["rawInput"]["command"]
+        if review.full_only.is_none() {
+            let exact = tool["rawInput"]["cwd"]
                 .as_str()
-                .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
-            mcp: e_agent_acp::permission::Acp::mcp(tool),
-            exact,
-        });
-        review.fields.automation = match Acp::correlate(operation, conflict) {
-            Ok(operation) => operation,
-            Err(reason) => {
-                transport.send(&tools::permission(id, None)).await?;
-                return interaction(
-                    out,
-                    p.operation,
-                    e_agent_adapter::permission::review_declined(reason),
-                )
-                .await;
-            }
-        };
-        let event = InteractionEvent::Approval {
-            id: review.fields.key.request_id.clone(),
-            capability: review.capability.clone(),
-            label: review.label.into(),
-            reason: "Cursor requests one-time permission".into(),
-            review: Some(review.fields.clone()),
-        };
+                .is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
+                && tool["rawInput"]["command"].is_string()
+                && tool["_meta"].is_null()
+                && tool["name"].is_null()
+                && params["_meta"].is_null()
+                && !p
+                    .tools
+                    .get(&review.tool_id)
+                    .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
+            let operation = Acp.operation(AcpCall {
+                kind: tool["kind"].as_str(),
+                command: tool["rawInput"]["command"]
+                    .as_str()
+                    .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
+                mcp: Acp::mcp(tool),
+                exact,
+            });
+            review.fields.automation = Some(operation.unwrap_or(e_runtime::ToolOperation::Native));
+        }
         self.decisions.push_back(Decision {
             request: id,
             review,
-            event,
         });
         if self.decisions.len() == 1 {
             self.publish_front(out).await?;
@@ -756,9 +731,51 @@ impl Session {
         Ok(())
     }
 
+    fn approval_key(&mut self, out: &RuntimeEventSender) -> Result<ApprovalKey, RuntimeError> {
+        self.decision_seq = self
+            .decision_seq
+            .checked_add(1)
+            .ok_or_else(|| error(Kind::Transport, "Cursor decision identity limit"))?;
+        Ok(ApprovalKey {
+            binding: out.binding(),
+            request_id: format!("cursor-{}", self.decision_seq),
+        })
+    }
+
     async fn publish_front(&self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
         if let (Some(p), Some(d)) = (&self.turn, self.decisions.front()) {
-            interaction(out, p.operation, d.event.clone()).await?;
+            let review = &d.review;
+            interaction(
+                out,
+                p.operation,
+                InteractionEvent::Approval {
+                    id: review.fields.key.request_id.clone(),
+                    capability: review.capability.clone(),
+                    label: review.label.into(),
+                    reason: "Cursor requests one-time permission".into(),
+                    review: Some(review.fields.clone()),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn restrict_review(
+        &mut self,
+        out: &RuntimeEventSender,
+        tool: &str,
+    ) -> Result<(), RuntimeError> {
+        let Some(index) = self.decisions.iter().position(|decision| {
+            decision.review.tool_id == tool && decision.review.full_only.is_none()
+        }) else {
+            return Ok(());
+        };
+        let key = self.approval_key(out)?;
+        let old_key = self.decisions[index].review.restrict_to_full(key);
+        if index == 0 {
+            self.withdrawn(out, old_key).await?;
+            self.publish_front(out).await?;
         }
         Ok(())
     }
@@ -831,21 +848,24 @@ impl Session {
             ));
         }
         let d = self.decisions.pop_front().expect("matched decision");
-        let declined = Acp::declined(&d.event, decision);
+        let declined = d
+            .review
+            .full_only
+            .filter(|_| decision == ApprovalDecision::Deny);
         let choice = match decision {
             ApprovalDecision::Approve => Some(d.review.allow.as_str()),
-            ApprovalDecision::Deny if declined => None,
+            ApprovalDecision::Deny if declined.is_some() => None,
             ApprovalDecision::Deny => d.review.deny.as_deref(),
         };
         transport
             .send(&tools::permission(d.request, choice))
             .await?;
         self.withdrawn(out, d.review.fields.key).await?;
-        if declined {
+        if let Some(reason) = declined {
             interaction(
                 out,
                 self.turn.as_ref().unwrap().operation,
-                e_agent_adapter::permission::review_declined("conflicting Cursor tool evidence"),
+                e_agent_adapter::permission::review_declined(reason),
             )
             .await?;
         }
@@ -921,20 +941,21 @@ impl Session {
                             .await?;
                     }
                 } else {
-                    let turn = self.turn.as_mut().expect("owned update");
-                    let conflict = tools::call_id(&update["toolCallId"]).is_some_and(|id| {
-                        !tools::observe(turn.evidence.entry(id.into()).or_default(), update)
-                    });
-                    if conflict
-                        || matches!(
-                            update["status"].as_str(),
-                            Some("completed" | "failed" | "cancelled")
-                        )
-                    {
-                        self.withdraw_matching(transport, out, |d| {
-                            update["toolCallId"] == d.review.tool_id
-                        })
-                        .await?;
+                    if let Some(id) = tools::call_id(&update["toolCallId"]) {
+                        let turn = self.turn.as_mut().expect("owned update");
+                        let evidence = turn.evidence.entry(id.into()).or_default();
+                        let consistent = tools::observe(evidence, update);
+                        if evidence.consent
+                            || matches!(
+                                update["status"].as_str(),
+                                Some("completed" | "failed" | "cancelled")
+                            )
+                        {
+                            self.withdraw_matching(transport, out, |d| d.review.tool_id == id)
+                                .await?;
+                        } else if !consistent {
+                            self.restrict_review(out, id).await?;
+                        }
                     }
                     self.admit(out).await?;
                     self.turn

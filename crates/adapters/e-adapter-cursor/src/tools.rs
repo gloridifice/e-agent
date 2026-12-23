@@ -1,9 +1,11 @@
 use e_agent_acp::permission::Acp;
 use e_runtime::{
     agent::{ActivityState, TimelineFact, ToolCapability},
-    ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
+    ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope, ToolOperation,
 };
 use serde_json::Value;
+
+pub(super) const CONFLICT: &str = "conflicting Cursor tool evidence";
 
 pub(super) fn permission(id: Value, selected: Option<&str>) -> Value {
     Acp::response(&id, selected)
@@ -16,6 +18,32 @@ pub(super) struct Review {
     pub fields: ApprovalReview,
     pub allow: String,
     pub deny: Option<String>,
+    pub full_only: Option<&'static str>,
+}
+
+impl Review {
+    pub fn restrict_to_full(&mut self, key: ApprovalKey) -> ApprovalKey {
+        self.label = "Cursor native tool";
+        self.capability = ToolCapability::Generic;
+        self.full_only = Some(CONFLICT);
+        std::mem::replace(&mut self.fields, full_only_fields(key)).key
+    }
+}
+
+fn full_only_fields(key: ApprovalKey) -> ApprovalReview {
+    ApprovalReview {
+        automation: Some(ToolOperation::CurrentRequestOnly),
+        key,
+        action: ApprovalAction::Permission,
+        scope: ApprovalScope::Once,
+        fields: vec![ApprovalField {
+            label: "Native tool".into(),
+            value: "Complete review details unavailable".into(),
+        }],
+        reason: None,
+        policy_reason: None,
+        child_task: None,
+    }
 }
 
 pub(super) fn call_id(value: &Value) -> Option<&str> {
@@ -34,7 +62,11 @@ pub(super) fn observe(evidence: &mut e_agent_acp::tool::Evidence, tool: &Value) 
     evidence.observe_with_operands(tool, command, path)
 }
 
-pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'static str> {
+pub(super) fn review(
+    key: ApprovalKey,
+    params: &Value,
+    conflict: bool,
+) -> Result<Review, &'static str> {
     let tool = &params["toolCall"];
     let tool_id = call_id(&tool["toolCallId"]).ok_or("Cursor did not identify the tool")?;
     if tool_id.trim().is_empty()
@@ -44,16 +76,27 @@ pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'stati
     {
         return Err("the Cursor tool is not pending");
     }
-    let (label, capability, fields) =
-        details(key, tool).ok_or("Cursor review is incomplete or contains conflicting evidence")?;
-    if !fields.is_reviewable(label) {
-        return Err("Cursor review exceeds the display limit or contains unsafe text");
-    }
     let (allow, deny) = Acp::choices(&params["options"])
         .filter(|(allow, deny)| {
             super::identity(allow) && deny.as_deref().is_none_or(super::identity)
         })
         .ok_or("Cursor did not offer an unambiguous one-time permission")?;
+    let display = (!conflict)
+        .then(|| details(key.clone(), tool))
+        .flatten()
+        .filter(|(label, _, fields)| fields.is_reviewable(label));
+    let full_only = display.is_none().then_some(if conflict {
+        CONFLICT
+    } else {
+        "Cursor did not provide complete review details"
+    });
+    let (label, capability, fields) = display.unwrap_or_else(|| {
+        (
+            "Cursor native tool",
+            ToolCapability::Generic,
+            full_only_fields(key),
+        )
+    });
     Ok(Review {
         tool_id: tool_id.to_owned(),
         label,
@@ -61,6 +104,7 @@ pub(super) fn review(key: ApprovalKey, params: &Value) -> Result<Review, &'stati
         fields,
         allow,
         deny,
+        full_only,
     })
 }
 

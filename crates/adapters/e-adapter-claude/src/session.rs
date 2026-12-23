@@ -953,6 +953,9 @@ impl Session {
                 {
                     return Err("Claude Code requested a different tool or interaction type");
                 }
+                if tool.name == "AskUserQuestion" {
+                    return Err("Claude Code requested a user answer, not tool permission");
+                }
                 expected.verify(&self.cwd, &tool.name, &request["input"])?;
                 Ok((active.op, tool_id, tool.name.as_str()))
             });
