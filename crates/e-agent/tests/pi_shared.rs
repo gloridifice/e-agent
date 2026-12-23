@@ -107,38 +107,53 @@ async fn main() {
 
 async fn read_only() {
     use e_runtime::{
-        agent::AgentStatus, AgentRequest, CommandEnvelope, ExecutionBoundary, OperationId,
-        PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind,
+        operation::{Fact, Refusal, Revoker, Scope},
+        shared_session::NativeControl,
+        AgentRequest, CommandEnvelope, ExecutionBoundary, OperationId, PromptInput, RuntimeCommand,
+        RuntimeEventKind,
     };
     use e_server::composition::pi::{process::PiLaunchOptions, session_worker::PiFactory};
     let root = tempfile::tempdir().unwrap();
     let mut options = PiLaunchOptions::for_cwd(root.path());
     options.execution = ExecutionBoundary::ReadOnly;
     options.executable = std::env::current_exe().unwrap().to_str().unwrap().into();
-    let mut worker = PiFactory::open_session(
-        Binding {
-            instance: 1,
-            epoch: 1,
-        },
-        options,
-        None,
-        false,
-    );
+    let binding = Binding {
+        instance: 1,
+        epoch: 1,
+    };
+    let mut worker = PiFactory::open_dispatch(binding, options).unwrap();
     let send = worker.command_sender();
     tokio::time::timeout(Duration::from_secs(12), async {
         let mut answered = false;
+        let mut sequence = 0;
+        let mut refused = 0;
+        let (_guard, auth) = Revoker::issue(binding, OperationId(1), Scope::Control);
+        let mut auth = Some(auth);
         loop {
             match worker.recv().await.unwrap().kind {
                 RuntimeEventKind::Ready(caps) => {
                     assert_eq!(caps.execution, ExecutionBoundary::ReadOnly);
-                    send.send(CommandEnvelope { operation: OperationId(1), command: RuntimeCommand::Agent(AgentRequest::Command { line: "/reload".into(), images: vec![] }) }).await.unwrap();
+                    send.try_submit(CommandEnvelope { operation: OperationId(1), command: RuntimeCommand::NativeControl(NativeControl::Compact { instructions:String::new() }) }, Default::default(), auth.take(), None).unwrap();
                 }
-                RuntimeEventKind::Error(error) => {
-                    assert_eq!(error.kind, RuntimeErrorKind::Unsupported, "{error}");
-                    send.send(CommandEnvelope { operation: OperationId(2), command: RuntimeCommand::Agent(AgentRequest::Input { prompt: PromptInput::text("inspect") }) }).await.unwrap();
-                }
-                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if matches!(record.fact, TimelineFact::AssistantMessage { ref text, .. } if text == "inspected") => answered = true,
-                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle))) if answered => break,
+                RuntimeEventKind::Error(error) => panic!("{error}"),
+                RuntimeEventKind::Operations(batch) => for item in batch.checked(binding, &mut sequence).unwrap() {
+                    let op = item.key.map(|k| k.operation.0);
+                    match &item.fact {
+                        Fact::Refused(Refusal::Failed(error)) if op == Some(1) => {
+                            assert!(error.to_string().contains("Read-only Pi"), "{error}");
+                            refused += 1;
+                            send.try_send(CommandEnvelope { operation: OperationId(2), command: RuntimeCommand::Agent(AgentRequest::Input { prompt: PromptInput::text("inspect") }) }).unwrap();
+                        }
+                        Fact::Refused(error) => panic!("{error:?}"),
+                        Fact::ControlAccepted => panic!("restricted control accepted"),
+                        _ if op == Some(2) => match item.fact.as_evidence() {
+                            Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "inspected") => answered = true,
+                            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {confirmed:true,..}))) => { assert!(answered); assert_eq!(refused,1); return; }
+                            _ => ()
+                        },
+                        _ => ()
+                    }
+                },
                 _ => {}
             }
         }

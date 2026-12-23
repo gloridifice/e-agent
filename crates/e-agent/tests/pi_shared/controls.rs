@@ -775,10 +775,51 @@ async fn check_record_disconnect(
         wire.ends_with("prompt temporary detach\nmodel fixture-model\n"),
         "detached Record did not restore its model: {wire}"
     );
+    fs::write(cwd.join("interrupt-selection"), []).unwrap();
+    let interrupted = Action::SubmitRecord {
+        text: "must never dispatch".into(),
+        restore_route: true,
+        state: e_runtime::prompt_queue::PromptState {
+            model: Some(live.clone()),
+            effort: Some("high".into()),
+        },
+        delivery: PromptDelivery::Asap,
+    };
+    assert_eq!(
+        act(&mut observer, generation, 2, binding, interrupted).await,
+        None
+    );
+    while !cwd.join("setter-applied").exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let dependent = Action::Submit {
+        text: "after record".into(),
+        delivery: PromptDelivery::AfterTurn,
+        route: snapshot.route.clone(),
+    };
+    assert_eq!(
+        act(&mut observer, generation, 3, binding, dependent).await,
+        None
+    );
+    assert_eq!(
+        act(&mut observer, generation, 4, binding, Action::Interrupt).await,
+        None
+    );
+    fs::write(cwd.join("reject-effort"), []).unwrap();
+    settled(&mut observer).await;
+    while !matches!(next(&mut observer).await, ServerMessage::Update {
+        update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), ..
+    } if matches!(record.fact, TimelineFact::RunFinished))
+    {}
+    let wire = fs::read_to_string(cwd.join("native-controls")).unwrap();
+    assert!(
+        wire.ends_with("model compact-model\nmodel fixture-model\nprompt after record\n"),
+        "{wire}"
+    );
     for (id, text, route) in [
-        (2, "after takeover", snapshot.route.clone()),
+        (5, "after takeover", snapshot.route.clone()),
         (
-            3,
+            6,
             "explicit selection",
             Route {
                 backend: BackendId::Pi,
@@ -1242,6 +1283,16 @@ pub(super) fn native(session: &Path) {
                 current = model(request["modelId"].as_str().unwrap());
                 writeln!(wire, "model {}", current["id"].as_str().unwrap()).unwrap();
                 reply(current.clone());
+            }
+            "set_thinking_level" if cwd.join("interrupt-selection").exists() => {
+                assert_eq!(current["id"], "compact-model");
+                assert_eq!(request["level"], "high");
+                fs::remove_file("interrupt-selection").unwrap();
+                fs::write("setter-applied", []).unwrap();
+                wait_for_file("reject-effort");
+                emit(
+                    json!({"id":request["id"],"type":"response","command":command,"success":false,"error":"effort unavailable"}),
+                );
             }
             "set_thinking_level" => {
                 thinking = request["level"].as_str().unwrap().into();

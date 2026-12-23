@@ -108,6 +108,15 @@ use e_runtime::operation::{
 };
 
 fn run_batch(binding: Binding, sequence: u64, facts: Vec<(OperationId, Fact)>) -> RuntimeEvent {
+    batch(binding, sequence, Some(RunKey(1)), facts)
+}
+
+fn batch(
+    binding: Binding,
+    sequence: u64,
+    run: Option<RunKey>,
+    facts: Vec<(OperationId, Fact)>,
+) -> RuntimeEvent {
     RuntimeEvent {
         binding,
         operation: None,
@@ -119,7 +128,7 @@ fn run_batch(binding: Binding, sequence: u64, facts: Vec<(OperationId, Fact)>) -
                     key: Some(Attempt {
                         binding,
                         operation,
-                        run: Some(RunKey(1)),
+                        run,
                     }),
                     fact,
                 })
@@ -644,9 +653,78 @@ async fn stop_all_discards_unsent_input_during_native_model_confirmation() -> an
         RuntimeCommand::Agent(AgentRequest::ModelSet { .. })
     ));
     let operation = actor.operations.route().expect("model operation").operation;
+    let binding = actor.binding().unwrap();
+    let key = ApprovalKey {
+        binding,
+        request_id: "background".into(),
+    };
+    let review = e_runtime::ApprovalReview {
+        key: key.clone(),
+        action: e_runtime::ApprovalAction::Command,
+        scope: e_runtime::ApprovalScope::Once,
+        fields: vec![e_runtime::ApprovalField {
+            label: "Command".into(),
+            value: "fixture".into(),
+        }],
+        automation: Some(e_runtime::ToolOperation::Native),
+        reason: None,
+        policy_reason: None,
+        child_task: None,
+    };
+    actor
+        .native(batch(
+            binding,
+            1,
+            None,
+            vec![(
+                OperationId(0),
+                interaction(InteractionEvent::Approval {
+                    id: key.request_id.clone(),
+                    capability: e_runtime::agent::ToolCapability::Generic,
+                    label: "Background command".into(),
+                    reason: String::new(),
+                    review: Some(review),
+                }),
+            )],
+        ))
+        .await?;
+    assert!(
+        matches!(dispatched(&mut received).await, RuntimeCommand::Agent(AgentRequest::DecideApproval { key: k, decision:e_runtime::ApprovalDecision::Approve }) if k == key)
+    );
+    actor
+        .native(batch(
+            binding,
+            2,
+            None,
+            vec![
+                (
+                    OperationId(0),
+                    interaction(InteractionEvent::ApprovalWithdrawn { key }),
+                ),
+                (
+                    operation,
+                    Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Catalog(
+                        CatalogEvent::Models {
+                            providers: vec![],
+                            current: Some(model.clone()),
+                        },
+                    ))),
+                ),
+            ],
+        ))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(received.commands.is_empty());
     actor.stop_all().await?;
     assert!(actor.submission_projection().is_empty());
-    actor.confirm_route(operation, Some(&model)).await?;
+    actor
+        .native(batch(
+            binding,
+            3,
+            None,
+            vec![(operation, Fact::RouteConfirmed(model.clone()))],
+        ))
+        .await?;
     actor.dispatch_queued().await?;
     assert!(actor
         .lease
@@ -656,6 +734,85 @@ async fn stop_all_discards_unsent_input_during_native_model_confirmation() -> an
         .await?
         .is_empty());
     assert_eq!(actor.send_model, Some(model));
+    actor.stop_worker().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_control_disposition_neither_replies_twice_nor_releases_input() -> anyhow::Result<()> {
+    use e_runtime::shared_session::NativeControl;
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = conversation(root.path(), BackendId::Codex, Ok(())).await?;
+    let binding = actor.binding().unwrap();
+    let (tx, mut replies) = mpsc::channel(32);
+    actor.subscriptions.register(7, None, None, tx, None);
+    actor.subscriptions.take_control(7)?;
+    let compact = || NativeControl::Compact {
+        instructions: String::new(),
+    };
+    control(&mut actor, 8, Action::NativeControl { control: compact() }).await;
+    assert!(
+        matches!(dispatched(&mut peer).await,RuntimeCommand::NativeControl(NativeControl::Compact{instructions}) if instructions.is_empty())
+    );
+    let operation = actor.operations.control().unwrap().operation;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    actor.expire_private();
+    tokio::time::resume();
+    submit(&mut actor, 9, "held prompt").await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    actor
+        .native(batch(
+            binding,
+            1,
+            None,
+            vec![
+                (operation, Fact::ControlAccepted),
+                (operation, Fact::ControlUnconfirmed),
+            ],
+        ))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    let mut errors = Vec::new();
+    let mut held = false;
+    while let Ok(msg) = replies.try_recv() {
+        match msg.as_ref() {
+            ServerMessage::Reply { id, error } => {
+                assert_eq!(*id, 8);
+                errors.push(error.clone().unwrap());
+            }
+            ServerMessage::Update {
+                update: Update::Failure(message),
+                ..
+            } => held |= message.contains("held"),
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Session(SessionEvent::ControlPending(false))),
+                ..
+            } => panic!("lost reply released barrier"),
+            _ => (),
+        }
+    }
+    assert!(held && matches!(&errors[..],[e] if e.contains("timed out")));
+    actor
+        .native(batch(
+            binding,
+            2,
+            None,
+            vec![(
+                operation,
+                Fact::evidence(RuntimeEventKind::NativeControlFinished),
+            )],
+        ))
+        .await?;
+    actor.settle_control()?;
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut peer).await,RuntimeCommand::Agent(AgentRequest::Input{prompt}) if prompt.plain_text() == Some("held prompt"))
+    );
+    assert!(!std::iter::from_fn(|| replies.try_recv().ok())
+        .any(|msg| matches!(*msg, ServerMessage::Reply { .. })));
     actor.stop_worker().await;
     Ok(())
 }

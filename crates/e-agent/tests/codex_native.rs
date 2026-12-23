@@ -1358,11 +1358,19 @@ fn turn(status: &str) -> Value {
 fn scoped(thread: &str, status: &str) -> Value {
     json!({"threadId":thread,"turn":turn(status)})
 }
+fn finish_child(thread: &str) {
+    wait_for_gate("finish-children");
+    notify(
+        "item/completed",
+        json!({"threadId":thread,"turnId":"turn","item":{"id":"agent","type":"agentMessage","text":"child answer\r\nThis line is only in the full result"}}),
+    );
+    notify("turn/completed", scoped(thread, "completed"));
+}
 fn command_review(id: i32, cwd: &str, command: &str) {
-    let item = if matches!(id, 100 | 104) {
-        "cmd"
-    } else {
-        "late-cmd"
+    let item = match id {
+        100 | 104 => "cmd",
+        107 => "after-downgrade",
+        _ => "late-cmd",
     };
     emit(
         json!({"id":id,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":item,"environmentId":"local","cwd":cwd,"command":command,"reason":"Fixture-only request; no command executes","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["example"]}},"cancel"],"proposedExecpolicyAmendment":["example"]}}),
@@ -1985,12 +1993,18 @@ fn server() {
                         json!({"threadId":thread,"turnId":"turn","itemId":"agent","delta":"child answer"}),
                     );
                 }
-                wait_for_gate("finish-children");
-                notify(
-                    "item/completed",
-                    json!({"threadId":thread,"turnId":"turn","item":{"id":"agent","type":"agentMessage","text":"child answer\r\nThis line is only in the full result"}}),
-                );
-                notify("turn/completed", scoped(&thread, "completed"));
+                if decision_scope == "first" {
+                    wait_for_gate("downgraded");
+                    command_review(107, &cwd, "review after downgrade");
+                    continue;
+                }
+                finish_child(&thread);
+            }
+            None if id == 107 => {
+                assert_eq!(decision_scope, "first");
+                assert_eq!(msg["result"]["decision"], "decline");
+                mark("child-denied-after-downgrade");
+                finish_child(&thread);
             }
             None if id == 104 => {
                 assert_eq!(msg["result"]["decision"], "accept");

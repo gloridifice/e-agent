@@ -1091,6 +1091,48 @@ pub(super) async fn scoped_handoff() {
         successor,
         binding,
         13,
+        Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Manual),
+        },
+        None,
+    )
+    .await;
+    fs::write(cwd.join("downgraded"), []).unwrap();
+    let decision = loop {
+        if let ServerMessage::Update {
+            update: Update::ChildDecisions(rows),
+            ..
+        } = shared_message(&mut b).await
+        {
+            if let [child] = rows.as_slice() {
+                if let ChildReview::Approval { review, .. } = &child.review {
+                    assert_eq!(child.task, first.task);
+                    assert_ne!(review.key, first_key);
+                    assert_eq!(
+                        review.policy_reason,
+                        Some(e_runtime::ApprovalReason::ManualPolicy)
+                    );
+                    break approval(child, &review.key);
+                }
+            }
+        }
+    };
+    request(&mut b, successor, binding, 14, decision, None).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !fs::read_to_string(&log)
+            .unwrap()
+            .contains("child-denied-after-downgrade")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("missing native child denial");
+    request(
+        &mut b,
+        successor,
+        binding,
+        15,
         Action::SetSessionPermission { level: None },
         None,
     )
@@ -1127,6 +1169,7 @@ pub(super) async fn scoped_handoff() {
         "managed-child-launch",
         "question-first",
         "question-second",
+        "child-denied-after-downgrade",
     ] {
         assert_eq!(
             transcript.lines().filter(|line| *line == marker).count(),
