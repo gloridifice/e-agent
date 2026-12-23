@@ -30,6 +30,9 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
     let session = args.windows(2).find(|p| p[0] == "--session-id").unwrap()[1].clone();
     let cwd = env::current_dir().unwrap();
     let scenario = cwd.file_name().unwrap().to_str().unwrap();
+    if scenario.starts_with("dispatch-sdk") {
+        return super::dispatch::peer(&session, &cwd);
+    }
     if matches!(scenario, "read-only" | "wider-tools") {
         assert!(args.windows(2).any(|a| a == ["--tools", "Read,Glob,Grep"]));
         assert!(args.iter().any(|a| a == "--safe-mode"));

@@ -1,3 +1,5 @@
+#[path = "claude_native/dispatch.rs"]
+mod dispatch;
 #[path = "claude_native/peer.rs"]
 mod peer;
 #[path = "claude_native/real.rs"]
@@ -54,7 +56,9 @@ fn main() {
         .unwrap()
         .block_on(async {
             timeout(Duration::from_secs(150), async {
-                if let [flag, path] = args.as_slice() {
+                if args.first().is_some_and(|flag| flag.starts_with("--dispatch")) {
+                    dispatch::run(&args).await;
+                } else if let [flag, path] = args.as_slice() {
                     let remote = cfg!(windows) && flag == "--real-claude-lan";
                     assert!(remote || flag == "--real-claude");
                     real::run(Path::new(path), remote).await;

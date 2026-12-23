@@ -8,6 +8,10 @@ homepage.workspace = true
 publish.workspace = true
 description = "Native Cursor Agent ACP adapter for e"
 
+[[test]]
+name = "dispatch_native"
+harness = false
+
 [dependencies]
 e-agent-acp.workspace = true
 e-agent-kernel.workspace = true
