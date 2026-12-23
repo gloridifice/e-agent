@@ -2,6 +2,22 @@ use e_runtime::agent::SessionSummary;
 
 use super::*;
 
+impl sdk::LocalCommandSnapshot for Antigravity {
+    fn qualifies(command: &sdk::Command) -> bool {
+        command.images.is_empty()
+            && command.line.strip_prefix("/mode").is_some_and(|suffix| {
+                suffix.is_empty() || suffix.starts_with(' ') && suffix.trim().is_empty()
+            })
+    }
+
+    fn read_command(s: &State, operation: OperationId, _: sdk::Command) -> Fact {
+        match s.session.read_mode(operation) {
+            Ok(result) => agent(AgentEvent::Interaction(result)),
+            Err(e) => Fact::Refused(Refusal::Failed(e)),
+        }
+    }
+}
+
 pub(super) struct Setter {
     pub owner: Attempt,
     pub target: String,

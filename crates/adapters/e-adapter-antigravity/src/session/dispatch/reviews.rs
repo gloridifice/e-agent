@@ -101,18 +101,26 @@ fn decision_key(owner: Attempt, review: &PendingPermission) -> DecisionKey {
     }
 }
 
-pub(super) fn head<'a>(
+fn index(session: &Session, d: &DecisionKey) -> Option<usize> {
+    session.permissions.iter().position(|review| {
+        review.operation == Some(d.owner.operation)
+            && review.key.binding == d.owner.binding
+            && review.key.request_id == d.request
+    })
+}
+
+pub(super) fn eligible<'a>(
     session: &'a Session,
     fg: &Option<Foreground>,
     d: &DecisionKey,
 ) -> Option<&'a PendingPermission> {
-    let owner = fg
-        .as_ref()
+    fg.as_ref()
         .filter(|p| p.key == d.owner && p.stop.is_none())?;
-    session.permissions.front().filter(|review| {
-        review.operation == Some(owner.key.operation)
-            && review.key.request_id == d.request
-            && !session.settled.contains(&review.tool_id)
+    let i = index(session, d)?;
+    session.permissions.get(i).filter(|r| {
+        d.kind == DecisionKind::Tool
+            && (i == 0 || session.standalone_full_access)
+            && !session.settled.contains(&r.tool_id)
     })
 }
 
@@ -124,10 +132,38 @@ fn access_full(session: &Session) -> bool {
             .is_some_and(|p| p.level() == PermissionLevel::Full)
 }
 
+pub(super) fn settlement_dependencies(
+    session: &Session,
+    reviews: &State,
+    owner: Attempt,
+    view: &View<'_>,
+) -> sdk::Result<Vec<Step>> {
+    let committed = |answer: &Answer| {
+        view.step(answer.owner)
+            .filter(|&step| view.step_committed(step))
+    };
+    if !view.stopping()
+        && session.permissions.iter().any(|review| {
+            reviews
+                .answers
+                .get(&decision_key(owner, review))
+                .and_then(committed)
+                .is_none()
+        })
+    {
+        return Err(uncertain());
+    }
+    Ok(reviews
+        .answers
+        .iter()
+        .filter_map(|(key, answer)| (key.owner == owner).then(|| committed(answer)).flatten())
+        .collect())
+}
+
 pub(super) fn permitted(s: &super::State, key: Attempt) -> bool {
     s.reviews.answers.iter().any(|(decision, a)| {
         a.owner == key
-            && head(&s.session, &s.foreground, decision).is_some()
+            && eligible(&s.session, &s.foreground, decision).is_some()
             && (!a.requires_full || access_full(&s.session))
     })
 }
@@ -145,7 +181,7 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
             Some(refusal(id.clone(), method)),
         )?]);
     }
-    let Some(fg) = live_foreground(&mut s.foreground, view).filter(|_| {
+    let Some(fg) = live_foreground(session, &mut s.foreground, view).filter(|_| {
         session.permission_review && !view.stopping() && params["sessionId"] == session.id
     }) else {
         return Ok(vec![reviews.refuse(id.clone(), None, None)?]);
@@ -182,7 +218,7 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
         ]);
     }
     let mut effects = vec![];
-    if context.conflict {
+    if context.conflict && !session.standalone_full_access {
         effects.extend(withdraw(
             session,
             reviews,
@@ -208,13 +244,20 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
         review,
         allowed,
     );
-    effects.push(Effect::Open(decision_key(fg.key, &review)));
-    let show = session.permissions.is_empty();
-    let event = show.then(|| review.event.clone());
+    let decision = decision_key(fg.key, &review);
+    let first = session.permissions.is_empty();
     session.permissions.push_back(review);
-    if let Some(event) = event {
-        effects.push(status(session, Some(fg.key)));
-        effects.push(interaction(fg.key, event));
+    if session.standalone_full_access {
+        effects.push(Effect::LocalToolDecision {
+            decision,
+            deadline: Instant::now() + WRITE_LIMIT,
+        });
+    } else {
+        effects.push(Effect::Open(decision));
+        if first {
+            effects.push(status(session, Some(fg.key)));
+            effects.push(interaction(fg.key, session.permissions[0].event.clone()));
+        }
     }
     Ok(effects)
 }
@@ -237,7 +280,7 @@ pub(super) fn withdraw(
     let head = session
         .permissions
         .front()
-        .filter(|r| matches(r))
+        .filter(|r| !session.standalone_full_access && matches(r))
         .map(|r| r.key.clone());
     while let Some(index) = session.permissions.iter().position(&matches) {
         let pending = session.permissions.remove(index).expect("matched review");
@@ -283,8 +326,8 @@ pub(super) fn decide(
                     let Domain::Review(session, fg, state) = domain else {
                         return Err(uncertain());
                     };
-                    let review = head(session, fg, &d)
-                        .filter(|r| r.key == key)
+                    let review = eligible(session, fg, &d)
+                        .filter(|r| !session.standalone_full_access && r.key == key)
                         .ok_or_else(stale)?;
                     let conflict = Acp::declined(&review.event, ApprovalDecision::Deny);
                     let declined =
@@ -297,19 +340,7 @@ pub(super) fn decide(
                         review.reject_once.as_deref()
                     };
                     let bytes = encode(wire::permission_response(&review.id, option))?;
-                    if state.answers.len() >= MAX_PERMISSIONS + e_runtime::CONTROL_CAPACITY
-                        && !state.answers.contains_key(&d)
-                    {
-                        return Err(uncertain());
-                    }
-                    state.answers.insert(
-                        d,
-                        Answer {
-                            owner: lease.key(),
-                            requires_full: conflict && !declined,
-                            declined,
-                        },
-                    );
+                    remember(state, d, lease.key(), conflict && !declined, declined)?;
                     Ok(bytes)
                 })
                 .and_then(|r| r)
@@ -321,6 +352,42 @@ pub(super) fn decide(
     })
 }
 
+fn remember(
+    state: &mut State,
+    decision: DecisionKey,
+    owner: Attempt,
+    requires_full: bool,
+    declined: bool,
+) -> sdk::Result<()> {
+    if state.answers.len() >= MAX_PERMISSIONS + e_runtime::CONTROL_CAPACITY {
+        return Err(uncertain());
+    }
+    state.answers.insert(
+        decision,
+        Answer {
+            owner,
+            requires_full,
+            declined,
+        },
+    );
+    Ok(())
+}
+
+pub(super) fn standalone(d: Domain<'_>, owner: Attempt, key: &DecisionKey) -> sdk::Result<Vec<u8>> {
+    let Domain::Review(session, fg, state) = d else {
+        return Err(uncertain());
+    };
+    let review = eligible(session, fg, key)
+        .filter(|_| session.standalone_full_access)
+        .ok_or_else(stale)?;
+    let bytes = encode(wire::permission_response(
+        &review.id,
+        Some(&review.allowed_once),
+    ))?;
+    remember(state, key.clone(), owner, true, false)?;
+    Ok(bytes)
+}
+
 pub(super) fn written(d: Domain<'_>, key: &DecisionKey) -> sdk::Result<Vec<InteractionEvent>> {
     let Domain::Review(session, fg, state) = d else {
         return Err(uncertain());
@@ -329,10 +396,13 @@ pub(super) fn written(d: Domain<'_>, key: &DecisionKey) -> sdk::Result<Vec<Inter
     state
         .refusals
         .retain(|_, n| n.decision.as_deref() != Some(&key.request));
-    if head(session, fg, key).is_none() {
+    let Some(i) = index(session, key) else {
+        return Ok(vec![]);
+    };
+    let review = session.permissions.remove(i).expect("matched review");
+    if session.standalone_full_access {
         return Ok(vec![]);
     }
-    let review = session.permissions.pop_front().expect("matched review");
     let mut events = vec![InteractionEvent::ApprovalWithdrawn { key: review.key }];
     if answer.declined {
         if let Some(p) = session.prompt.as_mut() {
@@ -342,6 +412,8 @@ pub(super) fn written(d: Domain<'_>, key: &DecisionKey) -> sdk::Result<Vec<Inter
             "conflicting Antigravity tool evidence",
         ));
     }
-    events.extend(session.permissions.front().map(|r| r.event.clone()));
+    if fg.as_ref().is_some_and(|p| p.stop.is_none()) {
+        events.extend(session.permissions.front().map(|r| r.event.clone()));
+    }
     Ok(events)
 }
