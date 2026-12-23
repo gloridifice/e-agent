@@ -79,7 +79,7 @@ struct Reverse {
     seen: HashSet<Value>,
     next: u64,
     refusals: HashMap<u64, Negative>,
-    prepared: Option<Answer>,
+    prepared: HashMap<DecisionKey, Answer>,
 }
 
 struct Negative {
@@ -90,7 +90,6 @@ struct Negative {
 
 struct Answer {
     owner: Attempt,
-    decision: DecisionKey,
     declined: bool,
 }
 
@@ -148,19 +147,23 @@ impl Protocol for Dsh {
                 .is_some_and(|p| p.key == key && !p.cancelled),
             Slot::Interrupt => s.foreground.as_ref().is_some_and(|p| p.stop == Some(key)),
             Slot::ModelSet => s.setter.as_ref().is_some_and(|r| r.owner == key),
-            Slot::ToolDecision => s.reverse.prepared.as_ref().is_some_and(|a| {
-                a.owner == key && head(s.foreground.as_ref(), &a.decision).is_some()
+            Slot::ToolDecision => s.reverse.prepared.iter().any(|(decision, a)| {
+                a.owner == key && head(s.foreground.as_ref(), decision).is_some()
             }),
             _ => false,
         }
     }
 
     fn take_refusal(s: &mut State, token: u64) -> sdk::Result<Option<Vec<u8>>> {
-        s.reverse
-            .refusals
-            .remove(&token)
-            .map(Negative::encode)
-            .transpose()
+        let Some(refusal) = s.reverse.refusals.remove(&token) else {
+            return Ok(None);
+        };
+        if let Some(request) = &refusal.decision {
+            s.reverse
+                .prepared
+                .retain(|decision, _| decision.request != *request);
+        }
+        refusal.encode().map(Some)
     }
 
     fn reply_written(
@@ -170,11 +173,7 @@ impl Protocol for Dsh {
         let Domain::Decision(foreground, reverse) = domain else {
             return Err(unconfirmed());
         };
-        let a = reverse
-            .prepared
-            .take()
-            .filter(|a| &a.decision == decision)
-            .ok_or_else(unconfirmed)?;
+        let a = reverse.prepared.remove(decision).ok_or_else(unconfirmed)?;
         // Native completion may have retired the head between the pipe write and flush.
         reverse
             .refusals
@@ -512,6 +511,7 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     WRITE_LIMIT,
                 )?;
                 s.reverse.seen.clear();
+                s.reverse.prepared.clear();
                 s.foreground = Some(Foreground {
                     key,
                     dispatched: false,
@@ -596,8 +596,7 @@ fn stop_transfer(domain: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sd
         return Ok(vec![]);
     };
     p.stop = Some(stop);
-    let effects = withdraw(&mut s.reverse, p, |_| true, Retire::Stop)?;
-    Ok(effects)
+    Ok(vec![])
 }
 
 fn dispatched(s: &str, p: &mut Foreground, out: &mut Effects) {
@@ -681,13 +680,32 @@ fn prompt_reply(
         .as_mut()
         .filter(|p| p.key == step.key)
         .ok_or_else(unconfirmed)?;
-    let reply = result.as_ref().map_err(|cause| {
-        if cause.code == -32000 {
-            err(dsh_notice::AUTH)
-        } else {
-            unconfirmed()
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(cause)
+            if matches!(cause.code, -32601 | -32602 | -32000)
+                && p.prompt.text.is_some()
+                && !view.stopping() =>
+        {
+            s.foreground = None;
+            let text = if cause.code == -32000 {
+                dsh_notice::AUTH
+            } else {
+                "DSH rejected the prompt before admission"
+            };
+            return Ok(vec![Effect::RejectedBeforeAdmission(
+                step,
+                error(RuntimeErrorKind::Rejected, text),
+            )]);
         }
-    })?;
+        Err(_) => return Err(unconfirmed()),
+    };
+    if reply
+        .get("sessionId")
+        .is_some_and(|session| session != &*s.session)
+    {
+        return Err(unconfirmed());
+    }
     let reason = reply["stopReason"].as_str().unwrap_or_default();
     let mut out = vec![];
     if reason == "cancelled" {
@@ -842,13 +860,16 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
             }
         }
         Some(Message::Withdraw(id)) => {
-            s.reverse.refusals.retain(|_, n| &n.id != id);
             if let Some(p) = p {
                 out.extend(withdraw(
                     &mut s.reverse,
                     p,
                     |pending| &pending.id == id,
-                    Retire::Withdrawn,
+                    if view.stopping() {
+                        Retire::Stop
+                    } else {
+                        Retire::Negative
+                    },
                 )?);
             }
         }
@@ -889,7 +910,7 @@ impl Reverse {
         decision: Option<String>,
         method_error: bool,
     ) -> sdk::Result<u64> {
-        if self.refusals.len() >= e_runtime::CONTROL_CAPACITY {
+        if self.refusals.len() >= 32 + e_runtime::CONTROL_CAPACITY {
             return Err(unconfirmed());
         }
         self.next = self.next.checked_add(1).ok_or_else(unconfirmed)?;
@@ -920,7 +941,6 @@ impl Reverse {
 #[derive(Clone, Copy)]
 enum Retire {
     Negative,
-    Withdrawn,
     Stop,
 }
 fn withdraw(
@@ -947,7 +967,12 @@ fn withdraw(
                 },
             ));
         }
-        if matches!(how, Retire::Negative) {
+        if matches!(how, Retire::Negative)
+            && !reverse
+                .refusals
+                .values()
+                .any(|r| r.decision.as_deref() == Some(&pending.key.request_id))
+        {
             out.push(reverse.refuse(pending.id, Some(pending.key.request_id), false)?);
         }
     }
@@ -1041,11 +1066,18 @@ fn decide(
                         ApprovalDecision::Deny => review.deny.as_deref(),
                     };
                     let bytes = encode(permission(review.id.clone(), selected))?;
-                    reverse.prepared = Some(Answer {
-                        owner: lease.key(),
-                        decision: d,
-                        declined,
-                    });
+                    if reverse.prepared.len() >= 32 + e_runtime::CONTROL_CAPACITY
+                        && !reverse.prepared.contains_key(&d)
+                    {
+                        return Err(unconfirmed());
+                    }
+                    reverse.prepared.insert(
+                        d,
+                        Answer {
+                            owner: lease.key(),
+                            declined,
+                        },
+                    );
                     Ok(bytes)
                 })
                 .and_then(|r| r)
