@@ -44,6 +44,9 @@ impl<P: Protocol> View<'_, P> {
         self.gate.owner(key).is_some()
             && self.entries[&key.operation].mode == ledger::Mode::Maintenance
     }
+    pub fn binding(&self) -> e_runtime::Binding {
+        self.gate.binding()
+    }
     pub fn stopping(&self) -> bool {
         self.gate.stopping()
     }
@@ -98,6 +101,9 @@ pub enum Effect {
     Ready(Attempt, Condition, bool),
     Open(DecisionKey),
     Close(DecisionKey),
+    /// A native one-time approval for work whose lifetime is independent of the turn.
+    OpenBackgroundApproval(DecisionKey, e_runtime::agent::InteractionEvent),
+    CloseBackgroundApproval(DecisionKey),
     Prove(Step),
     Candidate(Attempt, Settlement, Vec<Step>),
     RequireVerifiedTeardown(Attempt),

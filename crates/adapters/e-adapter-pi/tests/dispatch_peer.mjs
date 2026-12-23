@@ -1,4 +1,5 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -14,12 +15,31 @@ let effort = 'low';
 let title;
 let sessionId = 'native-session';
 let sessionFile;
+let login, browser, extensionAbort;
+const mcp = existsSync('simulate-oauth');
 const extension = process.argv.find(arg => arg.endsWith('pie-permission.mjs'));
-const tag = extension && readFileSync(extension, 'utf8').match(/ctx\.ui\.confirm\("([^"]+)"/)[1];
+const tag = extension && readFileSync(extension, 'utf8').match(/const title = "([^"]+)"/)[1];
 
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\n');
-if (tag) out({ type:'extension_ui_request', id:'boot', method:'setStatus', statusKey:tag+'-ready', statusText:sessionId });
+const statusNotice = (suffix, statusText) => out({ type:'extension_ui_request', id:'notice', method:'setStatus', statusKey:tag + suffix, statusText });
+if (tag) statusNotice('-ready', sessionId);
+if (existsSync('simulate-callback-failure')) {
+  statusNotice('-bridge', sessionId);
+  void (async () => {
+    while (!existsSync('start-callback')) await delay(5);
+    const callback = {task_id:'b'.repeat(32), receipt:'c'.repeat(32), session:sessionId};
+    statusNotice('-callback', JSON.stringify(callback));
+    out({type:'compaction_start', reason:'threshold'});
+    statusNotice('-callback-failed', JSON.stringify({...callback, receipt:'d'.repeat(32)}));
+    out({type:'compaction_end', reason:'threshold', aborted:true});
+    while (!existsSync('fail-callback')) await delay(5);
+    statusNotice('-callback-failed', JSON.stringify(callback));
+  })();
+}
 const response = (command, data, success = true) => out({ type: 'response', id: command.id, command: command.type, success, data });
+const notify = message => out({ type:'extension_ui_request', id: 'notice', method:'notify', message });
+const oauthUrl = 'http://127.0.0.1:1/no-browser-is-launched';
+const mcpControl = (id, kind, snapshot) => out({ type:'extension_ui_request', id:'mcp-control', method:'setStatus', statusKey:'pie-mcp-v1', statusText:JSON.stringify({protocol:1, sessionId, id, kind, success:true, snapshot}) });
 const status = (nonce, value) => out({ type: 'extension_ui_request', id: 'notice', method: 'setStatus', statusKey: '__pie_shared_steer_v4', statusText: nonce + ' ' + value });
 const custom = (type, nonce, text, withdrawn = false) => out({ type, message: { role: 'custom', customType: 'pie-shared-steer', content: text, details: { id: nonce, withdrawn } } });
 const end = (aborted = false) => {
@@ -42,6 +62,7 @@ for await (const line of input) {
       ...tag ? [{name:'__pie_shared_steer_v4', source:'extension'}] : [],
       {name:'fixture_title', source:'extension'},
       {name:'__pie_btw_v1', source:'extension'},
+      ...mcp ? ['mcp', '__pie_mcp_get_v1', '__pie_mcp_save_v1', '__pie_mcp_open_v1', '__pie_reload_v1'].map(name => ({name, source:'extension'})) : [],
     ]}); break;
     case 'get_available_models': response(command, {models:[{provider:'fixture', id:'initial'}, {provider:'fixture', id:'updated'}]}); break;
     case 'set_model': model = command.modelId; response(command, {provider:command.provider, id:model}); break;
@@ -55,6 +76,30 @@ for await (const line of input) {
       response(command, {cancelled:false});
       break;
     case 'prompt': {
+      if (mcp && command.message.startsWith('/__pie_mcp_get_v1 ')) {
+        const {id} = JSON.parse(command.message.slice('/__pie_mcp_get_v1 '.length));
+        mcpControl(id, 'get', {revision:'fixture', trusted:false, errors:[], exposures:[], servers:[{name:'mock', enabled:true, exposure:'direct', source:'user', writable:true, transport:'HTTP', description:'', overrides:0, toolCount:0, tools:[]}]});
+        response(command, {disposition:'handled'});
+        break;
+      }
+      if (mcp && command.message === '/mcp login mock') {
+        login = command;
+        notify('Sign in to MCP server "different" in your browser:\n' + oauthUrl);
+        notify('Sign in to MCP server "mock" in your browser:\n' + oauthUrl);
+        out({type:'extension_ui_request', method:'input', id:'oauth-redirect', title:'Waiting for sign-in to "mock". If the browser cannot reach this machine, paste the URL it was redirected to.'});
+        break;
+      }
+      if (mcp && command.message.startsWith('/__pie_mcp_open_v1 ')) {
+        const {id, url, sessionId: target} = JSON.parse(command.message.slice('/__pie_mcp_open_v1 '.length));
+        if (url !== oauthUrl || target !== sessionId || !login || browser) process.exit(1);
+        browser = {command, id};
+        break;
+      }
+      if (mcp && command.message === '/mcp') {
+        notify('mock: disconnected (direct)');
+        response(command, {disposition:'handled'});
+        break;
+      }
       if (command.message.startsWith('/__pie_btw_v1 ')) {
         const {id} = JSON.parse(command.message.slice('/__pie_btw_v1 '.length));
         response(command, {disposition:'handled'});
@@ -120,6 +165,9 @@ for await (const line of input) {
       const message = {role:'user', content:[{type:'text', text:command.message}], timestamp: ++timestamp};
       out({type:'message_end', message});
       response(command, {disposition:'started'});
+      if (command.message === 'stop-with-extension') {
+        out({type:'extension_ui_request', method:'select', id:'stop-question', title:'Which option?', options:['a','b']});
+      }
       if (command.message === 'permission') {
         out({type:'extension_ui_request', method:'confirm', id:'review-1', title:tag,
           message:JSON.stringify({id:'tool/1', tool:'not_in_inventory', input:{cwd:'/elsewhere', operation:'custom'}, nonce:'11111111-2222-4333-a444-555555555555'})});
@@ -127,6 +175,22 @@ for await (const line of input) {
       break;
     }
     case 'extension_ui_response':
+      if (command.id === 'oauth-redirect') {
+        if (!login || !browser || command.cancelled !== true) process.exit(1);
+        notify('Sign-in cancelled.');
+        response(login, {disposition:'handled'});
+        mcpControl(browser.id, 'open');
+        response(browser.command, {disposition:'handled'});
+        login = browser = undefined;
+        break;
+      }
+      if (command.id === 'stop-question') {
+        if (!extensionAbort || !command.cancelled) process.exit(1);
+        end(true);
+        response(extensionAbort);
+        extensionAbort = undefined;
+        break;
+      }
       if (command.id !== 'review-1' || ++replies !== 1 || typeof command.confirmed !== 'boolean') process.exit(1);
       out({type:'extension_ui_request', method:'setStatus', id:'receipt', statusKey:tag+'-result',
         statusText:JSON.stringify({id:'tool/1', nonce:'11111111-2222-4333-a444-555555555555', allowed:command.confirmed})});
@@ -135,7 +199,13 @@ for await (const line of input) {
     case 'compact':
       if (compaction || model !== 'updated') process.exit(1);
       compaction = command;
-      out({type:'compaction_start', reason:'manual'});
+      if (existsSync('hold-compaction-start')) {
+        void (async () => {
+          while (!existsSync('release-compaction-start')) await delay(5);
+          if (compaction !== command) process.exit(1);
+          out({type:'compaction_start', reason:'manual'});
+        })();
+      } else out({type:'compaction_start', reason:'manual'});
       break;
     case 'abort':
       if (compaction) {
@@ -147,6 +217,10 @@ for await (const line of input) {
       }
       if (!printing || stopped) process.exit(1);
       stopped = true;
+      if (printing.message === 'stop-with-extension') {
+        extensionAbort = command;
+        break;
+      }
       end(true);
       response(command);
       break;

@@ -8,6 +8,8 @@ use crate::protocol::ExtensionUiResponse;
 pub(super) const GET: &str = "__pie_mcp_get_v1";
 pub(super) const SAVE: &str = "__pie_mcp_save_v1";
 pub(super) const OPEN: &str = "__pie_mcp_open_v1";
+const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) const CATALOG: Handler<Pi, McpGet> = Handler {
     start: get,
     register: |hooks| {
@@ -23,13 +25,17 @@ pub(super) const ACTION: Handler<Pi, McpAction> = Handler {
     start: action,
     register: |hooks| {
         hooks.handle(Selector::McpUi, oauth_input);
-        hooks.observe(observe_oauth);
+        hooks.handle(Selector::McpUrl, oauth_url);
         hooks.response(route::response);
+        hooks.on_timeout(expiration);
     },
 };
 pub(super) const CONTINUE: Handler<Pi, Continuation> = Handler {
     start: continuation,
-    register: |hooks| hooks.response(route::response),
+    register: |hooks| {
+        hooks.response(route::response);
+        hooks.on_timeout(expiration);
+    },
 };
 
 #[derive(Default)]
@@ -53,9 +59,12 @@ struct Action {
     operation: McpOperation,
     prompt: Option<String>,
     url: Option<String>,
-    opened: bool,
-    decision: Option<Attempt>,
+    expires: Instant,
+    answer: Option<Attempt>,
+    answer_written: bool,
+    browser: Option<Attempt>,
     result: Option<bool>,
+    completed: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,27 +94,36 @@ impl State {
         self.action.as_ref().is_some_and(|a| {
             a.owner == key.owner
                 && a.operation == McpOperation::Login
-                && key.kind == DecisionKind::Mcp
-                && (a.prompt.as_deref() == Some(&key.request) || a.id == key.request && a.opened)
+                && a.awaiting_decision()
+                && match key.kind {
+                    DecisionKind::Mcp => a.prompt.as_deref() == Some(&key.request),
+                    DecisionKind::McpOpenUrl => a.id == key.request && a.url.is_some(),
+                    _ => false,
+                }
         })
     }
     pub fn permits(&self, key: Attempt) -> bool {
-        self.action
-            .as_ref()
-            .is_some_and(|a| a.decision == Some(key))
+        self.action.as_ref().is_some_and(|a| {
+            a.awaiting_decision()
+                && (a.answer == Some(key) && a.prompt.is_some()
+                    || a.browser == Some(key) && a.url.is_some())
+        })
     }
     pub fn written(
         &mut self,
         key: &DecisionKey,
     ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
-        if !self.matches(key) {
-            if let Some(index) = self.retired.iter().position(|retired| retired == key) {
-                self.retired.remove(index);
-                return Ok(vec![]);
-            }
+        if let Some(action) = self.action.as_mut().filter(|a| {
+            key.kind == DecisionKind::Mcp
+                && a.owner == key.owner
+                && a.prompt.as_deref() == Some(&key.request)
+        }) {
+            action.answer_written = true;
+        } else if let Some(index) = self.retired.iter().position(|retired| retired == key) {
+            self.retired.remove(index);
+        } else {
             return Err(uncertain());
         }
-        self.action.as_mut().ok_or_else(uncertain)?.prompt = None;
         Ok(vec![])
     }
     pub fn closing(&mut self, owner: Attempt, record: &RpcRecord) -> Effects {
@@ -116,16 +134,11 @@ impl State {
         else {
             return vec![];
         };
+        action.completed = true;
         let mut effects = Vec::new();
-        for request in [
-            action.prompt.take(),
-            action.opened.then(|| action.id.clone()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let key = action.key(request);
-            if action.decision.is_some() {
+        if let Some(prompt) = action.prompt.take() {
+            let key = action.key(DecisionKind::Mcp, prompt);
+            if action.answer.is_some() && !action.answer_written {
                 if self.retired.len() >= e_runtime::CONTROL_CAPACITY {
                     self.retired.pop_front();
                 }
@@ -133,7 +146,12 @@ impl State {
             }
             effects.push(Effect::Close(key));
         }
-        action.opened = false;
+        if action.operation == McpOperation::Login {
+            action.url = None;
+            effects.push(Effect::Close(
+                action.key(DecisionKind::McpOpenUrl, action.id.clone()),
+            ));
+        }
         effects
     }
 
@@ -160,22 +178,9 @@ impl State {
             }
         }
         let Some(a) = &mut self.action else {
-            return message.starts_with("Sign in to MCP server \"");
+            return false;
         };
         let name = &a.server;
-        if a.operation == McpOperation::Login {
-            if let Some(url) = message
-                .strip_prefix(&format!(
-                    "Sign in to MCP server \"{name}\" in your browser:\n"
-                ))
-                .filter(|url| valid_url(url))
-            {
-                if !a.opened {
-                    a.url = Some(url.to_owned());
-                }
-                return true;
-            }
-        }
         let success = match a.operation {
             McpOperation::Login => {
                 message.starts_with(&format!("Signed in to MCP server \"{name}\" ("))
@@ -200,12 +205,25 @@ impl State {
     }
 }
 impl Action {
-    fn key(&self, request: String) -> DecisionKey {
+    fn key(&self, kind: DecisionKind, request: String) -> DecisionKey {
         DecisionKey {
             owner: self.owner,
-            kind: DecisionKind::Mcp,
+            kind,
             request,
         }
+    }
+
+    fn awaiting_login(&self, view: &View<'_, Pi>) -> bool {
+        self.operation == McpOperation::Login
+            && self.awaiting_decision()
+            && view.committed(self.owner)
+    }
+
+    fn awaiting_decision(&self) -> bool {
+        !self.completed
+            && !self.answer_written
+            && self.result.is_none()
+            && self.expires > Instant::now()
     }
 }
 fn valid_url(url: &str) -> bool {
@@ -269,24 +287,27 @@ fn oauth_input(
 ) -> Result<Effects> {
     let d = route::route_domain(d)?;
     let record = record.ok_or_else(uncertain)?;
-    let Some(action) = d
-        .mcp
-        .action
-        .as_mut()
-        .filter(|a| a.operation == McpOperation::Login && view.committed(a.owner))
-    else {
-        return d.reverse.refuse(record);
-    };
     let id = record
         .string("id")
         .filter(|id| reverse::identity(id))
         .ok_or_else(uncertain)?;
+    if d.mcp
+        .action
+        .as_ref()
+        .is_some_and(|a| a.prompt.as_deref() == Some(id))
+        || d.mcp.retired.iter().any(|key| key.request == id)
+    {
+        return Err(uncertain());
+    }
+    let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
+        return d.reverse.refuse(record);
+    };
     if action.prompt.is_some() || record.string("title") != Some(format!("Waiting for sign-in to \"{}\". If the browser cannot reach this machine, paste the URL it was redirected to.", action.server).as_str()) {
         return d.reverse.refuse(record);
     }
     action.prompt = Some(id.into());
-    let mut effects = vec![
-        Effect::Open(action.key(id.into())),
+    Ok(vec![
+        Effect::Open(action.key(DecisionKind::Mcp, id.into())),
         Effect::Project(
             action.owner,
             fact(McpEvent::Prompt {
@@ -295,40 +316,43 @@ fn oauth_input(
                 message: "Paste the MCP sign-in redirect URL".into(),
             }),
         ),
-    ];
-    if !action.opened {
-        action.opened = true;
-        effects.push(Effect::Open(action.key(action.id.clone())));
-    }
-    Ok(effects)
+    ])
 }
 
-fn observe_oauth(state: &super::State, view: &View<'_, Pi>, record: &RpcRecord) -> Result<Effects> {
-    let Some(action) = &state.mcp.action else {
+fn oauth_url(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let d = route::route_domain(d)?;
+    let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
         return Ok(vec![]);
     };
-    if !view.committed(action.owner) || record.string("method") != Some("notify") {
-        return Ok(vec![]);
-    }
-    let Some(url) = &action.url else {
+    let prefix = format!(
+        "Sign in to MCP server \"{}\" in your browser:\n",
+        action.server
+    );
+    let Some(url) = record
+        .and_then(|r| r.string("message"))
+        .and_then(|msg| msg.strip_prefix(&prefix))
+        .filter(|url| valid_url(url))
+    else {
         return Ok(vec![]);
     };
-    if record.string("message").and_then(|msg| {
-        msg.strip_prefix(&format!(
-            "Sign in to MCP server \"{}\" in your browser:\n",
-            action.server
-        ))
-    }) != Some(url)
-    {
+    if action.url.is_some() || action.browser.is_some() || action.answer.is_some() {
         return Ok(vec![]);
     }
-    Ok(vec![Effect::Project(
-        action.owner,
-        fact(McpEvent::Authorization {
-            id: action.id.clone(),
-            url: url.clone(),
-        }),
-    )])
+    action.url = Some(url.to_owned());
+    Ok(vec![
+        Effect::Open(action.key(DecisionKind::McpOpenUrl, action.id.clone())),
+        Effect::Project(
+            action.owner,
+            fact(McpEvent::Authorization {
+                id: action.id.clone(),
+                url: url.to_owned(),
+            }),
+        ),
+    ])
 }
 
 fn fact(event: McpEvent) -> Fact {
@@ -359,37 +383,39 @@ async fn exchange<Q>(
     let mut args = args;
     args["id"] = json!(id);
     args["sessionId"] = json!(session);
-    lease.transition(|d| {
+    let deadline = lease.transition(|d| {
         let state = route::route_domain(d)?.mcp;
         if !state.available {
             return Err(rejected("Native Pi MCP controls are unavailable"));
         }
+        let now = Instant::now();
+        let mut deadline = now + EXCHANGE_TIMEOUT;
         let pending = if kind == "open" {
+            deadline = deadline.min(state.action.as_ref().ok_or_else(stale)?.expires);
             &mut state.browser
         } else {
             &mut state.pending
         };
-        if pending
-            .replace(Pending {
-                id: id.to_owned(),
-                kind,
-                reply: None,
-            })
-            .is_some()
-        {
+        if kind != "open" && pending.is_some() {
             return Err(uncertain());
         }
-        Ok(())
+        *pending = Some(Pending {
+            id: id.to_owned(),
+            kind,
+            reply: None,
+        });
+        Ok(deadline)
     })??;
-    let response = route::call(
+    let response = route::call_until(
         lease,
         RpcCommand::Prompt {
             id: None,
             message: format!("/__pie_mcp_{kind}_v1 {args}"),
             streaming_behavior: None,
         },
+        deadline.saturating_duration_since(Instant::now()),
     )
-    .await?;
+    .await;
     let reply = lease.transition(|d| {
         let state = route::route_domain(d)?.mcp;
         Ok::<_, RuntimeError>(
@@ -401,7 +427,7 @@ async fn exchange<Q>(
             .and_then(|p| p.reply),
         )
     })??;
-    if !handled(&response) {
+    if !handled(&response?) {
         return Err(uncertain());
     }
     reply.ok_or_else(uncertain)
@@ -539,6 +565,7 @@ fn action(
             {
                 return Err(rejected("No enabled Pi MCP server matches the request"));
             }
+            let deadline = Instant::now() + ACTION_TIMEOUT;
             lease.transition(|d| {
                 route::route_domain(d)?.mcp.action = Some(Action {
                     owner: lease.key(),
@@ -547,9 +574,12 @@ fn action(
                     operation,
                     prompt: None,
                     url: None,
-                    opened: false,
-                    decision: None,
+                    expires: deadline,
+                    answer: None,
+                    answer_written: false,
+                    browser: None,
                     result: None,
+                    completed: false,
                 });
                 Ok(())
             })??;
@@ -565,7 +595,7 @@ fn action(
                     message: format!("/mcp {action} {server}"),
                     streaming_behavior: None,
                 },
-                Duration::from_secs(300),
+                deadline.saturating_duration_since(Instant::now()),
             )
             .await?;
             let result = lease.transition(|d| {
@@ -611,12 +641,15 @@ fn continuation(
             let attempt = lease.key();
             let response = match &continuation {
                 Continuation::OpenUrl(id, url)
-                    if *id == action.id && action.url.as_ref() == Some(url) =>
+                    if key.kind == DecisionKind::McpOpenUrl
+                        && *id == action.id
+                        && action.url.as_ref() == Some(url) =>
                 {
                     None
                 }
                 Continuation::Reply(id, prompt, url)
-                    if *id == action.id
+                    if key.kind == DecisionKind::Mcp
+                        && *id == action.id
                         && action.prompt.as_ref() == Some(prompt)
                         && valid_url(url) =>
                 {
@@ -625,26 +658,32 @@ fn continuation(
                         ExtensionUiResponse::Value { value: url.clone() },
                     )?)
                 }
-                Continuation::Cancel(id) if *id == action.id => Some(reverse::encode(
-                    action.prompt.clone().ok_or_else(stale)?,
-                    ExtensionUiResponse::Cancelled { cancelled: true },
-                )?),
+                Continuation::Cancel(id) if key.kind == DecisionKind::Mcp && *id == action.id => {
+                    Some(reverse::encode(
+                        action.prompt.clone().ok_or_else(stale)?,
+                        ExtensionUiResponse::Cancelled { cancelled: true },
+                    )?)
+                }
                 _ => return Err(stale()),
             };
-            action.decision = Some(attempt);
-            Ok(response)
+            if response.is_some() {
+                action.answer = Some(attempt);
+            } else {
+                action.browser = Some(attempt);
+            }
+            Ok((
+                response,
+                action.expires.min(Instant::now() + Duration::from_secs(10)),
+            ))
         });
         match pending.and_then(|p| p) {
-            Ok(Some(bytes)) => {
-                lease
-                    .reply_once(bytes, Instant::now() + Duration::from_secs(10))
-                    .await
-            }
-            Ok(None) => {
+            Ok((Some(bytes), deadline)) => lease.reply_once(bytes, deadline).await,
+            Ok((None, _)) => {
                 let Continuation::OpenUrl(id, url) = continuation else {
                     return lease.fail(stale());
                 };
-                let result = exchange(&mut lease, "open", &id, json!({"url": url}))
+                let browser_id = format!("open-{}", lease.key().operation.0);
+                let result = exchange(&mut lease, "open", &browser_id, json!({"url": url}))
                     .await
                     .map(|opened| {
                         fact(McpEvent::Notice {

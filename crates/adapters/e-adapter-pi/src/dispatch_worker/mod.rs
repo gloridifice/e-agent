@@ -116,11 +116,15 @@ struct Domain<'a> {
 
 enum DomainState<'a> {
     Foreground(foreground::Domain<'a>),
-    Stop(&'a mut foreground::State, &'a mut compact::State),
+    Stop(
+        &'a mut foreground::State,
+        &'a mut compact::State,
+        &'a mut reverse::State,
+    ),
     Compact(compact::Domain<'a>),
     Branch(branch::Domain<'a>),
     Steering(&'a mut steering::State),
-    Review(&'a mut review::State),
+    Review(&'a mut review::State, &'a mut reverse::State),
     Reverse(&'a mut reverse::State),
     Route(route::Domain<'a>),
     Text(&'a mut text::State),
@@ -138,15 +142,19 @@ enum Selector {
     Stream,
     ToolRequest,
     ToolReceipt,
+    BackgroundCommand,
+    BackgroundApproval,
     ExtensionRequest,
     PermissionReady,
     BridgeReady,
     CallbackStart,
+    CallbackFailed,
     CallbackMessage,
     ManualCompaction,
     BranchStatus,
     McpControl,
     McpUi,
+    McpUrl,
     ReloadError,
     SteerStatus,
     SteerMessage,
@@ -177,7 +185,9 @@ impl Protocol for Pi {
                     steering: &state.steering,
                 })
             }
-            Slot::Interrupt => DomainState::Stop(&mut state.run, &mut state.compact),
+            Slot::Interrupt => {
+                DomainState::Stop(&mut state.run, &mut state.compact, &mut state.reverse)
+            }
             Slot::Compact | Slot::CompactionRoute => DomainState::Compact(compact::Domain {
                 state: &mut state.compact,
                 projector: &mut state.projector,
@@ -188,7 +198,7 @@ impl Protocol for Pi {
                 local: &state.local,
             }),
             Slot::Steer | Slot::Withdraw => DomainState::Steering(&mut state.steering),
-            Slot::ToolDecision => DomainState::Review(&mut state.review),
+            Slot::ToolDecision => DomainState::Review(&mut state.review, &mut state.reverse),
             Slot::Confirmation | Slot::Answers | Slot::CancelQuestions => {
                 DomainState::Reverse(&mut state.reverse)
             }
@@ -240,6 +250,12 @@ impl Protocol for Pi {
                 observed_revision: 0,
             });
         }
+        if state.background_blocks(slot) {
+            return Err(Refusal::Unavailable {
+                reason: HoldReason::Busy,
+                observed_revision: 0,
+            });
+        }
         if slot == Slot::Branch && scope != Some(&Scope::Control) {
             return fail("Missing Pi branch preparation authorization");
         }
@@ -267,7 +283,7 @@ impl Protocol for Pi {
                 return fail("Missing Pi tool decision scope");
             };
             if !state.review.matches(key)
-                || target != Target::Run(key.owner.run.ok_or_else(|| Refusal::Failed(stale()))?)
+                || target != key.owner.run.map_or(Target::BindingOnly, Target::Run)
             {
                 return fail("Pi tool request is no longer pending");
             }
@@ -287,6 +303,9 @@ impl Protocol for Pi {
     }
 
     fn permitted(state: &State, key: Attempt, slot: Slot, step: u64) -> bool {
+        if state.background_blocks(slot) {
+            return false;
+        }
         if state.execution != ExecutionBoundary::Native
             && !matches!(
                 slot,
@@ -331,7 +350,7 @@ impl Protocol for Pi {
     }
 
     fn take_refusal(state: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
-        state.reverse.take_refusal(token)
+        state.reverse.take_refusal(token, &state.wire.session)
     }
 
     fn reply_written(
@@ -573,6 +592,13 @@ fn current_state<'a>(record: &'a RpcRecord, session: &str) -> Option<&'a Value> 
         && record.string("command") == Some("get_state")
         && data.get("sessionId").and_then(Value::as_str) == Some(session))
     .then_some(data)
+}
+
+impl State {
+    fn background_blocks(&self, slot: Slot) -> bool {
+        matches!(slot, Slot::Branch | Slot::Reload | Slot::McpSave)
+            && self.review.background_active()
+    }
 }
 
 fn handled(record: &RpcRecord) -> bool {

@@ -330,10 +330,16 @@ impl<P: Protocol> Features<P> {
                     Confirmation(id, allow)
                 ),
                 A::DecideApproval { key, decision } => {
-                    let class = answer(D::Tool, &key.request_id)?;
-                    if !matches!(&class,Class::Answer(d) if key.binding==d.owner.binding) {
+                    let Some(Scope::Decision(d)) = scope else {
+                        return Err(bad());
+                    };
+                    if !matches!(d.kind, D::Tool | D::BackgroundTool)
+                        || d.owner.binding != key.binding
+                        || d.request != key.request_id
+                    {
                         return Err(bad());
                     }
+                    let class = Class::Answer(d.clone());
                     op!(
                         s.decide_approval,
                         ToolDecision,
@@ -408,7 +414,12 @@ impl<P: Protocol> Features<P> {
                     M::Cancel { id } => op!(
                         s.mcp.continuation,
                         Continuation,
-                        answer(D::Mcp, &id)?,
+                        match scope {
+                            Some(Scope::Decision(key)) if key.kind == D::Mcp => {
+                                Class::Answer(key.clone())
+                            }
+                            _ => return Err(bad()),
+                        },
                         Continuation::Cancel(id)
                     ),
                     M::Reply {
@@ -424,7 +435,7 @@ impl<P: Protocol> Features<P> {
                     M::OpenUrl { id, url } => op!(
                         s.mcp.continuation,
                         Continuation,
-                        answer(D::Mcp, &id)?,
+                        answer(D::McpOpenUrl, &id)?,
                         Continuation::OpenUrl(id, url)
                     ),
                 },

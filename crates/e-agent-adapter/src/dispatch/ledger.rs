@@ -707,9 +707,52 @@ impl<P: Protocol> Ledger<P> {
                         facts.push(binding_projection(*event)?);
                         continue;
                     }
-                    Maintain(_) | RefuseReverse { .. } | LocalToolDecision { .. } => {
-                        return Err(uncertain());
+                    OpenBackgroundApproval(key, event)
+                        if slot == Slot::ToolDecision
+                            && key.kind == DecisionKind::BackgroundTool =>
+                    {
+                        let e_runtime::agent::InteractionEvent::Approval { id, .. } = &event else {
+                            return Err(uncertain());
+                        };
+                        if *id != key.request {
+                            return Err(uncertain());
+                        }
+                        let owner = key.owner;
+                        self.gate.open_decision(key).map_err(fault)?;
+                        facts.push(Projection {
+                            key: Some(owner),
+                            fact: Fact::evidence(RuntimeEventKind::Agent(
+                                e_runtime::AgentEvent::Interaction(event),
+                            )),
+                        });
+                        continue;
                     }
+                    CloseBackgroundApproval(key)
+                        if slot == Slot::ToolDecision
+                            && key.kind == DecisionKind::BackgroundTool
+                            && key.owner.binding == self.gate.binding() =>
+                    {
+                        self.gate.close_decision(&key);
+                        facts.push(Projection {
+                            key: Some(key.owner),
+                            fact: Fact::evidence(RuntimeEventKind::Agent(
+                                e_runtime::AgentEvent::Interaction(
+                                    e_runtime::agent::InteractionEvent::ApprovalWithdrawn {
+                                        key: e_runtime::ApprovalKey {
+                                            binding: key.owner.binding,
+                                            request_id: key.request,
+                                        },
+                                    },
+                                ),
+                            )),
+                        });
+                        continue;
+                    }
+                    OpenBackgroundApproval(..)
+                    | CloseBackgroundApproval(_)
+                    | Maintain(_)
+                    | RefuseReverse { .. }
+                    | LocalToolDecision { .. } => return Err(uncertain()),
                     Project(k, _)
                     | Admit(k)
                     | Ready(k, ..)
@@ -729,9 +772,12 @@ impl<P: Protocol> Ledger<P> {
                     return Err(uncertain());
                 }
                 match effect {
-                    Binding(_) | Maintain(_) | RefuseReverse { .. } | LocalToolDecision { .. } => {
-                        return Err(uncertain());
-                    }
+                    Binding(_)
+                    | OpenBackgroundApproval(..)
+                    | CloseBackgroundApproval(_)
+                    | Maintain(_)
+                    | RefuseReverse { .. }
+                    | LocalToolDecision { .. } => return Err(uncertain()),
                     Project(_, fact) if Some(key) == candidate => {
                         let held = &mut self.entries.get_mut(&key.operation).unwrap().settlement;
                         if held.len() >= e_runtime::EVENT_CAPACITY

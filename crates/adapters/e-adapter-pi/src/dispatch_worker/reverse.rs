@@ -24,7 +24,12 @@ pub(super) struct State {
     pending: Option<Pending>,
     retired: std::collections::VecDeque<DecisionKey>,
     serial: u64,
-    refusals: std::collections::HashMap<u64, (String, bool)>,
+    refusals: std::collections::HashMap<u64, RefusalFrame>,
+}
+struct RefusalFrame {
+    id: String,
+    confirm: bool,
+    owner: Option<DecisionKey>,
 }
 struct Pending {
     key: DecisionKey,
@@ -49,43 +54,78 @@ pub(super) fn encode(id: String, response: ExtensionUiResponse) -> Result<Vec<u8
 }
 
 impl State {
+    pub fn tracks(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| {
+            self.pending.as_ref().is_some_and(|p| p.key.request == id)
+                || self.refusals.values().any(|pending| pending.id == id)
+        })
+    }
+
     pub fn refuse(&mut self, record: &RpcRecord) -> Result<Effects> {
         let id = record
             .string("id")
             .filter(|id| identity(id))
             .ok_or_else(uncertain)?;
         // An ambiguous duplicate cannot safely be answered, not even negatively.
-        if self.pending.as_ref().is_some_and(|p| p.key.request == id)
-            || self.refusals.len() >= e_runtime::CONTROL_CAPACITY
-            || self.refusals.values().any(|(pending, _)| pending == id)
-        {
+        if self.tracks(Some(id)) {
             return Err(uncertain());
         }
-        self.serial = self.serial.checked_add(1).ok_or_else(uncertain)?;
-        self.refusals.insert(
-            self.serial,
-            (id.to_owned(), record.string("method") == Some("confirm")),
-        );
+        let token = self.queue_refusal(RefusalFrame {
+            id: id.to_owned(),
+            confirm: record.string("method") == Some("confirm"),
+            owner: None,
+        })?;
         Ok(vec![Effect::RefuseReverse {
-            token: self.serial,
+            token,
             deadline: Instant::now() + Duration::from_secs(10),
         }])
     }
 
-    pub fn take_refusal(&mut self, token: u64) -> Result<Option<Vec<u8>>> {
-        self.refusals
-            .remove(&token)
-            .map(|(id, confirm)| {
-                encode(
-                    id,
-                    if confirm {
-                        ExtensionUiResponse::Confirmed { confirmed: false }
-                    } else {
-                        ExtensionUiResponse::Cancelled { cancelled: true }
-                    },
-                )
-            })
-            .transpose()
+    fn queue_refusal(&mut self, frame: RefusalFrame) -> Result<u64> {
+        if self.refusals.len() >= e_runtime::CONTROL_CAPACITY {
+            return Err(uncertain());
+        }
+        self.serial = self.serial.checked_add(1).ok_or_else(uncertain)?;
+        self.refusals.insert(self.serial, frame);
+        Ok(self.serial)
+    }
+
+    pub fn stop_refusal(&mut self, owner: Attempt, session: &str) -> Result<Option<u64>> {
+        let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| p.key.owner == owner && self.matches(&p.key, session))
+        else {
+            return Ok(None);
+        };
+        self.queue_refusal(RefusalFrame {
+            id: p.key.request.clone(),
+            confirm: p.key.kind == DecisionKind::Confirmation,
+            owner: Some(p.key.clone()),
+        })
+        .map(Some)
+    }
+
+    pub fn take_refusal(&mut self, token: u64, session: &str) -> Result<Option<Vec<u8>>> {
+        let Some(frame) = self.refusals.remove(&token) else {
+            return Ok(None);
+        };
+        if frame
+            .owner
+            .as_ref()
+            .is_some_and(|key| !self.matches(key, session))
+        {
+            return Ok(None);
+        }
+        encode(
+            frame.id,
+            if frame.confirm {
+                ExtensionUiResponse::Confirmed { confirmed: false }
+            } else {
+                ExtensionUiResponse::Cancelled { cancelled: true }
+            },
+        )
+        .map(Some)
     }
 
     pub fn open(

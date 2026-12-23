@@ -520,8 +520,8 @@ fn response(
 
 pub(super) async fn interrupt(lease: &mut OpLease<Pi, Interrupt>) -> Result<()> {
     let key = lease.key();
-    let abort = lease.transition(|d| {
-        let DomainState::Stop(_, state) = d.feature else {
+    lease.transition(|d| {
+        let DomainState::Stop(_, state, _) = d.feature else {
             return Err(uncertain());
         };
         let p = state
@@ -530,8 +530,26 @@ pub(super) async fn interrupt(lease: &mut OpLease<Pi, Interrupt>) -> Result<()> 
             .filter(|p| p.key.run == key.run)
             .ok_or_else(uncertain)?;
         p.stop = Some(key);
-        Ok(p.start && p.end.is_none() && p.stage == Stage::Compact)
+        Ok(())
     })??;
+    // A committed compact RPC can emit its start after the stop is accepted.
+    // Do not wait for finalization while the operation is still becoming abortable.
+    let abort = lease
+        .wait_for(|state| {
+            let p = state
+                .compact
+                .active
+                .as_ref()
+                .filter(|p| p.stop == Some(key))?;
+            if p.finished || p.end.is_some() {
+                Some(false)
+            } else if p.stage == Stage::Compact && p.start {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .await?;
     if abort {
         let frame = lease.transition(|d| {
             d.wire
@@ -571,7 +589,13 @@ pub(super) fn stop_response(
     match reply.string("command") {
         Some("abort") if reply.bool("success") == Some(true) => {}
         Some("get_state")
-            if current_state(reply, session).is_some_and(route::native_idle) && p.finished =>
+            if p.finished
+                && current_state(reply, session).is_some_and(|data| {
+                    route::native_idle(data)
+                        && p.restore
+                            .as_ref()
+                            .is_some_and(|expected| route::same_selection(data, expected))
+                }) =>
         {
             p.stop_verified = true;
         }

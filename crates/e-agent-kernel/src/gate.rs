@@ -1,7 +1,7 @@
 //! One deterministic gate per binding. Native qualification and clocks belong to the caller.
 use crate::turn::Settlement;
 use e_runtime::{
-    operation::{Attempt, Condition, DecisionKey, HoldReason, RunKey, Target},
+    operation::{Attempt, Condition, DecisionKey, DecisionKind, HoldReason, RunKey, Target},
     Binding, OperationId,
 };
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,11 @@ pub enum Class {
     Answer(DecisionKey),
     Stop,
     Selection(OperationId),
+}
+impl Class {
+    fn background_answer(&self) -> bool {
+        matches!(self, Self::Answer(key) if key.kind == DecisionKind::BackgroundTool)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Owner {
@@ -164,12 +169,19 @@ impl OperationGate {
         self.entry(owner)?.admitted = true;
         Ok(())
     }
+    pub fn binding(&self) -> Binding {
+        self.binding
+    }
     pub fn open_decision(&mut self, key: DecisionKey) -> Result<()> {
-        if self.owner(key.owner).is_none()
+        let owned = if key.kind == DecisionKind::BackgroundTool {
+            key.owner == DecisionKey::background_tool(self.binding, String::new()).owner
+        } else {
+            self.owner(key.owner).is_some() && self.stopping.is_none()
+        };
+        if !owned
             || self.decisions.len() >= 64
             || self.closed.len() >= 4096
             || self.closed.contains(&key)
-            || self.stopping.is_some()
             || !self.decisions.insert(key)
         {
             return Err(Fault::Invalid);
@@ -209,7 +221,7 @@ impl OperationGate {
             _ => return Err(Fault::Conflict(HoldReason::NoForeground)),
         };
         let any = |f: fn(&Class) -> bool| self.entries.values().any(|e| f(&e.class));
-        if class != Snapshot && self.stopping.is_some() {
+        if class != Snapshot && !class.background_answer() && self.stopping.is_some() {
             return Err(Fault::Conflict(HoldReason::Stopping));
         }
         if class != Stop && self.entries.values().any(|e| e.phase == Phase::Held) {
@@ -229,7 +241,8 @@ impl OperationGate {
                 if let Some(key) = fg {
                     self.entries.get_mut(&key.operation).unwrap().window = false;
                 }
-                self.decisions.clear();
+                self.decisions
+                    .retain(|key| key.kind == DecisionKind::BackgroundTool);
             }
             Steer => {
                 let key = fg
@@ -288,7 +301,7 @@ impl OperationGate {
                 if any(|c| matches!(c, Mutation | Compaction | Selection(_))) {
                     return Err(Fault::Conflict(HoldReason::RouteBusy));
                 }
-                if run.is_some() || any(|c| !matches!(c, Snapshot)) {
+                if run.is_some() || any(|c| !matches!(c, Snapshot) && !c.background_answer()) {
                     return Err(busy);
                 }
                 if matches!(class, Foreground | Compaction) {
@@ -381,7 +394,11 @@ impl OperationGate {
         }
         if self.fenced
             || e.class == Class::Snapshot
-            || !recovery && (self.stopping.is_some() && e.class != Class::Stop || e.candidate)
+            || !recovery
+                && (self.stopping.is_some()
+                    && e.class != Class::Stop
+                    && !e.class.background_answer()
+                    || e.candidate)
             || e.class == Class::Stop && self.foreground().and_then(|k| k.run) != owner.key.run
         {
             return Err(Fault::Stale);
@@ -570,8 +587,10 @@ impl OperationGate {
             self.stopping = None;
             self.readiness.clear();
         }
-        self.decisions.retain(|d| d.owner != owner.key);
-        self.closed.retain(|d| d.owner != owner.key);
+        self.decisions
+            .retain(|d| d.owner != owner.key || d.kind == DecisionKind::BackgroundTool);
+        self.closed
+            .retain(|d| d.owner != owner.key || d.kind == DecisionKind::BackgroundTool);
         self.entries.remove(&owner.key.operation);
         Ok(())
     }

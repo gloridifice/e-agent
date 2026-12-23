@@ -48,7 +48,7 @@ fn main() {
         .iter()
         .any(|arg| arg == "--input-format" || arg == "--version")
     {
-        return peer::run(&args);
+        return peer::run_with_tools(&args, |_, _| unreachable!(), Some(dispatch::peer));
     }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
