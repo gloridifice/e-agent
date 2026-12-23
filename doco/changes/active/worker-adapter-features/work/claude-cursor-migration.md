@@ -1,35 +1,129 @@
 # Claude Code and Cursor — stage 2.3
 
-**Blocked: the stage 1 SDK cannot write native-initiated refusals or finish reply-only decisions through its owned writer. Cursor also cannot transfer its ACP stdin or buffered reader to the driver.** The baseline is `dc7ad53a`. The existing runtime entry points are unchanged. Neither adapter emits dispatch batches, and 2.3 is not ready for stage 3.
+**Adapter entry points implemented and exercised; service cutover pending.**
+Both adapters have a staged path through the shared dispatch driver. The
+production factories still use ordered ingress and do not emit operation batches.
+The stage 1 transport gaps recorded in the first pass are resolved by the SDK
+at `96634da3`; this slice did not change shared code.
 
-## SDK and transport decisions needed
+## Adapter boundary
 
-| Assumption in the handoff | Observed interface and effect | Proposed owner action |
+| | Implemented slots, in addition to Prompt and Interrupt | Transport and lifecycle |
 | --- | --- | --- |
-| One serialized writer serves prompt, interrupt and native reverse replies, including refusals while stopping. | `Incoming::Reverse` only selects a synchronous reducer. `Effect` has no native reply proposal; `OpLease` is issued from `Submission` only. `Class::Answer` requires an already open decision and `reserve(Stop)` clears decisions. Claude must decline unmatched, disabled or unsupported `control_request`s; Cursor must decline unmatched permissions, return a method error for prohibited auth, filesystem or terminal calls, and cancel pending permissions on tool closure or stop. These are native obligations, not controller operations. They can occur without a foreground or while a route setter is pending. | Add a bounded native-owned, refusal-only path using the same serialized writer and exact callback correlation, including during stop. Keep allow decisions gated by their live `DecisionKey` and authorization. Do not have the service synthesize a decision for a foreign callback, or put a second writer in the reader or reducer. |
-| A tool decision can finish on the evidence appropriate to its protocol. | Cursor's ACP reverse response and Claude's stream-json `control_response` have no guaranteed per-answer acknowledgment. `exchange` wakes only on `Effect::Prove`; the actual writer has no scoped completion callback. `close_decision` revokes commitment, and matching results/notifications do not necessarily follow each answer or identify that answer. Claiming native success on local write would be false; waiting for a fabricated RPC reply can hold valid sequential reviews or retire a healthy binding. | Define an exact transport completion for reply-only frames: retirement and review withdrawal after the complete write, uncertainty on any partial/lost write, separate from native tool consumption/settlement. Do not weaken `Effect::Prove` for model setters, prompt admission or stop settlement. |
-| The driver owns actual stdin and a single transfer of existing framed input. | Cursor's `e_agent_acp::Transport` keeps `ChildStdin`, the buffered reader receiver, request-ID allocator and `OwnedProcess` private. `send` would put an extra abstraction after the writer's commitment; a fresh reader would lose startup leftovers and duplicate ownership. The current Windows close deliberately keeps stdin alive through Job Object member capture. | Expose a shared ACP live handoff with the real writer, ordered buffered input, non-reused outbound ID space and verified process/profile cleanup. Preserve the Windows ownership guarantee. Claude's own `Transport` can supply equivalent parts within the adapter once the common control gap is addressed. |
-| Native clocks, restorable selection and non-write classification survive transfer. | `Driver::run` currently fixes an absolute deadline from admission for each slot; a staged frame adds a deadline, not a reschedulable native clock. Claude clears its admission deadline at replay, then arms lifecycle and disabled-tool deadlines on native evidence; Cursor expedites on in-band failure. An admitted turn can wait for human review with no foreground timer. Also a definitive refusal of an already-written ACP prompt needs to retire its foreground reservation without inventing `Settlement::LocalInput` or claiming admission; `OperationGate::ready` requires a candidate for a foreground release. | Preserve explicit evidence-driven timer transitions (and Claude display progress as its own timer, not a deadline extension). Qualify a native pre-admission prompt rejection as a distinct release path. Test these at the SDK/adapter boundary; do not substitute a single fixed prompt lifetime. |
+| Claude Code | ModelGet, ModelSet, Ping, DecideApproval | The startup transport hands the driver its real stdin, existing decoded stream and process cleanup. Exact UUID, native session and text establish admission. Result, tool closure and (2.1.330/2.1.354) the matching command lifecycle establish settlement. A stop targets the only possibly written prompt, even before replay; its native ACK alone is not settlement. Replay clears the admission clock; partial lifecycle evidence and disabled-tool observations retain their own deadlines. Display refresh does not extend them. |
+| Cursor | ModelGet, ModelSet, DecideApproval | ACP `into_live` preserves the existing reader buffer and next outbound ID. Cleanup owns the process, pumps and private profile. The one trusted retry remains outside dispatch; the retained proof rechecks the workspace and launcher before the first input. The exact foreground ACP reply must agree with settled tracked work. A definitive native rejection can close a pre-admission prompt; an unconfirmed cancellation cannot. A request diagnostic is not an answer or an admission receipt. |
 
-Pending design-owner decision: authorize the shared SDK/ACP corrections, then resume both migrations. The adapter-only scope excludes those owners. A partial manifest or a tool-free-only substitute would not be a callable replacement for the existing workers, so none was added.
+Each immutable manifest explicitly declines every other slot. Model and turn
+reducers use separate mutable domains. A live selection retains its mutation
+lease through all setters and readback: Claude quarantines its private
+user-shaped setter notice and checks applied settings (or the older qualified
+model read); Cursor checks the owned setter response rather than an unsolicited
+catalog. A partial change without authoritative readback retires the binding
+instead of accepting another prompt under an unverified route. No route controls
+or reverse answers use a second reader or writer.
 
-## Independent permission changes and evidence
+## Decisions and trust
 
-- Cursor separates native one-time eligibility from the ability to render a reliable human review. Full access can choose the exact native `allow_once` for a valid opaque or conflicting callback, without relying on title prose, a known kind, an inspection command or a working-directory allowlist. Lower levels keep complete reviews and exact inspection rules; for incomplete/conflicting reviews they still decline rather than ask a controller to approve redacted or misleading operands. Conflicting later evidence replaces a pending human review key without answering its native callback. A previous explicit decision cannot target the replacement. Known consent/auth interactions, stale sessions, terminal tools and ambiguous or persistent-only choices still do not grant. Workspace trust is unchanged and remains separate.
-- Claude Code still requires the live tool ID, name and arguments (including normalized Write/Edit paths) and sends `updatedInput` unchanged with no `updatedPermissions`. The native `AskUserQuestion` workflow is not a one-time tool grant, even when transported as `can_use_tool`. Unknown tools, cross-workspace targets and tools announced within an owned native child remain eligible. Neither adapter is qualified as an application-delegated child target; no change to that restriction.
-- The service owns permission-level changes. Cursor's test exercises Manual → Full on an outstanding decision through local IPC; the peer requires one exact response per approved/declined callback and one prompt on the same binding. This is not a new local policy cache. Stage 3 must preserve broker reevaluation for parents and supported children, and revoke an uncommitted automated answer tied to an expired authorization scope. No revocation after native commitment is claimed.
+- Stage 3 supplies **live** broker decisions for approved scopes, not a launch
+  permission cache. An adapter publishes the qualified pending identity; it does
+  not issue its own allow witness. The broker must cover newly opened and
+  still-valid outstanding reviews after a level change, including while
+  detached, and revoke uncommitted answers on invalidation. `ReplyWritten` is
+  a local flush disposition, not a receipt for native tool execution or prompt
+  settlement.
+- Cursor's `CurrentRequestOnly` marks exact, eligible callbacks that lack a
+  reliable complete human review. Full access can choose the unique `allow_once`
+  for those callbacks, including unknown tools and conflicting overlapping
+  announcement evidence. Automatic and Manual must not turn incomplete or
+  conflicting evidence into human approval. A conflicting update replaces the
+  old visible key without answering its native callback. Consent/auth, foreign
+  sessions, closed tools and ambiguous or persistent-only choices are not
+  grants. Filesystem and other unsupported reverse methods receive errors, even
+  during model selection. Workspace trust is independent.
+- Claude requires live tool ID, name and arguments (normalizing Write/Edit
+  paths for comparison only), then returns the original `updatedInput`, with
+  no persistent permission change. Unknown tools, paths outside the launch
+  directory and a tool belonging to an owned native child remain eligible.
+  `AskUserQuestion` is not tool permission. Restricted launches still enforce
+  their initialized tool inventory. Neither adapter becomes an application
+  child target.
 
-Verification (Windows, all Cargo runs limited to four jobs):
+## Verification on Windows
 
-- Before the fixes, the Cursor Full-access peer did not settle after the upgrade, and the Claude peer rejected the incorrectly granted question, producing a streaming-connection failure. The new cases assert the native reply, not just the classification.
-- `cargo test --locked -p e-agent --test cursor_native` and `cargo test --locked -p e-agent --test claude_native`: controlled peers over real subprocess stdin/stdout and the **existing** service path. Coverage includes Cursor's trust invalidation/retry, mismatched model/effort readback, cancellation, lost settlement and the permission scenarios above; Claude's pre-replay stop, wrong replay and effort, launch profile, read-only boundary, parent handoff and permission outcomes. These runs are not S03/S13/S19 proof through dispatch.
-- Installed Claude Code 2.1.185, `claude_native.exe --real-claude <absolute native executable>`: isolated loopback gateway passed native file review, context, interrupt, managed MCP flows, and signed-out behavior. The separately installed 2.1.195 was correctly rejected by the version gate. Newer SDK catalog/lifecycle versions were not qualified here.
-- Installed Cursor `2026.12.15-99da7c2`, `cursor_native.exe --native-unauthenticated` with `EAGENT_CURSOR_PROBE_EXECUTABLE` pointing to the official launcher: isolated no-auth path passed. No live hosted account, trust grant, native tool approval or installed route selection was exercised.
-- `cargo fmt --all -- --check`, `git diff --check` and `doco check worker-adapter-features` passed. Adapter-scoped Clippy passed with existing warnings; Doco reported the expected unfinished tasks.
+Run from the workspace with `--locked -j4`:
 
-## Resume and cutover
+- `cargo test -p e-agent --no-default-features --test claude_native -- --dispatch`:
+  new driver with a real stdio peer. The peer withholds a setter ACK until it
+  receives the reverse denial, injects a private setter replay and unrelated and
+  duplicate responses, and verifies the exact selector and effort. A competing
+  input is refused without writing. The peer verifies one unchanged one-time
+  answer for an unfamiliar tool in an owned native child and a denial for a
+  question. Input is held until lifecycle, in either result/lifecycle order;
+  missing lifecycle, foreign UUID and open-tool result retire without replay.
+  Pre-replay stop requires both the native result and the exact ACK. A bad
+  effort after a successful model change does not admit an input.
+- `cargo test -p e-adapter-cursor --test dispatch_native`: new driver over actual
+  ACP process pipes. The peer verifies the one qualified trusted retry, refuses
+  a replaced launcher, and withholds route readback until it receives the method
+  error for a reverse call with the same ID as the outgoing setter. Exact
+  one-time opaque approval and consent denial, an in-flight route refusal, a
+  definitive rejected prompt, cancellation with a pending permission and a
+  subsequent send are observed on the wire. An unsolicited correct effort
+  cannot rescue a wrong owned readback. Tests count the prompts, assert review
+  withdrawal before cancellation settlement and do not grant permanent policy.
+- `claude_native --dispatch-real <native 2.1.185 executable>`: installed CLI on
+  the new path in an isolated home and a loopback Anthropic Messages fixture.
+  A keyed answer caused the actual native one-time file write; the native route
+  changed, interruption settled, and a later send succeeded. The gateway saw
+  exactly the four expected requests. No hosted inference or credentials.
+- `dispatch_native --native-unauthenticated <official Cursor launcher>`:
+  Cursor `2026.12.15-99da7c2` rejected an isolated signed-out startup without
+  login, trust or a prompt. This tests the new entry's startup and cleanup,
+  not live ACP dispatch on an authenticated installed CLI.
+- `claude_native` and `cargo test -p e-agent --no-default-features --test cursor_native`:
+  the existing IPC suites still pass with legacy factories. They separately
+  exercise launch profiles, managed MCP boundaries, controller/trust invalidation,
+  Full-access broker reevaluation and shared history/recovery. They do not prove
+  those actor paths on the new driver.
+- Workspace formatting, `git diff --check`, adapter-scoped Clippy and
+  `doco check worker-adapter-features` passed. Clippy reported baseline warnings;
+  Doco lists the still-active tasks.
 
-1. Keep Claude version/profile/setup, MCP and Cursor single-retry trust negotiation before driver transfer. Preserve Cursor profile teardown and directory/launcher revalidation at retry and before the first dispatch. Keep controller, selection, permission and candidate identity with the service; trust is not a tool decision.
-2. Bind Prompt, Interrupt, ModelGet/Set and DecideApproval in both manifests, plus Ping in Claude Code; explicitly opt out of every other slot per the design. Claude's reducer must qualify UUID/session/text, tool closure and, for current SDK releases, the matching command lifecycle. The setter's local command notice is private: only the owned setter phase can consume it and only authoritative settings can confirm the route. Cursor must keep one session-only foreground owner, match the ACP prompt result exactly, require tracked work closed, and hold after a partial model/effort mutation until authoritative reconciliation or retirement. Test all of these over the actual driver writer and reader, including withheld replies, conflicting/stale frames and teardown.
-3. Switch both factory/parent paths only after the stage 3 consumers reduce `Operations` batches, closing and persisting correlated delivery before scheduling. Send exact prompt/run targets and keyed decisions with revocable authorization, and retain Cursor's out-of-band `Retry` / `TrustProof` lifecycle. Remove the legacy `session::serve` and `Session::events` pumps and their live exclusive exchanges at the same cutover. Retain the single-owner startup and detached metadata exchanges. Do not mirror native writes or activate the staged lane against the old actor.
-4. Re-run the targeted native and actor scenarios after cutover, including L1–L3, U1–U2, S03, S13 and S19. The current documents and task checkboxes are deliberately untouched in this adapter-only stage. At integration, record the separation between Cursor's Full-access callback eligibility and the narrower human review criteria in the current permissions contract.
+The fixture proves the SDK-version lifecycle/readback cases, not an installed
+2.1.197, 2.1.330 or 2.1.354 executable. No signed-in native Cursor route or tool
+approval, stage 3 IPC/path migration (including managed parents and side work),
+frontend QA or A20 comparison has been qualified here. The staged tests cover
+adapter-boundary parts of L1–L3, U1–U2, S13, S15, S19 and S20; S03's queue and
+transcript consequences still need the integrated actor. The live contract and
+`tasks.md` remain unchanged in this slice.
+
+## Stage 3 cutover
+
+1. Claude: switch direct factory calls and the managed-parent path to
+   `ClaudeFactory::open_dispatch` / `open_dispatch_with_parent`. Cursor: switch
+   `open` / `open_with_parent` callers to `open_dispatch` /
+   `open_dispatch_with_parent`, retaining the out-of-band `Retry` / `TrustProof`
+   authorization and the actor's first-dispatch revalidation. The validated
+   startup/registration code is common to both lanes. Switch only when all
+   corresponding parent, handoff and side consumers reduce `Operations`.
+2. Reduce each batch in sequence before admitting more work. Use the worker's
+   reserved ordinary attempt and run epoch; send `Target::Prompt` for an exact
+   pre-admission stop or `Target::Run` for the admitted turn. Dispatch/running
+   projections are not admission. Ordinary prompts use binding-owned ingress,
+   without a decision or control witness. Confirm route work only on the keyed
+   `RouteConfirmed`, not its accompanying catalog. A failed or uncertain answer
+   does not reject the original prompt. A `ReplyWritten` retires only that
+   decision. Native settlement can reach the reader before that local flush
+   disposition; account for both before dispatching dependent work. Retire the
+   stopped run's review keys on stop and cleanup, including those whose native
+   callback was superseded while a denial was queued.
+3. Use the same `DecideApproval` command for explicit and broker decisions, with
+   `Scope::Decision` bound to the exact owning attempt, `DecisionKind::Tool`,
+   request ID and revocable witness. Preserve Full-only versus manual review,
+   controller and launch-policy fences. Do not issue a support probe, duplicate
+   native operation, or new caller-side interpreter for native tool inputs.
+4. Remove the legacy Claude `serve`/exclusive live exchange path and Cursor
+   `Session::events`/exclusive live exchange path in the same cutover. Keep the
+   startup and detached metadata exchanges and shared protocol reducers. Then
+   rerun integrated L1–L3, U1–U2, S03, S13 and S19 with the actor and update the
+   current contracts for delivered behavior only.
