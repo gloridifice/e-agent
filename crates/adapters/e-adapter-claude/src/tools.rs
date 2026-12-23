@@ -56,7 +56,7 @@ fn file_target(cwd: &Path, file: &str) -> Option<PathBuf> {
         return None;
     }
     let path = dunce::simplified(Path::new(file));
-    if path.components().any(|part| part == Component::ParentDir) || path.file_name().is_none() {
+    if path.file_name().is_none() {
         return None;
     }
     if path.is_absolute() {
@@ -96,12 +96,10 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
             hunks: vec![],
         },
         "Glob" | "Grep" => ToolCall::search(text(input, "pattern"), path("path")),
-        _ => ToolCall::custom(
-            Some("mcp"),
-            Some(tool.strip_prefix("mcp__e-agent__")?),
-            Some("e-agent"),
-            None,
-        ),
+        _ => match tool.strip_prefix("mcp__").and_then(|s| s.split_once("__")) {
+            Some((server, name)) => ToolCall::custom(Some("mcp"), Some(name), Some(server), None),
+            None => ToolCall::custom(None, Some(tool), None, None),
+        },
     };
     Some(call.invoke(id, ActivityState::Running).project())
 }
@@ -152,56 +150,44 @@ fn tool_contract_preserves_eligible_file_evidence_without_private_bodies() {
     }
 }
 
-pub(super) async fn review(
-    cwd: &Path,
+pub(super) fn review(
     key: ApprovalKey,
     request: &Value,
     tool: &str,
 ) -> Result<ApprovalReview, &'static str> {
-    let review = one_time_review(key, request, tool)
-        .ok_or("Claude Code did not provide a complete supported one-time tool review")?;
-    if matches!(tool, "Write" | "Edit") {
-        let file = text(&request["input"], "file_path")
-            .and_then(|s| file_target(cwd, s))
-            .ok_or("Claude Code supplied an invalid file path")?;
-        if !in_workspace(cwd, &file, tool == "Write").await {
-            return Err("Claude Code file destination could not be verified inside the workspace");
-        }
+    let input = &request["input"];
+    if !input.is_object() {
+        return Err("Claude Code supplied invalid tool arguments");
+    }
+    if let Some(review) = file_review(key.clone(), input, tool) {
+        return Ok(review);
+    }
+    let identity = match tool.strip_prefix("mcp__e-agent__") {
+        Some(name) => field("Application tool", name),
+        None => field("Tool", tool),
+    };
+    let mut review = ApprovalReview {
+        automation: Some(e_runtime::ToolOperation::Native),
+        key,
+        action: ApprovalAction::Permission,
+        scope: ApprovalScope::Once,
+        fields: vec![identity, field("Arguments", &input.to_string())],
+        reason: None,
+        policy_reason: None,
+        child_task: None,
+    };
+    if !review.is_reviewable(tool) {
+        review.fields = vec![
+            field("Tool", tool),
+            field("Arguments", "Cannot display complete arguments"),
+        ];
+        review.automation = Some(e_runtime::ToolOperation::CurrentRequestOnly);
     }
     Ok(review)
 }
 
-fn one_time_review(key: ApprovalKey, request: &Value, tool: &str) -> Option<ApprovalReview> {
-    // Only the native normal one-shot tool check can become an e review.
-    if !(request.get("decision_reason_type").is_none()
-        || matches!(
-            text(request, "decision_reason_type"),
-            Some("mode" | "permissionPromptTool")
-        ))
-        || request.get("blocked_path").is_some()
-        || request.get("classifier_approvable").is_some()
-        || request.get("mcp_server").is_some()
-    {
-        return None;
-    }
-    let input = request.get("input")?;
+fn file_review(key: ApprovalKey, input: &Value, tool: &str) -> Option<ApprovalReview> {
     let object = input.as_object()?;
-    if let Some(name) = tool.strip_prefix("mcp__e-agent__") {
-        let review = ApprovalReview {
-            automation: None,
-            key,
-            action: ApprovalAction::Permission,
-            scope: ApprovalScope::Once,
-            fields: vec![
-                field("Application tool", name),
-                field("Arguments", &input.to_string()),
-            ],
-            reason: None,
-            policy_reason: None,
-            child_task: None,
-        };
-        return review.is_reviewable(tool).then_some(review);
-    }
     let file = text(input, "file_path")?;
     let mut fields = vec![field("File", file)];
     match tool {
@@ -234,32 +220,6 @@ fn one_time_review(key: ApprovalKey, request: &Value, tool: &str) -> Option<Appr
         child_task: None,
     };
     review.is_reviewable(tool).then_some(review)
-}
-
-async fn in_workspace(cwd: &Path, file: &Path, create_dirs: bool) -> bool {
-    let root = dunce::simplified(cwd);
-    if !file.starts_with(root) || file == root {
-        return false;
-    }
-    // Only Write can create a missing directory tree. Never climb past an existing link or error.
-    for (depth, path) in file.ancestors().enumerate() {
-        match tokio::fs::symlink_metadata(path).await {
-            Ok(metadata) => {
-                if (depth == 0 && !metadata.is_file()) || (depth > 0 && !metadata.is_dir()) {
-                    return false;
-                }
-                return tokio::fs::canonicalize(path)
-                    .await
-                    .is_ok_and(|target| target.starts_with(cwd));
-            }
-            Err(err)
-                if err.kind() == std::io::ErrorKind::NotFound
-                    && path != root
-                    && (depth == 0 || create_dirs) => {}
-            Err(_) => return false,
-        }
-    }
-    false
 }
 
 fn field(label: &str, value: &str) -> ApprovalField {

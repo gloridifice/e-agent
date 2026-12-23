@@ -379,7 +379,7 @@ async fn respond(
     } else if text.contains("loopback custom switch") {
         assert!(!long_context);
         assert_eq!(request["output_config"]["effort"], "medium");
-        assert!(!request["tools"]
+        assert!(request["tools"]
             .as_array()
             .unwrap()
             .iter()
@@ -415,7 +415,7 @@ async fn respond(
         sse(&mut socket, "content_block_stop", json!({"index":0})).await?;
     }
     if step == 27 {
-        sse(&mut socket, "content_block_start", json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_unavailable","name":"Bash","input":{}}})).await?;
+        sse(&mut socket, "content_block_start", json!({"index":0,"content_block":{"type":"tool_use","id":"toolu_unavailable","name":"MissingFixtureTool","input":{}}})).await?;
         sse(
             &mut socket,
             "content_block_delta",
@@ -448,11 +448,21 @@ async fn respond(
     let tool = application.is_some() || matches!(step, 1 | 6);
     if tool {
         let (id, name, input) = if let Some(call) = application {
-            assert!(request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["name"] == call.1));
+            assert!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == call.1),
+                "missing {} at step {step}: {:?}",
+                call.1,
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| &t["name"])
+                    .collect::<Vec<_>>()
+            );
             call
         } else if step == 1 {
             (

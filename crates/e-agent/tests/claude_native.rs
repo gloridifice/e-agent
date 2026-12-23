@@ -1080,6 +1080,13 @@ async fn owned_turns() {
         fs::read_to_string(cwd.join("owned.txt")).unwrap(),
         "synthetic edit"
     );
+    for name in ["Glob", "Bash", "Agent", "mcp__fixture__check"] {
+        let id = client
+            .action(with_model(&format!("native permission {name}")))
+            .await;
+        assert_eq!(client.reply(id).await, None);
+        client.turn(None, false).await;
+    }
     drop(client);
     assert!(timeout(WAIT, server_process.wait())
         .await
@@ -1102,8 +1109,7 @@ async fn failure_cases() {
         "extra-mcp",
         "version-mismatch",
         "wrong-echo",
-        "disabled-success",
-        "foreign-result-meta",
+        "foreign-tool-result",
         "unknown-system",
         "foreign-thinking",
         "bad-frame",
@@ -1199,8 +1205,7 @@ async fn failure_cases() {
             case,
             "version-mismatch"
                 | "wrong-echo"
-                | "disabled-success"
-                | "foreign-result-meta"
+                | "foreign-tool-result"
                 | "unknown-system"
                 | "foreign-thinking"
                 | "bad-frame"

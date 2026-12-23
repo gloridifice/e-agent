@@ -141,18 +141,22 @@ impl Transport {
             "--include-partial-messages",
             "--replay-user-messages",
             "--permission-prompt-tool=stdio",
-            "--safe-mode",
-            "--setting-sources",
-            "user",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--no-chrome",
             "--no-session-persistence",
-            "--tools",
-            tools,
             "--session-id",
             session,
         ]);
+        if tools != "default" {
+            cmd.args([
+                "--safe-mode",
+                "--setting-sources",
+                "user",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--no-chrome",
+                "--tools",
+                tools,
+            ]);
+        }
         if let Some(model) = model {
             cmd.arg(format!("--model={model}"));
         }
@@ -166,6 +170,15 @@ impl Transport {
             loop {
                 bytes.clear();
                 let frame = read_json(&mut reader, &mut bytes).await;
+                if frame.as_ref().is_ok_and(|f| {
+                    text(f, "type") == Some("system")
+                        && matches!(
+                            text(f, "subtype"),
+                            Some("hook_started" | "hook_progress" | "hook_response")
+                        )
+                }) {
+                    continue;
+                }
                 let failed = frame.is_err();
                 if sender.send(frame).await.is_err() || failed {
                     break;
