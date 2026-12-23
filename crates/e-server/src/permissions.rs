@@ -1,7 +1,9 @@
 //! Service-owned preferences; never consult the execution directory.
 use anyhow::{ensure, Context, Result};
 use e_runtime::{
-    ApprovalDecision, ApprovalReason, PermissionLevel as Level, Permissions, ToolOperation,
+    operation::{Attempt, DecisionKey, DecisionKind},
+    ApprovalDecision, ApprovalKey, ApprovalReason, OperationId, PermissionLevel as Level,
+    Permissions, ToolOperation,
 };
 use std::{
     fs,
@@ -12,6 +14,26 @@ pub(crate) use live::Policy;
 pub(crate) mod registry;
 use tokio::sync::watch;
 use toml_edit::{value, DocumentMut, Item, Table};
+
+// A native withdrawal belongs to the opener. A tool receipt can instead be
+// terminal evidence for the exact answer operation reserved for this review.
+pub(crate) fn closes_approval(
+    pending: &DecisionKey,
+    answer: Option<OperationId>,
+    source: Attempt,
+    key: &ApprovalKey,
+) -> bool {
+    pending.owner.binding == key.binding
+        && pending.request == key.request_id
+        && pending.kind != DecisionKind::Questions
+        && (source == pending.owner
+            || (matches!(
+                pending.kind,
+                DecisionKind::Tool | DecisionKind::BackgroundTool
+            ) && source.binding == pending.owner.binding
+                && source.run == pending.owner.run
+                && Some(source.operation) == answer))
+}
 
 pub(crate) fn path() -> Result<PathBuf> {
     let root = crate::storage::config_root()

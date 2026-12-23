@@ -77,10 +77,12 @@ impl Actor {
             }
             InteractionEvent::ApprovalWithdrawn { key } => {
                 if self.review.as_ref().is_some_and(|r| {
-                    r.key.owner == owner
-                        && r.key.kind != DecisionKind::Questions
-                        && r.key.request == key.request_id
-                        && r.key.owner.binding == key.binding
+                    crate::permissions::closes_approval(
+                        &r.key,
+                        r.answer.as_ref().map(|a| a.operation),
+                        owner,
+                        key,
+                    )
                 }) {
                     self.review = None;
                     self.withdraw_approval()?;

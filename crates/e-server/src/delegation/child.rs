@@ -606,10 +606,12 @@ async fn execute(
                             }
                             InteractionEvent::ApprovalWithdrawn { key: retired }
                                 if pending.as_ref().is_some_and(|(d, _)| {
-                                    d.owner == key
-                                        && d.kind != DecisionKind::Questions
-                                        && retired.binding == binding
-                                        && retired.request_id == d.request
+                                    crate::permissions::closes_approval(
+                                        d,
+                                        answer_grant.as_ref().map(|(op, _, _)| *op),
+                                        key,
+                                        retired,
+                                    )
                                 }) =>
                             {
                                 pending = None;

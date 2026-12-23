@@ -2672,7 +2672,8 @@ fn pi_child_fixture(args: &[String]) {
     );
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":65536});
-    for line in io::stdin().lock().lines() {
+    let mut lines = io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = request["type"].as_str().unwrap();
         let reply = |data| {
@@ -2700,6 +2701,26 @@ fn pi_child_fixture(args: &[String]) {
                 if Path::new("hold-child").exists() {
                     fs::write("child-live", []).unwrap();
                     wait_for_file("parent-aborted");
+                } else {
+                    for (i, tool) in ["read", "write"].into_iter().enumerate() {
+                        let id = format!("child-review-{i}");
+                        let call = format!("child-call-{i}");
+                        let nonce = format!("11111111-2222-4333-a444-{i:012}");
+                        emit(
+                            json!({"type":"extension_ui_request", "method":"confirm", "id":id,
+                            "title":hook_title(), "message":json!({"id":call,"nonce":nonce,
+                            "tool":tool,"input":{"path":"marker.txt"}}).to_string()}),
+                        );
+                        let answer: Value =
+                            serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                        assert_eq!(answer["type"], "extension_ui_response");
+                        assert_eq!(answer["id"], id);
+                        assert_eq!(answer["confirmed"], true);
+                        hook_status(
+                            "result",
+                            &json!({"id":call,"nonce":nonce,"allowed":true}).to_string(),
+                        );
+                    }
                 }
                 finish_pi_turn("Deterministic Pi child answer");
             }
@@ -2708,18 +2729,23 @@ fn pi_child_fixture(args: &[String]) {
     }
 }
 
-fn hook_status(suffix: &str, value: &str) {
+fn hook_title() -> String {
     let extension = std::env::args()
         .find(|arg| arg.ends_with("pie-permission.mjs"))
         .unwrap();
     let source = fs::read_to_string(extension).unwrap();
-    let tag = source
+    source
         .split_once("const title = \"")
         .unwrap()
         .1
         .split('"')
         .next()
-        .unwrap();
+        .unwrap()
+        .to_owned()
+}
+
+fn hook_status(suffix: &str, value: &str) {
+    let tag = hook_title();
     emit(
         json!({"type":"extension_ui_request","id":"notice","method":"setStatus","statusKey":format!("{tag}-{suffix}"),"statusText":value}),
     );
