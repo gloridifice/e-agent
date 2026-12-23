@@ -60,6 +60,7 @@ impl MessageKind {
                     Some(Item::ChildResult { batch: Some(prior), .. }) if prior == batch)
                 }),
             },
+            Item::Answer(answer) if answer.text.trim().is_empty() => return None,
             Item::Answer(_) => Self::Markdown,
             Item::Btw(_) | Item::Skill { .. } | Item::User(_) => Self::User,
         })
@@ -285,7 +286,7 @@ mod tests {
 
     #[test]
     fn callback_spacing_follows_delivery_boundaries_without_folding() {
-        let items = (0..21)
+        let mut items = (0..21)
             .map(|i| Item::ChildResult {
                 task: Some(i.to_string()),
                 batch: match i {
@@ -299,10 +300,12 @@ mod tests {
                 command_log: None,
             })
             .collect::<Vec<_>>();
+        items.insert(16, Item::Answer(" \t ".into()));
         let plan = rows(&items, &HashMap::new(), true);
-        assert_eq!(plan.len(), items.len());
+        assert_eq!(plan.len(), 21);
         for (i, row) in plan.iter().enumerate() {
-            assert_eq!(row.items, i..i + 1);
+            let index = i + usize::from(i >= 16);
+            assert_eq!(row.items, index..index + 1);
             assert!(row.fold.is_none());
             if let Some(previous) = plan[..i].last() {
                 let expected = if i == 16 || i == 20 { 16. } else { 4. };

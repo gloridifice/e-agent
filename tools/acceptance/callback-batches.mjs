@@ -1,7 +1,7 @@
 // Manual rendered acceptance using the installed Pi CLI and an isolated model endpoint.
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isolated, loopback } from './desktop-loopback.mjs';
@@ -10,11 +10,16 @@ const [mode, bin = join(process.env.CARGO_TARGET_DIR ?? 'target', 'debug'), lang
 if (!['desktop', 'tui'].includes(mode) || !['en', 'zh-CN'].includes(language)) {
   throw Error('Usage: node tools/acceptance/callback-batches.mjs desktop|tui [matching binary directory] [en|zh-CN]');
 }
-const exe = name => resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
-for (const name of ['e', 'e-server', ...(mode === 'desktop' ? ['e-desktop'] : [])]) {
-  if (!existsSync(exe(name))) throw Error(`Missing matching executable: ${exe(name)}`);
-}
 const root = mkdtempSync(join(tmpdir(), `e-callbacks-${mode}-`));
+// Cargo profile markers select development storage before --state-dir is parsed.
+const staged = join(root, 'bin');
+const exe = name => join(staged, name + (process.platform === 'win32' ? '.exe' : ''));
+mkdirSync(staged);
+for (const name of ['e', 'e-server', ...(mode === 'desktop' ? ['e-desktop'] : [])]) {
+  const source = resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
+  if (!existsSync(source)) throw Error(`Missing matching executable: ${source}`);
+  copyFileSync(source, exe(name));
+}
 const cwd = join(root, 'workspace');
 const state = join(root, 'state');
 const env = isolated(root);
@@ -58,4 +63,5 @@ try {
   if (ctx.peerError) throw Error('Replay unexpectedly started inference');
 } finally {
   stop();
+  rmSync(staged, { recursive: true, force: true, maxRetries: 5 });
 }
