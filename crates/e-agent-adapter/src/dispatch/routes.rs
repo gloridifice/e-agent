@@ -1,5 +1,5 @@
 use super::*;
-use e_agent_kernel::turn::Settlement;
+use e_agent_kernel::{gate::Phase, turn::Settlement};
 
 /// The codec must classify a response before supplying notification selectors.
 pub enum Incoming<P: Protocol> {
@@ -31,6 +31,14 @@ impl<P: Protocol> View<'_, P> {
         self.gate
             .owner(key)
             .is_some_and(|o| self.gate.possible_effect(o) == Ok(true))
+    }
+    /// Unlike `committed`, this cannot inherit an earlier step's possible effect.
+    pub fn step_committed(&self, step: Step) -> bool {
+        step.number != 0
+            && self.gate.owner(step.key).is_some_and(|owner| {
+                self.gate.current_step(owner) == Ok(step)
+                    && matches!(self.gate.phase(owner), Ok(Phase::Committed | Phase::Proven))
+            })
     }
     pub fn maintenance(&self, key: Attempt) -> bool {
         self.gate.owner(key).is_some()
@@ -104,6 +112,7 @@ type QualifyRun<P> = fn(&<P as Protocol>::State, &<P as Protocol>::Message) -> b
 type Maintenance<P> = for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, u64) -> Result<Frame<P>>;
 pub struct Hooks<P: Protocol> {
     pub(super) snapshot: bool,
+    pub(super) command_snapshot: Option<fn(&Command) -> bool>,
     pub(super) native_run: Option<QualifyRun<P>>,
     pub(super) maintenance: Option<Maintenance<P>>,
     owners: Vec<(P::Selector, Reducer<P>)>,
@@ -161,6 +170,7 @@ impl<P: Protocol> Routes<P> {
     pub fn install(&mut self, slot: Slot, register: fn(&mut Hooks<P>)) -> Result<()> {
         let mut h = Hooks {
             snapshot: false,
+            command_snapshot: None,
             native_run: None,
             maintenance: None,
             owners: vec![],
@@ -175,6 +185,7 @@ impl<P: Protocol> Routes<P> {
         register(&mut h);
         if h.invalid
             || h.snapshot && !matches!(slot, Slot::Ping | Slot::ModelGet)
+            || h.command_snapshot.is_some() && slot != Slot::Command
             || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none())
             || h.native_run.is_some() && (slot != Slot::Prompt || h.transfer.is_none())
             || h.maintenance.is_some() && (slot != Slot::Ping || h.response.is_none())

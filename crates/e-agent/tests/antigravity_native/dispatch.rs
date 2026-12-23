@@ -63,6 +63,7 @@ pub(super) async fn check() {
     let level = std::sync::Arc::new(std::sync::Mutex::new(PermissionLevel::Manual));
     let resolve = level.clone();
     launch.policy = LaunchPolicy::Managed(LivePermissions::new(move || *resolve.lock().unwrap()));
+    let cwd = launch.cwd.clone();
     let mut runtime = factory()
         .with_managed_authentication()
         .open_dispatch(launch)
@@ -112,6 +113,36 @@ pub(super) async fn check() {
         })
         .unwrap();
     assert_eq!(review.automation, Some(ToolOperation::CurrentRequestOnly));
+    for (id, line) in [(13, "/mode "), (14, "/mode auto"), (15, "/not-mode")] {
+        submit(
+            &runtime,
+            id,
+            AgentRequest::Command {
+                line: line.into(),
+                images: vec![],
+            },
+            Target::BindingOnly,
+            None,
+        );
+        let snapshot = batch(&mut runtime, |b| on(b, id, |_| true)).await;
+        let [p] = snapshot.facts.as_slice() else {
+            panic!("unexpected mode command facts: {:?}", snapshot.facts);
+        };
+        assert_eq!(p.key.unwrap().run, None);
+        if id == 13 {
+            assert!(matches!(
+                evidence(&p.fact),
+                Some(AgentEvent::Interaction(InteractionEvent::CommandResult {
+                    id,
+                    outcome,
+                    text: Some(text),
+                })) if id == "antigravity-mode-13" && outcome == "success"
+                    && text.starts_with("Current Antigravity mode: default\n")
+            ));
+        } else {
+            assert!(matches!(p.fact, Fact::Refused(Refusal::Unsupported)));
+        }
+    }
     *level.lock().unwrap() = PermissionLevel::Full;
     let key = review.key.clone();
     let decision = DecisionKey {
@@ -234,28 +265,110 @@ pub(super) async fn check() {
         ))
     )));
 
+    for (id, setting, text) in [
+        (20, PermissionLevel::Automatic, "automatic mode"),
+        (22, PermissionLevel::Manual, "restored default"),
+    ] {
+        *level.lock().unwrap() = setting;
+        submit(&runtime, id, request(text), Target::BindingOnly, None);
+        let streamed = batch(&mut runtime, |b| {
+            on(b, id, |f| {
+                matches!(evidence(f), Some(AgentEvent::Timeline(TimelineEvent::Append(r)))
+                    if matches!(&r.fact, TimelineFact::AssistantChunk { text: chunk, .. } if chunk == text))
+            })
+        }).await;
+        assert!(on(&streamed, id, |f| matches!(
+            evidence(f),
+            Some(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                expects_run: true,
+                ..
+            }))
+        )));
+        let tools = batch(&mut runtime, |b| {
+            b.facts.iter().any(|p| {
+                matches!(evidence(&p.fact), Some(AgentEvent::Timeline(TimelineEvent::Append(r)))
+                    if matches!(&r.fact, TimelineFact::ToolCall(_)))
+            })
+        })
+        .await;
+        assert!(on(
+            &tools,
+            id,
+            |f| matches!(evidence(f), Some(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::ToolCall(_)))
+        ));
+        let review = batch(&mut runtime, |b| {
+            on(b, id, |f| {
+                matches!(
+                    evidence(f),
+                    Some(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
+                )
+            })
+        })
+        .await;
+        let (owner, key) = review
+            .facts
+            .iter()
+            .find_map(|p| match evidence(&p.fact) {
+                Some(AgentEvent::Interaction(InteractionEvent::Approval {
+                    review: Some(review),
+                    ..
+                })) => Some((p.key.unwrap(), review.key.clone())),
+                _ => None,
+            })
+            .unwrap();
+        submit(
+            &runtime,
+            id + 1,
+            AgentRequest::DecideApproval {
+                key: key.clone(),
+                decision: ApprovalDecision::Deny,
+            },
+            Target::Run(owner.run.unwrap()),
+            Some(Scope::Decision(DecisionKey {
+                owner,
+                request: key.request_id,
+                kind: DecisionKind::Tool,
+            })),
+        );
+        batch(&mut runtime, |b| {
+            on(b, id + 1, |f| matches!(f, Fact::ReplyWritten))
+        })
+        .await;
+        batch(&mut runtime, |b| confirmed(b, id)).await;
+    }
+
     *level.lock().unwrap() = PermissionLevel::Automatic;
     submit(
         &runtime,
-        6,
-        request("automatic mode"),
+        24,
+        request("stop after mode"),
         Target::BindingOnly,
         None,
     );
-    batch(&mut runtime, |b| {
-        on(b, 6, |f| {
-            matches!(
-                evidence(f),
-                Some(AgentEvent::Interaction(
-                    InteractionEvent::PromptSettlement {
-                        confirmed: true,
-                        ..
-                    }
-                ))
-            )
-        })
-    })
-    .await;
+    wait_for_file(&cwd.join("prompt-committed")).await;
+    submit(
+        &runtime,
+        25,
+        AgentRequest::Interrupt,
+        Target::Prompt(OperationId(24)),
+        None,
+    );
+    let b = batch(&mut runtime, |b| confirmed(b, 24)).await;
+    assert!(on(&b, 24, |f| matches!(
+        f.as_evidence(),
+        Some(RuntimeEventKind::PromptCancelled { .. })
+    )));
+    assert!(!on(&b, 24, |f| matches!(
+        evidence(f),
+        Some(AgentEvent::Interaction(
+            InteractionEvent::PromptAdmission { .. }
+        ))
+    )));
+    assert!(on(&b, 25, |f| matches!(
+        f.as_evidence(),
+        Some(RuntimeEventKind::NativeControlFinished)
+    )));
+
     *level.lock().unwrap() = PermissionLevel::Manual;
     submit(
         &runtime,
@@ -322,6 +435,7 @@ pub(super) async fn check() {
     })
     .await;
     runtime.shutdown().await.unwrap();
+    stop_during_mode(root.path()).await;
 
     let mut late = super::launch();
     late.cwd = root.path().join("late").join("dispatch-acp");
@@ -402,11 +516,88 @@ pub(super) async fn check() {
     assert!(runtime.join().await.is_err());
 }
 
+fn confirmed(b: &Batch, op: u64) -> bool {
+    on(b, op, |f| {
+        matches!(
+            evidence(f),
+            Some(AgentEvent::Interaction(
+                InteractionEvent::PromptSettlement {
+                    confirmed: true,
+                    ..
+                }
+            ))
+        )
+    })
+}
+
+async fn wait_for_file(path: &std::path::Path) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("native peer did not reach the expected wire frame");
+}
+
+async fn stop_during_mode(root: &std::path::Path) {
+    let mut launch = super::launch();
+    launch.cwd = root.join("stop-during-mode").join("dispatch-acp");
+    launch.policy = LaunchPolicy::Managed(LivePermissions::new(|| PermissionLevel::Automatic));
+    let cwd = launch.cwd.clone();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("hold-mode"), []).unwrap();
+    let mut runtime = factory()
+        .with_managed_authentication()
+        .open_dispatch(launch)
+        .unwrap();
+    until(&mut runtime, |e| {
+        matches!(e.kind, RuntimeEventKind::Ready(_))
+    })
+    .await;
+    submit(
+        &runtime,
+        1,
+        request("must not reach the native peer"),
+        Target::BindingOnly,
+        None,
+    );
+    wait_for_file(&cwd.join("mode-in-flight")).await;
+    submit(
+        &runtime,
+        2,
+        AgentRequest::Interrupt,
+        Target::Prompt(OperationId(1)),
+        None,
+    );
+    batch(&mut runtime, |b| {
+        on(b, 2, |f| {
+            matches!(
+                f,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::NoForeground,
+                    ..
+                })
+            )
+        })
+    })
+    .await;
+    std::fs::write(cwd.join("reply-mode"), []).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), runtime.join())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(!cwd.join("unexpected-write").exists());
+}
+
 pub(super) fn peer(cwd: &str) {
     let mut lines = io::stdin()
         .lock()
         .lines()
         .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
+    let workspace = std::path::Path::new(cwd);
     let mut current = "variant-low";
     let mut mode = "default";
     let mut oauth = false;
@@ -469,6 +660,20 @@ pub(super) fn peer(cwd: &str) {
                     Some("default") if mode == "auto" => "default",
                     _ => panic!("unexpected native mode write"),
                 };
+                if workspace.join("hold-mode").exists() {
+                    std::fs::write(workspace.join("mode-in-flight"), []).unwrap();
+                    let start = std::time::Instant::now();
+                    while !workspace.join("reply-mode").exists() {
+                        assert!(start.elapsed() < Duration::from_secs(10));
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    reply(id, json!({}));
+                    if lines.next().is_some() {
+                        std::fs::write(workspace.join("unexpected-write"), []).unwrap();
+                        panic!("stop during the prelude wrote a prompt or cancel");
+                    }
+                    return;
+                }
                 reply(id, json!({}));
             }
             "session/prompt" => {
@@ -517,7 +722,44 @@ pub(super) fn peer(cwd: &str) {
                         reply(id, json!({"stopReason":"cancelled"}));
                         continue;
                     }
-                    "automatic mode" => assert_eq!(mode, "auto"),
+                    text @ ("automatic mode" | "restored default") => {
+                        assert_eq!(
+                            mode,
+                            if text == "automatic mode" {
+                                "auto"
+                            } else {
+                                "default"
+                            }
+                        );
+                        update(
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"first-tool","kind":"other","title":"First tool after mode change"}),
+                        );
+                        permission(
+                            "first-after-mode",
+                            "fixture-session",
+                            json!({"toolCallId":"first-tool","kind":"other","title":"First tool after mode change","rawInput":{"operation":"fixture"}}),
+                        );
+                        let answer = lines.next().unwrap();
+                        assert_eq!(answer["id"], "first-after-mode");
+                        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"first-tool","status":"cancelled"}),
+                        );
+                    }
+                    "stop after mode" => {
+                        assert_eq!(mode, "auto");
+                        std::fs::write(workspace.join("prompt-committed"), []).unwrap();
+                        let cancel = lines.next().unwrap();
+                        assert_eq!(
+                            cancel,
+                            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"fixture-session"}})
+                        );
+                        reply(id, json!({"stopReason":"cancelled"}));
+                        continue;
+                    }
                     "detached work" => {
                         assert_eq!(mode, "default");
                         update(

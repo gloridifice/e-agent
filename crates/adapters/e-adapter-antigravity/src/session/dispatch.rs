@@ -218,8 +218,7 @@ fn features() -> sdk::Result<Arc<sdk::Features<Antigravity>>> {
                 ping: Supported(handler(controls::ping, |_| {})),
                 capture_prompt_state: Unsupported,
                 record: Unsupported,
-                // The SDK's Command slot reserves foreground and has no local no-run completion.
-                command: Unsupported,
+                command: Supported(sdk::Handler::command_snapshot()),
                 compact: Unsupported,
                 compaction_route: Unsupported,
                 reload: Unsupported,
@@ -571,19 +570,16 @@ fn stop_transfer(d: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sdk::Re
     let (Domain::Foreground(s), Cause::Transfer(stop)) = (d, view.cause) else {
         return Err(uncertain());
     };
-    if let Some(fg) = s.foreground.as_mut().filter(|p| {
-        Some(p.key) == view.foreground() && p.key.run == stop.run && view.committed(p.key)
-    }) {
-        if fg.mode_changed && !fg.dispatched {
-            return Err(uncertain());
-        }
+    if let Some(fg) = live_foreground(&mut s.foreground, view).filter(|p| p.key.run == stop.run) {
         fg.stop = Some(stop);
         return Ok(vec![]);
     }
-    if view.foreground().is_some_and(|key| view.committed(key)) {
-        return Err(uncertain());
-    }
-    Ok(vec![])
+    // The stop fence already prevents the prompt from committing. A possible
+    // mode write still needs accounting, but it is not a native cancel target.
+    Ok(vec![Effect::Terminal(
+        stop,
+        Fact::Refused(unavailable(HoldReason::NoForeground)),
+    )])
 }
 
 fn dispatched(session: &Session, fg: &mut Foreground, out: &mut Effects) {
@@ -796,13 +792,7 @@ fn live_foreground<'a>(
     view: &View<'_>,
 ) -> Option<&'a mut Foreground> {
     fg.as_mut().filter(|fg| {
-        Some(fg.key) == view.foreground()
-            && fg.step == view.step(fg.key)
-            && fg.step.is_some()
-            // A mode setter's possible effect cannot admit a session-only update
-            // to the successor prompt. Its exact reply is still independently keyed.
-            && (!fg.mode_changed || fg.dispatched)
-            && view.committed(fg.key)
+        Some(fg.key) == view.foreground() && fg.step.is_some_and(|step| view.step_committed(step))
     })
 }
 

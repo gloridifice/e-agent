@@ -759,12 +759,10 @@ impl Session {
                 result
             }
             AgentRequest::Command { line, images } if images.is_empty() && (line == "/mode" || line.starts_with("/mode ")) => {
-                let mode = self.catalog.mode.as_ref().ok_or_else(|| error(RuntimeErrorKind::Unsupported, "Antigravity did not report session modes"))?;
                 if !line[5..].trim().is_empty() {
                     return Err(error(RuntimeErrorKind::Unsupported, "eagent keeps Antigravity permission mode native-owned"));
                 }
-                let text = format!("Current Antigravity mode: {}\n{}", mode.current, mode.descriptions());
-                interaction(endpoint, op, InteractionEvent::CommandResult { id: format!("antigravity-mode-{}", operation.0), outcome: "success".into(), text: Some(text) }).await
+                interaction(endpoint, op, self.read_mode(operation)?).await
             }
             AgentRequest::ListSessions => self.list(transport, endpoint, operation).await,
             AgentRequest::Ping => self.publish_status(endpoint, op).await,
@@ -774,6 +772,25 @@ impl Session {
             AgentRequest::Steer { .. } => Err(error(RuntimeErrorKind::Unsupported, "Antigravity overlapping prompts are not qualified for steering")),
             _ => Err(error(RuntimeErrorKind::Unsupported, "This request is not supported by Antigravity ACP")),
         }
+    }
+
+    fn read_mode(&self, operation: OperationId) -> Result<InteractionEvent, RuntimeError> {
+        let mode = self.catalog.mode.as_ref().ok_or_else(|| {
+            error(
+                RuntimeErrorKind::Unsupported,
+                "Antigravity did not report session modes",
+            )
+        })?;
+        let text = format!(
+            "Current Antigravity mode: {}\n{}",
+            mode.current,
+            mode.descriptions()
+        );
+        Ok(InteractionEvent::CommandResult {
+            id: format!("antigravity-mode-{}", operation.0),
+            outcome: "success".into(),
+            text: Some(text),
+        })
     }
 
     fn require_idle(&self) -> Result<(), RuntimeError> {

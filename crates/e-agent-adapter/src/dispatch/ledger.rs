@@ -1325,14 +1325,9 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             )
         })
     }
-    pub(super) fn finish_snapshot(self) -> Finish
-    where
-        P: LocalSnapshot<Q>,
-    {
+    pub(super) fn finish_snapshot(self, read: impl FnOnce(&P::State) -> Fact) -> Finish {
         // Order the read and its publication together against route confirmation.
-        let _ = self
-            .ctx
-            .change(|l| l.finish(self.owner, P::snapshot(&l.state)));
+        let _ = self.ctx.change(|l| l.finish(self.owner, read(&l.state)));
         Finish(self.owner)
     }
     pub fn finish(self, fact: Fact) -> Finish {
