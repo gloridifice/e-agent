@@ -128,14 +128,15 @@ impl AntigravityFactory {
         self.authenticate_managed = true;
         self
     }
-}
 
-impl RuntimeFactory for AntigravityFactory {
-    fn backend(&self) -> BackendId {
-        BackendId::Antigravity
+    /// Launch for a batch-aware caller that owns keyed decisions. A managed
+    /// launch's live permission resolver must be bounded and I/O-free.
+    pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        self.validate_launch(&launch)?;
+        session::dispatch::spawn(self, launch)
     }
 
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+    fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {
         validate_workspace(&launch.cwd)?;
         if launch.continuation.as_ref().is_some_and(|item| {
             item.backend != self.backend()
@@ -183,6 +184,17 @@ impl RuntimeFactory for AntigravityFactory {
                 "Dynamic host tools are not qualified for Antigravity ACP",
             ));
         }
+        Ok(())
+    }
+}
+
+impl RuntimeFactory for AntigravityFactory {
+    fn backend(&self) -> BackendId {
+        BackendId::Antigravity
+    }
+
+    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        self.validate_launch(&launch)?;
         let executable = self.executable.clone();
         let permission_review = self.permission_review;
         let managed = (

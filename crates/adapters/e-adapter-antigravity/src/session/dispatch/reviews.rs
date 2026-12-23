@@ -1,0 +1,347 @@
+use e_agent_acp::permission::Acp;
+use e_runtime::operation::DecisionKind;
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct State {
+    next: u64,
+    refusals: HashMap<u64, Negative>,
+    answers: HashMap<DecisionKey, Answer>,
+}
+
+struct Negative {
+    decision: Option<String>,
+    message: Value,
+}
+
+struct Answer {
+    owner: Attempt,
+    requires_full: bool,
+    declined: bool,
+}
+
+pub(super) fn value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => {
+            a.capacity() * size_of::<Value>() + a.iter().map(value_bytes).sum::<usize>()
+        }
+        Value::Object(o) => o
+            .iter()
+            .map(|(key, value)| {
+                8 * (size_of::<Value>() + size_of::<String>()) + key.capacity() + value_bytes(value)
+            })
+            .sum(),
+        Value::String(s) => s.capacity(),
+        _ => 0,
+    }
+}
+
+impl State {
+    pub(super) fn queue(
+        &mut self,
+        id: Value,
+        decision: Option<String>,
+        message: Option<Value>,
+    ) -> sdk::Result<u64> {
+        if self.refusals.len() >= MAX_PERMISSIONS + e_runtime::CONTROL_CAPACITY {
+            return Err(uncertain());
+        }
+        self.next = self.next.checked_add(1).ok_or_else(uncertain)?;
+        self.refusals.insert(
+            self.next,
+            Negative {
+                message: message.unwrap_or_else(|| wire::permission_response(&id, None)),
+                decision,
+            },
+        );
+        Ok(self.next)
+    }
+
+    fn refuse(
+        &mut self,
+        id: Value,
+        decision: Option<String>,
+        message: Option<Value>,
+    ) -> sdk::Result<Effect> {
+        Ok(Effect::RefuseReverse {
+            token: self.queue(id, decision, message)?,
+            deadline: Instant::now() + WRITE_LIMIT,
+        })
+    }
+
+    pub(super) fn take(&mut self, token: u64) -> sdk::Result<Option<Vec<u8>>> {
+        let Some(n) = self.refusals.remove(&token) else {
+            return Ok(None);
+        };
+        if let Some(request) = n.decision {
+            self.answers
+                .retain(|decision, _| decision.request != request);
+        }
+        encode(n.message).map(Some)
+    }
+
+    pub(super) fn new_prompt(&mut self) {
+        self.answers.clear();
+    }
+}
+
+pub(super) fn stale() -> RuntimeError {
+    error(
+        RuntimeErrorKind::Rejected,
+        "This Antigravity permission is no longer pending",
+    )
+}
+
+fn decision_key(owner: Attempt, review: &PendingPermission) -> DecisionKey {
+    DecisionKey {
+        owner,
+        kind: DecisionKind::Tool,
+        request: review.key.request_id.clone(),
+    }
+}
+
+pub(super) fn head<'a>(
+    session: &'a Session,
+    fg: &Option<Foreground>,
+    d: &DecisionKey,
+) -> Option<&'a PendingPermission> {
+    let owner = fg
+        .as_ref()
+        .filter(|p| p.key == d.owner && p.stop.is_none())?;
+    session.permissions.front().filter(|review| {
+        review.operation == Some(owner.key.operation)
+            && review.key.request_id == d.request
+            && !session.settled.contains(&review.tool_id)
+    })
+}
+
+fn access_full(session: &Session) -> bool {
+    session.standalone_full_access
+        || session
+            .permissions_source
+            .as_ref()
+            .is_some_and(|p| p.level() == PermissionLevel::Full)
+}
+
+pub(super) fn permitted(s: &super::State, key: Attempt) -> bool {
+    s.reviews.answers.iter().any(|(decision, a)| {
+        a.owner == key
+            && head(&s.session, &s.foreground, decision).is_some()
+            && (!a.requires_full || access_full(&s.session))
+    })
+}
+
+pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Result<Effects> {
+    let (Domain::Foreground(s), Some(Message::Reverse(id, method, params))) = (d, msg) else {
+        return Err(uncertain());
+    };
+    let session = &mut s.session;
+    let reviews = &mut s.reviews;
+    if method != "session/request_permission" {
+        return Ok(vec![reviews.refuse(
+            id.clone(),
+            None,
+            Some(refusal(id.clone(), method)),
+        )?]);
+    }
+    let Some(fg) = live_foreground(&mut s.foreground, view).filter(|_| {
+        session.permission_review && !view.stopping() && params["sessionId"] == session.id
+    }) else {
+        return Ok(vec![reviews.refuse(id.clone(), None, None)?]);
+    };
+    if session.permission_ids.len() >= 4096 || !session.permission_ids.insert(id.clone()) {
+        return Err(uncertain());
+    }
+    let context = session.permission_context(params);
+    let request: Permission = match wire::decode(params.clone(), "permission request") {
+        Ok(request) => request,
+        Err(_) => {
+            return Ok(vec![
+                reviews.refuse(
+                    id.clone(),
+                    None,
+                    Some(rpc_error(
+                        id.clone(),
+                        -32602,
+                        "Invalid ACP permission request",
+                    )),
+                )?,
+                decline(session, fg.key, "invalid Antigravity permission request"),
+            ])
+        }
+    };
+    if session.uncertain && !session.tools.contains_key(&request.tool_call.tool_call_id) {
+        return Ok(vec![
+            reviews.refuse(id.clone(), None, None)?,
+            decline(
+                session,
+                fg.key,
+                "the Antigravity permission has no live tool owner",
+            ),
+        ]);
+    }
+    let mut effects = vec![];
+    if context.conflict {
+        effects.extend(withdraw(
+            session,
+            reviews,
+            fg.key,
+            |p| p.tool_id == request.tool_call.tool_call_id,
+            true,
+        )?);
+    }
+    let key = session.next_review_key(fg.key.binding)?;
+    let (review, allowed) = match session.classify_permission(&request, &key, context) {
+        Ok(value) => value,
+        Err(reason) => {
+            effects.push(reviews.refuse(id.clone(), None, None)?);
+            effects.push(decline(session, fg.key, reason));
+            return Ok(effects);
+        }
+    };
+    admit(session, fg, &mut effects);
+    let review = pending_permission(
+        id.clone(),
+        Some(fg.key.operation),
+        &request,
+        review,
+        allowed,
+    );
+    effects.push(Effect::Open(decision_key(fg.key, &review)));
+    let show = session.permissions.is_empty();
+    let event = show.then(|| review.event.clone());
+    session.permissions.push_back(review);
+    if let Some(event) = event {
+        effects.push(status(session, Some(fg.key)));
+        effects.push(interaction(fg.key, event));
+    }
+    Ok(effects)
+}
+
+fn decline(session: &mut Session, key: Attempt, reason: &'static str) -> Effect {
+    if let Some(prompt) = session.prompt.as_mut() {
+        prompt.unanswered_decline = true;
+    }
+    interaction(key, e_agent_adapter::permission::review_declined(reason))
+}
+
+pub(super) fn withdraw(
+    session: &mut Session,
+    reviews: &mut State,
+    owner: Attempt,
+    matches: impl Fn(&PendingPermission) -> bool,
+    send_negative: bool,
+) -> sdk::Result<Effects> {
+    let mut out = vec![];
+    let head = session
+        .permissions
+        .front()
+        .filter(|r| matches(r))
+        .map(|r| r.key.clone());
+    while let Some(index) = session.permissions.iter().position(&matches) {
+        let pending = session.permissions.remove(index).expect("matched review");
+        out.push(Effect::Close(decision_key(owner, &pending)));
+        if head.as_ref() == Some(&pending.key) {
+            out.push(interaction(
+                owner,
+                InteractionEvent::ApprovalWithdrawn {
+                    key: pending.key.clone(),
+                },
+            ));
+        }
+        if send_negative
+            && !reviews
+                .refusals
+                .values()
+                .any(|r| r.decision.as_deref() == Some(&pending.key.request_id))
+        {
+            out.push(reviews.refuse(pending.id, Some(pending.key.request_id), None)?);
+        }
+    }
+    if head.is_some() {
+        out.push(status(session, Some(owner)));
+        out.extend(
+            session
+                .permissions
+                .front()
+                .map(|r| interaction(owner, r.event.clone())),
+        );
+    }
+    Ok(out)
+}
+
+pub(super) fn decide(
+    _: Context,
+    lease: Lease<sdk::ToolDecision>,
+    sdk::ToolDecision(key, choice): sdk::ToolDecision,
+) -> sdk::Workflow {
+    Box::pin(async move {
+        let bytes = lease.decision().and_then(|d| {
+            lease
+                .transition(|domain| {
+                    let Domain::Review(session, fg, state) = domain else {
+                        return Err(uncertain());
+                    };
+                    let review = head(session, fg, &d)
+                        .filter(|r| r.key == key)
+                        .ok_or_else(stale)?;
+                    let conflict = Acp::declined(&review.event, ApprovalDecision::Deny);
+                    let declined =
+                        conflict && (choice == ApprovalDecision::Deny || !access_full(session));
+                    let option = if declined {
+                        None
+                    } else if choice == ApprovalDecision::Approve {
+                        Some(review.allowed_once.as_str())
+                    } else {
+                        review.reject_once.as_deref()
+                    };
+                    let bytes = encode(wire::permission_response(&review.id, option))?;
+                    if state.answers.len() >= MAX_PERMISSIONS + e_runtime::CONTROL_CAPACITY
+                        && !state.answers.contains_key(&d)
+                    {
+                        return Err(uncertain());
+                    }
+                    state.answers.insert(
+                        d,
+                        Answer {
+                            owner: lease.key(),
+                            requires_full: conflict && !declined,
+                            declined,
+                        },
+                    );
+                    Ok(bytes)
+                })
+                .and_then(|r| r)
+        });
+        match bytes {
+            Ok(bytes) => lease.reply_once(bytes, Instant::now() + WRITE_LIMIT).await,
+            Err(e) => lease.fail(e),
+        }
+    })
+}
+
+pub(super) fn written(d: Domain<'_>, key: &DecisionKey) -> sdk::Result<Vec<InteractionEvent>> {
+    let Domain::Review(session, fg, state) = d else {
+        return Err(uncertain());
+    };
+    let answer = state.answers.remove(key).ok_or_else(uncertain)?;
+    state
+        .refusals
+        .retain(|_, n| n.decision.as_deref() != Some(&key.request));
+    if head(session, fg, key).is_none() {
+        return Ok(vec![]);
+    }
+    let review = session.permissions.pop_front().expect("matched review");
+    let mut events = vec![InteractionEvent::ApprovalWithdrawn { key: review.key }];
+    if answer.declined {
+        if let Some(p) = session.prompt.as_mut() {
+            p.unanswered_decline = true;
+        }
+        events.push(e_agent_adapter::permission::review_declined(
+            "conflicting Antigravity tool evidence",
+        ));
+    }
+    events.extend(session.permissions.front().map(|r| r.event.clone()));
+    Ok(events)
+}

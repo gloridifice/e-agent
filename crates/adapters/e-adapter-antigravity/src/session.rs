@@ -29,6 +29,8 @@ use super::{
     wire::{self, bounded, AntigravityUpdates, NativeCapabilities, Permission, PermissionOption},
 };
 
+pub(super) mod dispatch;
+
 const CONTROL_LIMIT: Duration = Duration::from_secs(12);
 const BACKEND: BackendId = BackendId::Antigravity;
 pub const MAX_TEXT: usize = 256 * 1024;
@@ -36,6 +38,13 @@ const MAX_OPEN_TOOLS: usize = 256;
 const MAX_SETTLED_TOOLS: usize = 4096;
 const MAX_PERMISSIONS: usize = 8;
 const NO_SETTLEMENT: &str = "Antigravity ACP did not verify that detached work has settled";
+
+fn uncertainty_event() -> AgentEvent {
+    AgentEvent::Session(SessionEvent::ExtensionStatus {
+        key: "antigravity-settlement".into(),
+        text: Some(NO_SETTLEMENT.into()),
+    })
+}
 
 fn bounded_chunk(text: &str, remaining: usize) -> String {
     if text.len() <= remaining {
@@ -149,6 +158,11 @@ impl Prompt {
     }
 }
 
+struct ToolProjection<'a> {
+    withdraw: Option<&'a str>,
+    facts: Vec<(TimelineFact, Option<&'a Value>)>,
+}
+
 struct PendingPermission {
     key: ApprovalKey,
     tool_id: String,
@@ -183,7 +197,7 @@ pub(crate) async fn run(
     let setup = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
-        result = timeout_at(budget.deadline().into(), setup(&mut transport, launch, permission_review, managed, &endpoint)) => {
+        result = timeout_at(budget.deadline().into(), setup(&mut transport, launch, permission_review, managed, &endpoint.events)) => {
             result.unwrap_or_else(|_| Err(error(RuntimeErrorKind::Uncertain, "Antigravity readiness deadline exceeded; no input was sent"))).map(Some)
         }
     };
@@ -250,7 +264,7 @@ async fn setup(
         Option<Value>,
         Option<e_agent_adapter::mcp::Guidance>,
     ),
-    endpoint: &RuntimeEndpoint,
+    events: &e_runtime::RuntimeEventSender,
 ) -> Result<Session, RuntimeError> {
     let initialized = wire::Initialize::parse(
         exchange(transport, "initialize", wire::initialize(), None).await?,
@@ -414,10 +428,9 @@ async fn setup(
         session.set_route(transport, &route, None).await?;
     }
     let selected = session.catalog.route();
-    send(
-        endpoint,
-        None,
-        AgentEvent::Session(SessionEvent::Attached(AttachedSession {
+    let publish = |event| events.send(None, RuntimeEventKind::Agent(event));
+    publish(AgentEvent::Session(SessionEvent::Attached(
+        AttachedSession {
             id: session.id.clone(),
             protocol_version: Some(initialized.protocol_version),
             max_frame_bytes: Some(MAX_OUTBOUND_FRAME),
@@ -431,8 +444,8 @@ async fn setup(
                 .map(|mode| mode.current.clone()),
             title: None,
             workspace: Some(session.cwd.to_string_lossy().into_owned()),
-        })),
-    )
+        },
+    )))
     .await?;
     if method == "session/load" {
         let records = replay
@@ -455,23 +468,18 @@ async fn setup(
                 })
             })
             .collect();
-        send(
-            endpoint,
-            None,
-            AgentEvent::Timeline(TimelineEvent::Snapshot {
-                records,
-                truncated: true,
-            }),
-        )
+        publish(AgentEvent::Timeline(TimelineEvent::Snapshot {
+            records,
+            truncated: true,
+        }))
         .await?;
     }
-    session.publish_models(endpoint, None).await?;
+    publish(AgentEvent::Catalog(session.catalog.models())).await?;
     if session.uncertain {
-        session.publish_uncertainty(endpoint, None).await?;
+        publish(uncertainty_event()).await?;
     }
     if session.native.list() && (session.native.resume() || session.native.load_session) {
-        endpoint
-            .events
+        events
             .send(
                 None,
                 RuntimeEventKind::Continuation(NativeContinuation {
@@ -482,8 +490,7 @@ async fn setup(
             )
             .await?;
     }
-    endpoint
-        .events
+    events
         .send(None, RuntimeEventKind::Ready(session.capabilities()))
         .await?;
 
@@ -1317,15 +1324,7 @@ impl Session {
         operation: Option<OperationId>,
     ) -> Result<(), RuntimeError> {
         debug_assert!(self.prompt.is_none());
-        send(
-            endpoint,
-            operation,
-            AgentEvent::Session(SessionEvent::ExtensionStatus {
-                key: "antigravity-settlement".into(),
-                text: Some(NO_SETTLEMENT.into()),
-            }),
-        )
-        .await
+        send(endpoint, operation, uncertainty_event()).await
     }
 
     fn update_operation(&self) -> Option<OperationId> {
@@ -1539,6 +1538,28 @@ impl Session {
         operation: Option<OperationId>,
         update: &Value,
     ) -> Result<(), RuntimeError> {
+        let before = self.uncertain;
+        let Some(projected) = self.project_tool(operation.is_some(), update)? else {
+            return Ok(());
+        };
+        if !before && self.uncertain && operation.is_none() {
+            self.publish_uncertainty(endpoint, None).await?;
+        }
+        if let Some(id) = projected.withdraw {
+            self.withdraw_matching(transport, endpoint, |pending| pending.tool_id == id)
+                .await?;
+        }
+        for (fact, raw) in projected.facts {
+            self.tool_timeline(endpoint, operation, fact, raw).await?;
+        }
+        self.publish_status(endpoint, operation).await
+    }
+
+    fn project_tool<'a>(
+        &mut self,
+        foreground: bool,
+        update: &'a Value,
+    ) -> Result<Option<ToolProjection<'a>>, RuntimeError> {
         let id = update
             .get("toolCallId")
             .and_then(Value::as_str)
@@ -1549,15 +1570,11 @@ impl Session {
                     "Missing or invalid ACP tool ID",
                 )
             })?;
-        if (operation.is_none() || update["rawInput"]["IsDaemon"] == true) && !self.uncertain {
-            self.uncertain = true;
-            if operation.is_none() {
-                self.publish_uncertainty(endpoint, None).await?;
-            }
-        }
         if self.settled.contains(id) {
-            return Ok(());
+            return Ok(None);
         }
+        self.uncertain |= !foreground || update["rawInput"]["IsDaemon"] == true;
+        let mut facts = Vec::new();
         let status = update["status"].as_str();
         let terminal = match status {
             Some("completed") => Some(ActivityState::Success),
@@ -1569,10 +1586,7 @@ impl Session {
         if terminal.is_some() {
             self.evidence.remove(id);
         }
-        if terminal.is_some() || conflict {
-            self.withdraw_matching(transport, endpoint, |pending| pending.tool_id == id)
-                .await?;
-        }
+        let withdraw = (terminal.is_some() || conflict).then_some(id);
         let (previous, mut result) = self
             .tools
             .remove(id)
@@ -1584,7 +1598,7 @@ impl Session {
                 .as_mut()
                 .and_then(|prompt| prompt.finish_segment(false))
             {
-                timeline(endpoint, operation, fact).await?;
+                facts.push((fact, None));
             }
             if terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
                 return Err(error(
@@ -1628,13 +1642,7 @@ impl Session {
         if previous.as_ref() != Some(&invocation)
             || (self.capture_tools && !update["rawInput"].is_null())
         {
-            self.tool_timeline(
-                endpoint,
-                operation,
-                invocation.clone().fact(),
-                update.get("rawInput"),
-            )
-            .await?;
+            facts.push((invocation.clone().fact(), update.get("rawInput")));
         }
         let output = tool_output(update);
         if !output.is_empty() {
@@ -1653,20 +1661,17 @@ impl Session {
                 ));
             }
             self.settled.insert(id.to_owned());
-            self.tool_timeline(
-                endpoint,
-                operation,
+            facts.push((
                 result.project(id.into(), state, false),
                 update
                     .get("rawOutput")
                     .filter(|v| !v.is_null())
                     .or_else(|| update.get("content")),
-            )
-            .await?;
+            ));
         } else {
             self.tools.insert(id.into(), (invocation, result));
         }
-        self.publish_status(endpoint, operation).await
+        Ok(Some(ToolProjection { withdraw, facts }))
     }
 
     async fn tool_timeline(
@@ -1722,22 +1727,7 @@ impl Session {
                 "Antigravity repeated or exceeded the prompt permission identity limit",
             ));
         }
-        let tool = &params["toolCall"];
-        let conflict = tool["toolCallId"]
-            .as_str()
-            .filter(|id| wire::valid_id(id))
-            .is_some_and(|tool_id| {
-                !self
-                    .evidence
-                    .entry(tool_id.to_owned())
-                    .or_default()
-                    .observe(tool)
-            });
-        let mcp = e_agent_acp::permission::Acp::mcp(tool);
-        let native_tool = params["_meta"].is_null()
-            && params["toolCall"]["_meta"].is_null()
-            && params["toolCall"]["name"].is_null()
-            && params["toolCall"]["rawInput"]["IsDaemon"] != true;
+        let context = self.permission_context(&params);
         let request: Permission = match wire::decode(params, "permission request") {
             Ok(request) => request,
             Err(_) => {
@@ -1758,66 +1748,14 @@ impl Session {
                 .await;
             }
         };
-        let key = ApprovalKey {
-            binding: endpoint.events.binding(),
-            request_id: format!("antigravity-permission-{}", self.next_permission),
-        };
-        self.next_permission = self.next_permission.checked_add(1).ok_or_else(|| {
-            error(
-                RuntimeErrorKind::Transport,
-                "Antigravity permission ID limit",
-            )
-        })?;
-        if conflict {
+        let key = self.next_review_key(endpoint.events.binding())?;
+        if context.conflict {
             self.withdraw_matching(transport, endpoint, |pending| {
                 pending.tool_id == request.tool_call.tool_call_id
             })
             .await?;
         }
-        let review = self
-            .review(&request, &key)
-            .and_then(|(mut review, allowed)| {
-                let tool = &request.tool_call;
-                let correlated = !self.uncertain || self.tools.contains_key(&tool.tool_call_id);
-                if !correlated
-                    || (self.permissions_source.is_none() && !self.standalone_full_access)
-                {
-                    return if conflict {
-                        Err("the Antigravity permission contains conflicting evidence")
-                    } else {
-                        Ok((review, allowed))
-                    };
-                }
-                use e_agent_acp::permission::{AcpCall, Handler};
-                let input = tool.raw_input.as_ref();
-                let exact = !self.native_auto
-                    && !self.uncertain
-                    && native_tool
-                    && !self
-                        .tools
-                        .get(&tool.tool_call_id)
-                        .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
-                    && input.is_some_and(|v| {
-                        working_directory(v).flatten().is_some()
-                            && v.as_object().is_some_and(|args| {
-                                args.keys().all(|k| {
-                                    matches!(k.as_str(), "CommandLine" | "command" | "Cwd" | "cwd")
-                                })
-                            })
-                    });
-                let operation = super::permission::Handler.operation(AcpCall {
-                    kind: tool.kind.as_deref(),
-                    command: input.and_then(command_line).flatten(),
-                    mcp,
-                    exact,
-                });
-                review.automation = e_agent_acp::permission::Acp::correlate(
-                    operation.or(Some(e_runtime::ToolOperation::Native)),
-                    conflict,
-                )?;
-                Ok((review, allowed))
-            });
-        let (review, allowed_once) = match review {
+        let (review, allowed_once) = match self.classify_permission(&request, &key, context) {
             Ok(review) => review,
             Err(reason) => {
                 transport
@@ -1847,22 +1785,7 @@ impl Session {
         if !self.permission_review {
             return refuse(transport, id, method).await;
         }
-        let pending = PendingPermission {
-            event: InteractionEvent::Approval {
-                id: key.request_id.clone(),
-                capability: capability(request.tool_call.kind.as_deref()),
-                label: request.tool_call.title.clone().unwrap_or_default(),
-                reason: String::new(),
-                review: Some(review),
-            },
-            key,
-            tool_id: request.tool_call.tool_call_id.clone(),
-            id,
-            operation,
-            allowed_once: allowed_once.option_id.clone(),
-            reject_once: single_option(&request, "reject_once")
-                .map(|option| option.option_id.clone()),
-        };
+        let pending = pending_permission(id, operation, &request, review, allowed_once);
         let first = self.permissions.is_empty();
         self.permissions.push_back(pending);
         if first {
@@ -1870,6 +1793,97 @@ impl Session {
             self.publish_permission(endpoint).await?;
         }
         Ok(())
+    }
+
+    fn permission_context(&mut self, params: &Value) -> PermissionContext {
+        let tool = &params["toolCall"];
+        let conflict = tool["toolCallId"]
+            .as_str()
+            .filter(|id| wire::valid_id(id))
+            .is_some_and(|id| {
+                !self
+                    .evidence
+                    .entry(id.to_owned())
+                    .or_default()
+                    .observe(tool)
+            });
+        PermissionContext {
+            conflict,
+            mcp: e_agent_acp::permission::Acp::mcp(tool),
+            native: params["_meta"].is_null()
+                && tool["_meta"].is_null()
+                && tool["name"].is_null()
+                && tool["rawInput"]["IsDaemon"] != true,
+        }
+    }
+
+    fn next_review_key(
+        &mut self,
+        binding: e_runtime::Binding,
+    ) -> Result<ApprovalKey, RuntimeError> {
+        let id = self.next_permission;
+        self.next_permission = id.checked_add(1).ok_or_else(|| {
+            error(
+                RuntimeErrorKind::Transport,
+                "Antigravity permission ID limit",
+            )
+        })?;
+        Ok(ApprovalKey {
+            binding,
+            request_id: format!("antigravity-permission-{id}"),
+        })
+    }
+
+    fn classify_permission<'a>(
+        &self,
+        request: &'a Permission,
+        key: &ApprovalKey,
+        context: PermissionContext,
+    ) -> Result<(ApprovalReview, &'a PermissionOption), &'static str> {
+        let (mut review, allowed) = self.review(request, key)?;
+        let tool = &request.tool_call;
+        if (self.uncertain && !self.tools.contains_key(&tool.tool_call_id))
+            || (self.permissions_source.is_none() && !self.standalone_full_access)
+        {
+            return if context.conflict {
+                Err("the Antigravity permission contains conflicting evidence")
+            } else {
+                Ok((review, allowed))
+            };
+        }
+        use e_agent_acp::permission::{AcpCall, Handler};
+        let input = tool.raw_input.as_ref();
+        let exact = !self.native_auto
+            && !self
+                .catalog
+                .mode
+                .as_ref()
+                .is_some_and(|mode| mode.current == "auto")
+            && !self.uncertain
+            && context.native
+            && !self
+                .tools
+                .get(&tool.tool_call_id)
+                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+            && input.is_some_and(|v| {
+                working_directory(v).flatten().is_some()
+                    && v.as_object().is_some_and(|args| {
+                        args.keys().all(|k| {
+                            matches!(k.as_str(), "CommandLine" | "command" | "Cwd" | "cwd")
+                        })
+                    })
+            });
+        let operation = super::permission::Handler.operation(AcpCall {
+            kind: tool.kind.as_deref(),
+            command: input.and_then(command_line).flatten(),
+            mcp: context.mcp,
+            exact,
+        });
+        review.automation = e_agent_acp::permission::Acp::correlate(
+            operation.or(Some(e_runtime::ToolOperation::Native)),
+            context.conflict,
+        )?;
+        Ok((review, allowed))
     }
 
     fn review<'a>(
@@ -2020,6 +2034,37 @@ impl Session {
             InteractionEvent::ApprovalWithdrawn { key: pending.key },
         )
         .await
+    }
+}
+
+struct PermissionContext {
+    conflict: bool,
+    mcp: bool,
+    native: bool,
+}
+
+fn pending_permission(
+    id: Value,
+    operation: Option<OperationId>,
+    request: &Permission,
+    review: ApprovalReview,
+    allowed: &PermissionOption,
+) -> PendingPermission {
+    let key = review.key.clone();
+    PendingPermission {
+        event: InteractionEvent::Approval {
+            id: review.key.request_id.clone(),
+            capability: capability(request.tool_call.kind.as_deref()),
+            label: request.tool_call.title.clone().unwrap_or_default(),
+            reason: String::new(),
+            review: Some(review),
+        },
+        key,
+        tool_id: request.tool_call.tool_call_id.clone(),
+        id,
+        operation,
+        allowed_once: allowed.option_id.clone(),
+        reject_once: single_option(request, "reject_once").map(|option| option.option_id.clone()),
     }
 }
 

@@ -12,6 +12,8 @@ use e_runtime::{
 use e_server::composition::antigravity::AntigravityFactory;
 use serde_json::{json, Value};
 
+#[path = "antigravity_native/dispatch.rs"]
+mod dispatch;
 #[path = "antigravity_native/managed.rs"]
 mod managed;
 #[path = "support/parity_codex.rs"]
@@ -40,6 +42,8 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+    } else if std::env::args().nth(1).as_deref() == Some("dispatch") {
+        dispatch::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("standalone-full") {
         standalone_full().await;
     } else if std::env::args().nth(1).as_deref() == Some("partial-route") {
@@ -52,6 +56,7 @@ async fn main() {
         panic!("unknown Antigravity scenario: {flag}");
     } else {
         lifecycle().await;
+        dispatch::check().await;
         standalone_full().await;
         partial_route().await;
         disconnect_after_admission().await;
@@ -508,6 +513,9 @@ fn server() {
     let scenario = std::path::Path::new(&cwd)
         .file_name()
         .and_then(|name| name.to_str());
+    if scenario == Some("dispatch-acp") {
+        return dispatch::peer(&cwd);
+    }
     if scenario == Some("shared-acp") {
         return shared::fixture(&cwd);
     }
