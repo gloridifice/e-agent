@@ -167,9 +167,8 @@ impl Actor {
     }
 
     pub(super) fn set_pi_mcp_available(&mut self, available: bool) -> anyhow::Result<()> {
-        self.evidence.pi_mcp = self.backend == BackendId::Pi && available;
         self.broadcast(Update::Agent(AgentEvent::Mcp(McpEvent::Available(
-            self.evidence.pi_mcp,
+            self.backend == BackendId::Pi && available,
         ))))
     }
 

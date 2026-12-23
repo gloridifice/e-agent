@@ -1,6 +1,6 @@
 use std::fmt;
 
-use e_runtime::{agent::AgentStatus, BackendId, Binding, Capabilities};
+use e_runtime::{agent::AgentStatus, BackendId, Binding};
 
 use super::{Actor, LiveTranscript};
 
@@ -60,20 +60,6 @@ impl fmt::Display for Hold {
 impl std::error::Error for Hold {}
 
 type Eligible = Result<(), Hold>;
-
-#[derive(Default)]
-pub(super) struct Evidence {
-    pub full_access: bool,
-    pub pi_mcp: bool,
-}
-impl Evidence {
-    pub(super) fn ready(backend: BackendId, caps: &Capabilities) -> Self {
-        Self {
-            full_access: backend == BackendId::Codex && caps.full_access,
-            pi_mcp: false,
-        }
-    }
-}
 
 pub(super) enum Operation {
     Enqueue,

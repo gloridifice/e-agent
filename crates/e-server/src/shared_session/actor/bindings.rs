@@ -5,7 +5,7 @@ use e_agent_kernel::{
 };
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
-    Capabilities, RuntimeError,
+    RuntimeError,
 };
 
 #[cfg(test)]
@@ -128,11 +128,7 @@ impl Preparation {
         }
     }
 
-    fn observe(
-        &mut self,
-        event: RuntimeEvent,
-        candidate: bool,
-    ) -> anyhow::Result<Option<Capabilities>> {
+    fn observe(&mut self, event: RuntimeEvent, candidate: bool) -> anyhow::Result<bool> {
         ensure!(
             event.binding == self.worker.binding(),
             "Unexpected preparation binding"
@@ -217,12 +213,12 @@ impl Preparation {
                         e_runtime::Support::Available { .. }
                     );
                 }
-                return Ok(Some(capabilities));
+                return Ok(true);
             }
             RuntimeEventKind::Error(error) => return Err(error.into()),
             _ => anyhow::bail!("Native worker emitted unexpected work before readiness"),
         }
-        Ok(None)
+        Ok(false)
     }
 
     async fn commit(mut self, lease: &Conversation, input: &str) -> anyhow::Result<Ready> {
@@ -407,7 +403,7 @@ impl Bindings {
         }
     }
 
-    pub(super) fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<Option<Capabilities>> {
+    pub(super) fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<bool> {
         match &mut self.state {
             State::Starting(start, _) => start.observe(event, false),
             State::Active {

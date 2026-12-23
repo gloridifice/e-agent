@@ -128,9 +128,9 @@ impl Actor {
             self.owns_workspace_trust(),
             "Cursor workspace trust expired; the message was not sent"
         );
-        let Some(capabilities) = self.bindings.observe(event)? else {
+        if !self.bindings.observe(event)? {
             return Ok(());
-        };
+        }
         ensure!(
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
@@ -188,7 +188,7 @@ impl Actor {
             }
             Ok(ready) => {
                 // From this point the durable binding is the destination. Never roll back to the source.
-                if let Err(error) = self.install_binding(ready, capabilities).await {
+                if let Err(error) = self.install_binding(ready).await {
                     self.retire(&error.to_string()).await;
                 }
             }
@@ -196,11 +196,7 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) async fn install_binding(
-        &mut self,
-        ready: bindings::Ready,
-        capabilities: e_runtime::Capabilities,
-    ) -> anyhow::Result<()> {
+    pub(super) async fn install_binding(&mut self, ready: bindings::Ready) -> anyhow::Result<()> {
         let binding = ready.worker.binding();
         let switching = self.binding().is_some();
         let refresh = switching && ready.route.backend == self.backend;
@@ -216,7 +212,6 @@ impl Actor {
             .replace_parent(binding, ready.bridge, ready.aliases);
         self.pi_decision_ids.clear();
         self.native_children_unverified = ready.collaboration;
-        self.evidence = Evidence::ready(ready.route.backend, &capabilities);
         self.models = match &ready.catalog {
             Some(CatalogEvent::Models { providers, .. }) => providers.clone(),
             _ => Vec::new(),

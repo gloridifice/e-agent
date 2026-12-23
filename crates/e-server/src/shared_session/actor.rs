@@ -65,7 +65,7 @@ mod tasks;
 mod text;
 mod tool_preview;
 mod workspace_trust;
-use eligibility::{Evidence, Operation};
+use eligibility::Operation;
 use operations::{Barrier, Operations};
 use scheduler::Scheduler;
 use snapshot::LiveState;
@@ -100,7 +100,6 @@ struct Actor {
     send_model: Option<ModelSelection>,
     using_backend_default: bool,
     using_explicit_dsh_effort: bool,
-    evidence: Evidence,
     scheduler: Scheduler,
     prompts: Arc<crate::prompts::Authority>,
     compacted_binding: Option<Binding>,
@@ -728,7 +727,6 @@ impl Actor {
             using_backend_default: route.is_none(),
             using_explicit_dsh_effort: false,
             send_model: route,
-            evidence: Evidence::default(),
             scheduler: Scheduler::default(),
             operations: Operations::default(),
             title,
@@ -1923,7 +1921,7 @@ impl Actor {
                 self.owns_workspace_trust(),
                 "Cursor workspace trust expired; the message was not sent"
             );
-            if let Some(capabilities) = self.bindings.observe(event)? {
+            if self.bindings.observe(event)? {
                 self.verify_workspace_trust()?;
                 let head = self
                     .scheduler
@@ -1939,7 +1937,7 @@ impl Actor {
                     .commit_preparation(self.lease.as_ref().expect("startup lease"), &head.text)
                     .await
                 {
-                    Ok(ready) => self.install_binding(ready, capabilities).await?,
+                    Ok(ready) => self.install_binding(ready).await?,
                     Err(error) if error.is::<pi::StaleContinuation>() => {
                         self.activate(head.route.clone(), true).await?;
                     }
@@ -1952,9 +1950,6 @@ impl Actor {
             self.native_children_unverified |= codex::observed_collaboration(&kind);
         }
         match kind {
-            RuntimeEventKind::CapabilitiesChanged(caps) if self.backend == BackendId::Codex => {
-                self.evidence.full_access &= caps.full_access;
-            }
             RuntimeEventKind::NativeCompaction(evidence) => {
                 self.native_compaction = Some(evidence);
             }
@@ -2346,7 +2341,6 @@ impl Actor {
         self.clear_workspace_trust();
         self.text.reset_binding();
         self.tasks.bridge = None;
-        self.evidence = Evidence::default();
         self.reset_dispatch();
         self.scheduler.clear_echo();
         if let Err(error) = self.bindings.stop().await {
