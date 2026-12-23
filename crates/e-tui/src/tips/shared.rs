@@ -29,8 +29,8 @@ pub(super) fn definitions() -> Vec<TipDefinition> {
         ),
         TipDefinition::bilingual(
             "shared.send-asap",
-            "`Enter` 补充消息，无需等待任务结束。",
-            "`Enter` to send another message without waiting for the task to finish.",
+            "任务进行时，按 `Enter` 插入消息。",
+            "During a task, press `Enter` for Steering.",
             &[("Enter", S::MessageWorking, A::SendAsap)],
             vec![prerequisite(P::AsapAdmission)],
         ),

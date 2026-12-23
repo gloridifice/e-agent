@@ -216,52 +216,29 @@ export function registerManagedDelegation(pi) {
 }
 
 function registerSharedSteering(pi) {
-  const command = "__pie_shared_steer_v2";
+  const command = "__pie_shared_steer_v3";
   let active = false;
-  let staged;
-  const report = (ctx, id, state) => ctx.ui.setStatus(command, `${id} ${state}`);
-  const defer = (ctx) => {
-    if (!staged) return;
-    const { id } = staged;
-    staged = undefined;
-    report(ctx, id, "deferred");
-  };
-  const handoff = (_event, ctx) => {
-    if (!staged || !active || ctx.isIdle()) return;
-    const { id, text } = staged;
-    staged = undefined;
-    report(ctx, id, "sending");
-    pi.sendMessage({ customType: "pie-shared-steer", content: text, display: false, details: { id } },
-      { deliverAs: "steer", triggerTurn: true });
-  };
-  const finish = (_event, ctx) => { active = false; defer(ctx); };
+  const finish = () => { active = false; };
   pi.on("agent_start", () => { active = true; });
-  pi.on("tool_result", handoff);
-  pi.on("turn_end", (event, ctx) => {
-    if (event.message.stopReason !== "aborted" && event.message.stopReason !== "error") handoff(event, ctx);
-  });
   pi.on("agent_end", finish);
   pi.on("agent_settled", finish);
   pi.registerCommand(command, {
     description: "Internal application steering",
     handler: async (args, ctx) => {
-      const { id, text, cancel } = JSON.parse(args);
+      const { id, text } = JSON.parse(args);
       if (typeof id !== "string" || !/^e-steer-[0-9a-f]{32}$/.test(id)) {
         throw new Error("Invalid steering identity");
       }
-      if (cancel === true) {
-        if (staged?.id === id) defer(ctx);
-        return;
-      }
-      if (typeof text !== "string" || !text.trim() || staged) {
-        throw new Error("Invalid or conflicting steering input");
+      if (typeof text !== "string" || !text.trim()) {
+        throw new Error("Invalid steering input");
       }
       if (!active || ctx.isIdle()) {
-        report(ctx, id, "deferred");
+        ctx.ui.setStatus(command, `${id} deferred`);
         return;
       }
-      staged = { id, text };
-      report(ctx, id, "staged");
+      pi.sendMessage({ customType: "pie-shared-steer", content: text, display: false, details: { id } },
+        { deliverAs: "steer", triggerTurn: true });
+      ctx.ui.setStatus(command, `${id} sending`);
     },
   });
 }

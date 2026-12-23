@@ -32,7 +32,7 @@ impl Mobile {
                 SubmissionPhase::Uncertain => "Delivery unknown",
             };
             let timing = if entry.delivery == PromptDelivery::Asap {
-                "ASAP"
+                "Steering"
             } else {
                 "After turn"
             };

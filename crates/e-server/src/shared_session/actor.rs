@@ -465,8 +465,8 @@ pub(super) async fn run(
             actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
-            if actor.scheduler.interrupt_after_withdrawal && actor.scheduler.steer().is_none() {
-                actor.scheduler.interrupt_after_withdrawal = false;
+            if actor.scheduler.interrupt_after_steer && actor.scheduler.steer().is_none() {
+                actor.scheduler.interrupt_after_steer = false;
                 if actor.status != AgentStatus::Idle {
                     if let Err(error) = actor.act(Action::Interrupt).await {
                         actor.broadcast(Update::Failure(error.to_string()))?;
@@ -1292,7 +1292,7 @@ impl Actor {
                 _ => self.cancel_submission(head.id).await?,
             }
             if self.scheduler.steer().is_some() {
-                self.scheduler.interrupt_after_withdrawal = true;
+                self.scheduler.interrupt_after_steer = true;
                 return children;
             }
         }
@@ -1916,24 +1916,6 @@ impl Actor {
                 self.scheduler.defer_steer()?;
                 self.publish_queue()?;
             }
-            RuntimeEventKind::SteerSending => {
-                ensure!(
-                    self.backend == BackendId::Pi
-                        && operation.is_some()
-                        && self.scheduler.steer() == operation,
-                    "Unexpected steering handoff"
-                );
-                let cancelling = self
-                    .scheduler
-                    .head()
-                    .is_some_and(|head| head.phase == SubmissionPhase::CancellingSteer);
-                self.phase(SubmissionPhase::Dispatched)?;
-                if cancelling {
-                    self.broadcast(Update::Notice(
-                        "The ASAP submission reached Pi before it could be withdrawn.".into(),
-                    ))?;
-                }
-            }
             RuntimeEventKind::SteerConsumed(mut record) => {
                 let steer = self
                     .scheduler
@@ -2479,7 +2461,7 @@ impl Actor {
             self.fail_submission(&format!("Prompt was not sent: {error}"), false);
         }
         self.scheduler.settle_interrupt();
-        self.scheduler.interrupt_after_withdrawal = false;
+        self.scheduler.interrupt_after_steer = false;
         let message = if self.backend == BackendId::Dsh
             && self.log.as_ref().is_some_and(|log| !log.switch_ready())
         {

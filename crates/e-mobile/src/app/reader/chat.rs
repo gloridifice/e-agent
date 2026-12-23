@@ -275,7 +275,7 @@ impl Mobile {
                             this.submit(PromptDelivery::AfterTurn, w, cx)
                         })),
                 );
-                ("Send as soon as possible", Glyph::Zap, PromptDelivery::Asap)
+                ("Steering", Glyph::Zap, PromptDelivery::Asap)
             } else {
                 ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
             };

@@ -159,7 +159,7 @@ Minimum useful adapter surface:
 - Native model/effort/sandbox selection, reporting unsupported combinations explicitly.
 - Process-tree cleanup, bounded framing, request deadlines, disconnect handling, and redacted diagnostics.
 
-`turn/steer` requires an expected active turn and does not accept model/sandbox/cwd overrides. The existing temporary-model and prompt-macro barriers therefore cannot assume that every route-changing ASAP submission can become a native steer. Reject unsupported combinations or hold them until a supported boundary; do not silently change delivery semantics.
+`turn/steer` requires an expected active turn and does not accept model/sandbox/cwd overrides. The existing temporary-model and prompt-macro barriers therefore cannot assume that every route-changing Steering submission can become a native steer. Reject unsupported combinations or hold them until a supported boundary; do not silently change delivery semantics.
 
 Generate JSON Schema from the chosen installed version using `codex app-server generate-json-schema`. Implement the required typed subset and preserve forward-compatible handling of unrelated optional notifications. Keep state-changing experimental features gated. The reference enables experimental APIs; that is not a requirement to enable all of them in `e`.
 

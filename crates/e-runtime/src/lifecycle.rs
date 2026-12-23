@@ -289,8 +289,6 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Agent(AgentRequest),
-    /// Withdraw a staged steer identified by the envelope's original operation ID.
-    CancelSteer,
     HostToolResponse(HostToolResponse),
     ExportHistory(crate::HistoryExportRequest),
     PrepareBranch {
@@ -348,8 +346,6 @@ pub enum RuntimeEventKind {
     PreparedBranch(Option<NativeContinuation>),
     /// The backend confirmed that this operation did not enter its steering queue.
     SteerDeferred,
-    /// A staged steer has been handed to the native queue and can no longer be withdrawn.
-    SteerSending,
     /// The backend confirmed consumption of this operation in the enclosing run.
     SteerConsumed(crate::agent::TimelineRecord),
     CallbackInput {

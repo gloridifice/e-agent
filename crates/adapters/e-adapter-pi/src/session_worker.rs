@@ -791,10 +791,6 @@ async fn run(
                     continue;
                 }
                 if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
-                if runtime.adapter.shared_extension_ui && matches!(request.command, RuntimeCommand::CancelSteer) {
-                    steering.cancel(request.operation, &rpc).await?;
-                    continue;
-                }
                 if let RuntimeCommand::PrepareBranch { directory, before_user } = request.command {
                     let before = before_user.as_deref().and_then(|anchor| anchor.strip_prefix("pi:")).and_then(|time| time.parse::<u64>().ok());
                     if !runtime.adapter.side_sessions_available() || (before_user.is_some() && before.is_none()) {

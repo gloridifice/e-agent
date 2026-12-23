@@ -19,7 +19,7 @@ Tap a mounted project to browse titles. Search includes hidden titles; Load more
 
 Tap **+** in the composer for local attachments. Files imports a copy, not a persistent reference. An upload begins only when you send. Type `@` followed by part of a path to insert a reference to a file or folder in the authorized host project. This does not upload a file or search file contents.
 
-Review requests and edit queued messages above the composer. While work is running, tap the circle to send after the turn or the lightning bolt to send as soon as possible. Pause asks for confirmation before interrupting the host task, stopping its subtasks and discarding waiting messages.
+Review requests and edit queued messages above the composer. While work is running, tap the circle to send after the turn or the lightning bolt for Steering. Pause asks for confirmation before interrupting the host task, stopping its subtasks and discarding waiting messages.
 
 Compact mode shows the latest tool call or thought while work continues. Tap the entry count to expand or collapse the group. When the group closes, it folds back to the count. Tap a tool row for Preview or an inline thumbnail for the authorized image. A displayed path is never opened locally. Tap a user message to reveal Copy. Copying a reply uses the original Markdown. A check mark confirms the copy.
 

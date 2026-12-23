@@ -858,7 +858,7 @@ mod tests {
             app.interaction.queue.complete_submission(false);
             assert!(
                 app.interaction.queue.take_next(false).is_none(),
-                "remote ASAP blocks after-turn dispatch"
+                "remote Steering blocks after-turn dispatch"
             );
             app.interaction.queue.update_remote(Vec::new());
         }

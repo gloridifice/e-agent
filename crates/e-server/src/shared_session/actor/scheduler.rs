@@ -9,7 +9,7 @@ const MAX_QUEUED_PROMPTS: usize = 4;
 #[derive(Default)]
 pub(super) struct Scheduler {
     queue: Vec<Submission>,
-    pub interrupt_after_withdrawal: bool,
+    pub interrupt_after_steer: bool,
     last_id: u64,
     recovery: Option<Recovery>,
     flight: Option<Flight>,
@@ -71,7 +71,6 @@ pub(super) enum Decision {
 }
 
 pub(super) enum Cancellation {
-    Withdraw(OperationId),
     Head,
     Waiting,
 }
@@ -317,8 +316,6 @@ impl Scheduler {
         let head = self.head().expect("cancellable entry");
         Ok(if head.id != id {
             Cancellation::Waiting
-        } else if head.phase == SubmissionPhase::Steering {
-            Cancellation::Withdraw(self.steer().context("Missing staged steering operation")?)
         } else {
             Cancellation::Head
         })
@@ -474,7 +471,7 @@ impl Scheduler {
             .context("Missing deferred submission")?;
         self.flight = None;
         self.admission = None;
-        if head.phase == SubmissionPhase::CancellingSteer {
+        if self.interrupt_after_steer {
             let id = self.queue.remove(0).id;
             self.timings.retain(|trace| trace.id != id);
         } else {

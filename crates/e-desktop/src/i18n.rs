@@ -84,7 +84,7 @@ pub fn action_name(action: e_frontend::key_mapping::Action) -> &'static str {
         NewLine => tr("换行", "New line"),
         CancelOrInterrupt => tr("取消排队或中断", "Cancel queued message or interrupt"),
         Send => tr("发送", "Send"),
-        SendAsap => tr("尽快发送", "Send ASAP"),
+        SendAsap => tr("插入", "Steering"),
         SendAfterTurn => tr("本轮结束后发送", "Send after turn"),
         _ => unreachable!("not a desktop action"),
     }

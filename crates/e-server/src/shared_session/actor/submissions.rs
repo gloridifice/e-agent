@@ -361,22 +361,6 @@ impl Actor {
             return Ok(());
         }
         let cleanup = match self.scheduler.cancellation(id)? {
-            Cancellation::Withdraw(operation) => {
-                ensure!(
-                    !self.bindings.cleanup_unconfirmed(),
-                    "Native process cleanup could not be verified"
-                );
-                self.bindings
-                    .worker()
-                    .context("No active worker")?
-                    .command_sender()
-                    .try_send(CommandEnvelope {
-                        operation,
-                        command: RuntimeCommand::CancelSteer,
-                    })
-                    .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
-                return self.phase(SubmissionPhase::CancellingSteer);
-            }
             Cancellation::Head => {
                 ensure!(
                     self.backend != BackendId::Dsh || !self.bindings.starting(),
@@ -599,11 +583,7 @@ impl Actor {
         let operation = self.dispatch_submission(head.id, request).await?;
         if steer {
             self.scheduler.steering(operation);
-            return self.phase(if self.backend == BackendId::Pi {
-                SubmissionPhase::Steering
-            } else {
-                SubmissionPhase::Dispatched
-            });
+            return self.phase(SubmissionPhase::Dispatched);
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);

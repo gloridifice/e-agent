@@ -244,7 +244,7 @@ async fn steering() {
     while !echo(next(&mut client).await, "hold run") {}
     for (id, text, delivery) in [
         (2, "keep after turn", PromptDelivery::AfterTurn),
-        (3, "withdraw while running", PromptDelivery::Asap),
+        (3, "inside run", PromptDelivery::Asap),
     ] {
         assert_eq!(
             act(
@@ -258,7 +258,7 @@ async fn steering() {
             None
         );
     }
-    let (asap, after_turn) = loop {
+    let after_turn = loop {
         if let ServerMessage::Update {
             update: Update::Submissions(entries),
             ..
@@ -267,14 +267,15 @@ async fn steering() {
             let [asap, after_turn] = entries.as_slice() else {
                 continue;
             };
-            if asap.text == "withdraw while running" && asap.phase != SubmissionPhase::Queued {
-                assert_eq!(
-                    cancellable_submission(&entries),
-                    Some(asap.id),
-                    "Esc must target the Pi ASAP candidate before AfterTurn"
+            if asap.text == "inside run" && asap.phase == SubmissionPhase::Dispatched {
+                assert!(
+                    asap.display.is_none(),
+                    "unconsumed steering left the queue strip"
                 );
+                assert_eq!(asap.delivery, PromptDelivery::Asap);
+                assert_eq!(cancellable_submission(&entries), Some(after_turn.id));
                 assert_eq!(after_turn.text, "keep after turn");
-                break (asap.id, after_turn.id);
+                break after_turn.id;
             }
         }
     };
@@ -284,37 +285,6 @@ async fn steering() {
             control.generation,
             4,
             binding,
-            Action::CancelQueuedPrompt { submission: asap },
-        )
-        .await,
-        None
-    );
-    loop {
-        let msg = next(&mut client).await;
-        assert!(
-            !matches!(&msg, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. }
-            if matches!(record.fact, TimelineFact::RunFinished))
-        );
-        assert!(
-            !matches!(&msg, ServerMessage::Update { update: Update::SubmissionEcho { submission, .. }, .. } if *submission == asap)
-        );
-        if let ServerMessage::Update {
-            update: Update::Submissions(entries),
-            ..
-        } = msg
-        {
-            if !entries.iter().any(|entry| entry.id == asap) {
-                assert!(matches!(entries.as_slice(), [entry] if entry.id == after_turn));
-                break;
-            }
-        }
-    }
-    assert_eq!(
-        act(
-            &mut client,
-            control.generation,
-            5,
-            binding,
             Action::CancelQueuedPrompt {
                 submission: after_turn
             },
@@ -322,18 +292,7 @@ async fn steering() {
         .await,
         None
     );
-    assert_eq!(
-        act(
-            &mut client,
-            control.generation,
-            6,
-            binding,
-            submit("inside run", PromptDelivery::Asap)
-        )
-        .await,
-        None
-    );
-    let mut pending = false;
+    fs::write(cwd.join("consume-steering"), []).unwrap();
     let mut displayed = false;
     loop {
         let msg = next(&mut client).await;
@@ -346,19 +305,6 @@ async fn steering() {
             ..
         } = &msg
         {
-            if let Some(entry) = entries.iter().find(|entry| {
-                entry.text == "inside run" && entry.phase == SubmissionPhase::Steering
-            }) {
-                if !pending {
-                    assert!(
-                        entry.display.is_none(),
-                        "unconsumed steering left the ASAP strip"
-                    );
-                    assert_eq!(entry.delivery, PromptDelivery::Asap);
-                    pending = true;
-                    fs::write(cwd.join("consume-steering"), []).unwrap();
-                }
-            }
             displayed |= entries
                 .iter()
                 .any(|entry| entry.text == "inside run" && entry.display.is_some());
@@ -394,7 +340,7 @@ async fn steering() {
             {
                 assert!(
                     entry.display.is_none(),
-                    "deferred steering left the ASAP strip"
+                    "deferred steering left the queue strip"
                 );
                 deferred = true;
             }
@@ -445,7 +391,7 @@ async fn steering() {
     );
     assert_eq!(
         fs::read_to_string(cwd.join("native-wire")).unwrap(),
-        "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\nsteer inside run\nsteer next run\nnext run\nsteer unverified\n"
+        "start\nhold run\nsteer inside run\nsteer next run\nnext run\nsteer unverified\n"
     );
     server.kill().await.unwrap();
 }
@@ -2268,10 +2214,9 @@ fn native_fixture(args: &[String]) {
     }
     let mut late_command = None;
     let mut managed = None;
-    let mut withdrawal = None;
     let steer_status = |id: &str, disposition: &str| {
         emit(
-            json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v2","statusText":format!("{id} {disposition}")}),
+            json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v3","statusText":format!("{id} {disposition}")}),
         );
     };
     for line in io::stdin().lock().lines() {
@@ -2287,7 +2232,7 @@ fn native_fixture(args: &[String]) {
                 json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" if steering => {
-                reply(json!({"commands":[{"name":"__pie_shared_steer_v2","source":"extension"}]}))
+                reply(json!({"commands":[{"name":"__pie_shared_steer_v3","source":"extension"}]}))
             }
             "get_commands" => reply(json!({"commands":[]})),
             "get_messages" => reply(json!({"messages":[]})),
@@ -2312,17 +2257,9 @@ fn native_fixture(args: &[String]) {
             "prompt" => {
                 if steering {
                     let text = request["message"].as_str().unwrap();
-                    if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v2 ") {
+                    if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v3 ") {
                         let payload: Value = serde_json::from_str(payload).unwrap();
                         let id = payload["id"].as_str().unwrap();
-                        if payload["cancel"] == true {
-                            assert_eq!(withdrawal.take().as_deref(), Some(id));
-                            assert_eq!(request["id"], format!("{id}-cancel"));
-                            writeln!(wire, "withdraw exact steer").unwrap();
-                            steer_status(id, "deferred");
-                            reply(json!({"disposition":"handled"}));
-                            continue;
-                        }
                         assert_eq!(request["id"], id);
                         let text = payload["text"].as_str().unwrap();
                         writeln!(wire, "steer {text}").unwrap();
@@ -2331,22 +2268,19 @@ fn native_fixture(args: &[String]) {
                             if text == "next run" {
                                 "deferred"
                             } else {
-                                "staged"
+                                "sending"
                             },
                         );
                         reply(json!({"disposition":"handled"}));
                         match text {
-                            "withdraw while running" => withdrawal = Some(id.to_owned()),
                             "inside run" => {
                                 wait_for_file("consume-steering");
-                                steer_status(id, "sending");
                                 emit(
                                     json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
                                 );
                             }
                             "next run" => finish_pi_turn("fixture original run settled"),
                             "unverified" => {
-                                steer_status(id, "sending");
                                 finish_pi_turn("fixture original run settled");
                             }
                             _ => panic!("unexpected steering text: {text}"),
