@@ -65,7 +65,7 @@ pub(super) async fn check(
             agent: "dsh".into(),
             brief: "manual".into(),
         },
-        "This action is unsupported",
+        "Controller delegation is unsupported for this parent",
     )
     .await;
     assert!(tasks()

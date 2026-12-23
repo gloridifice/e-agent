@@ -182,11 +182,16 @@ async fn run(
         _ = stop.wait_for(|stop| *stop) => Ok(BtwState::Interrupted),
         answer = answer(&mut worker, backend, &cwd, route.as_ref(), prompt) => answer.map(BtwState::Answered),
     };
-    worker
-        .shutdown()
-        .await
-        .context("Could not confirm side question cleanup")?;
-    result
+    match worker.shutdown().await {
+        Err(error) if error.kind == RuntimeErrorKind::CleanupUnconfirmed => {
+            Err(error).context("Could not confirm side question cleanup")
+        }
+        Err(error) if matches!(result, Ok(BtwState::Answered(_))) => {
+            Err(error).context("Could not confirm side question settlement")
+        }
+        // Forced shutdown may leave the run uncertain even after verified cleanup.
+        _ => result,
+    }
 }
 
 async fn answer(
