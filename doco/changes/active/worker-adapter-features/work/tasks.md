@@ -1,25 +1,98 @@
 # Execution tasks
 
-- [ ] 1.1 Define the worker-private feature contracts and the neutral operation outcome mapping.
-  - Design: [implementation](implement.md#3-apis-and-data-model)
-  - Acceptance: Typed required and optional slots, common missing-handler behavior, exclusive contexts and nonfatal refusals satisfy [scenarios 1 and 4](specs/worker-dispatch.md#acceptance-scenarios). The runtime handle exposes no feature registry.
+Use the [implementation design](implement.md) and [target contract](specs/worker-dispatch.md). The scenario IDs below refer to the [acceptance matrix](specs/worker-dispatch.md#acceptance-scenarios). The migration order keeps existing eligibility checks in place until every worker can refuse safely.
 
-- [ ] 1.2 Route Pi and Codex input, interruption, steering and withdrawal through the shared dispatcher.
+**Scope:** planned work only. Use the [operation gate](implement.md#35-operation-gate) and [evidence requirements](specs/native-evidence.md), not current match arms or unexplained fixture expectations, as migration criteria. No parallel legacy and replacement dispatch for the same operation. Scenario references in section 1 mean type, gate and controlled-transport checks; section 2 covers the individual adapter boundary. Tasks 3.1–3.3 exercise the actor reducers with injected dispositions before removing preflights. Only 3.4 and 4.1 can certify integrated operation-first behavior.
+
+## 1. Establish the boundary
+
+- [ ] 1.1 Inventory the command paths and protect the current baseline.
+  - Design: [current entry points](implement.md#1-baseline-and-goals), [dispatch inventory](implement.md#32-dispatch-inventory)
+  - Acceptance: Account for each `RuntimeCommand` and `AgentRequest` family, including wrappers, native replies and handoff cleanup. Identify service policy separately from implementation checks. Trace direct, shared, child and side callers, launcher restrictions, detached probes and server eligibility. Reproduce the [baseline risks](specs/native-evidence.md#reading-the-baseline) against contracts and isolate any discrepancies. Record existing failures and comparable resource measurements before changing code; do not absorb unrelated working-tree edits.
+
+- [ ] 1.2 Define correlated runtime dispositions and nonfatal refusal handling.
   - Dependencies: 1.1
-  - Acceptance: Preserve immediate Pi steering and withdrawal confirmation, Codex native correlation and unsupported withdrawal. Pending commands do not block interrupt or shutdown. Verify [scenarios 1, 3 and 4](specs/worker-dispatch.md#acceptance-scenarios).
+  - Design: [start versus finish](implement.md#33-start-versus-finish), [identity rules](implement.md#34-identities-and-evidence)
+  - Acceptance: Distinguish absent support, temporary non-write, definitive failure and unknown effect. Keep existing evidence payloads. A withdrawal attempt has a separate identity from its target. Errors for it cannot reject the parent input. Define the worker-issued run target, prompt target before run assignment, readiness revisions, scoped decision validation, dedicated stop submission and terminal failure path. Build every command producer and event consumer against the revised internal types, including the Pi runner and detached workers, without changing client IPC. Keep senders on a path actually serviced until [cutover](implement.md#46-safe-cutover). Check the envelope and reduction cases of [S06, S08, S11 and S12](specs/worker-dispatch.md#acceptance-scenarios); integrated checks follow migration.
 
-- [ ] 1.3 Register the remaining adapters and native operations explicitly.
+- [ ] 1.3 Implement validated immutable tables, binding-local context handles and asynchronous dispatch.
   - Dependencies: 1.2
-  - Acceptance: Pi, Codex, Claude Code, Cursor, Antigravity and DSH each declare a complete table. Missing operations use common refusal without native writes, not per-adapter stubs. Preserve native handshake and execution restrictions under [scenarios 1 and 5](specs/worker-dispatch.md#acceptance-scenarios).
+  - Design: [behavior and context](implement.md#31-immutable-behavior-and-binding-local-state), [async workflow](implement.md#33-start-versus-finish)
+  - Acceptance: Required handlers, explicit optional fields and exhaustive routing enforce the intended build checks. Validate dependent slots before native startup. Prove the same table works with two independent contexts. Keep locks private to synchronous context transitions within a binding. No guard across waits, cross-binding mutable state, server `FeatureSet`, support RPC, context downcast or per-call table construction. Check construction and isolation under [S01, S02 and S18](specs/worker-dispatch.md#acceptance-scenarios); check asynchronous execution with the gate and pump in 1.4–1.5.
 
-- [ ] 2.1 Replace service implementation probes with correlated outcome handling.
+- [ ] 1.4 Implement the pure gate, binding ledger, per-domain hooks and supervised lease transfers.
   - Dependencies: 1.3
-  - Design: [dispatch and recovery rules](implement.md#4-algorithms-and-rules)
-  - Acceptance: No server feature lookup or backend implementation whitelist for migrated operations. Retain authority checks, block retry loops, distinguish non-delivery from uncertainty and preserve stop and withdrawal behavior under [scenarios 2–5](specs/worker-dispatch.md#acceptance-scenarios).
+  - Design: [gate and ownership](implement.md#35-operation-gate), [input reduction](implement.md#36-input-reduction-and-control-progress)
+  - Acceptance: Show exclusive admission, dependency-aware refusal, ordered native evidence, exactly one owner, checked multi-step writes and recovery after lease loss. Exercise [S15–S20 and S22](specs/worker-dispatch.md#acceptance-scenarios), including static and dynamic route ambiguity. Use existing kernel clocks and settlement rules.
 
-- [ ] 2.2 Verify the integrated change and synchronize current contracts.
-  - Dependencies: 2.1
-  - Acceptance: Cover [all scenarios](specs/worker-dispatch.md#acceptance-scenarios). Run scoped Pi shared steering and Codex shared-steering checks, remaining adapter service checks, available isolated native workflows, workspace formatting and Clippy. Record gaps separately. Synchronize architecture and runtime specs with delivered behavior and run `doco check worker-adapter-features`.
+- [ ] 1.5 Implement independent stop admission, a serialized revocable writer, bounded publication and process supervision.
+  - Dependencies: 1.4
+  - Acceptance: Verify simultaneous saturation, early stop, stuck or partially written frames, receiver loss and panic. Test deadlines with a controlled clock, not sleeps. Verify [S09, S14, S16, S21 and S22](specs/worker-dispatch.md#acceptance-scenarios), including no idle polling and a cleanup result independent of the event sink.
+
+## 2. Migrate native workers
+
+- [ ] 2.1 Migrate Pi, including its companion and consumption evidence.
+  - Dependencies: 1.5
+  - Design: [P1–P3](specs/native-evidence.md#pi)
+  - Acceptance: Immediate native steering still works. The context owns the pending ID, deadlines and withdrawal target. Preserve group scope confirmation, cancellation races, native deferral and independent interruption. Verify [S02, S07–S09 and S11](specs/worker-dispatch.md#acceptance-scenarios) without staging inserted messages until a tool boundary.
+
+- [ ] 2.2 Migrate Codex and exercise steering without withdrawal.
+  - Dependencies: 1.5
+  - Design: [C1–C2](specs/native-evidence.md#codex)
+  - Acceptance: Preserve turn, thread and user-item correlation in both acknowledgement orders. Missing withdrawal produces an action error only, not a failed steer. Check restricted bindings separately. Verify [S04, S06, S09 and S11](specs/worker-dispatch.md#acceptance-scenarios).
+
+- [ ] 2.3 Migrate Claude Code and Cursor.
+  - Dependencies: 1.5
+  - Acceptance: Verify [L1–L3](specs/native-evidence.md#claude-code) and [U1–U2](specs/native-evidence.md#cursor), including version-qualified lifecycle, trust, route readback, interrupt before replay and unsupported requests under [S03, S13 and S19](specs/worker-dispatch.md#acceptance-scenarios).
+
+- [ ] 2.4 Migrate Antigravity and DSH.
+  - Dependencies: 1.5
+  - Acceptance: Verify [A1–A2](specs/native-evidence.md#antigravity) and [D1–D2](specs/native-evidence.md#dsh). Distinguish tool liveness, cancellation receipts and platform cleanup. Verify the unavailable detached-only interrupt and DSH's teardown-dependent publication order under [protocol gates](implement.md#protocol-specific-gates-without-driver-branches). Include [S03, S10, S13 and S21](specs/worker-dispatch.md#acceptance-scenarios). No per-adapter missing-handler stubs.
+
+## 3. Switch service policy to operation results
+
+- [ ] 3.1 Integrate refusal settlement with the transcript and scheduler before enabling first attempts without preflight.
+  - Dependencies: 2.1, 2.2, 2.3, 2.4
+  - Design: [steering transitions](implement.md#42-steering-waiting-and-bounded-retries)
+  - Acceptance: A proven non-write closes only its prepared attempt; later ordinary input uses a new attempt with the same submission. Count native writes and history records. Keep a real `Flight::Steer` addressable even if projected as `Dispatched`; don't confuse it with an ordinary first prompt. Check wake-up ordering, no repeated retries, early removal, replacement binding and uncertain writes under [S03–S05, S11 and S12](specs/worker-dispatch.md#acceptance-scenarios).
+
+- [ ] 3.2 Move withdrawal scope and main stop to the operation-specific evidence path.
+  - Dependencies: 3.1
+  - Design: [withdrawal and interruption](implement.md#43-withdrawal-and-interruption)
+  - Acceptance: Exact target and review ownership survive pending events. Stale approvals cannot affect newly queued items, even at equal counts. Stop never depends on approval or a successful withdrawal. Verify [S05–S10, S14, S21 and S23](specs/worker-dispatch.md#acceptance-scenarios), including stop followed by a fresh send.
+
+- [ ] 3.3 Migrate service reducers for non-steering intents before deleting preflights.
+  - Dependencies: 3.2
+  - Design: [service obligations by intent](implement.md#45-other-operation-families)
+  - Acceptance: Exercise [S13, S15, S17, S19 and S24](specs/worker-dispatch.md#acceptance-scenarios). Include [model readback under one lease](implement.md#worked-example-a-model-change-immediately-followed-by-input), [native controls and private reply](implement.md#native-controls-and-the-private-reply) including detached refusal and local compaction failure, temporary Record restoration, [keyed decisions and early stop](implement.md#review-and-interrupt-routing), MCP continuations, metadata jobs and handoff failures. Keep private results private and account for every hold on refusal.
+
+- [ ] 3.4 Remove obsolete implementation gates and enable operation-first dispatch.
+  - Dependencies: 3.3
+  - Acceptance: No first-attempt support preflight, server implementation matrix, duplicated legacy route or two-command probe. Retain independent controller, native safety, queue, Record, handoff and recovery constraints. Review runtime capability consumers individually; preserve disclosures required by the client contract. Verify [S03–S14, S18, S23–S25](specs/worker-dispatch.md#acceptance-scenarios) end to end, including a real first attempt through each previously gated path. Record the adapter-local change surface separately from the framework migration; demonstrate opt-in and opt-out using an existing qualified implementation, not a new public capability.
+
+## 4. Verify and synchronize
+
+- [ ] 4.1 Run integrated validation and synchronize delivered contracts.
+  - Dependencies: 3.4
+  - Acceptance: Map actual evidence and explicit gaps to [S01–S25](specs/worker-dispatch.md#acceptance-scenarios). Use the scoped commands below, workspace formatting and Clippy, and isolated native checks where available. Recheck the affected [agent admission](../../../../specs/agent-admission.md) rows. Update architecture and runtime specs only for delivered behavior. Run `doco check worker-adapter-features`. Do not claim full acceptance from fixture-only coverage.
 
 ## Verification
-Implementation and behavioral verification are pending. Record actual commands, results and unavailable environments here during execution.
+
+**Status:** design only. The commands below are planned, not reported passes. Reconfirm harness selectors against the checkout at execution time. Follow the [testing guide](../../../../guides/testing.md) for installed CLI and platform prerequisites.
+
+```sh
+cargo test --locked -p e-agent --test pi_shared -- steering
+cargo test --locked -p e-agent --test pi_shared -- interrupt
+cargo test --locked -p e-agent --test pi_shared -- controls
+cargo test --locked -p e-agent --test codex_native -- shared-steering
+cargo test --locked -p e-agent --test codex_native -- shared-routes
+cargo test --locked -p e-agent --test antigravity_native -- shared
+cargo test --locked -p e-agent --test claude_native
+cargo test --locked -p e-agent --test cursor_native
+cargo test --locked -p e-server --test dsh_acp
+cargo fmt --all -- --check
+cargo clippy --all-targets
+doco check worker-adapter-features
+```
+
+Add narrow cases at the existing service or adapter boundary for refusal, identity and timing gaps. Do not infer these outcomes from a trait declaration or source-text assertions. For Desktop, exercise Esc, row removal, cancellation and confirmation, the main stop button and a follow-up send with a live child and background command. For TUI, verify unchanged queue ordering and failure feedback. Use isolated workspaces and native loopback routes where available. Record test mode, adapter, scenario IDs, observable outcome, evidence location and any limitation here. Prior steering-fix evidence is baseline evidence, not a pass for this refactor.

@@ -11,6 +11,7 @@ The motivating case is a message submitted while a turn is running. Today an act
 ### Ownership
 
 - Give each of the six native adapters an explicit, immutable table of behavior. Require ordinary input and interruption at compile time. Bind each optional feature to a typed implementation or explicitly declare it unsupported. Separate steering from withdrawal. Share stateless behavior across workers of the same adapter; keep mutable protocol state private to each worker.
+- Let an asynchronous feature own its native workflow, including multiple requests, waiting for evidence, validation and error handling. Give it a cloneable handle to one binding's context, not exclusive access to the whole context across a wait. Context methods use short internal locks for local transitions only. The worker keeps driving I/O, other eligible operations, deadlines and shutdown.
 - Keep the feature table entirely behind the existing asynchronous runtime boundary. The server decides whether an operation is appropriate for the conversation. It requests the operation without looking up its implementation. The worker checks native support and current availability, then executes it or reports a correlated outcome.
 - The worker owns the transport, native identifiers, handshake, native preconditions and correlation with native replies. The server owns the logical conversation across worker replacements, the controller lease, submission identity, queue order, confirmation scope, history and recovery. The same worker behavior may serve multiple conversations; their state must never be shared.
 
@@ -28,6 +29,12 @@ The motivating case is a message submitted while a turn is running. Today an act
 ### Out of scope
 
 No new native capabilities, plugin system, mandatory uniform native I/O loop, rewrite of frontend shortcuts, change to the meaning of Stop All, or relaxation of agent admission. This refactor does not turn backend-specific launch, trust or protocol constraints into optional features.
+
+### Design decisions
+
+- Use a closed, typed manifest, never an additive builder with implicit omissions. A new optional field must also break every incomplete adapter build. For an existing operation and wire vocabulary, a new implementation belongs in that adapter's feature, manifest, private state and tests, not in shared dispatch or another feature's internals.
+- The kernel defines common admission and transition rules. Each worker keeps a binding-local operation ledger. A feature receives the exclusive right to advance its attempt, supplies qualified native facts and can transfer responsibility for late completion. No lock spans a wait. Losing a future does not cancel a native effect.
+- Register native event ownership with the feature. Record evidence in wire order before waking waiters. Reserve main-stop capacity separately from normal traffic and worker shutdown. Recheck each frame before irreversible writer commitment and preserve uncertainty through verified recovery. No new public client protocol or persistent format.
 
 ## Result
 Pending — not completed.
