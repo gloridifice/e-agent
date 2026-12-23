@@ -116,9 +116,7 @@ impl Catalog {
             return Err(route_error());
         }
         if current.model != requested.model {
-            let selector = self
-                .entry(&requested.model)
-                .map_or(requested.model.as_str(), |entry| &entry.selector);
+            let selector = self.selector(&requested.model);
             let set =
                 super::transport::set_model(pipe, session, selector, &requested.model).await?;
             if has_sdk_catalog(version) && text(&set, "model") != Some(&requested.model) {
@@ -126,6 +124,11 @@ impl Catalog {
             }
         }
         self.confirm(pipe, session, version, Some(requested)).await
+    }
+
+    pub(super) fn selector<'a>(&'a self, requested: &'a str) -> &'a str {
+        self.entry(requested)
+            .map_or(requested, |entry| &entry.selector)
     }
 
     fn supports_effort(&self, model: &str, effort: &str) -> bool {
@@ -152,7 +155,7 @@ impl Catalog {
             return Err(route_error());
         }
         let requested_effort = selected.and_then(|route| route.reasoning_effort.as_deref());
-        let (model, effort) = if has_sdk_catalog(version) {
+        let observation = if has_sdk_catalog(version) {
             if let Some(effort) = requested_effort {
                 control(
                     pipe,
@@ -162,26 +165,37 @@ impl Catalog {
                 .await?;
             }
             // Reading context usage on a populated session can make token-count API calls.
-            let settings = control(pipe, session, json!({"subtype":"get_settings"})).await?;
-            let applied = &settings["applied"];
-            (
-                model_id(applied)?,
-                text(applied, "effort").map(str::to_owned),
-            )
+            control(pipe, session, json!({"subtype":"get_settings"})).await?
         } else {
-            (current_model(pipe, session).await?, None)
+            control(pipe, session, json!({"subtype":"get_context_usage"})).await?
+        };
+        self.read_selection(version, &observation, selected)
+    }
+
+    pub(super) fn read_selection(
+        &self,
+        version: &str,
+        observation: &Value,
+        selected: Option<&ModelSelection>,
+    ) -> Result<ModelSelection> {
+        let (model, effort) = if has_sdk_catalog(version) {
+            let applied = &observation["applied"];
+            (model_id(applied)?, text(applied, "effort"))
+        } else {
+            (model_id(observation)?, None)
         };
         let reasoning_effort = effort.filter(|effort| self.supports_effort(&model, effort));
         if selected.is_some_and(|route| route.model != model)
-            || requested_effort
-                .is_some_and(|requested| Some(requested) != reasoning_effort.as_deref())
+            || selected
+                .and_then(|route| route.reasoning_effort.as_deref())
+                .is_some_and(|requested| Some(requested) != reasoning_effort)
         {
             return Err(route_error());
         }
         Ok(ModelSelection {
             provider: PROVIDER.into(),
             model,
-            reasoning_effort,
+            reasoning_effort: reasoning_effort.map(str::to_owned),
         })
     }
 }
@@ -222,11 +236,6 @@ fn intersect(
     left.efforts
         .retain(|effort| right.efforts.iter().any(|other| other.id == effort.id));
     (!left.efforts.is_empty()).then_some(left)
-}
-
-async fn current_model(pipe: &mut Transport, session: &str) -> Result<String> {
-    let directory = control(pipe, session, json!({"subtype":"get_context_usage"})).await?;
-    model_id(&directory)
 }
 
 fn model_id(observation: &Value) -> Result<String> {
