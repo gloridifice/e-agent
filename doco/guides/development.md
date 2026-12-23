@@ -258,6 +258,8 @@ Before the first stable desktop tag:
 
 The publish job alone gets repository write permission. It verifies the signature and package digests, generates release notes and `SHA256SUMS`, uploads a draft, downloads and checks its contents, then publishes. On failure inspect the draft; do not make an unverified draft public. Rerun the publication job with the same signed artifacts after removing a failed draft.
 
+On a stable release page, select **View full changelog** below the version heading to expand the changelog.
+
 To publish a stable binary release, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag:
 
 ```powershell
