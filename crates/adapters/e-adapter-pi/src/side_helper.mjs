@@ -7,7 +7,10 @@ const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 try {
   const { request, packageRoot } = workerData;
   parentPort.postMessage({ phase: "loading the Pi SDK" });
-  const { SessionManager, CURRENT_SESSION_VERSION } = await import(pathToFileURL(join(packageRoot, "dist", "index.js")).href);
+  // A fresh worker otherwise has to open the entire unbundled SDK dependency graph per branch.
+  const bundle = join(packageRoot, "dist", "bundle", "index.js");
+  const sdk = existsSync(bundle) ? bundle : join(packageRoot, "dist", "index.js");
+  const { SessionManager, CURRENT_SESSION_VERSION } = await import(pathToFileURL(sdk).href);
   parentPort.postMessage({ phase: "loading the source session" });
   let session;
   if (request.leaf) {
