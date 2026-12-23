@@ -4,21 +4,22 @@ use super::{
     *,
 };
 use e_client::devices::VisitorView;
-use e_native_ui::components::{action::tool_with_hover, surface::control_fill};
+use e_native_ui::components::{action::tool_with_hover, surface};
 use e_runtime::remote::Peer;
 
 const GAP: f32 = 6.;
 const MONITOR: f32 = 18.;
-const STEM: f32 = GAP + CHEVRON + GAP + MONITOR / 2. - 0.5;
+const DISCLOSURE_REM: f32 = 0.875;
+const HEADER_GAP_REM: f32 = 0.5;
 
-fn card(cx: &App) -> Div {
-    column()
+pub(super) fn card(cx: &App) -> yummy_gpui::Panel {
+    surface::panel(cx)
+        .bg(surface::control_fill(cx, 0.))
         .flex_none()
-        .p(px(6.))
-        .rounded(ControlSize::Large.radius(cx))
-        .bg(control_fill(cx, 0.))
-        .inset_stroke(cx)
-        .text_color(rgb(crate::theme::colors(cx).text_secondary))
+}
+
+fn device_card(cx: &App) -> yummy_gpui::Panel {
+    card(cx).text_color(rgb(crate::theme::colors(cx).text_secondary))
 }
 
 pub(super) fn identity(name: &str, detail: String, cx: &App) -> Div {
@@ -30,6 +31,7 @@ pub(super) fn identity(name: &str, detail: String, cx: &App) -> Div {
             div()
                 .flex_none()
                 .max_w(relative(0.7))
+                .text_size(type_size(13.))
                 .truncate()
                 .text_color(rgb(crate::theme::colors(cx).text))
                 .child(name.to_owned()),
@@ -137,8 +139,21 @@ impl Panel {
     }
 }
 
-fn guide() -> Div {
-    div().absolute().left(px(STEM))
+fn device_icon(disclosure: bool, cx: &App) -> Div {
+    row()
+        .flex_none()
+        .gap_2()
+        .when(!disclosure, |icon| {
+            icon.child(
+                row().w_3p5().justify_center().child(
+                    div()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(crate::theme::colors(cx).text_muted)),
+                ),
+            )
+        })
+        .child(glyph(Glyph::Monitor, MONITOR))
 }
 
 impl Desktop {
@@ -148,50 +163,28 @@ impl Desktop {
         panel: &Panel,
         w: &mut Window,
         cx: &Cx,
-    ) -> Div {
+    ) -> AnyElement {
         let pin = host.server.fingerprint();
         let online = host.connected && !host.reconnecting;
         let expanded = online && !panel.collapsed.contains(&host.server);
-        let reveal = effects::fade(format!("device-reveal-{pin}"), expanded, 150., w, cx);
         let detail = format!("{} · {}", host.address, persistence(host.trusted));
         let id = format!("device-details-{pin}");
-        let summary = if online {
-            let target = host.server.clone();
-            sized_button(w, cx, id, Variant::Ghost, ControlSize::Default)
-                .tab_index(0)
-                .child(
-                    glyph(Glyph::ChevronRight, CHEVRON)
-                        .rotate(Radians(std::f32::consts::FRAC_PI_2 * reveal)),
-                )
-                .on_click(click(cx, move |s, _, _| {
-                    if let Some(p) = &mut s.devices.panel
-                        && !p.collapsed.remove(&target)
-                    {
-                        p.collapsed.insert(target.clone());
-                    }
-                }))
-        } else {
-            row().id(id).child(div().w(px(CHEVRON)).flex_none())
-        };
-        let summary = summary
+        let height = px(effects::row_height(w));
+        let summary = panel
+            .card_row(format!("host-line-{pin}"), w, cx)
+            .id(id.clone())
             .flex_1()
             .min_w_0()
-            .h_full()
-            .min_h_0()
-            .px(px(GAP))
+            .h(height)
             .gap(px(GAP))
-            .text_size(type_size(14.))
             .tooltip(detail_tip(format!("{} · {detail}", host.name)))
-            .child(glyph(Glyph::Monitor, MONITOR))
+            .child(device_icon(online, cx))
             .child(identity(&host.name, detail, cx))
             .child(connection(host.connected, host.reconnecting, cx));
-        let height = px(effects::row_height(w) + 4.);
         let bark = rgb(crate::theme::colors(cx).activity_detail);
         let mut header = panel
-            .card_row(format!("host-line-{pin}"), w, cx)
-            .h(height)
-            .gap(px(4.))
-            .child(summary);
+            .card_row(format!("host-actions-{pin}"), w, cx)
+            .gap(px(4.));
         let server = host.server.clone();
         if host.connected || host.reconnecting {
             header = header.child(icon_command(
@@ -221,88 +214,99 @@ impl Desktop {
             cx,
             move || Device::Forget(forget.clone()),
         ));
-        let mut group = card(cx);
-        if online && reveal > 0. && !host.available.is_empty() {
-            header = header.child(
-                guide()
-                    .bottom_0()
-                    .w(px(1.))
-                    .h((height - px(MONITOR)) * 0.5)
-                    .bg(bark)
-                    .opacity(reveal),
+        let title = column()
+            .flex_1()
+            .child(summary)
+            .when(panel.fingerprints, |g| {
+                g.child(fingerprint(pin, cx).px(px(GAP)).py(px(4.)))
+            });
+        if !online {
+            return device_card(cx)
+                .child(row().gap_2().child(title).child(header))
+                .into_any_element();
+        }
+        let target = host.server.clone();
+        let group = disclosure(id, title, expanded, cx, move |s, open| {
+            if let Some(p) = &mut s.devices.panel {
+                if open {
+                    p.collapsed.remove(&target);
+                } else {
+                    p.collapsed.insert(target.clone());
+                }
+            }
+        })
+        .bg(surface::control_fill(cx, 0.))
+        .actions(header);
+        let arrow = w.rem_size() * DISCLOSURE_REM;
+        let indent = arrow + w.rem_size() * HEADER_GAP_REM;
+        let guide = || div().absolute().left(arrow * 0.5 - px(0.5));
+        let mut projects = column().w_full().flex_none();
+        if host.available.is_empty() {
+            projects = projects.child(
+                form::description(tr("没有获准访问的项目。", "No authorized projects."), cx)
+                    .pl(indent + px(MONITOR + GAP))
+                    .truncate(),
             );
         }
-        group = group.child(header);
-        if online && reveal > 0. {
-            let height = px(effects::row_height(w));
-            let mut projects = column()
-                .flex_none()
-                .when(reveal < 1., |r| r.overflow_hidden())
-                .opacity(reveal)
-                .h(height * (host.available.len().max(1) as f32 * reveal));
-            if host.available.is_empty() {
-                projects = projects.child(
-                    form::description(tr("没有获准访问的项目。", "No authorized projects."), cx)
-                        .pl(px(STEM + 16.))
-                        .truncate(),
+        for (index, workspace) in host.available.iter().enumerate() {
+            let key = WorkspaceKey {
+                server: host.server.clone(),
+                workspace: workspace.id.0.clone(),
+            };
+            let attached = self.devices.data.projects.iter().any(|p| p.key == key);
+            let (icon, label) = if attached {
+                (Glyph::Minus, tr("移除项目", "Remove project"))
+            } else {
+                (Glyph::Plus, tr("添加项目", "Add project"))
+            };
+            let id = format!("mount-{pin}-{}", key.workspace);
+            let line = panel
+                .card_row(format!("project-line-{id}"), w, cx)
+                .h(height)
+                .w_full()
+                .pl(indent)
+                .gap(px(GAP))
+                .when(index + 1 < host.available.len(), |r| {
+                    r.child(guide().top_0().w(px(1.)).h_full().bg(bark))
+                })
+                .child(
+                    guide()
+                        .top_0()
+                        .w(indent - arrow * 0.5 - px(3.))
+                        .h(relative(0.5))
+                        .border_l_1()
+                        .border_b_1()
+                        .border_color(bark)
+                        .rounded_bl(px(6.)),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .w(px(MONITOR))
+                        .justify_center()
+                        .child(glyph(Glyph::Folder, 16.)),
+                )
+                .child(
+                    identity(&workspace.name, workspace.path.clone(), cx)
+                        .id(format!("path-{id}"))
+                        .tooltip(detail_tip(format!(
+                            "{} · {}",
+                            workspace.name, workspace.path
+                        ))),
                 );
-            }
-            for (index, workspace) in host.available.iter().enumerate() {
-                let key = WorkspaceKey {
-                    server: host.server.clone(),
-                    workspace: workspace.id.0.clone(),
-                };
-                let attached = self.devices.data.projects.iter().any(|p| p.key == key);
-                let (icon, label) = if attached {
-                    (Glyph::Minus, tr("移除项目", "Remove project"))
-                } else {
-                    (Glyph::Plus, tr("添加项目", "Add project"))
-                };
-                let id = format!("mount-{pin}-{}", key.workspace);
-                let line = panel
-                    .card_row(format!("project-line-{id}"), w, cx)
-                    .h(height)
-                    .pl(px(STEM + 16.))
-                    .gap(px(GAP))
-                    .when(index + 1 < host.available.len(), |r| {
-                        r.child(guide().top_0().w(px(1.)).h_full().bg(bark))
-                    })
-                    .child(
-                        guide()
-                            .top_0()
-                            .w(px(11.))
-                            .h(relative(0.5))
-                            .border_l_1()
-                            .border_b_1()
-                            .border_color(bark)
-                            .rounded_bl(px(6.)),
-                    )
-                    .child(glyph(Glyph::Folder, 16.))
-                    .child(
-                        identity(&workspace.name, workspace.path.clone(), cx)
-                            .id(format!("path-{id}"))
-                            .tooltip(detail_tip(format!(
-                                "{} · {}",
-                                workspace.name, workspace.path
-                            ))),
-                    );
-                projects = projects.child(if expanded {
-                    line.child(icon_command(id, icon, label, w, cx, move || {
-                        if attached {
-                            Device::Remove(key.clone())
-                        } else {
-                            Device::Attach(key.clone())
-                        }
-                    }))
-                } else {
-                    line.child(row().size(px(24.)).justify_center().child(glyph(icon, 14.)))
-                });
-            }
-            group = group.child(projects);
+            projects = projects.child(if expanded {
+                line.child(icon_command(id, icon, label, w, cx, move || {
+                    if attached {
+                        Device::Remove(key.clone())
+                    } else {
+                        Device::Attach(key.clone())
+                    }
+                }))
+            } else {
+                line.child(row().size(px(24.)).justify_center().child(glyph(icon, 14.)))
+            });
         }
-        group.when(panel.fingerprints, |g| {
-            g.child(fingerprint(pin, cx).px(px(GAP)).py(px(4.)))
-        })
+        group.child(projects).into_any_element()
     }
 }
 
@@ -313,15 +317,14 @@ pub(super) fn visitor_card(
     panel: &Panel,
     w: &mut Window,
     cx: &Cx,
-) -> Div {
+) -> yummy_gpui::Panel {
     let pin = &peer.fingerprint;
     let kind = persistence(remembered);
     let mut header = panel
         .card_row(format!("visitor-line-{pin}"), w, cx)
-        .h(px(effects::row_height(w) + 4.))
+        .h(px(effects::row_height(w)))
         .gap(px(GAP))
-        .pl(px(STEM + 0.5 - MONITOR / 2.))
-        .child(glyph(Glyph::Monitor, MONITOR))
+        .child(device_icon(false, cx))
         .child(
             identity(&peer.name, kind.into(), cx)
                 .id(format!("visitor-{pin}"))
@@ -356,7 +359,7 @@ pub(super) fn visitor_card(
             })
         },
     ));
-    card(cx).child(header).when(panel.fingerprints, |g| {
+    device_card(cx).child(header).when(panel.fingerprints, |g| {
         g.child(fingerprint(pin, cx).px(px(GAP)).py(px(4.)))
     })
 }

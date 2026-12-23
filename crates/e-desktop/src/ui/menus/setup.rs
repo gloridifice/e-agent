@@ -575,6 +575,7 @@ impl Desktop {
                     .child(
                         column()
                             .id(("setup-scroll", setup.step))
+                            .row_gutter()
                             .flex_1()
                             .overflow_y_scroll()
                             .child(content.flex_none()),

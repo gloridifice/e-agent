@@ -227,7 +227,7 @@ fn tool_style(
 ) -> impl FnOnce(Button) -> Button + use<> {
     let colors = theme::colors(cx);
     let (t, change) = hover(id, w, cx);
-    let bg = rgb(colors.hover).opacity(t);
+    let bg = rgb(colors.text).opacity(t * 0.10);
     let style = ButtonCustomVariant::new(cx)
         .color(rgb(colors.text).opacity(t * 0.31).into())
         .hover(bg.into())

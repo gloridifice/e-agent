@@ -319,7 +319,17 @@ fn run(
     let devices = if !matches!(devices, DeviceScene::Empty)
         && cfg!(any(debug_assertions, feature = "device-entry"))
     {
-        let sample = devices::sample(&rows);
+        let mut sample = devices::sample(&rows);
+        if matches!(devices, DeviceScene::Manage) {
+            sample.host.pending.push(e_runtime::remote::Consent {
+                request: 1,
+                peer: e_runtime::remote::Peer {
+                    name: "Studio Laptop".into(),
+                    fingerprint: "f65193cd".repeat(8),
+                },
+                remember: false,
+            });
+        }
         out.try_send(Event::Devices(Box::new(sample.clone())))?;
         if matches!(devices, DeviceScene::Manage) {
             out.try_send(Event::ManageDevicesFixture)?;

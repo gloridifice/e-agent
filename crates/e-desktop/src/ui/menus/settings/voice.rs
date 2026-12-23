@@ -194,48 +194,30 @@ impl Desktop {
         })
     }
 
-    fn mirror_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+    fn mirror_settings(&self, cx: &Cx) -> yummy_gpui::CollapsiblePanel {
         let field = &self.voice.fields[4];
         let title = tr("HTTPS 镜像前缀（可选）", "HTTPS mirror prefix (optional)");
         let expanded = self.voice.mirror_expanded;
         let configured = !field.read(cx).value().trim().is_empty();
-        let angle = effects::fade("voice-mirror-reveal", expanded, 150., w, cx);
-        let c = theme::colors(cx);
-        column()
-            .flex_none()
-            .gap(px(4.))
-            .child(
-                ghost_button(w, cx, "voice-mirror")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .w_full()
-                    .min_h(ControlSize::Default.height())
-                    .px_0()
-                    .justify_between()
-                    .text_color(rgb(c.text))
-                    .child(row().flex_wrap().min_w_0().gap(px(8.)).child(title).when(
-                        !expanded && configured,
-                        |label| label.child(description(tr("已配置", "Configured"), cx)),
-                    ))
-                    .child(
-                        glyph(Glyph::ChevronRight, 14.)
-                            .text_color(rgb(c.text_secondary))
-                            .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
-                    )
-                    .on_click(click(cx, |s, _, _| {
-                        s.voice.mirror_expanded = !s.voice.mirror_expanded;
-                    })),
-            )
-            .when(expanded, |el| {
-                el.child(input(field, cx).context_menu(text_context(cx, field.clone())))
-                    .child(description(
-                        tr(
-                            "留空使用官方源。镜像前缀后会追加完整的原始 URL。",
-                            "Leave blank for official sources. The full source URL is appended to the prefix.",
-                        ),
-                        cx,
-                    ))
-            })
+        let title = row()
+            .flex_wrap()
+            .min_w_0()
+            .gap(px(8.))
+            .child(title)
+            .when(!expanded && configured, |label| {
+                label.child(description(tr("已配置", "Configured"), cx))
+            });
+        disclosure("voice-mirror", title, expanded, cx, |s, open| {
+            s.voice.mirror_expanded = open
+        })
+        .child(input(field, cx).context_menu(text_context(cx, field.clone())))
+        .child(description(
+            tr(
+                "留空使用官方源。镜像前缀后会追加完整的原始 URL。",
+                "Leave blank for official sources. The full source URL is appended to the prefix.",
+            ),
+            cx,
+        ))
     }
 
     fn local_settings(&self, m: &'static Model, w: &mut Window, cx: &Cx) -> Div {
@@ -368,7 +350,7 @@ impl Desktop {
                 );
             }
         }
-        body.child(self.mirror_settings(w, cx))
+        body.child(self.mirror_settings(cx))
     }
     pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;
