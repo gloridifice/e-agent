@@ -19,8 +19,8 @@ mod worker;
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::ModelProvider, spawn_runtime, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind,
-    RuntimeFactory, RuntimeHandle,
+    agent::ModelProvider, spawn_runtime_with_main_stop, BackendId, LaunchRequest, RuntimeError,
+    RuntimeErrorKind, RuntimeFactory, RuntimeHandle,
 };
 
 async fn same_workspace(requested: &Path, reported: &Path) -> bool {
@@ -187,15 +187,19 @@ impl RuntimeFactory for CodexFactory {
         let command_approvals = self.command_approvals;
         let shared_steering = self.shared_steering;
         let delegated_child = self.delegated_child;
-        Ok(spawn_runtime(launch.binding, move |endpoint| {
-            worker::run(
-                executable,
-                command_approvals,
-                shared_steering,
-                delegated_child,
-                launch,
-                endpoint,
-            )
-        }))
+        Ok(spawn_runtime_with_main_stop(
+            launch.binding,
+            move |endpoint, main_stop| {
+                worker::run(
+                    executable,
+                    command_approvals,
+                    shared_steering,
+                    delegated_child,
+                    launch,
+                    endpoint,
+                    main_stop,
+                )
+            },
+        ))
     }
 }

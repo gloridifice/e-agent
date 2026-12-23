@@ -3,6 +3,7 @@ use std::{
     path::PathBuf,
 };
 
+use e_agent_kernel::steering::SteeringLease;
 use e_agent_kernel::timing::{startup_budget, Budget, StopClock, CODEX_RETRY_LIMIT};
 use e_runtime::{
     agent::*, delegation_guidance::codex_additional_context, AgentRequest, ApprovalField,
@@ -29,6 +30,8 @@ use super::{
     wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
 };
 
+mod steering;
+
 fn compaction_item(item: &Value) -> Option<&str> {
     (item["type"] == "contextCompaction")
         .then(|| item["id"].as_str())
@@ -48,6 +51,7 @@ pub(crate) async fn run(
     delegated_child: bool,
     launch: LaunchRequest,
     mut endpoint: RuntimeEndpoint,
+    main_stop: e_runtime::MainStopReceiver,
 ) -> Result<(), RuntimeError> {
     if *endpoint.shutdown.borrow() {
         return Ok(());
@@ -63,7 +67,7 @@ pub(crate) async fn run(
     let result = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|stop| *stop) => Ok(()),
-        result = actor.run(&mut wire, &launch, delegated_child, &mut endpoint.commands) => result,
+        result = actor.run(&mut wire, &launch, delegated_child, &mut endpoint.commands, main_stop) => result,
     };
     let unsettled = actor
         .active
@@ -172,10 +176,9 @@ impl Active {
 }
 
 struct SteerRpc {
-    id: Option<Id>,
-    operation: OperationId,
+    id: Id,
+    lease: SteeringLease,
     text: String,
-    consumed: bool,
     deadline: Instant,
 }
 
@@ -231,6 +234,7 @@ impl Actor {
         launch: &LaunchRequest,
         delegated_child: bool,
         commands: &mut tokio::sync::mpsc::Receiver<CommandEnvelope>,
+        mut main_stop: e_runtime::MainStopReceiver,
     ) -> Result<(), RuntimeError> {
         let budget = startup_budget(BackendId::Codex, Instant::now().into_std());
         timeout_at(
@@ -259,8 +263,15 @@ impl Actor {
             tokio::select! {
                 _ = e_runtime::wait_for_deadline(deadline) => return Err(uncertain("Codex did not confirm input, steering, retry progress or interruption before its deadline; do not replay the input")),
                 frame = wire.read() => self.frame(wire, frame?).await?,
-                command = commands.recv() => {
-                    let Some(command) = command else { return Ok(()) };
+                command = main_stop.recv(commands, self.active.as_ref().map(|turn| turn.operation)) => {
+                    let command = match command {
+                        Ok(Some(command)) => command,
+                        Ok(None) => return Ok(()),
+                        Err(operation) => {
+                            self.output.send(Some(operation), RuntimeEventKind::Error(RuntimeError::new(Rejected, "The targeted Codex turn has ended"))).await?;
+                            continue;
+                        }
+                    };
                     let op = command.operation;
                     if let Err(error) = self.command(wire, command).await {
                         if matches!(error.kind, Transport | Uncertain | Cancelled) {
@@ -594,8 +605,11 @@ impl Actor {
         let operation = envelope.operation;
         let command = match envelope.command {
             RuntimeCommand::Agent(command) => command,
-            RuntimeCommand::CancelSteer { .. } => {
-                return Err(unsupported("Codex cannot withdraw native steering"))
+            RuntimeCommand::CancelSteer { target } => {
+                return steering::FEATURES
+                    .withdraw(self.steering_context(target), operation, target)
+                    .await
+                    .map(|never| match never {});
             }
             RuntimeCommand::ExportHistory(request) => {
                 return self.export_history(wire, operation, request).await
@@ -1136,36 +1150,11 @@ impl Actor {
         operation: OperationId,
         prompt: PromptInput,
     ) -> Result<(), RuntimeError> {
-        let turn = self
-            .active
-            .as_ref()
-            .filter(|active| {
-                active.steering_available
-                    && active.rpc.is_none()
-                    && active.completed.is_none()
-                    && active.deferred_interrupt.is_none()
-            })
-            .and_then(|active| active.id.as_ref())
-            .filter(|_| self.steer.is_none() && self.interrupt.is_none() && self.pending.is_none())
-            .ok_or_else(|| rejection("turn/steer (no qualified active turn)", -32600))?;
-        let text = prompt
-            .plain_text()
-            .filter(|text| {
-                !text.trim().is_empty()
-                    && !text.trim_start().starts_with(['/', '!'])
-                    && text.len() <= MAX_OUTBOUND_FRAME / 2
-            })
-            .ok_or_else(|| unsupported("Codex steering requires bounded ordinary text"))?;
+        let steering::Prepared { text, params } = steering::FEATURES
+            .steer(self.steering_context(operation), operation, prompt)
+            .await?;
         let id = wire
-            .request(
-                "turn/steer",
-                json!({
-                    "threadId": self.thread,
-                    "expectedTurnId": turn,
-                    "clientUserMessageId": self.client_input_id(operation),
-                    "input": [{"type": "text", "text": text, "textElements": []}],
-                }),
-            )
+            .stage_request("turn/steer", params)
             .await
             .map_err(|error| {
                 if error.kind == Rejected {
@@ -1177,10 +1166,9 @@ impl Actor {
                 }
             })?;
         self.steer = Some(SteerRpc {
-            id: Some(id),
-            operation,
-            text: text.into(),
-            consumed: false,
+            id,
+            lease: SteeringLease::new(operation),
+            text,
             deadline: Instant::now() + RPC_TIMEOUT,
         });
         Ok(())
@@ -1190,7 +1178,7 @@ impl Actor {
         if self
             .steer
             .as_ref()
-            .is_some_and(|steer| steer.id.is_none() && steer.consumed)
+            .is_some_and(|steer| steer.lease.consumed())
         {
             let steer = self.steer.take().expect("confirmed steer");
             let fact = TimelineFact::UserMessage {
@@ -1201,7 +1189,7 @@ impl Actor {
             };
             self.output
                 .send(
-                    Some(steer.operation),
+                    Some(steer.lease.operation()),
                     RuntimeEventKind::SteerConsumed(history::record(fact)),
                 )
                 .await?;
@@ -1219,17 +1207,17 @@ impl Actor {
         if let Some(steer) = self
             .steer
             .as_ref()
-            .filter(|steer| client_id == self.client_input_id(steer.operation))
+            .filter(|steer| client_id == self.client_input_id(steer.lease.operation()))
         {
             let exact = item["content"].as_array().is_some_and(|content| matches!(
                 content.as_slice(), [part] if part["type"] == "text" && part["text"] == steer.text
             ));
-            if !exact || self.steer.as_ref().is_some_and(|steer| steer.consumed) {
+            if !exact || steer.lease.echoed() {
                 return Err(uncertain(
                     "Codex emitted conflicting evidence for a steering operation",
                 ));
             }
-            self.steer.as_mut().expect("owned steer").consumed = true;
+            self.steer.as_mut().expect("owned steer").lease.echo();
             return self.finish_steer().await;
         }
         if let Some(active) = self.active.as_ref().filter(|active| {
@@ -1343,16 +1331,16 @@ impl Actor {
         if let Some(steer) = self
             .steer
             .as_mut()
-            .filter(|steer| steer.id.as_ref() == Some(&id))
+            .filter(|steer| !steer.lease.admitted() && steer.id == id)
         {
             let turn = self.active.as_ref().and_then(|active| active.id.as_deref());
             match result {
                 Ok(value) if turn.is_some() && value["turnId"].as_str() == turn => {
-                    steer.id = None;
+                    steer.lease.admit();
                     self.finish_steer().await?;
                 }
-                Err(code @ -32602..=-32600) if !steer.consumed => {
-                    let operation = steer.operation;
+                Err(code @ -32602..=-32600) if !steer.lease.echoed() => {
+                    let operation = steer.lease.operation();
                     self.steer = None;
                     self.output
                         .send(
@@ -1909,7 +1897,10 @@ impl Actor {
             return Ok(());
         };
         if self.interrupt.as_ref().is_some_and(|rpc| rpc.id.is_some())
-            || self.steer.as_ref().is_some_and(|steer| steer.id.is_some())
+            || self
+                .steer
+                .as_ref()
+                .is_some_and(|steer| !steer.lease.admitted())
         {
             return Ok(());
         }
@@ -1962,7 +1953,10 @@ impl Actor {
             if interrupted {
                 return self
                     .output
-                    .send(Some(steer.operation), RuntimeEventKind::SteerUnresolved)
+                    .send(
+                        Some(steer.lease.operation()),
+                        RuntimeEventKind::SteerUnresolved,
+                    )
                     .await;
             }
             return Err(uncertain(

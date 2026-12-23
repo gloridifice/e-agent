@@ -2,5 +2,6 @@
 
 pub mod progress;
 pub mod recovery;
+pub mod steering;
 pub mod timing;
 pub mod turn;

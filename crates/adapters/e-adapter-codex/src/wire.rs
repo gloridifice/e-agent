@@ -1,12 +1,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-use e_agent_adapter::jsonl::{self, ReadError};
+use e_agent_adapter::{
+    jsonl::{self, ReadError},
+    writer::FrameWriter,
+};
 use e_runtime::{RuntimeError, RuntimeErrorKind::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
+    io::BufReader,
     process::{ChildStdin, ChildStdout},
     time,
 };
@@ -42,7 +45,7 @@ pub(crate) enum Frame {
 
 pub(crate) struct Wire {
     process: Process,
-    input: ChildStdin,
+    input: FrameWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
     record: Vec<u8>,
     next: i64,
@@ -68,7 +71,7 @@ impl Wire {
             .ok_or_else(|| fault("Missing Codex stdout"))?;
         Ok(Self {
             process,
-            input,
+            input: FrameWriter::new(input),
             output: BufReader::new(output),
             record: Vec::new(),
             next: 0,
@@ -88,6 +91,13 @@ impl Wire {
     }
 
     pub(crate) async fn read(&mut self) -> Result<Frame, RuntimeError> {
+        if self.input.pending() {
+            tokio::select! {
+                biased;
+                written = self.input.finish() => written.map_err(|_| fault("Could not complete Codex stdin frame"))?,
+                frame = Self::read_record(&mut self.output, &mut self.record) => return frame,
+            }
+        }
         Self::read_record(&mut self.output, &mut self.record).await
     }
 
@@ -121,13 +131,23 @@ impl Wire {
         method: &'static str,
         params: Value,
     ) -> Result<Id, RuntimeError> {
+        let id = self.stage_request(method, params).await?;
+        self.finish_write().await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn stage_request(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Id, RuntimeError> {
+        self.finish_write().await?;
         self.next = self
             .next
             .checked_add(1)
             .ok_or_else(|| fault("Codex request ID space exhausted"))?;
         let id = Id::Number(self.next);
-        self.write(json!({"id":id,"method":method,"params":params}))
-            .await?;
+        self.stage(json!({"id":id,"method":method,"params":params}))?;
         Ok(id)
     }
 
@@ -186,13 +206,25 @@ impl Wire {
     }
 
     async fn write(&mut self, message: Value) -> Result<(), RuntimeError> {
+        self.finish_write().await?;
+        self.stage(message)?;
+        self.finish_write().await
+    }
+
+    fn stage(&mut self, message: Value) -> Result<(), RuntimeError> {
         let bytes = jsonl::encode_frame(&message, MAX_OUTBOUND_FRAME).map_err(|_| {
             RuntimeError::new(Rejected, "Codex request exceeds the protocol record limit")
         })?;
-        time::timeout(RPC_TIMEOUT, self.input.write_all(&bytes))
+        self.input
+            .stage(bytes, time::Instant::now() + RPC_TIMEOUT)
+            .map_err(|_| fault("Could not stage Codex stdin frame"))
+    }
+
+    async fn finish_write(&mut self) -> Result<(), RuntimeError> {
+        self.input
+            .finish()
             .await
-            .map_err(|_| fault("Codex write deadline elapsed"))?
-            .map_err(|_| fault("Could not write Codex stdin"))
+            .map_err(|_| fault("Could not complete Codex stdin frame"))
     }
 }
 

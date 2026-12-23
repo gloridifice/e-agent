@@ -1,5 +1,9 @@
 use std::time::{Duration, Instant};
 
+use e_agent_adapter::features::{
+    Feature::Supported, SteeringContext, SteeringFeatures, SteeringSlots,
+};
+use e_agent_kernel::steering::{Revocation, SteeringLease};
 use e_runtime::{
     agent::{TimelineFact, TimelineRecord},
     OperationId, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
@@ -8,6 +12,9 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use super::protocol::{RpcCommand, RpcRecord};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) const COMMAND: &str = "__pie_shared_steer_v4";
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -19,22 +26,16 @@ pub(super) struct Steering {
     available: bool,
     active: bool,
     pending: Option<Pending>,
+    preparing: Option<Preparing>,
 }
 
 struct Pending {
-    operation: OperationId,
+    lease: SteeringLease,
     id: String,
     text: String,
-    ack_by: Option<Instant>,
-    cancellation: Option<Cancellation>,
+    ack_by: Instant,
     cancel_by: Option<Instant>,
     settled: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Cancellation {
-    Interrupt,
-    Withdrawal(OperationId),
 }
 
 impl Pending {
@@ -49,53 +50,172 @@ impl Pending {
 
 type Evidence = (Option<OperationId>, RuntimeEventKind);
 
+struct Context {
+    rpc: mpsc::Sender<RpcCommand>,
+    current: Option<OperationId>,
+}
+
+struct Preparing {
+    operation: OperationId,
+    deadline: Instant,
+    future: e_agent_adapter::features::Preparation<Prepared>,
+}
+
+struct Prepared {
+    permit: mpsc::OwnedPermit<RpcCommand>,
+    id: String,
+    text: String,
+    message: String,
+}
+
+impl SteeringContext for Context {
+    type Steer = Prepared;
+    type Withdrawal = Option<mpsc::OwnedPermit<RpcCommand>>;
+}
+
+impl Context {
+    async fn reserve(self) -> Result<mpsc::OwnedPermit<RpcCommand>, RuntimeError> {
+        self.rpc.reserve_owned().await.map_err(|_| {
+            RuntimeError::new(RuntimeErrorKind::Transport, "Pi RPC stdin channel closed")
+        })
+    }
+}
+
+static FEATURES: SteeringFeatures<Context> = SteeringFeatures::new(SteeringSlots {
+    steering: Supported(|ctx: Context, _, prompt| {
+        Box::pin(async move {
+            let text = prompt
+                .plain_text()
+                .ok_or_else(|| {
+                    RuntimeError::new(RuntimeErrorKind::Rejected, "Pi steering requires text")
+                })?
+                .to_owned();
+            let mut nonce = [0u8; 16];
+            getrandom::fill(&mut nonce)
+                .map_err(|e| RuntimeError::new(RuntimeErrorKind::Rejected, e.to_string()))?;
+            let id = format!("{REQUEST}{:032x}", u128::from_be_bytes(nonce));
+            let message = format!("/{COMMAND} {}", json!({"id": id, "text": text}));
+            let permit = ctx.reserve().await?;
+            Ok(Prepared {
+                permit,
+                id,
+                text,
+                message,
+            })
+        })
+    }),
+    withdrawal: Supported(|ctx, attempt, target| {
+        Box::pin(async move {
+            if ctx.current != Some(target) || attempt == target {
+                return Ok(None);
+            }
+            match ctx.rpc.try_reserve_owned() {
+                Ok(permit) => Ok(Some(permit)),
+                Err(mpsc::error::TrySendError::Full(_)) => Ok(None),
+                Err(mpsc::error::TrySendError::Closed(_)) => Err(RuntimeError::new(
+                    RuntimeErrorKind::Transport,
+                    "Pi RPC stdin channel closed",
+                )),
+            }
+        })
+    }),
+});
+
 impl Steering {
     pub fn deadline(&self) -> Option<Instant> {
+        if let Some(stage) = &self.preparing {
+            return Some(stage.deadline);
+        }
         let pending = self.pending.as_ref()?;
-        pending.ack_by.or(pending.cancel_by)
+        if pending.lease.admitted() {
+            pending.cancel_by
+        } else {
+            Some(pending.ack_by)
+        }
     }
 
-    pub async fn send(
+    pub fn start(
         &mut self,
         operation: OperationId,
-        text: &str,
+        prompt: e_runtime::PromptInput,
         rpc: &mpsc::Sender<RpcCommand>,
-    ) -> Result<Option<RuntimeEventKind>, String> {
-        if !self.available || !self.active {
-            return Ok(Some(RuntimeEventKind::SteerDeferred));
+    ) -> Option<RuntimeEventKind> {
+        if !self.available || !self.active || self.preparing.is_some() || self.pending.is_some() {
+            return Some(RuntimeEventKind::SteerDeferred);
         }
-        if self.pending.is_some() {
-            return Err("Pi already has an unsettled steering operation".into());
-        }
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-        let id = format!("{REQUEST}{:032x}", u128::from_be_bytes(nonce));
-        let message = format!("/{COMMAND} {}", json!({"id": id, "text": text}));
-        rpc.send(RpcCommand::Prompt {
-            id: Some(id.clone()),
-            message,
-            streaming_behavior: None,
-        })
-        .await
-        .map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
-        self.pending = Some(Pending {
+        let ctx = Context {
+            rpc: rpc.clone(),
+            current: None,
+        };
+        self.preparing = Some(Preparing {
             operation,
+            deadline: Instant::now() + ACK_TIMEOUT,
+            future: FEATURES.steer(ctx, operation, prompt),
+        });
+        None
+    }
+
+    fn revoke_preparation(&mut self) -> Option<Evidence> {
+        Some((
+            Some(self.preparing.take()?.operation),
+            RuntimeEventKind::SteerDeferred,
+        ))
+    }
+
+    pub async fn advance(&mut self) -> Result<Option<Evidence>, String> {
+        let Some(stage) = &mut self.preparing else {
+            return std::future::pending().await;
+        };
+        let result = stage.future.as_mut().await;
+        let stage = self.preparing.take().expect("owned preparation");
+        if !self.active || !self.available || Instant::now() >= stage.deadline {
+            return Ok(Some((
+                Some(stage.operation),
+                RuntimeEventKind::SteerDeferred,
+            )));
+        }
+        let Prepared {
+            permit,
             id,
-            text: text.into(),
-            ack_by: Some(Instant::now() + ACK_TIMEOUT),
-            cancellation: None,
+            text,
+            message,
+        } = match result {
+            Ok(staged) => staged,
+            Err(error) if error.kind == RuntimeErrorKind::Rejected => {
+                return Ok(Some((
+                    Some(stage.operation),
+                    RuntimeEventKind::Error(error),
+                )))
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        self.pending = Some(Pending {
+            lease: SteeringLease::new(stage.operation),
+            id: id.clone(),
+            text,
+            ack_by: Instant::now() + ACK_TIMEOUT,
             cancel_by: None,
             settled: false,
+        });
+        permit.send(RpcCommand::Prompt {
+            id: Some(id),
+            message,
+            streaming_behavior: None,
         });
         Ok(None)
     }
 
-    pub fn interrupt(&mut self, rpc: &mpsc::Sender<RpcCommand>) {
-        if let Some(pending) = &mut self.pending {
-            if pending.cancellation.is_none() && rpc.try_send(pending.withdrawal()).is_ok() {
-                pending.cancellation = Some(Cancellation::Interrupt);
+    pub fn interrupt(&mut self, rpc: &mpsc::Sender<RpcCommand>) -> Option<Evidence> {
+        self.active = false;
+        if let (Some(pending), Ok(permit)) = (&mut self.pending, rpc.try_reserve()) {
+            if pending
+                .lease
+                .revoke(pending.lease.operation(), Revocation::Interrupt)
+            {
+                permit.send(pending.withdrawal());
             }
         }
+        self.revoke_preparation()
     }
 
     pub async fn cancel(
@@ -103,21 +223,45 @@ impl Steering {
         attempt: OperationId,
         target: OperationId,
         rpc: &mpsc::Sender<RpcCommand>,
-    ) -> Result<bool, String> {
-        let Some(pending) = self
-            .pending
-            .as_mut()
-            .filter(|pending| pending.operation == target && pending.cancellation.is_none())
-        else {
-            // Consumption or deferral may already be on its way to the actor.
-            return Ok(false);
+    ) -> Result<Option<Evidence>, String> {
+        if self
+            .preparing
+            .as_ref()
+            .is_some_and(|stage| stage.operation == target)
+        {
+            return Ok(self.revoke_preparation());
+        }
+        let unconfirmed = Some((
+            Some(attempt),
+            RuntimeEventKind::SteerWithdrawalUnconfirmed { target },
+        ));
+        let ctx = Context {
+            rpc: rpc.clone(),
+            current: self
+                .pending
+                .as_ref()
+                .filter(|p| p.lease.revocation().is_none())
+                .map(|p| p.lease.operation()),
         };
-        rpc.send(pending.withdrawal())
+        let Some(permit) = FEATURES
+            .withdraw(ctx, attempt, target)
             .await
-            .map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
-        pending.cancellation = Some(Cancellation::Withdrawal(attempt));
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(unconfirmed);
+        };
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(unconfirmed);
+        };
+        if !pending
+            .lease
+            .revoke(target, Revocation::Withdrawal(attempt))
+        {
+            return Ok(unconfirmed);
+        }
         pending.cancel_by = Some(Instant::now() + ACK_TIMEOUT);
-        Ok(true)
+        permit.send(pending.withdrawal());
+        Ok(None)
     }
 
     pub fn record(&mut self, record: &RpcRecord) -> (bool, Option<Evidence>) {
@@ -136,6 +280,9 @@ impl Steering {
             }
             ("agent_start", _) => {
                 self.active = true;
+                if self.preparing.is_some() {
+                    return (false, self.revoke_preparation());
+                }
                 return (
                     false,
                     self.available.then_some((
@@ -146,10 +293,13 @@ impl Steering {
             }
             ("agent_end" | "agent_settled", _) => {
                 self.active = false;
+                if self.preparing.is_some() {
+                    return (false, self.revoke_preparation());
+                }
                 if record.kind == "agent_settled" {
                     if let Some(pending) = &mut self.pending {
                         pending.settled = true;
-                        if pending.ack_by.is_none() {
+                        if pending.lease.admitted() {
                             return (false, self.unresolved());
                         }
                     }
@@ -162,7 +312,7 @@ impl Steering {
             {
                 if self.pending.as_ref().is_some_and(|p| {
                     record.string("id") == Some(&p.id)
-                        && (p.ack_by.is_some() || record.bool("success") != Some(true))
+                        && (!p.lease.admitted() || record.bool("success") != Some(true))
                 }) {
                     return (
                         true,
@@ -178,30 +328,33 @@ impl Steering {
                         .and_then(|text| text.split_once(' '))
                         .filter(|(id, _)| *id == pending.id)
                         .map(|(_, status)| status);
-                    match (status, pending.ack_by, pending.cancellation) {
-                        (Some("withdrawn"), None, Some(cancel)) => {
+                    match (status, pending.lease.admitted(), pending.lease.revocation()) {
+                        (Some("withdrawn"), true, Some(cancel)) => {
                             let attempt = match cancel {
-                                Cancellation::Withdrawal(id) => Some(id),
-                                Cancellation::Interrupt => None,
+                                Revocation::Withdrawal(id) => Some(id),
+                                Revocation::Interrupt => None,
                             };
                             let pending = self.pending.take().unwrap();
                             return (
                                 true,
                                 Some((
-                                    Some(pending.operation),
+                                    Some(pending.lease.operation()),
                                     RuntimeEventKind::SteerWithdrawn { attempt },
                                 )),
                             );
                         }
-                        (Some("deferred"), Some(_), _) => {
+                        (Some("deferred"), false, _) => {
                             let pending = self.pending.take().unwrap();
                             return (
                                 true,
-                                Some((Some(pending.operation), RuntimeEventKind::SteerDeferred)),
+                                Some((
+                                    Some(pending.lease.operation()),
+                                    RuntimeEventKind::SteerDeferred,
+                                )),
                             );
                         }
-                        (Some("sending"), Some(_), _) => {
-                            pending.ack_by = None;
+                        (Some("sending"), false, _) => {
+                            pending.lease.admit();
                             if pending.settled {
                                 return (true, self.unresolved());
                             }
@@ -224,7 +377,7 @@ impl Steering {
                             == Some(&pending.id)
                         {
                             if pending.settled
-                                || pending.ack_by.is_some()
+                                || !pending.lease.admitted()
                                 || message.get("content").and_then(Value::as_str)
                                     != Some(&pending.text)
                             {
@@ -251,7 +404,7 @@ impl Steering {
                             return (
                                 true,
                                 Some((
-                                    Some(pending.operation),
+                                    Some(pending.lease.operation()),
                                     RuntimeEventKind::SteerConsumed(record),
                                 )),
                             );
@@ -266,17 +419,24 @@ impl Steering {
     }
 
     pub fn expire(&mut self, now: Instant) -> Option<Evidence> {
+        if self
+            .preparing
+            .as_ref()
+            .is_some_and(|stage| now >= stage.deadline)
+        {
+            return self.revoke_preparation();
+        }
         let pending = self.pending.as_mut()?;
-        if pending.ack_by.is_some_and(|deadline| now >= deadline) {
+        if !pending.lease.admitted() && now >= pending.ack_by {
             return self.uncertain("Pi steering admission timed out");
         }
         if pending.cancel_by.is_some_and(|deadline| now >= deadline) {
             pending.cancel_by = None;
-            if let Some(Cancellation::Withdrawal(attempt)) = pending.cancellation {
+            if let Some(Revocation::Withdrawal(attempt)) = pending.lease.revocation() {
                 return Some((
                     Some(attempt),
                     RuntimeEventKind::SteerWithdrawalUnconfirmed {
-                        target: pending.operation,
+                        target: pending.lease.operation(),
                     },
                 ));
             }
@@ -286,7 +446,7 @@ impl Steering {
 
     fn unresolved(&mut self) -> Option<Evidence> {
         Some((
-            Some(self.pending.take()?.operation),
+            Some(self.pending.take()?.lease.operation()),
             RuntimeEventKind::SteerUnresolved,
         ))
     }
@@ -294,7 +454,7 @@ impl Steering {
     fn uncertain(&mut self, message: &str) -> Option<Evidence> {
         let pending = self.pending.take()?;
         Some((
-            Some(pending.operation),
+            Some(pending.lease.operation()),
             RuntimeEventKind::Error(RuntimeError::new(RuntimeErrorKind::Uncertain, message)),
         ))
     }

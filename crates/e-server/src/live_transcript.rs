@@ -242,9 +242,14 @@ impl LiveTranscript {
     }
 
     pub(crate) fn ordinary_admitted(&self) -> bool {
+        self.admitted_prompt().is_some()
+    }
+
+    pub(crate) fn admitted_prompt(&self) -> Option<OperationId> {
         self.native_input
             .as_ref()
-            .is_some_and(|input| !input.context_excluded && input.state == DeliveryState::Accepted)
+            .filter(|input| !input.context_excluded && input.state == DeliveryState::Accepted)
+            .map(|input| input.op)
     }
 
     pub async fn pi_rejection(&mut self, event: &AgentEvent) -> storage::Result<Option<String>> {

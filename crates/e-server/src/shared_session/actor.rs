@@ -1499,6 +1499,24 @@ impl Actor {
                     before_echo || self.status != AgentStatus::Idle,
                     "No active native work to interrupt"
                 );
+                if stopping {
+                    if let Some(prompt) = self.log.as_ref().and_then(|log| log.admitted_prompt()) {
+                        ensure!(
+                            !self.bindings.cleanup_unconfirmed(),
+                            "Native process cleanup could not be verified"
+                        );
+                        self.operation = self
+                            .operation
+                            .checked_add(1)
+                            .context("Native operation IDs exhausted")?;
+                        let operation = OperationId(self.operation);
+                        self.bindings
+                            .worker()
+                            .context("No active worker")?
+                            .try_stop_admitted(operation, prompt)?;
+                        return Ok(Some(operation));
+                    }
+                }
                 AgentRequest::Interrupt
             }
             Action::DecideApproval { key, decision } => {

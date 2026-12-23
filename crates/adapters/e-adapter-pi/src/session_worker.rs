@@ -9,9 +9,9 @@ use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, StartupStage
 use e_runtime::{
     agent::{CatalogEvent, InteractionEvent, SessionEvent, TimelineEvent},
     side::{SessionEnvelope, SessionId, SideCreation, SidePreparationResult, SideSessionSeed},
-    spawn_runtime, AgentEvent, AgentRequest, BackendId, Binding, Capabilities, CommandEnvelope,
-    ExecutionBoundary, NativeContinuation, RuntimeCommand, RuntimeError, RuntimeErrorKind,
-    RuntimeEventKind, RuntimeEventSender, RuntimeHandle, Support,
+    spawn_runtime_with_main_stop, AgentEvent, AgentRequest, BackendId, Binding, Capabilities,
+    CommandEnvelope, ExecutionBoundary, NativeContinuation, RuntimeCommand, RuntimeError,
+    RuntimeErrorKind, RuntimeEventKind, RuntimeEventSender, RuntimeHandle, Support,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -169,7 +169,7 @@ fn start_runtime(
     seed: Option<SideSessionSeed>,
     side: SidePorts,
 ) -> RuntimeHandle {
-    spawn_runtime(binding, |endpoint| async move {
+    spawn_runtime_with_main_stop(binding, |endpoint, main_stop| async move {
         launch.validate_execution()?;
         let execution = launch.execution;
         if execution != ExecutionBoundary::Native && seed.is_some() {
@@ -210,7 +210,7 @@ fn start_runtime(
                                 .map_err(|_| "Side session initialization timed out".to_owned())??;
                         }
                         run(&mut runtime, assets.as_ref(), execution, &mut io, WorkerInbox {
-                            requests: endpoint.commands, preparations: side.preparations, retry_config: side.retry_config, cancellation: side.cancellation, switch_idle: side.switch_idle,
+                            requests: endpoint.commands, main_stop, preparations: side.preparations, retry_config: side.retry_config, cancellation: side.cancellation, switch_idle: side.switch_idle,
                         }, budget).await
                     } => result,
                 };
@@ -518,6 +518,7 @@ async fn shared_branch_result(
 struct WorkerInbox {
     switch_idle: watch::Sender<bool>,
     requests: mpsc::Receiver<CommandEnvelope>,
+    main_stop: e_runtime::MainStopReceiver,
     preparations: mpsc::Receiver<SideCreation>,
     retry_config: watch::Receiver<bool>,
     cancellation: watch::Receiver<Option<SideCreation>>,
@@ -548,6 +549,7 @@ async fn run(
     let WorkerInbox {
         switch_idle,
         mut requests,
+        mut main_stop,
         mut preparations,
         mut retry_config,
         mut cancellation,
@@ -672,6 +674,11 @@ async fn run(
         .flatten()
         .min();
         tokio::select! {
+            staged = steering.advance() => {
+                if let Some((operation, event)) = staged? {
+                    io.runtime_events.send(operation, event).await.map_err(|error| error.to_string())?;
+                }
+            }
             record = runtime.process.recv() => {
                 let mut record = match record {
                     Some(PiProcessEvent::Record(record)) => record,
@@ -787,17 +794,29 @@ async fn run(
                     if let Some(creation) = creation.take() { io.publish(SessionWorkerEvent::SidePrepared { creation, result: SidePreparationResult::Cancelled, artifact: None }).await?; }
                 }
             }
-            request = requests.recv(), if initialized => {
+            request = main_stop.recv(&mut requests, input_anchor), if initialized => {
+                let request = match request {
+                    Ok(Some(request)) => request,
+                    Ok(None) => return Ok(()),
+                    Err(operation) => {
+                        io.runtime_events.send(Some(operation), RuntimeEventKind::Error(RuntimeError::new(RuntimeErrorKind::Rejected, "The targeted Pi turn has ended"))).await.map_err(|error| error.to_string())?;
+                        continue;
+                    }
+                };
                 switch_idle.send_replace(false);
-                let Some(request) = request else { return Ok(()); };
                 if execution == ExecutionBoundary::ReadOnly && !read_only_request(&request.command) {
                     io.runtime_events.send(Some(request.operation), RuntimeEventKind::Error(RuntimeError::new(RuntimeErrorKind::Unsupported, "Read-only Pi accepts ordinary text prompts, not commands or session controls"))).await.map_err(|error| error.to_string())?;
                     continue;
                 }
                 if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
                 if let RuntimeCommand::CancelSteer { target } = request.command {
-                    if !runtime.adapter.shared_extension_ui || !steering.cancel(request.operation, target, &rpc).await? {
-                        io.runtime_events.send(Some(request.operation), RuntimeEventKind::SteerWithdrawalUnconfirmed { target }).await.map_err(|error| error.to_string())?;
+                    let evidence = if runtime.adapter.shared_extension_ui {
+                        steering.cancel(request.operation, target, &rpc).await?
+                    } else {
+                        Some((Some(request.operation), RuntimeEventKind::SteerWithdrawalUnconfirmed { target }))
+                    };
+                    if let Some((operation, event)) = evidence {
+                        io.runtime_events.send(operation, event).await.map_err(|error| error.to_string())?;
                     }
                     continue;
                 }
@@ -820,11 +839,12 @@ async fn run(
                 let request = request_body;
                 if runtime.adapter.shared_extension_ui {
                     if matches!(request, AgentRequest::Interrupt) {
-                        steering.interrupt(&rpc);
+                        if let Some((operation, event)) = steering.interrupt(&rpc) {
+                            io.runtime_events.send(operation, event).await.map_err(|error| error.to_string())?;
+                        }
                     }
-                    if let AgentRequest::Steer { prompt } = &request {
-                        let text = prompt.plain_text().ok_or("Pi steering requires text")?;
-                        if let Some(event) = steering.send(operation, text, &rpc).await? {
+                    if let AgentRequest::Steer { prompt } = request {
+                        if let Some(event) = steering.start(operation, prompt, &rpc) {
                             io.runtime_events.send(Some(operation), event).await.map_err(|error| error.to_string())?;
                         }
                         continue;

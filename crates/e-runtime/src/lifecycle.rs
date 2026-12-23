@@ -410,6 +410,7 @@ pub const EVENT_CAPACITY: usize = 256;
 pub struct RuntimeHandle {
     binding: Binding,
     commands: mpsc::Sender<CommandEnvelope>,
+    main_stop: Option<mpsc::Sender<MainStop>>,
     events: mpsc::Receiver<RuntimeEvent>,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<Result<(), RuntimeError>>>,
@@ -423,6 +424,32 @@ impl RuntimeHandle {
 
     pub fn command_sender(&self) -> mpsc::Sender<CommandEnvelope> {
         self.commands.clone()
+    }
+
+    /// Only an already admitted ordinary input can be overtaken safely.
+    pub fn try_stop_admitted(
+        &self,
+        operation: OperationId,
+        prompt: OperationId,
+    ) -> Result<(), RuntimeError> {
+        let unavailable = || {
+            RuntimeError::new(
+                RuntimeErrorKind::Rejected,
+                "Native interrupt queue is unavailable",
+            )
+        };
+        match &self.main_stop {
+            Some(port) => port
+                .try_send(MainStop { operation, prompt })
+                .map_err(|_| unavailable()),
+            None => self
+                .commands
+                .try_send(CommandEnvelope {
+                    operation,
+                    command: RuntimeCommand::Agent(AgentRequest::Interrupt),
+                })
+                .map_err(|_| unavailable()),
+        }
     }
 
     pub async fn recv(&mut self) -> Option<RuntimeEvent> {
@@ -496,6 +523,48 @@ impl RuntimeEventSender {
     }
 }
 
+#[cfg(feature = "local")]
+struct MainStop {
+    operation: OperationId,
+    prompt: OperationId,
+}
+
+#[cfg(feature = "local")]
+pub struct MainStopReceiver(mpsc::Receiver<MainStop>);
+
+#[cfg(feature = "local")]
+impl MainStopReceiver {
+    /// A stale stop is a refusal for that operation, never an interrupt of the successor.
+    pub async fn recv(
+        &mut self,
+        commands: &mut mpsc::Receiver<CommandEnvelope>,
+        active: Option<OperationId>,
+    ) -> Result<Option<CommandEnvelope>, OperationId> {
+        tokio::select! {
+            biased;
+            Some(stop) = self.0.recv() => {
+                if active != Some(stop.prompt) { return Err(stop.operation); }
+                Ok(Some(CommandEnvelope { operation: stop.operation, command: RuntimeCommand::Agent(AgentRequest::Interrupt) }))
+            }
+            command = commands.recv() => Ok(command),
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+pub fn spawn_runtime_with_main_stop<F, Fut>(binding: Binding, run: F) -> RuntimeHandle
+where
+    F: FnOnce(RuntimeEndpoint, MainStopReceiver) -> Fut,
+    Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel(1);
+    let mut handle = spawn_runtime(binding, |endpoint| {
+        run(endpoint, MainStopReceiver(receiver))
+    });
+    handle.main_stop = Some(sender);
+    handle
+}
+
 /// Spawn in an active Tokio runtime. The worker must observe shutdown even
 /// during native waits, and must clean up resources before returning.
 #[cfg(feature = "local")]
@@ -537,6 +606,7 @@ where
     RuntimeHandle {
         binding,
         commands,
+        main_stop: None,
         events,
         stop,
         task: Some(task),

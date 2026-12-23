@@ -10,11 +10,7 @@ use std::{
 #[cfg(unix)]
 use e_runtime::platform::process::{child_exit_success, confirm_group_stop, kill_process_group};
 use e_runtime::{BackendId, ExecutionBoundary, RuntimeError, RuntimeErrorKind};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Child,
-    sync::mpsc,
-};
+use tokio::{io::AsyncReadExt, process::Child, sync::mpsc};
 
 use super::{
     framing::{JsonlDecoder, DEFAULT_MAX_RECORD_BYTES},
@@ -510,10 +506,11 @@ fn terminate(mut child: Child) -> impl std::future::Future<Output = bool> {
 }
 
 async fn write_loop(
-    mut stdin: tokio::process::ChildStdin,
+    stdin: tokio::process::ChildStdin,
     mut commands: mpsc::Receiver<RpcCommand>,
     events: mpsc::Sender<PiProcessEvent>,
 ) {
+    let mut writer = e_agent_adapter::writer::FrameWriter::new(stdin);
     while let Some(command) = commands.recv().await {
         let mut wire = match serde_json::to_vec(&command) {
             Ok(wire) => wire,
@@ -527,7 +524,12 @@ async fn write_loop(
             }
         };
         wire.push(b'\n');
-        if let Err(error) = stdin.write_all(&wire).await {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let written = match writer.stage(wire, deadline) {
+            Ok(()) => writer.finish().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
             let _ = events
                 .send(PiProcessEvent::Fatal(format!(
                     "cannot write Pi RPC stdin: {error}"
@@ -535,16 +537,7 @@ async fn write_loop(
                 .await;
             return;
         }
-        if let Err(error) = stdin.flush().await {
-            let _ = events
-                .send(PiProcessEvent::Fatal(format!(
-                    "cannot flush Pi RPC stdin: {error}"
-                )))
-                .await;
-            return;
-        }
     }
-    let _ = stdin.shutdown().await;
 }
 
 async fn read_loop(mut stdout: tokio::process::ChildStdout, events: mpsc::Sender<PiProcessEvent>) {
