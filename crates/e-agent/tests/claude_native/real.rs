@@ -369,7 +369,7 @@ pub(super) async fn run(executable: &Path, remote: bool) {
     fs::create_dir(cwd.join(".claude")).unwrap();
     fs::write(
         cwd.join(".claude/settings.json"),
-        br#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+        br#"{"permissions":{"defaultMode":"default"}}"#,
     )
     .unwrap();
     fs::write(cwd.join("CLAUDE.md"), "synthetic repository marker").unwrap();
@@ -379,6 +379,8 @@ pub(super) async fn run(executable: &Path, remote: bool) {
     let with_gateway = |gateway: &Gateway| {
         let mut command = server(root, &endpoint);
         gateway.configure(&mut command);
+        // The scripted gateway sends application calls directly, without a ToolSearch turn.
+        command.env("ENABLE_TOOL_SEARCH", "false");
         command
     };
 
@@ -454,14 +456,9 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         client.turn(None, true).await;
         send_exact(&mut client, "loopback continue successfully").await;
         client.turn(Some("loopback output 5"), false).await;
-        let qualified = version.stdout.starts_with(b"2.1.185 ");
-        if qualified {
-            application_tools(&mut client).await;
-            orchestration(&mut client, &cwd, &endpoint).await;
-            println!(
-                "Claude Code 2.1.185: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed"
-            );
-        }
+        application_tools(&mut client).await;
+        orchestration(&mut client, &cwd, &endpoint).await;
+        println!("Claude Code: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
         drop(client);
         assert!(timeout(WAIT, server_process.wait())
             .await
@@ -473,15 +470,14 @@ pub(super) async fn run(executable: &Path, remote: bool) {
             observations.push(observation);
         }
         let mut expected = vec![(1, false), (2, true), (3, true), (4, true), (5, true)];
-        if qualified {
-            expected.extend((8..=13).map(|step| (step, true)));
-            expected.push((14, false));
-            expected.extend((16..=23).map(|step| (step, true)));
-        }
+        expected.extend((8..=13).map(|step| (step, true)));
+        expected.push((14, false));
+        expected.extend((16..=23).map(|step| (step, true)));
         assert_eq!(observations, expected);
-        if qualified {
+        {
             let mut disabled = with_gateway(&gateway)
                 .env("ANTHROPIC_API_KEY", placeholder)
+                .env("ANTHROPIC_DEFAULT_SONNET_MODEL", SECOND_MODEL)
                 .env("CLAUDE_CODE_DISABLE_MCP", "1")
                 .spawn()
                 .unwrap();

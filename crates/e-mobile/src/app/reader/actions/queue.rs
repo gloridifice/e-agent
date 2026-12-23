@@ -100,9 +100,11 @@ impl Mobile {
             .gap(px(8.))
             .child(heading("Edit queued message"))
             .child(
-                input::textarea(&edit.editor)
-                    .aria_label("Edit queued prompt")
-                    .min_h(px(64.)),
+                input::multiline(&edit.editor, cx).child(
+                    input::embedded_textarea(&edit.editor)
+                        .aria_label("Edit queued prompt")
+                        .min_h(px(64.)),
+                ),
             )
             .child(
                 row()

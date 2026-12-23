@@ -92,20 +92,17 @@ impl Desktop {
             let mut field = field(label);
             if disabled {
                 field = field.opacity(0.55).child(
-                    div()
-                        .raised(cx)
+                    e_native_ui::components::input::disabled_field(cx)
                         .p(px(8.))
                         .min_h(px(56.))
                         .child(area.read(cx).value().to_string()),
                 );
             } else {
-                field = field.child(
-                    div().raised(cx).child(
-                        embedded_textarea(area)
-                            .aria_label(label)
-                            .context_menu(text_context(cx, area.clone())),
-                    ),
-                );
+                field = field.child(form_textarea(area, cx, |editor| {
+                    editor
+                        .aria_label(label)
+                        .context_menu(text_context(cx, area.clone()))
+                }));
             }
             body = body.child(field);
         }

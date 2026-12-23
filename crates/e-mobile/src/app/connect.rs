@@ -356,18 +356,15 @@ impl Mobile {
             let focused = state.focus_handle(cx).is_focused(w);
             form::field(div().text_size(px(15.)).child(label))
                 .gap(px(8.))
-                .child(
-                    input::input(state, cx)
-                        .aria_label(label)
-                        .large()
-                        .min_h(px(44.))
-                        .when(focused, |s| s.border_1().border_color(rgb(c.accent)))
-                        .prefix(glyph(icon, 17.).text_color(rgb(if focused {
+                .child(input::input(state, cx, |field| {
+                    field.aria_label(label).large().min_h(px(44.)).prefix(
+                        glyph(icon, 17.).text_color(rgb(if focused {
                             c.accent
                         } else {
                             c.text_secondary
-                        }))),
-                )
+                        })),
+                    )
+                }))
         };
         column()
             .flex_none()

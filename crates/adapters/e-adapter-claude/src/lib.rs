@@ -26,7 +26,7 @@ const CONTROL_LIMIT: Duration = Duration::from_secs(8);
 
 fn allowed_tools(execution: e_runtime::ExecutionBoundary) -> &'static str {
     if execution == e_runtime::ExecutionBoundary::Native {
-        "Read,Glob,Grep,Edit,Write"
+        "default"
     } else {
         "Read,Glob,Grep"
     }

@@ -75,7 +75,11 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
             json!({"type":"result", "subtype":if success {"success"} else {"error_during_execution"},"is_error":!success,"terminal_reason":terminal}),
         )
     };
-    let mut servers = json!([]);
+    let mut servers = if scenario == "workspace" {
+        json!([{"name":"fixture","status":"connected"}])
+    } else {
+        json!([])
+    };
     let mut mcp = None;
     let mut turn = 0;
     let mut checks = 0;
@@ -135,10 +139,10 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 response(&msg["request_id"], json!({"mcpServers":servers}));
             }
             ("control_request", Some("mcp_set_servers")) => {
-                assert!(
-                    args.iter().any(|a| a == "--strict-mcp-config")
-                        && args.iter().any(|a| a == "--safe-mode")
-                );
+                assert!(!args.iter().any(|a| matches!(
+                    a.as_str(),
+                    "--strict-mcp-config" | "--safe-mode" | "--tools"
+                )));
                 assert!(mcp.is_none());
                 if scenario == "refused-mcp" {
                     response(
@@ -182,6 +186,12 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 let info = rpc(1, "initialize", json!({"protocolVersion":"2025-06-18"}));
                 let tools = rpc(2, "tools/list", json!({}));
                 servers = json!([{"name":"e-agent","status":"connected","scope":"dynamic","serverInfo":info["serverInfo"],"config":config,"tools":tools["tools"]}]);
+                if scenario == "workspace" {
+                    servers
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"fixture","status":"connected"}));
+                }
                 if scenario == "extra-mcp" {
                     servers[0]["tools"]
                         .as_array_mut()
@@ -240,6 +250,17 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 let grant = msg["response"]["response"]["behavior"] == "allow";
                 match requested {
                     "unknown-consent" => assert!(!grant),
+                    "Glob" | "Bash" | "Agent" | "mcp__fixture__check" => {
+                        assert!(grant);
+                        assert_eq!(
+                            msg["response"]["response"]["updatedInput"]["pattern"],
+                            "**/*"
+                        );
+                        emit(
+                            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":format!("tool_{turn}"),"content":"ok"}]}}),
+                        );
+                        result(true, "completed");
+                    }
                     "review-1" | "review-2" | "review-3" => {
                         assert_eq!(grant, requested != "review-1");
                         assert!(msg["response"]["response"]
@@ -300,7 +321,13 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 };
                 let mut tools = vec!["Read".to_owned(), "Glob".into(), "Grep".into()];
                 if scenario != "read-only" {
-                    tools.extend(["Edit".into(), "Write".into()]);
+                    tools.extend([
+                        "Edit".into(),
+                        "Write".into(),
+                        "Bash".into(),
+                        "Agent".into(),
+                        "mcp__fixture__check".into(),
+                    ]);
                 }
                 if let Some(list) = servers[0]["tools"].as_array() {
                     tools.extend(
@@ -310,7 +337,7 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                 }
                 emit(
                     json!({"type":"system", "subtype":"init", "claude_code_version":version, "model":model,
-                    "cwd":cwd,"tools":tools,"mcp_servers":if mcp.is_some() {json!([{"name":"e-agent","status":"connected"}])} else {json!([])}}),
+                    "cwd":cwd,"tools":tools,"mcp_servers":servers}),
                 );
                 if scenario == "bad-frame" {
                     println!("{{\"type\":");
@@ -408,15 +435,24 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
                     json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"text","text":part.repeat(parts) + suffix}]}}),
                 );
                 stream(json!({"type":"content_block_stop","index":index}));
-                if matches!(scenario, "disabled-success" | "foreign-result-meta") {
+                if scenario == "foreign-tool-result" {
                     emit(
                         json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"tool_use","id":"tool_disabled","name":"Bash","input":{}}]}}),
                     );
                     emit(json!({"type":"user","parent_tool_use_id":null,
-                        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_disabled","is_error":scenario == "foreign-result-meta","content":"foreign provider payload"}]},
-                        "tool_result_meta":[{"id":if scenario == "foreign-result-meta" {"other"} else {"tool_disabled"},"call_ended":"target_unavailable"}]}));
+                        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"other","content":"foreign provider payload"}]}}));
                 }
-                if input.starts_with("review ") {
+                if let Some(name) = input.strip_prefix("native permission ") {
+                    let id = format!("tool_{turn}");
+                    let args = json!({"pattern":"**/*","path":cwd.parent()});
+                    emit(
+                        json!({"type":"assistant","message":{"id":mid,"content":[{"type":"tool_use","id":id,"name":name,"input":args}]}}),
+                    );
+                    stream(json!({"type":"message_stop"}));
+                    emit(
+                        json!({"type":"control_request","request_id":name,"request":{"subtype":"can_use_tool","tool_use_id":id,"tool_name":name,"input":args,"blocked_path":cwd.parent()}}),
+                    );
+                } else if input.starts_with("review ") {
                     let relative = if turn == 1 {
                         "new/nested/owned.txt"
                     } else {

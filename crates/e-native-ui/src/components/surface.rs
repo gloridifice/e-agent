@@ -46,6 +46,14 @@ impl ControlSize {
     }
 }
 
+pub(super) const FIELD_INSET: Pixels = px(8.);
+
+pub(super) fn field_text<T: Styled>(element: T) -> T {
+    element
+        .text_size(text(13.))
+        .line_height(yummy_gpui::kit::relative(1.22))
+}
+
 pub fn control_fill(cx: &App, hover: f32) -> Rgba {
     let c = theme::colors(cx);
     super::motion::mix(c.panel, c.text, 0.12 + hover * 0.05)

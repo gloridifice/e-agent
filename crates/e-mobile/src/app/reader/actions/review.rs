@@ -141,9 +141,11 @@ impl Mobile {
                     }
                     if let Some(editor) = panel.custom.get(&key) {
                         card = card.child(
-                            input::textarea(editor)
-                                .aria_label("Your answer")
-                                .min_h(px(44.)),
+                            input::multiline(editor, cx).child(
+                                input::embedded_textarea(editor)
+                                    .aria_label("Your answer")
+                                    .min_h(px(44.)),
+                            ),
                         );
                         let text = editor.read(cx).text().to_string();
                         if !text.trim().is_empty() {

@@ -206,10 +206,15 @@ async fn register<T>(
         )
     };
     let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
-    if status["mcpServers"] != json!([]) {
+    let host = bridge.host_mcp();
+    if status["mcpServers"]
+        .as_array()
+        .ok_or_else(rejected)?
+        .iter()
+        .any(|s| s["name"] == host.name)
+    {
         return Err(rejected());
     }
-    let host = bridge.host_mcp();
     let helper = helper(&host).map_err(|_| rejected())?;
     let env: serde_json::Map<_, _> = helper
         .env
@@ -231,13 +236,15 @@ async fn register<T>(
         return Err(rejected());
     }
     let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
-    let [server] = status["mcpServers"]
+    let mut matches = status["mcpServers"]
         .as_array()
         .ok_or_else(rejected)?
-        .as_slice()
-    else {
+        .iter()
+        .filter(|s| s["name"] == host.name);
+    let server = matches.next().ok_or_else(rejected)?;
+    if matches.next().is_some() {
         return Err(rejected());
-    };
+    }
     let names = bridge.tool_names();
     let mut expected: HashSet<_> = names.iter().map(String::as_str).collect();
     let tools = server["tools"].as_array().ok_or_else(rejected)?;
@@ -272,14 +279,14 @@ async fn ready<T>(
     parent: Option<super::Parent<T>>,
 ) -> Result<Session> {
     let managed = parent.is_some()
-        && version == "2.1.185"
+        && launch.execution == e_runtime::ExecutionBoundary::Native
         && std::env::var_os("CLAUDE_CODE_DISABLE_MCP").is_none();
     let guidance = match &parent {
         Some((parent, _)) => parent.guidance(managed)?,
         None => launch.system_guidance,
     };
     let catalog = initialize(pipe, &session, &guidance.join("\n\n"), version).await?;
-    if has_sdk_catalog(version) {
+    if launch.execution != e_runtime::ExecutionBoundary::Native && has_sdk_catalog(version) {
         require_empty_mcp(pipe, &session).await?;
     }
     let route = if let Some(target) = launch
@@ -589,15 +596,10 @@ impl Session {
                 let Some(pending) = pending else {
                     return self.reject(op, error(RuntimeErrorKind::Rejected, "Claude Code approval is no longer pending")).await;
                 };
-                let allowed = decision == ApprovalDecision::Approve
-                    && tools::review(&self.cwd, key.clone(), &pending.request, text(&pending.request,"tool_name").unwrap_or_default()).await.is_ok();
+                let allowed = decision == ApprovalDecision::Approve;
                 decision_reply(pipe, &pending.id, allowed.then(|| pending.request["input"].clone())).await?;
                 self.emit(None, AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })).await?;
-                self.publish_front().await?;
-                if decision == ApprovalDecision::Approve && !allowed {
-                    self.emit(None, AgentEvent::Interaction(e_agent_adapter::permission::review_declined("the Claude Code tool request could not be revalidated"))).await?;
-                }
-                Ok(())
+                self.publish_front().await
             }
             RuntimeCommand::Agent(AgentRequest::ModelGet | AgentRequest::Ping) if self.active.is_none() => self.catalog(Some(op)).await,
             RuntimeCommand::Agent(AgentRequest::ModelSet { provider, model, reasoning_effort }) if self.active.is_none() => {
@@ -673,13 +675,27 @@ impl Session {
             .as_mut()
             .filter(|a| a.initialized && a.terminal.is_none())
             .ok_or_else(invalid)?;
-        if frame
-            .get("parent_tool_use_id")
-            .is_some_and(|parent| !parent.is_null())
-        {
-            return Err(invalid());
+        if !frame["parent_tool_use_id"].is_null() {
+            let parent = text(&frame, "parent_tool_use_id").ok_or_else(invalid)?;
+            if self.allowed != "default"
+                || !active
+                    .tools
+                    .get(parent)
+                    .is_some_and(|t| matches!(t.name.as_str(), "Agent" | "Task") && !t.finished)
+            {
+                return Err(invalid());
+            }
+            match kind {
+                "stream_event" | "tool_progress" => return Ok(()),
+                "user" if !frame["message"]["content"].is_array() || frame["isReplay"] == true => {
+                    return Ok(())
+                }
+                "assistant" | "user" => (),
+                _ => return Err(invalid()),
+            }
         }
         match kind {
+            "tool_progress" | "tool_use_summary" if self.allowed == "default" => Ok(()),
             "rate_limit_event" => match text(&frame["rate_limit_info"], "status") {
                 Some("allowed" | "allowed_warning" | "rejected") => Ok(()),
                 _ => Err(invalid()),
@@ -787,19 +803,17 @@ impl Session {
                 {
                     return Err(invalid());
                 }
-                let mut application = self.application.clone();
-                let servers = if application.is_empty() {
-                    json!([])
-                } else {
-                    json!([{"name":"e-agent","status":"connected"}])
-                };
+                let servers = frame["mcp_servers"].as_array().ok_or_else(invalid)?;
+                let native = self.allowed == "default";
                 if !tools.iter().all(|tool| {
                     tool.as_str().is_some_and(|name| {
-                        self.allowed.split(',').any(|allowed| name == allowed)
-                            || application.remove(name)
+                        native || self.allowed.split(',').any(|allowed| name == allowed)
                     })
-                }) || !application.is_empty()
-                    || frame["mcp_servers"] != servers
+                }) || (!native && !servers.is_empty())
+                    || (!self.application.is_empty()
+                        && !servers
+                            .iter()
+                            .any(|s| s["name"] == "e-agent" && s["status"] == "connected"))
                 {
                     return Err(error(
                         RuntimeErrorKind::Transport,
@@ -808,7 +822,15 @@ impl Session {
                 }
                 active.initialized = true;
             }
-            Some("status" | "compact_boundary") => {}
+            Some(
+                "status"
+                | "compact_boundary"
+                | "task_started"
+                | "task_progress"
+                | "task_notification"
+                | "files_persisted"
+                | "local_command_output",
+            ) => {}
             Some("api_retry") => {
                 if let Some(active) = self
                     .active
@@ -905,7 +927,7 @@ impl Session {
             .as_mut()
             .filter(|a| {
                 frame.get("session_id").is_none_or(|id| id == &self.session)
-                    && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
+                    && self.allowed == "default"
                     && a.admitted
                     && a.interrupted.is_none()
                     && a.terminal.is_none()
@@ -954,7 +976,7 @@ impl Session {
             binding: self.events.binding(),
             request_id: id.into(),
         };
-        let review = match tools::review(&self.cwd, key, request, tool).await {
+        let review = match tools::review(key, request, tool) {
             Ok(review) => review,
             Err(reason) => {
                 decision_reply(pipe, id, None).await?;
@@ -969,7 +991,7 @@ impl Session {
             }
         };
         let application = self.application.contains(tool);
-        let capability = if application {
+        let capability = if !matches!(tool, "Write" | "Edit") {
             e_runtime::agent::ToolCapability::Generic
         } else if tool == "Edit" {
             e_runtime::agent::ToolCapability::Edit
@@ -989,7 +1011,7 @@ impl Session {
                 reason: if application {
                     "One-time application tool permission"
                 } else {
-                    "One-time native file permission"
+                    "One-time native tool permission"
                 }
                 .into(),
                 review: Some(review),
@@ -1212,6 +1234,9 @@ async fn assistant(
     let mid = text(message, "id").ok_or_else(invalid)?;
     let content = message["content"].as_array().ok_or_else(invalid)?;
     for block in content {
+        if !frame["parent_tool_use_id"].is_null() && text(block, "type") != Some("tool_use") {
+            continue;
+        }
         let message = active.message(mid)?;
         let index = message.next_final;
         if index >= MAX_BLOCKS {
@@ -1252,8 +1277,9 @@ async fn assistant(
                     .filter(|v| v.is_object())
                     .ok_or_else(invalid)?;
                 // A model can request a disabled tool. Only the CLI can attest it never ran.
-                let available =
-                    allowed.split(',').any(|tool| tool == name) || application.contains(name);
+                let available = allowed == "default"
+                    || allowed.split(',').any(|tool| tool == name)
+                    || application.contains(name);
                 let authorization = if available {
                     ToolAuthorization::Available(
                         tools::ToolInput::capture(cwd, name, input).ok_or_else(invalid)?,
