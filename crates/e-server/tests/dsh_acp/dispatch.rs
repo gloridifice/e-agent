@@ -1,22 +1,117 @@
 use super::*;
 use e_runtime::{
-    operation::{Batch, DecisionKey, DecisionKind, Fact, Refusal, Revoker, Scope, Target},
-    AgentRequest, CommandEnvelope, OperationId, PromptInput, RuntimeCommand, RuntimeErrorKind,
-    RuntimeEventKind, RuntimeHandle, SubmissionTicket,
+    operation::{
+        Attempt, Batch, DecisionKey, DecisionKind, Fact, HoldReason, Refusal, Revoker, Scope,
+        Target,
+    },
+    AgentRequest, CommandEnvelope, OperationId, PromptInput, RuntimeCommand, RuntimeError,
+    RuntimeErrorKind, RuntimeEvent, RuntimeEventKind, RuntimeHandle, SubmissionTicket,
 };
+use std::{collections::VecDeque, path::PathBuf};
+use tokio::time::{timeout_at, Instant};
 
 const BINDING: Binding = Binding {
     instance: 43,
     epoch: 1,
 };
 
-fn open(cwd: &Path, executable: std::path::PathBuf) -> RuntimeHandle {
-    e_adapter_dsh::open_dispatch(BINDING, cwd.to_owned(), Some(executable), None, None, None)
-        .unwrap()
+struct Probe<'a> {
+    runtime: RuntimeHandle,
+    cwd: &'a Path,
+    phase: &'static str,
+    deadline: Instant,
+    sequence: u64,
+    recent: VecDeque<(u64, Option<u64>, &'static str)>,
+}
+
+impl<'a> Probe<'a> {
+    fn open(cwd: &'a Path, executable: PathBuf) -> Self {
+        Self {
+            runtime: e_adapter_dsh::open_dispatch(
+                BINDING,
+                cwd.to_owned(),
+                Some(executable),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+            cwd,
+            phase: "readiness",
+            deadline: Instant::now() + Duration::from_secs(20),
+            sequence: 0,
+            recent: VecDeque::with_capacity(16),
+        }
+    }
+
+    fn phase(&mut self, phase: &'static str, seconds: u64) {
+        self.phase = phase;
+        self.deadline = Instant::now() + Duration::from_secs(seconds);
+    }
+
+    fn fail(&self, reason: &str) -> ! {
+        panic!(
+            "DSH {} ({}) {reason}; recent (batch, operation, fact): {:?}; fixture prompts: {:?}",
+            self.phase,
+            self.cwd.display(),
+            self.recent,
+            fs::read_to_string(self.cwd.join("acp-fixture.log")).ok()
+        );
+    }
+
+    async fn recv(&mut self) -> Option<RuntimeEvent> {
+        let event = timeout_at(self.deadline, self.runtime.recv())
+            .await
+            .unwrap_or_else(|_| self.fail("timed out"))?;
+        assert_eq!(event.binding, BINDING);
+        if let RuntimeEventKind::Operations(batch) = &event.kind {
+            self.sequence += 1;
+            assert_eq!(
+                batch.sequence, self.sequence,
+                "DSH skipped a batch during {}",
+                self.phase
+            );
+            for p in &batch.facts {
+                if self.recent.len() == 16 {
+                    self.recent.pop_front();
+                }
+                let kind = match (&p.fact, interaction(&p.fact), timeline(&p.fact)) {
+                    (Fact::ReplyWritten, ..) => "reply written",
+                    (Fact::Refused(Refusal::Failed(_)), ..) => "failed",
+                    (Fact::Refused(Refusal::Unavailable { .. }), ..) => "unavailable",
+                    (Fact::Refused(Refusal::Uncertain(_)), ..) => "uncertain",
+                    (Fact::RouteConfirmed(_), ..) => "route confirmed",
+                    (_, Some(InteractionEvent::Approval { .. }), _) => "review",
+                    (_, Some(InteractionEvent::ApprovalWithdrawn { .. }), _) => "review withdrawn",
+                    (_, Some(InteractionEvent::Error { .. }), _) => "interaction error",
+                    (_, Some(InteractionEvent::PromptAdmission { .. }), _) => "admitted",
+                    (_, Some(InteractionEvent::PromptSettlement { .. }), _) => "settled",
+                    (_, _, Some(TimelineFact::TurnEnd { .. })) => "turn end",
+                    _ if matches!(
+                        p.fact.as_evidence(),
+                        Some(RuntimeEventKind::PromptCancelled { .. })
+                    ) =>
+                    {
+                        "cancelled"
+                    }
+                    _ => "other",
+                };
+                self.recent
+                    .push_back((batch.sequence, p.key.map(|k| k.operation.0), kind));
+            }
+        }
+        Some(event)
+    }
+
+    async fn join(&mut self) -> Result<(), RuntimeError> {
+        timeout_at(self.deadline, self.runtime.join())
+            .await
+            .unwrap_or_else(|_| self.fail("timed out joining runtime"))
+    }
 }
 
 fn submit(
-    runtime: &RuntimeHandle,
+    probe: &Probe<'_>,
     id: u64,
     request: AgentRequest,
     target: Target,
@@ -25,7 +120,8 @@ fn submit(
 ) -> SubmissionTicket {
     let operation = OperationId(id);
     let authorization = scope.map(|scope| Revoker::issue(BINDING, operation, scope).1);
-    runtime
+    probe
+        .runtime
         .command_sender()
         .try_submit(
             CommandEnvelope {
@@ -39,7 +135,7 @@ fn submit(
         .unwrap()
         .unwrap()
 }
-fn input(runtime: &RuntimeHandle, id: u64, text: &str) -> SubmissionTicket {
+fn input(runtime: &Probe<'_>, id: u64, text: &str) -> SubmissionTicket {
     submit(
         runtime,
         id,
@@ -51,7 +147,7 @@ fn input(runtime: &RuntimeHandle, id: u64, text: &str) -> SubmissionTicket {
         None,
     )
 }
-fn route(runtime: &RuntimeHandle, id: u64, model: &str, effort: &str) {
+fn route(runtime: &Probe<'_>, id: u64, model: &str, effort: &str) {
     submit(
         runtime,
         id,
@@ -66,9 +162,12 @@ fn route(runtime: &RuntimeHandle, id: u64, model: &str, effort: &str) {
     );
 }
 
-async fn ready(runtime: &mut RuntimeHandle) {
+async fn ready(runtime: &mut Probe<'_>) {
     loop {
-        let e = runtime.recv().await.expect("DSH closed before Ready");
+        let e = runtime
+            .recv()
+            .await
+            .unwrap_or_else(|| runtime.fail("closed before Ready"));
         match e.kind {
             RuntimeEventKind::Ready(_) => return,
             RuntimeEventKind::Error(e) => panic!("DSH launch failed: {e}"),
@@ -77,20 +176,31 @@ async fn ready(runtime: &mut RuntimeHandle) {
     }
 }
 
-async fn next(runtime: &mut RuntimeHandle, select: impl Fn(&Batch) -> bool) -> Batch {
+async fn next(runtime: &mut Probe<'_>) -> Batch {
     loop {
         let e = runtime
             .recv()
             .await
-            .expect("DSH closed before matching batch");
-        assert_eq!(e.binding, BINDING);
+            .unwrap_or_else(|| runtime.fail("closed before expected batch"));
         match e.kind {
-            RuntimeEventKind::Operations(batch) if select(&batch) => return batch,
-            RuntimeEventKind::Error(e) => panic!("unexpected DSH dispatch failure: {e}"),
+            RuntimeEventKind::Operations(batch) => return batch,
+            RuntimeEventKind::Error(e) => runtime.fail(&format!("failed: {e}")),
             _ => {}
         }
     }
 }
+async fn route_result(runtime: &mut Probe<'_>, operation: u64) -> Fact {
+    loop {
+        for p in next(runtime).await.facts {
+            if p.key.is_some_and(|k| k.operation == OperationId(operation))
+                && matches!(p.fact, Fact::RouteConfirmed(_) | Fact::Refused(_))
+            {
+                return p.fact;
+            }
+        }
+    }
+}
+
 fn keyed(b: &Batch, id: u64, test: impl Fn(&Fact) -> bool) -> bool {
     b.facts
         .iter()
@@ -109,17 +219,20 @@ fn timeline(f: &Fact) -> Option<&TimelineFact> {
     }
 }
 
-async fn observed_answer(runtime: &mut RuntimeHandle, id: u64, expected: &str) {
+async fn observed_answer(runtime: &mut Probe<'_>, id: u64, expected: &str) {
     let mut text = String::new();
     let mut admitted = 0;
     let mut ended = false;
     loop {
-        let batch = next(runtime, |_| true).await;
+        let batch = next(runtime).await;
         for p in batch
             .facts
             .iter()
             .filter(|p| p.key.is_some_and(|k| k.operation.0 == id))
         {
+            if let Fact::Refused(refusal) = &p.fact {
+                runtime.fail(&format!("unexpected refusal for prompt {id}: {refusal:?}"));
+            }
             match timeline(&p.fact) {
                 Some(TimelineFact::AssistantMessage { text: part, .. }) => text.push_str(part),
                 Some(TimelineFact::TurnEnd { reason, .. }) => {
@@ -144,40 +257,55 @@ async fn observed_answer(runtime: &mut RuntimeHandle, id: u64, expected: &str) {
     }
 }
 
-async fn approvals(runtime: &mut RuntimeHandle) {
+async fn approvals(runtime: &mut Probe<'_>) {
     // This peer checks the exact wire selection, terminal/duplicate denials and
     // a changed opaque callback with a different cwd than the announcement.
+    runtime.phase("fixture approvals and recovery settlement", 8);
     input(runtime, 1, "recovery");
-    let mut accepted = 0;
-    loop {
-        let batch = next(runtime, |_| true).await;
-        for p in batch.facts {
+    let mut reviews = std::collections::HashSet::new();
+    let mut written = [false; 3];
+    let mut settled = false;
+    while !(settled && written.iter().all(|&seen| seen)) {
+        for p in next(runtime).await.facts {
+            let Some(key) = p.key else { continue };
+            match &p.fact {
+                Fact::ReplyWritten => {
+                    let index = key.operation.0.checked_sub(2).unwrap() as usize;
+                    assert!(index < reviews.len() && !std::mem::replace(&mut written[index], true));
+                }
+                Fact::Refused(reason) => runtime.fail(&format!(
+                    "operation {:?} refused: {reason:?}",
+                    key.operation
+                )),
+                _ => {}
+            }
             match interaction(&p.fact) {
                 Some(InteractionEvent::Approval {
                     review: Some(review),
                     ..
                 }) => {
-                    let owner = p.key.unwrap();
+                    assert_eq!(key.operation, OperationId(1));
+                    assert!(reviews.insert(review.key.request_id.clone()));
+                    assert!(reviews.len() <= written.len());
                     if review.fields.iter().any(|f| f.value == "different") {
                         assert_eq!(
                             review.automation,
                             Some(e_runtime::ToolOperation::CurrentRequestOnly)
                         );
                     }
-                    accepted += 1;
                     let decision = DecisionKey {
-                        owner,
+                        owner: key,
                         kind: DecisionKind::Tool,
                         request: review.key.request_id.clone(),
                     };
                     submit(
                         runtime,
-                        accepted + 1,
+                        reviews.len() as u64 + 1,
                         AgentRequest::DecideApproval {
                             key: review.key.clone(),
                             decision: ApprovalDecision::Approve,
                         },
-                        Target::Run(owner.run.unwrap()),
+                        Target::Run(key.run.unwrap()),
                         Some(Scope::Decision(decision)),
                         None,
                     );
@@ -185,8 +313,9 @@ async fn approvals(runtime: &mut RuntimeHandle) {
                 Some(InteractionEvent::PromptSettlement {
                     confirmed: true, ..
                 }) => {
-                    assert_eq!(accepted, 3);
-                    return;
+                    assert_eq!(key.operation, OperationId(1));
+                    assert_eq!(reviews.len(), 3);
+                    assert!(!std::mem::replace(&mut settled, true));
                 }
                 _ => {}
             }
@@ -199,8 +328,11 @@ pub(super) async fn fixture() {
     let exe = std::env::current_exe().unwrap();
     let cwd = root.path().join("approval");
     fs::create_dir(&cwd).unwrap();
-    let mut runtime = open(&cwd, exe.clone());
-    ready(&mut runtime).await;
+    // Do not start live ingress until both lanes have been filled. This uses
+    // the real ACP handshake, not the executor's scheduling as a barrier.
+    fs::write(cwd.join("hold-session-new"), []).unwrap();
+    let mut runtime = Probe::open(&cwd, exe.clone());
+    wait_for_file(&cwd, "session-new-held", "ready").await;
     let queued = input(&runtime, 101, "revoked before ingress");
     submit(
         &runtime,
@@ -208,28 +340,57 @@ pub(super) async fn fixture() {
         AgentRequest::Interrupt,
         Target::Prompt(OperationId(101)),
         None,
-        Some(queued),
+        Some(queued.clone()),
     );
-    next(&mut runtime, |b| {
-        keyed(b, 102, |f| {
-            matches!(
-                f,
-                Fact::Refused(Refusal::Unavailable {
-                    reason: e_runtime::operation::HoldReason::NoForeground,
-                    ..
-                })
-            )
-        })
-    })
-    .await;
-    next(&mut runtime, |b| {
-        keyed(b, 101, |f| matches!(f, Fact::Refused(Refusal::Failed(_))))
-    })
-    .await;
+    assert!(
+        queued.pending(),
+        "ordinary ingress opened before startup release"
+    );
+    fs::write(cwd.join("release-session-new"), []).unwrap();
+    ready(&mut runtime).await;
+    runtime.phase("pre-ingress prompt and stop receipts", 5);
+    let mut receipts = [false; 2];
+    while !receipts.iter().all(|&seen| seen) {
+        for p in next(&mut runtime).await.facts {
+            let key = p.key.expect("pre-ingress refusal must be keyed");
+            let offset = match (key.operation.0, &p.fact) {
+                (101, Fact::Refused(Refusal::Failed(e)))
+                    if e.kind == RuntimeErrorKind::Rejected =>
+                {
+                    0
+                }
+                (
+                    102,
+                    Fact::Refused(Refusal::Unavailable {
+                        reason: HoldReason::NoForeground,
+                        observed_revision: 0,
+                    }),
+                ) => 1,
+                _ => panic!("unexpected pre-ingress projection: {p:?}"),
+            };
+            assert_eq!(
+                key,
+                Attempt {
+                    binding: BINDING,
+                    operation: OperationId(101 + offset as u64),
+                    run: None
+                }
+            );
+            assert!(!std::mem::replace(&mut receipts[offset], true));
+        }
+    }
+    assert!(!queued.pending());
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\n"
+    );
     approvals(&mut runtime).await;
+    runtime.phase("fixture follow-up answer", 5);
     input(&runtime, 5, "follow-up");
     observed_answer(&mut runtime, 5, "answer-follow-up").await;
-    runtime.shutdown().await.unwrap();
+    runtime.phase("idle approval fixture shutdown", 8);
+    runtime.runtime.request_shutdown();
+    runtime.join().await.unwrap();
     assert_eq!(
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
         "launch\nrecovery\nfollow-up\n"
@@ -238,17 +399,25 @@ pub(super) async fn fixture() {
     let cwd = root.path().join("routes");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("model-selection"), []).unwrap();
-    let mut runtime = open(&cwd, exe.clone());
+    let mut runtime = Probe::open(&cwd, exe.clone());
     ready(&mut runtime).await;
+    runtime.phase("route setter confirmation", 5);
     route(&runtime, 1, "family/selected", "high");
-    next(&mut runtime, |b| keyed(b, 1, |f| matches!(f, Fact::RouteConfirmed(r) if r.model == "family/selected" && r.reasoning_effort.as_deref() == Some("high")))).await;
+    let confirmation = route_result(&mut runtime, 1).await;
+    assert!(
+        matches!(&confirmation, Fact::RouteConfirmed(r) if r.model == "family/selected" && r.reasoning_effort.as_deref() == Some("high")),
+        "{confirmation:?}"
+    );
+    runtime.phase("routed answer", 5);
     input(&runtime, 2, "route-first");
     observed_answer(&mut runtime, 2, "route-first").await;
+    runtime.phase("mismatched effort refusal and retirement", 8);
     route(&runtime, 3, "family/selected", "max");
-    next(&mut runtime, |b| {
-        keyed(b, 3, |f| matches!(f, Fact::Refused(Refusal::Uncertain(_))))
-    })
-    .await;
+    let refusal = route_result(&mut runtime, 3).await;
+    assert!(
+        matches!(refusal, Fact::Refused(Refusal::Uncertain(_))),
+        "{refusal:?}"
+    );
     assert!(runtime.join().await.is_err());
     while let Some(event) = runtime.recv().await {
         if let RuntimeEventKind::Operations(b) = event.kind {
@@ -266,8 +435,9 @@ pub(super) async fn fixture() {
         if cfg!(windows) && matched {
             fs::write(cwd.join("dispatch-tree"), []).unwrap();
         }
-        let mut runtime = open(&cwd, exe.clone());
+        let mut runtime = Probe::open(&cwd, exe.clone());
         ready(&mut runtime).await;
+        runtime.phase("prompt delivery before interrupt", 8);
         let ticket = input(
             &runtime,
             1,
@@ -285,16 +455,14 @@ pub(super) async fn fixture() {
                 assert!(!descendant_released(&cwd));
             }
         } else {
-            next(&mut runtime, |b| {
-                keyed(b, 1, |f| {
-                    matches!(
-                        interaction(f),
-                        Some(InteractionEvent::PromptAdmission { .. })
-                    )
-                })
-            })
-            .await;
+            while !keyed(&next(&mut runtime).await, 1, |f| {
+                matches!(
+                    interaction(f),
+                    Some(InteractionEvent::PromptAdmission { .. })
+                )
+            }) {}
         }
+        runtime.phase("keyed cancellation and process-tree cleanup", 18);
         submit(
             &runtime,
             2,
@@ -447,12 +615,14 @@ pub(super) async fn native() {
         .unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let mut worker = Command::new(std::env::current_exe().unwrap());
+    let mut worker = isolated_child(&std::env::current_exe().unwrap());
     worker
         .arg("--dispatch-native-worker")
         .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .env("E_TEST_DSH_NODE", fixture["node"].as_str().unwrap())
-        .env("E_TEST_DSH_SCRIPT", &launcher)
+        .env("E_TEST_DSH_SCRIPT", fixture["launcher"].as_str().unwrap())
         .env("EAGENT_DSH_ACP_EXECUTABLE", shim)
         .env("DSH_HOME", cwd.join("home"))
         .env("HOME", cwd)
@@ -464,10 +634,28 @@ pub(super) async fn native() {
         .env("DEEPSEEK_API_KEY", "sk-local-acp-probe")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("DSH_TELEMETRY_DISABLED", "1")
-        .env("DSH_PERMISSION_MODE", "workspace-write")
-        .kill_on_drop(true);
+        .env("DSH_PERMISSION_MODE", "workspace-write");
     let mut worker = worker.spawn().unwrap();
-    wait_for_file(cwd, "native-cancel-ready", "ready").await;
+    let mut progress = BufReader::new(worker.stdout.take().unwrap()).lines();
+    for (expected, seconds) in [
+        ("ready", 21),
+        ("review", 13),
+        ("approved", 13),
+        ("follow-up", 13),
+    ] {
+        let stage = timeout(Duration::from_secs(seconds), progress.next_line()).await;
+        if !matches!(&stage, Ok(Ok(Some(stage))) if stage == expected) {
+            harness
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"progress\n")
+                .await
+                .unwrap();
+            let model = timeout(Duration::from_secs(1), from_harness.next_line()).await;
+            panic!("installed DSH worker did not reach {expected}: {stage:?}; loopback requests: {model:?}");
+        }
+    }
     harness
         .stdin
         .as_mut()
@@ -476,40 +664,58 @@ pub(super) async fn native() {
         .await
         .unwrap();
     assert_eq!(
-        from_harness.next_line().await.unwrap().as_deref(),
+        timeout(Duration::from_secs(10), from_harness.next_line())
+            .await
+            .expect("loopback did not report the in-flight cancellation request")
+            .unwrap()
+            .as_deref(),
         Some("true")
     );
-    fs::write(cwd.join("allow-native-cancel"), "ready").unwrap();
-    assert!(worker.wait().await.unwrap().success());
+    worker
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"stop\n")
+        .await
+        .unwrap();
+    assert!(timeout(Duration::from_secs(20), worker.wait())
+        .await
+        .expect("native DSH worker did not exit after cancellation")
+        .unwrap()
+        .success());
     drop(harness.stdin.take());
     assert!(harness.wait().await.unwrap().success());
 }
 
 pub(super) async fn native_worker() {
     let cwd = std::env::current_dir().unwrap();
-    let mut runtime = open(&cwd, e_adapter_dsh::configured_executable().unwrap());
+    let mut runtime = Probe::open(&cwd, e_adapter_dsh::configured_executable().unwrap());
     ready(&mut runtime).await;
+    println!("ready");
+    runtime.phase("installed DSH permission request", 12);
     input(&runtime, 1, "probe-approval");
-    let b = next(&mut runtime, |b| {
-        keyed(b, 1, |f| {
-            matches!(interaction(f), Some(InteractionEvent::Approval { .. }))
-        })
-    })
-    .await;
-    let (owner, review) = b
-        .facts
-        .iter()
-        .find_map(|p| match interaction(&p.fact) {
-            Some(InteractionEvent::Approval {
-                review: Some(r), ..
-            }) => Some((p.key.unwrap(), r)),
-            _ => None,
-        })
-        .unwrap();
+    let (owner, review) = loop {
+        let batch = next(&mut runtime).await;
+        if let Some(review) = batch
+            .facts
+            .into_iter()
+            .find_map(|p| match interaction(&p.fact) {
+                Some(InteractionEvent::Approval {
+                    review: Some(r), ..
+                }) if p.key.is_some_and(|k| k.operation == OperationId(1)) => {
+                    Some((p.key.unwrap(), r.clone()))
+                }
+                _ => None,
+            })
+        {
+            break review;
+        }
+    };
     assert!(review
         .fields
         .iter()
         .any(|f| f.value.contains("approval-fixture-only")));
+    println!("review");
     let key = DecisionKey {
         owner,
         kind: DecisionKind::Tool,
@@ -526,21 +732,37 @@ pub(super) async fn native_worker() {
         Some(Scope::Decision(key)),
         None,
     );
+    runtime.phase("installed DSH approval flush and settlement", 12);
     let mut written = false;
     let mut tool_succeeded = false;
+    let mut answer = String::new();
     let mut settled = false;
     while !(written && settled) {
-        let b = next(&mut runtime, |_| true).await;
-        written |= keyed(&b, 2, |f| matches!(f, Fact::ReplyWritten));
+        let b = next(&mut runtime).await;
+        assert!(
+            !keyed(&b, 2, |f| matches!(f, Fact::Refused(_))),
+            "native DSH rejected the scoped decision: {b:?}"
+        );
+        if keyed(&b, 2, |f| matches!(f, Fact::ReplyWritten)) {
+            assert!(!std::mem::replace(&mut written, true));
+        }
         tool_succeeded |= keyed(&b, 1, |f| {
             matches!(
                 timeline(f),
                 Some(TimelineFact::ToolResult {
+                    activity_id,
                     state: e_runtime::agent::ActivityState::Success,
                     ..
-                })
+                }) if activity_id == "toolu_probe_approval"
             )
         });
+        for p in &b.facts {
+            if p.key == Some(owner) {
+                if let Some(TimelineFact::AssistantMessage { text, .. }) = timeline(&p.fact) {
+                    answer.push_str(text);
+                }
+            }
+        }
         settled |= keyed(&b, 1, |f| {
             matches!(
                 interaction(f),
@@ -555,11 +777,27 @@ pub(super) async fn native_worker() {
         tool_succeeded,
         "native DSH did not run the approved one-time fixture tool"
     );
+    assert_eq!(answer, "reply probe-approval");
+    println!("approved");
+    runtime.phase("installed DSH follow-up answer", 12);
     input(&runtime, 3, "probe-second");
     observed_answer(&mut runtime, 3, "reply probe-second").await;
-    fs::write(cwd.join("native-cancel-ready"), "ready").unwrap();
+    println!("follow-up");
     let ticket = input(&runtime, 4, "probe-cancel");
-    wait_for_file(&cwd, "allow-native-cancel", "ready").await;
+    let signal = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        line
+    });
+    assert_eq!(
+        timeout(Duration::from_secs(12), signal)
+            .await
+            .expect("parent did not confirm the in-flight loopback request")
+            .unwrap()
+            .trim_end(),
+        "stop"
+    );
+    runtime.phase("installed DSH cancellation and cleanup", 18);
     submit(
         &runtime,
         5,

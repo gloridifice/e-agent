@@ -18,6 +18,9 @@ use sdk::{
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 struct Dsh;
 type Lease<Q> = sdk::OpLease<Dsh, Q>;
 type Context = sdk::Context<Dsh>;
@@ -86,6 +89,7 @@ struct Negative {
     id: Value,
     decision: Option<String>,
     method_error: bool,
+    repeated: bool,
 }
 
 struct Answer {
@@ -174,10 +178,11 @@ impl Protocol for Dsh {
             return Err(unconfirmed());
         };
         let a = reverse.prepared.remove(decision).ok_or_else(unconfirmed)?;
-        // Native completion may have retired the head between the pipe write and flush.
+        // The grant replaces a late refusal of the original call, not a refusal
+        // owed to a repeated call that arrived after the peer saw the grant bytes.
         reverse
             .refusals
-            .retain(|_, n| n.decision.as_deref() != Some(&decision.request));
+            .retain(|_, n| n.repeated || n.decision.as_deref() != Some(&decision.request));
         let Some(p) = foreground.as_mut().filter(|p| p.key == decision.owner) else {
             return Ok(vec![]);
         };
@@ -926,6 +931,7 @@ impl Reverse {
                 id,
                 decision,
                 method_error,
+                repeated: false,
             },
         );
         Ok(self.next)
@@ -1024,7 +1030,15 @@ fn reverse_call(
                 |r| &r.id == id,
                 Retire::Negative,
             )?);
-        } else if !s.reverse.refusals.values().any(|r| &r.id == id) {
+        }
+        if let Some(refusal) = s
+            .reverse
+            .refusals
+            .values_mut()
+            .find(|r| !r.method_error && &r.id == id)
+        {
+            refusal.repeated = true;
+        } else {
             out.push(s.reverse.refuse(id.clone(), None, false)?);
         }
     } else if let Some(pending) = (p.prompt.approvals.len() < 32)
