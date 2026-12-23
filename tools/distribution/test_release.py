@@ -19,7 +19,12 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from . import publish, release, signing
-from .build import Build, preview_number, workspace_version
+from .build import Build, key_fingerprint, preview_number, workspace_version
+
+
+def test_anchor():
+    return base64.b64encode(Ed25519PrivateKey.generate().public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode('ascii')
 
 
 class ReleaseContract(unittest.TestCase):
@@ -56,7 +61,7 @@ class ReleaseContract(unittest.TestCase):
             return revisions[key] if key in revisions else read_bytes(path)
 
         with (tempfile.TemporaryDirectory() as temp, patch.object(release, 'run', side_effect=run),
-              patch.object(Path, 'read_bytes', bytes_for)):
+              patch.object(Path, 'read_bytes', bytes_for), patch.dict(os.environ, UPDATE_PUBLIC_KEY=test_anchor())):
             stage = Path(temp)
             for name in release.ENGINES + ('vcruntime140.dll',):
                 (stage / name).write_bytes(b'unchanged binary input')
@@ -65,6 +70,10 @@ class ReleaseContract(unittest.TestCase):
             frontend_only = release.inputs(stage, build)
             self.assertEqual(before['server'], frontend_only['server'])
             self.assertNotEqual(before['client'], frontend_only['client'])
+            with patch.dict(os.environ, UPDATE_PUBLIC_KEY=test_anchor()):
+                rotated = release.inputs(stage, build)
+                self.assertEqual(frontend_only['server'], rotated['server'])
+                self.assertNotEqual(frontend_only['client'], rotated['client'])
             revisions[adapter] = b'new adapter'
             self.assertNotEqual(frontend_only['server'], release.inputs(stage, build)['server'])
 
@@ -147,21 +156,24 @@ class ReleaseContract(unittest.TestCase):
                 self.assertTrue(exe.samefile(stage / 'e-desktop.exe'))
                 return exe.read_text('utf-8')
 
+            key = test_anchor()
+            anchor = {'updateTrust': 'stable', 'updateKeySha256': key_fingerprint(key)}
             with (patch.object(release, 'baseline', side_effect=baseline),
                   patch.object(release, 'inputs', return_value={'client': 'unchanged', 'server': 'new'}),
                   patch.object(release.subprocess, 'check_output', side_effect=inspect),
-                  patch.dict(os.environ, RELEASE_TAG='v' + tag, GITHUB_REPOSITORY='test/repository')):
+                  patch.dict(os.environ, RELEASE_TAG='v' + tag, GITHUB_REPOSITORY='test/repository', UPDATE_PUBLIC_KEY=key)):
                 for version, variant, capabilities, channel in [(prior, 'preview', ['device-entry'], 'stable'),
                                                                 (prior, 'release', ['device-entry'], 'stable'),
                                                                 (tag, 'release', [], 'stable'),
-                                                                (prior, 'release', [], 'disabled')]:
+                                                                (prior, 'release', [], 'disabled'),
+                                                                (prior, 'release', ['update-rehearsal'], 'stable')]:
                     with self.subTest(version=version, variant=variant, capabilities=capabilities):
                         reused = json.dumps({'version': version, 'variant': variant, 'capabilities': capabilities,
-                                                 'channel': channel, 'previewTag': None})
+                                                 'channel': channel, 'previewTag': None, **anchor})
                         with self.assertRaisesRegex(ValueError, f'Expected Desktop release {prior}'):
                             release.prepare(stage, out, build)
                         self.assertEqual(list(out.iterdir()), [])
-                reused = json.dumps({'version': prior, 'variant': 'release', 'capabilities': [], 'channel': 'stable', 'previewTag': None})
+                reused = json.dumps({'version': prior, 'variant': 'release', 'capabilities': [], 'channel': 'stable', 'previewTag': None, **anchor})
                 release.prepare(stage, out, build)
                 manifest = json.loads((out / 'latest.json').read_text('utf-8'))
                 self.assertEqual(manifest['version'], tag)
@@ -238,8 +250,9 @@ class ReleaseContract(unittest.TestCase):
             for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt',
                          'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt', 'Inter-OFL.txt'):
                 (stage / 'licenses' / name).touch()
-            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry'],
-                            'channel': 'preview', 'previewTag': build.tag}
+            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
+                        'channel': 'preview', 'previewTag': build.tag, 'updateTrust': 'preview',
+                        'updateKeySha256': key_fingerprint(public)}
             with (patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
                   patch.object(release.subprocess, 'check_output', return_value=json.dumps(identity))):
                 release.prepare(stage, out, build)

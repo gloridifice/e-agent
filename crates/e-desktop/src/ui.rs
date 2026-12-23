@@ -310,6 +310,10 @@ impl Desktop {
                     cx,
                 ),
             );
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            bar = bar.children(self.update_button(w, cx));
+        }
         for (i, (text, menu)) in [
             (tr("文件", "File"), Menu::File),
             (tr("编辑", "Edit"), Menu::Edit),
@@ -332,6 +336,18 @@ impl Desktop {
                     .text_size(type_size(11.))
                     .text_color(rgb(colors.text_muted))
                     .child(tr("模拟数据", "Demo")),
+            );
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(tag) = self.update.label() {
+            bar = bar.child(
+                div()
+                    .ml(px(6.))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(type_size(11.))
+                    .text_color(rgb(colors.text_muted))
+                    .child(format!("{} · {tag}", tr("更新演练", "Update rehearsal"))),
             );
         }
         let drag = chrome::title_drag_space();

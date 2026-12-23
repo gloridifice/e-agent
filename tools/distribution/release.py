@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .build import ENGINES as SPEECH
 from .build import output as run
-from .build import preview_number, require, semver
+from .build import key_fingerprint, preview_number, publication_key, require, semver
 from .signing import verify
 
 TARGET = 'windows-x64'
@@ -56,7 +56,8 @@ def inputs(stage, build):
     server_names = {pkg['name'] for pkg in server_packages}
     server_paths = tuple(Path(pkg['manifest_path']).parent.relative_to(Path.cwd()).as_posix() + '/'
                          for pkg in server_packages) + ('.cargo/',)
-    client = dict(common, lock=lock, channel=build.channel, previewTag=build.preview_tag,
+    key = key_fingerprint(publication_key(build.channel)) if build.channel != 'disabled' else None
+    client = dict(common, lock=lock, channel=build.channel, previewTag=build.preview_tag, updateKey=key,
                   submodule=run('git', 'rev-parse', 'HEAD:vendor/yummy-gpui'),
                   engines={name: info((stage / name).read_bytes()) for name in ENGINES})
     server = dict(common, crt=info((stage / 'vcruntime140.dll').read_bytes()),
@@ -125,10 +126,14 @@ def manifest_path(out, build):
     return out / ('preview.json' if build.preview_tag else 'latest.json')
 
 
+def ipc_version():
+    return int(re.search(r'pub const PROTOCOL_VERSION: u32 = (\d+);',
+                         Path('crates/e-runtime/src/local_ipc.rs').read_text('utf-8'))[1])
+
+
 def prepare(stage, out, build):
     version = build.version
-    ipc = int(re.search(r'pub const PROTOCOL_VERSION: u32 = (\d+);',
-                        Path('crates/e-runtime/src/local_ipc.rs').read_text('utf-8'))[1])
+    ipc = ipc_version()
     with tempfile.TemporaryDirectory() as temp:
         previous = baseline(Path(temp), version) if build.mode == 'stable' else None
         parts = components(stage, Path(temp), version, inputs(stage, build), previous)
@@ -141,7 +146,12 @@ def prepare(stage, out, build):
                     'IPC change requires both components')
     manifest = dict(build.manifest(TARGET), ipcVersion=ipc, components=parts)
     manifest_path(out, build).write_text(json.dumps(manifest), 'utf-8')
-    for kind, files in [('client', CLIENT), ('update', FILES)]:
+    write_update_archives(stage, out, build)
+
+
+def write_update_archives(stage, out, build, *, client_only=False):
+    bundles = [('client', CLIENT)] if client_only else [('client', CLIENT), ('update', FILES)]
+    for kind, files in bundles:
         with ZipFile(out / names(build.label)[kind], 'w', compression=ZIP_DEFLATED) as archive:
             for name in files:
                 archive.write(stage / name, name)

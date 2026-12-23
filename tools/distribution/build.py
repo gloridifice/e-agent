@@ -1,4 +1,5 @@
 """Build identity and locked native builds shared by both desktop packagers."""
+import base64
 import hashlib
 import json
 import os
@@ -89,11 +90,11 @@ class Build:
 
     @property
     def channel(self):
-        return self.mode if self.tag else 'disabled'
+        return self.mode if self.tag and self.mode != 'rehearsal' else 'disabled'
 
     @property
     def preview_tag(self):
-        return self.tag if self.mode == 'preview' else None
+        return self.tag if self.mode in ('preview', 'rehearsal') else None
 
     @property
     def label(self):
@@ -107,15 +108,42 @@ class Build:
 
     def manifest(self, target):
         tag = self.tag or 'v' + self.version
-        return {'schemaVersion': 1, 'version': self.version, 'target': target, 'channel': self.mode,
+        channel = 'preview' if self.mode == 'rehearsal' else self.mode
+        return {'schemaVersion': 1, 'version': self.version, 'target': target, 'channel': channel,
                 'tag': tag, 'notes': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/tag/{tag}'}
 
-    def check(self, exe, built_version=None):
+    def check(self, exe, built_version=None, *, rehearsal_key=None):
         version = built_version or self.version
+        windows = exe.suffix.lower() == '.exe'
+        capabilities = [] if self.variant == 'release' else ['device-entry']
+        if windows and self.variant == 'preview':
+            capabilities.append('local-update')
+        trust, fingerprint = None, None
+        if self.mode == 'rehearsal':
+            require(windows and rehearsal_key, 'Rehearsal requires a Windows build and an explicit test anchor')
+            capabilities.append('update-rehearsal')
+            trust, fingerprint = 'rehearsal', key_fingerprint(rehearsal_key)
+        elif windows and self.channel != 'disabled':
+            trust, fingerprint = self.channel, key_fingerprint(publication_key(self.channel))
         expected = {'version': version, 'variant': self.variant, 'channel': self.channel,
-                    'capabilities': [] if self.variant == 'release' else ['device-entry'], 'previewTag': self.preview_tag}
+                    'capabilities': capabilities, 'previewTag': self.preview_tag,
+                    'updateTrust': trust, 'updateKeySha256': fingerprint}
         actual = json.loads(subprocess.check_output([exe.resolve(), '--build-info'], timeout=15))
         require(actual == expected, f'Expected Desktop {self.variant} {version} {expected}, got {actual!r}')
+
+
+def publication_key(channel):
+    name = 'UPDATE_PUBLIC_KEY' if channel == 'stable' else 'PREVIEW_UPDATE_PUBLIC_KEY'
+    key = os.getenv(name)
+    require(key, f'Missing {name} for the published Windows client')
+    return key
+
+
+def key_fingerprint(encoded):
+    prefix = bytes.fromhex('302a300506032b6570032100')
+    der = base64.b64decode(encoded, validate=True)
+    require(der.startswith(prefix) and len(der) == len(prefix) + 32, 'Expected Ed25519 SPKI')
+    return hashlib.sha256(der[len(prefix):]).hexdigest()
 
 
 def target_directory(build):
@@ -131,7 +159,11 @@ def helper_pins(directory, suffix=''):
 
 def build_clients(binaries, pins, build, cargo_target):
     env = dict(os.environ, **pins, E_DESKTOP_UPDATE_CHANNEL=build.channel)
-    env.pop('E_DESKTOP_PREVIEW_TAG', None)
+    for key in ('E_DESKTOP_PREVIEW_TAG', 'E_DESKTOP_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_TAG'):
+        env.pop(key, None)
+    if sys.platform == 'win32' and build.channel != 'disabled':
+        env['E_DESKTOP_PUBLIC_KEY'] = publication_key(build.channel)
+        key_fingerprint(env['E_DESKTOP_PUBLIC_KEY'])
     if build.preview_tag:
         env['E_DESKTOP_PREVIEW_TAG'] = build.preview_tag
     flags = ['cargo', 'build', '--locked', '--target-dir', cargo_target]

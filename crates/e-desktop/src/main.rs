@@ -34,6 +34,8 @@ mod shortcuts;
 mod statistics;
 mod theme;
 mod ui;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod update;
 mod voice;
 
 use anyhow::{Context as _, bail};
@@ -60,11 +62,28 @@ fn build_info() -> anyhow::Result<()> {
     } else {
         "release"
     };
-    let capabilities: &[&str] = if cfg!(any(debug_assertions, feature = "device-entry")) {
-        &["device-entry"]
-    } else {
-        &[]
-    };
+    let mut capabilities = Vec::new();
+    if cfg!(any(debug_assertions, feature = "device-entry")) {
+        capabilities.push("device-entry");
+    }
+    if cfg!(all(windows, target_arch = "x86_64", feature = "preview")) {
+        capabilities.push("local-update");
+    }
+    if cfg!(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "update-rehearsal"
+    )) {
+        capabilities.push("update-rehearsal");
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (preview_tag, (update_trust, update_key)) = (update::preview_tag(), update::trust_info()?);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let (preview_tag, update_trust, update_key) = (
+        option_env!("E_DESKTOP_PREVIEW_TAG"),
+        None::<&str>,
+        None::<String>,
+    );
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(
         &mut stdout,
@@ -73,7 +92,9 @@ fn build_info() -> anyhow::Result<()> {
             "variant": variant,
             "capabilities": capabilities,
             "channel": option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled"),
-            "previewTag": option_env!("E_DESKTOP_PREVIEW_TAG"),
+            "previewTag": preview_tag,
+            "updateTrust": update_trust,
+            "updateKeySha256": update_key,
         }),
     )?;
     writeln!(stdout)?;
@@ -86,6 +107,25 @@ fn main() -> anyhow::Result<()> {
     if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--build-info") {
         return build_info();
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (argv, restart, update_dir) = {
+        if args.peek().is_some_and(|arg| arg == update::WORKER_ARG) {
+            args.next();
+            return update::worker(args);
+        }
+        let restart = if args.peek().is_some_and(|arg| arg == update::RESTART_ARG) {
+            args.next();
+            Some(args.next().context("Missing restart identity")?)
+        } else {
+            None
+        };
+        let argv: Vec<_> = args.collect();
+        (argv, restart, None::<PathBuf>)
+    };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut args = argv.iter().cloned().peekable();
+    #[cfg(all(windows, target_arch = "x86_64", feature = "preview"))]
+    let mut update_dir = update_dir;
     #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
     if args.len() == 1 {
         match args.peek().and_then(|s| s.to_str()) {
@@ -124,6 +164,13 @@ fn main() -> anyhow::Result<()> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--hidden") => hidden = true,
+            #[cfg(all(windows, target_arch = "x86_64", feature = "preview"))]
+            Some("--update-dir") => {
+                anyhow::ensure!(update_dir.is_none(), "Select at most one update directory");
+                update_dir = Some(std::path::absolute(PathBuf::from(
+                    args.next().context("missing update directory")?,
+                ))?);
+            }
             Some("--mock") => {
                 sources += 1;
                 source = None;
@@ -149,6 +196,10 @@ fn main() -> anyhow::Result<()> {
                 println!(
                     "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE] [--hidden]\ne-desktop --build-info  Print build identity as JSON and exit.\nDefault: local e-server. --mock and --fixture never connect to the server.\n--hidden: Windows fixture testing over stdin/stdout (JSONL). Requires --mock or --fixture."
                 );
+                #[cfg(all(windows, target_arch = "x86_64", feature = "preview"))]
+                println!(
+                    "--update-dir DIR: use a local signed Windows update feed instead of GitHub."
+                );
                 return Ok(());
             }
             _ => bail!("unknown argument: {}", arg.to_string_lossy()),
@@ -156,12 +207,27 @@ fn main() -> anyhow::Result<()> {
     }
     let demo = sources != 0;
     anyhow::ensure!(!hidden || cfg!(windows), "--hidden requires Windows");
+    #[cfg(all(windows, target_arch = "x86_64", feature = "update-rehearsal"))]
+    let rehearsal = update_dir.is_some();
+    #[cfg(not(all(windows, target_arch = "x86_64", feature = "update-rehearsal")))]
+    let rehearsal = false;
     anyhow::ensure!(
-        !hidden || sources == 1,
+        !hidden || sources == 1 || (rehearsal && sources == 0),
         "--hidden requires exactly one of --mock or --fixture FILE"
     );
+    if rehearsal {
+        anyhow::ensure!(
+            !demo && state.is_none() && std::env::var_os("EAGENT_CONFIG_DIR").is_none(),
+            "Rehearsal requires the live driver and private portable storage, without overrides"
+        );
+    }
     let hidden = hidden || integration;
-    let scratch = (hidden && state.is_none())
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut updates =
+        update::Launch::new(update_dir, !demo && (!hidden || rehearsal), argv, restart)?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (update_ui, update_receipt) = updates.take_ui();
+    let scratch = (hidden && !rehearsal && state.is_none())
         .then(tempfile::tempdir)
         .transpose()?;
     if let Some(dir) = &scratch {
@@ -244,8 +310,17 @@ fn main() -> anyhow::Result<()> {
             .into(),
         );
         kit::open_window(options, cx, move |w, cx| {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Some(path) = update_receipt {
+                w.on_next_frame(move |_, cx| update::acknowledge(path, cx));
+            }
             cx.new(|cx| {
                 let mut desktop = Desktop::new(start, fonts, w, cx);
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    desktop.update = update_ui;
+                    desktop.start_update_checks(cx);
+                }
                 match drafts {
                     Some(Ok(drafts)) => desktop.drafts = Some(drafts),
                     Some(Err(error)) => {

@@ -39,6 +39,8 @@ pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
     Settings,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    DesktopUpdate,
     UsageStatistics,
     Setup,
     File,
@@ -78,6 +80,8 @@ impl Menu {
 #[derive(Clone)]
 enum Op {
     Add,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    RestartUpdate,
     UsageStatistics,
     New,
     Terminal(PanelPlace),
@@ -137,6 +141,8 @@ impl Op {
             MenuMark::Checked
         } else {
             match self {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                Self::RestartUpdate => MenuMark::Icon(Glyph::RefreshCw),
                 Self::Add => MenuMark::Icon(Glyph::Folder),
                 Self::UsageStatistics => MenuMark::Icon(Glyph::ChartNoAxesColumn),
                 Self::New => MenuMark::Icon(Glyph::Plus),
@@ -748,6 +754,8 @@ impl Desktop {
                     c.composer.selection = Some(route);
                 }
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Op::RestartUpdate => self.restart_for_update(w, cx),
             Op::Apply => unreachable!(),
         }
         if self.menu.is_none() {
@@ -974,6 +982,16 @@ impl Desktop {
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
             }
             Menu::Help => {}
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Menu::DesktopUpdate => {
+                add(tr("稍后", "Not now"), Op::Cancel);
+                if self
+                    .update_confirmation(_cx)
+                    .is_some_and(|(_, reason)| reason.is_none())
+                {
+                    add(tr("更新并重启", "Update and restart"), Op::RestartUpdate);
+                }
+            }
             Menu::ConfirmTerminal(k) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(
@@ -1261,6 +1279,17 @@ impl Desktop {
                 ),
                 size(px(250.), px(40.)),
             );
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if m == Menu::DesktopUpdate
+            && let Some((tag, reason)) = self.update_confirmation(cx)
+        {
+            return list.header(
+                column().p(px(10.)).gap(px(5.))
+                    .child(div().child(format!("{} · {tag}", tr("更新已验证", "Update verified"))))
+                    .child(div().text_color(rgb(if reason.is_some() { colors.warning } else { colors.text_secondary })).child(reason.unwrap_or_else(|| tr("只替换桌面程序，服务和数据不变。", "Only Desktop will restart. The service and your data stay in place.")))),
+                size(w.rem_size() * 23., w.rem_size() * 5.),
+            ).into_any_element();
         }
         if let Menu::ConfirmTerminal(k) = m {
             list = list.header(

@@ -50,6 +50,7 @@ jobs:
           E_VOICE_TARGET_DIR: ${{ runner.temp }}/ev-desktop
           GH_TOKEN: ${{ github.token }}
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
           BOOTSTRAP_TAG: ${{ vars.UPDATE_BOOTSTRAP_TAG }}
         run: python -I tools/package.py --mode "$MODE"
       - uses: actions/upload-artifact@v4

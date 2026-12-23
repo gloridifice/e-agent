@@ -69,6 +69,8 @@ pub struct Desktop {
     pub selection_owner: Option<base::TextSelectionScopeId>,
     pub selecting_text: bool,
     pub demo: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
     pub models: Vec<Route>,
     pub discovery: HashMap<e_runtime::BackendId, crate::port::Discovery>,
@@ -170,6 +172,43 @@ pub struct Startup {
 }
 
 impl Desktop {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn update_restart_blocker(&self, cx: &App) -> Option<&'static str> {
+        if !self.loaded
+            || self.setup.is_some()
+            || self.deleting_project.is_some()
+            || self.deleting_session.is_some()
+            || !self.deleting_temporary.is_empty()
+        {
+            return Some(tr(
+                "请先完成当前操作。",
+                "Finish the current Desktop operation first.",
+            ));
+        }
+        if !self.panels.is_empty() {
+            return Some(tr(
+                "请先关闭终端面板。",
+                "Close Desktop terminal panels first.",
+            ));
+        }
+        if self.chats.iter().any(|(&key, chat)| {
+            self.voice.active(key)
+                || chat.composer.pending.is_some()
+                || chat.composer.pending_upload.is_some()
+                || (self.is_open_chat(key)
+                    && (!chat.session.info.id.is_empty()
+                        || chat.busy()
+                        || chat.composer.has_draft(cx)
+                        || self.composer_activity.is_active(key)))
+        }) {
+            return Some(tr(
+                "请先保存工作并关闭会话标签页。",
+                "Save your work and close conversation tabs first.",
+            ));
+        }
+        None
+    }
+
     pub fn set_compact_tool_calls(&mut self, compact: bool, w: &Window) {
         if self.compact_tool_calls == compact {
             return;
@@ -354,6 +393,8 @@ impl Desktop {
             remote_visibility: Default::default(),
             devices: Default::default(),
             demo,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            update: Default::default(),
             commands,
             models: vec![],
             discovery: HashMap::new(),

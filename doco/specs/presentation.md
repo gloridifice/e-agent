@@ -127,6 +127,12 @@ Project rows show the current Git branch in muted text. Append `*` directly to t
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 
+### Windows Desktop updates
+
+On Windows x64, a newer signed release offers an action beside Settings. Discovery does not download or install the package. Click the arrow to transfer it, wait for verification, then click the ready check to open the confirmation menu. **Not now** or dismissing the menu keeps the verified download for the current launch. **Update and restart** is explicit; an open conversation, draft or terminal that prevents a safe restart has an explanation instead of an install action. Discovery and transfer never open a window or steal focus. Current and unconfigured builds have no update action. The offline rehearsal shows its current Preview tag in the title bar, before and after restart.
+
+Desktop validates an installed signed baseline, an advancing release and component identities, the platform and IPC version, the downloaded archive, and the executable inventory. Only Desktop is replaced, and only if every companion binary and the service are unchanged. Other updates require a manual installation. The updater does not stop the service or discard work. It retains a verified previous executable until the restarted window acknowledges startup. If the new process exits before acknowledging, the worker restores the previous file when it can do so safely. A timed-out but still-running process is never killed; keep the backup and diagnostic in the update staging directory.
+
 ### Desktop notifications
 
 Route Desktop feedback by what happened, regardless of whether a service reply or a local action reported it. Input validation, rejected submissions, draft imports and dictation feedback appear in the owning composer without clearing the draft or activating its conversation. Keep field-specific validation with its controls. Show connection problems, delivery uncertainty, decisions, retained transcript notices, retry and turn outcomes in their own context. Do not repeat them as transient window notices or derive notifications from history, unknown protocol payloads or agent text.

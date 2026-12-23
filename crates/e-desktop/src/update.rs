@@ -1,0 +1,254 @@
+//! Signed Windows x64 Desktop update. The service is never a replacement target.
+mod files;
+mod manifest;
+mod source;
+mod ui;
+mod worker;
+
+use anyhow::{Context as _, Result, ensure};
+use manifest::{Channel, Manifest, ReleaseId, Signed, Trust};
+use source::Source;
+use std::{ffi::OsString, fs::File, path::PathBuf, time::Duration};
+pub(crate) use ui::UpdateUi;
+pub(crate) use worker::acknowledge;
+
+pub(crate) const WORKER_ARG: &str = "--desktop-update-worker";
+pub(crate) const RESTART_ARG: &str = "--desktop-update-restart";
+
+pub(crate) fn preview_tag() -> Option<&'static str> {
+    #[cfg(feature = "update-rehearsal")]
+    {
+        option_env!("E_DESKTOP_REHEARSAL_TAG")
+    }
+    #[cfg(not(feature = "update-rehearsal"))]
+    {
+        option_env!("E_DESKTOP_PREVIEW_TAG")
+    }
+}
+
+pub(crate) fn channel() -> &'static str {
+    option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled")
+}
+
+fn trust() -> Result<Option<Trust>> {
+    #[cfg(feature = "update-rehearsal")]
+    {
+        ensure!(
+            channel() == "disabled",
+            "A rehearsal build cannot use a published channel"
+        );
+        Ok(Some(Trust::new(
+            Channel::Preview,
+            "rehearsal",
+            option_env!("E_DESKTOP_REHEARSAL_PUBLIC_KEY")
+                .context("No rehearsal signing key configured at build time")?,
+        )?))
+    }
+    #[cfg(not(feature = "update-rehearsal"))]
+    {
+        let (channel, label) = match channel() {
+            "stable" => {
+                ensure!(
+                    !cfg!(feature = "preview") && !cfg!(debug_assertions),
+                    "Stable requires a Release build"
+                );
+                (Channel::Stable, "stable")
+            }
+            "preview" => {
+                ensure!(
+                    cfg!(feature = "preview") && !cfg!(debug_assertions),
+                    "Preview requires an optimized Preview build"
+                );
+                (Channel::Preview, "preview")
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Trust::new(
+            channel,
+            label,
+            option_env!("E_DESKTOP_PUBLIC_KEY")
+                .context("No publication signing key configured at build time")?,
+        )?))
+    }
+}
+
+pub(crate) fn trust_info() -> Result<(Option<&'static str>, Option<String>)> {
+    Ok(trust()?.map_or((None, None), |t| (Some(t.label), Some(t.fingerprint()))))
+}
+
+fn running_tag(channel: Channel) -> Result<String> {
+    let tag = match channel {
+        Channel::Preview => preview_tag().context("No Preview build tag")?.to_owned(),
+        Channel::Stable => concat!("v", env!("CARGO_PKG_VERSION")).to_owned(),
+    };
+    ReleaseId::parse(channel, &tag)?;
+    Ok(tag)
+}
+
+#[derive(Clone)]
+struct Plan {
+    trust: Trust,
+    source: Source,
+    install: PathBuf,
+    tag: String,
+    args: Vec<OsString>,
+}
+
+#[derive(Clone)]
+struct Offer {
+    old: Signed,
+    new: Signed,
+    candidate: Manifest,
+}
+
+enum Discovery {
+    Current,
+    Offered(Box<Offer>),
+    Blocked(String),
+}
+
+impl Plan {
+    fn check(&self) -> Result<Discovery> {
+        let Some(new) = self.source.latest(&self.trust)? else {
+            return Ok(Discovery::Current);
+        };
+        let candidate = self.trust.verify(&new)?;
+        if candidate.id()? <= ReleaseId::parse(self.trust.channel, &self.tag)? {
+            return Ok(Discovery::Current);
+        }
+        let old = self.source.baseline(&self.trust, &self.tag)?;
+        let baseline = self.trust.verify(&old)?;
+        if let Err(error) = candidate.check_upgrade(&baseline, &self.tag) {
+            return Ok(Discovery::Blocked(format!("{error:#}")));
+        }
+        Ok(Discovery::Offered(Box::new(Offer {
+            old,
+            new,
+            candidate,
+        })))
+    }
+}
+
+pub(crate) struct Launch {
+    _guard: Option<File>,
+    ui: UpdateUi,
+    receipt: Option<PathBuf>,
+}
+
+impl Launch {
+    pub(crate) fn new(
+        local: Option<PathBuf>,
+        enabled: bool,
+        args: Vec<OsString>,
+        restart: Option<OsString>,
+    ) -> Result<Self> {
+        let Some(trust) = trust()? else {
+            ensure!(
+                local.is_none() && restart.is_none(),
+                "This build has no update trust configured"
+            );
+            return Ok(Self::disabled());
+        };
+        if !enabled && restart.is_none() {
+            ensure!(
+                local.is_none(),
+                "An update directory requires the live Desktop driver"
+            );
+            return Ok(Self::disabled());
+        }
+        #[cfg(feature = "update-rehearsal")]
+        ensure!(
+            local.is_some(),
+            "Use Start.cmd to select the offline test feed"
+        );
+        let exe = std::env::current_exe()?;
+        let install = match files::install_root(&exe) {
+            Ok(dir) => dir.to_owned(),
+            Err(_) if local.is_none() && restart.is_none() => return Ok(Self::disabled()),
+            Err(error) => return Err(error),
+        };
+        #[cfg(feature = "update-rehearsal")]
+        for marker in ["portable.bundle", "portable.flag"] {
+            files::open_regular(&install.join(marker))?;
+        }
+        let tag = running_tag(trust.channel)?;
+        #[cfg(not(feature = "preview"))]
+        ensure!(local.is_none(), "This build has no local update entry");
+        let source = match local {
+            #[cfg(feature = "preview")]
+            Some(path) => {
+                files::fixed_directory(&path)?;
+                Source::Local(path)
+            }
+            _ => Source::Remote,
+        };
+        let guard = match files::guard(&install, false) {
+            Ok(guard) => guard,
+            Err(error)
+                if !source.local()
+                    && restart.is_none()
+                    && error
+                        .downcast_ref::<std::io::Error>()
+                        .and_then(std::io::Error::raw_os_error)
+                        == Some(5) =>
+            {
+                return Ok(Self::disabled());
+            }
+            Err(error) => {
+                return Err(
+                    error.context("Desktop update is in progress or installation is not writable")
+                );
+            }
+        };
+        let (receipt, outcome) = if let Some(name) = restart {
+            let name = name
+                .to_str()
+                .filter(|name| files::is_stage_name(name))
+                .context("Invalid Desktop update restart identity")?;
+            let dir = install.join(name);
+            files::fixed_directory(&dir)?;
+            let outcome = files::read_small(&dir.join(worker::OUTCOME), 4096)
+                .ok()
+                .map(|s| String::from_utf8_lossy(&s).into_owned());
+            if outcome.is_none() {
+                worker::verify_restart(&dir, &trust, &tag)?;
+            }
+            (Some(dir.join(worker::READY)), outcome)
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            _guard: Some(guard),
+            ui: UpdateUi::new(
+                Plan {
+                    trust,
+                    source,
+                    install,
+                    tag,
+                    args,
+                },
+                outcome,
+            ),
+            receipt,
+        })
+    }
+
+    fn disabled() -> Self {
+        Self {
+            _guard: None,
+            ui: UpdateUi::default(),
+            receipt: None,
+        }
+    }
+
+    pub(crate) fn take_ui(&mut self) -> (UpdateUi, Option<PathBuf>) {
+        (std::mem::take(&mut self.ui), self.receipt.take())
+    }
+}
+
+pub(crate) fn worker(args: impl Iterator<Item = OsString>) -> Result<()> {
+    worker::run(args.collect())
+}
+
+const LOCAL_RECHECK: Duration = Duration::from_secs(20);
+const REMOTE_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
