@@ -252,3 +252,27 @@ pub struct Batch {
     pub sequence: u64,
     pub facts: Vec<Projection>,
 }
+
+impl Batch {
+    /// Fence the complete transition before any consumer applies a fact.
+    pub fn checked(
+        self,
+        binding: Binding,
+        previous: &mut u64,
+    ) -> Result<Vec<Projection>, RuntimeError> {
+        if previous.checked_add(1) != Some(self.sequence)
+            || self.facts.iter().any(|p| {
+                p.key.is_some_and(|key| key.binding != binding)
+                    || (p.key.is_none() && !matches!(p.fact, Fact::Evidence(_)))
+                    || matches!(p.fact.as_evidence(), Some(RuntimeEventKind::Operations(_)))
+            })
+        {
+            return Err(RuntimeError::new(
+                crate::RuntimeErrorKind::Uncertain,
+                "Invalid or incomplete worker transition",
+            ));
+        }
+        *previous = self.sequence;
+        Ok(self.facts)
+    }
+}

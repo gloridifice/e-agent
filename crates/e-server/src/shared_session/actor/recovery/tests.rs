@@ -1,5 +1,5 @@
 use super::*;
-use e_runtime::{spawn_runtime, RuntimeError};
+use e_runtime::{spawn_dispatch_runtime, RuntimeError};
 use std::path::Path;
 use tokio::time::timeout;
 
@@ -49,14 +49,17 @@ async fn conversation(
     .await?;
     actor.log = Some(log);
     let (observed, received) = mpsc::channel(8);
-    let worker = spawn_runtime(actor.allocate_binding()?, |mut endpoint| async move {
+    let worker = spawn_dispatch_runtime(actor.allocate_binding()?, |mut endpoint| async move {
         loop {
-            tokio::select! {
+            let command = tokio::select! {
                 _ = endpoint.shutdown.wait_for(|stop| *stop) => return cleanup,
-                Some(command) = endpoint.commands.recv() => {
-                    observed.try_send(command.command).expect("test observes dispatch");
-                }
-            }
+                Some(command) = endpoint.ports.ordinary.recv() => command,
+                Some(command) = endpoint.ports.control.recv() => command,
+                Some(command) = endpoint.ports.stop.recv() => command,
+            };
+            observed
+                .try_send(command.envelope.command)
+                .expect("test observes dispatch");
         }
     });
     actor.bindings.install(worker, None).await?;
@@ -83,6 +86,156 @@ async fn dispatched(received: &mut mpsc::Receiver<RuntimeCommand>) -> RuntimeCom
         .await
         .expect("native command deadline")
         .expect("native command")
+}
+
+#[tokio::test]
+async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() -> anyhow::Result<()>
+{
+    use e_runtime::operation::{
+        Attempt, Batch, Condition, Fact, HoldReason, Projection, Refusal, RunKey,
+    };
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut received) = conversation(root.path(), BackendId::Cursor, Ok(())).await?;
+    submit(&mut actor, 1, "first").await?;
+    actor.dispatch_queued().await?;
+    dispatched(&mut received).await;
+    let binding = actor.binding().unwrap();
+    let prompt = actor.scheduler.prompt().unwrap();
+    let batch = |sequence, facts: Vec<(OperationId, Fact)>| RuntimeEvent {
+        binding,
+        operation: None,
+        kind: RuntimeEventKind::Operations(Batch {
+            sequence,
+            facts: facts
+                .into_iter()
+                .map(|(operation, fact)| Projection {
+                    key: Some(Attempt {
+                        binding,
+                        operation,
+                        run: Some(RunKey(1)),
+                    }),
+                    fact,
+                })
+                .collect(),
+        }),
+    };
+    let interaction = |e| Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Interaction(e)));
+    let status = |s| {
+        Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Session(
+            SessionEvent::Status(s),
+        )))
+    };
+    let ready = |revision| Fact::ReadinessChanged {
+        condition: Condition::Steering,
+        revision,
+        ready: true,
+    };
+    actor
+        .native(batch(
+            1,
+            vec![
+                (prompt, Fact::Reserved),
+                (
+                    prompt,
+                    interaction(InteractionEvent::PromptDispatched {
+                        session_id: "native".into(),
+                        request_id: "first".into(),
+                        record_id: None,
+                    }),
+                ),
+                (
+                    prompt,
+                    interaction(InteractionEvent::PromptAdmission {
+                        session_id: "native".into(),
+                        request_id: "first".into(),
+                        expects_run: true,
+                    }),
+                ),
+                (prompt, status(AgentStatus::Running)),
+            ],
+        ))
+        .await?;
+    actor
+        .submit_ordinary(
+            2,
+            None,
+            "next".into(),
+            Route {
+                backend: actor.backend,
+                model: None,
+            },
+            PromptDelivery::Asap,
+        )
+        .await?;
+    submit(&mut actor, 3, "last").await?;
+    let id = actor.scheduler.head().unwrap().id;
+    for (sequence, refusal) in [
+        (
+            2,
+            Refusal::Unavailable {
+                reason: HoldReason::NotReady(Condition::Steering),
+                observed_revision: 0,
+            },
+        ),
+        (3, Refusal::Unsupported),
+    ] {
+        actor.dispatch_queued().await?;
+        assert!(matches!(
+            dispatched(&mut received).await,
+            RuntimeCommand::Agent(AgentRequest::Steer { .. })
+        ));
+        let steer = actor.scheduler.steer().unwrap();
+        actor
+            .native(batch(
+                sequence,
+                vec![(prompt, ready(sequence)), (steer, Fact::Refused(refusal))],
+            ))
+            .await?;
+        assert_eq!(actor.scheduler.head().unwrap().id, id);
+        assert_eq!(
+            actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+            1
+        );
+    }
+    actor
+        .native(batch(
+            4,
+            vec![(prompt, ready(4)), (prompt, status(AgentStatus::Running))],
+        ))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert_eq!(
+        actor
+            .submission_projection()
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect::<Vec<_>>(),
+        ["next", "last"]
+    );
+    assert!(actor.scheduler.steer().is_none());
+    actor
+        .native(batch(
+            5,
+            vec![
+                (prompt, status(AgentStatus::Idle)),
+                (
+                    prompt,
+                    interaction(InteractionEvent::PromptSettlement {
+                        session_id: "native".into(),
+                        request_id: "first".into(),
+                        confirmed: true,
+                    }),
+                ),
+            ],
+        ))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut received).await,RuntimeCommand::Agent(AgentRequest::Input{prompt}) if prompt.plain_text()==Some("next"))
+    );
+    assert_eq!(actor.scheduler.head().unwrap().id, id);
+    actor.stop_worker().await;
+    Ok(())
 }
 
 #[tokio::test]

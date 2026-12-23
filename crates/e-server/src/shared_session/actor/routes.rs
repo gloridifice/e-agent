@@ -209,6 +209,7 @@ impl Actor {
         if let Some(span) = retire {
             span.finish(retired.is_ok());
         }
+        self.reset_dispatch();
         self.log = Some(ready.log);
         self.discard_returning()?;
         self.tasks

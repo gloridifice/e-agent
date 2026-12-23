@@ -62,6 +62,7 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 ## 3. Switch service policy to operation results
 
 - [ ] 3.1 Integrate refusal settlement with the transcript and scheduler before enabling first attempts without preflight.
+  - Verification (reducer checkpoint): `cargo test --locked -j4 -p e-server --lib actor::recovery` passed 4 tests. The new controlled actor case failed before implementation at batch ingress. It now checks a readiness advance before refusal, a second attempt, unsupported hold through further progress, one unsettled original delivery, FIFO projection and ordinary dispatch of the same submission after settlement. Workspace formatting and `git diff --check` passed. Production still uses ordered workers; integrated write/history counts and remaining S03–S12 checks are pending.
   - Dependencies: 2.1, 2.2, 2.3, 2.4
   - Design: [steering transitions](implement.md#42-steering-waiting-and-bounded-retries)
   - Acceptance: A proven non-write closes only its prepared attempt; later ordinary input uses a new attempt with the same submission. Count native writes and history records. Keep a real `Flight::Steer` addressable even if projected as `Dispatched`; don't confuse it with an ordinary first prompt. Check wake-up ordering, no repeated retries, early removal, replacement binding and uncertain writes under [S03–S05, S11 and S12](specs/worker-dispatch.md#acceptance-scenarios).

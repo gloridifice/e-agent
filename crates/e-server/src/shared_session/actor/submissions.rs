@@ -549,7 +549,7 @@ impl Actor {
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
             can_steer: !refresh
-                && self.evidence.steering().is_ok()
+                && (self.scheduler.foreground.is_some() || self.evidence.steering().is_ok())
                 && self.log.as_ref().is_some_and(LiveTranscript::can_steer),
             collaboration_unconfirmed: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
@@ -641,11 +641,13 @@ impl Actor {
         let operation = self.dispatch_submission(head.id, request).await?;
         if steer {
             self.scheduler.steering(operation);
-            return self.phase(if self.evidence.clear_only {
-                SubmissionPhase::Steering
-            } else {
-                SubmissionPhase::Dispatched
-            });
+            return self.phase(
+                if self.scheduler.foreground.is_some() || self.evidence.clear_only {
+                    SubmissionPhase::Steering
+                } else {
+                    SubmissionPhase::Dispatched
+                },
+            );
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);

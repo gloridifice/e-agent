@@ -1,4 +1,5 @@
 use super::*;
+use e_runtime::operation::{Attempt, Condition, HoldReason, Refusal};
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
     shared_session::{SubmissionDisplay, SwitchNotice, WithdrawalReview},
@@ -19,6 +20,10 @@ pub(super) struct Scheduler {
     flight: Option<Flight>,
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
+    pub foreground: Option<Attempt>,
+    readiness: std::collections::HashMap<Condition, (u64, bool)>,
+    retry: Option<(Condition, u64)>,
+    observed: u64,
     interrupt: Option<Interrupt>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
@@ -509,7 +514,42 @@ impl Scheduler {
         self.expect_admission();
     }
 
+    pub fn set_foreground(&mut self, owner: Option<Attempt>) {
+        self.foreground = owner;
+        self.readiness.clear();
+        self.deferred = None;
+        self.retry = None;
+    }
+
+    pub fn readiness(&mut self, key: Attempt, condition: Condition, revision: u64, ready: bool) {
+        if self.foreground == Some(key)
+            && self
+                .readiness
+                .get(&condition)
+                .is_none_or(|(old, _)| *old < revision)
+        {
+            self.readiness.insert(condition, (revision, ready));
+        }
+    }
+
+    pub fn refused(&mut self, reason: &Refusal) -> anyhow::Result<()> {
+        self.defer_steer(None)?;
+        if let Refusal::Unavailable {
+            reason: HoldReason::NotReady(condition),
+            observed_revision,
+        } = reason
+        {
+            self.retry = Some((*condition, self.observed.max(*observed_revision)));
+        }
+        Ok(())
+    }
+
     pub fn steering(&mut self, operation: OperationId) {
+        self.observed = self
+            .readiness
+            .get(&Condition::Steering)
+            .map_or(0, |(rev, _)| *rev);
+        self.retry = None;
         self.flight = Some(Flight::Steer(operation));
         self.expect_admission();
     }
@@ -570,10 +610,7 @@ impl Scheduler {
             .context("Missing deferred submission")?;
         self.flight = None;
         self.admission = None;
-        if self.interrupt_after_steer
-            || Some(head.id) == self.discarded
-            || head.phase == SubmissionPhase::CancellingSteer
-        {
+        if self.interrupt_after_steer || Some(head.id) == self.discarded || withdrawn.is_some() {
             let id = head.id;
             self.remove(id);
             if let Some((_, ids)) = reviewed {
@@ -672,7 +709,12 @@ impl Scheduler {
                 return Ok(Interrupt);
             }
             if head.display.is_none()
-                && self.deferred != Some(head.id)
+                && (self.deferred != Some(head.id)
+                    || self.retry.is_some_and(|(c, rev)| {
+                        self.readiness
+                            .get(&c)
+                            .is_some_and(|(new, ready)| *ready && *new > rev)
+                    }))
                 && conditions.can_steer
                 && conditions.route_matches
             {

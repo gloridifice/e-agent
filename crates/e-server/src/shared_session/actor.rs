@@ -39,6 +39,7 @@ use super::{
     Command, Registry, Remote, Wire, HISTORY_REVIEW_PREFIX,
 };
 
+mod batches;
 mod bindings;
 mod branches;
 mod btw;
@@ -80,6 +81,7 @@ struct Actor {
     instance: u64,
     epoch: u64,
     operation: u64,
+    batch_sequence: u64,
     lease: Option<Conversation>,
     catalogued: bool,
     resources: super::ResourceStore,
@@ -690,6 +692,7 @@ impl Actor {
             temporary,
             pi_approval,
             operation: 0,
+            batch_sequence: 0,
             text: text::Jobs::load(lease.as_ref()).await?,
             btw: btw::Jobs::default(),
             native_compaction: None,
@@ -1810,6 +1813,15 @@ impl Actor {
             !self.bindings.cleanup_unconfirmed(),
             "Native process cleanup could not be verified"
         );
+        let target = match &request {
+            AgentRequest::Steer { .. } => self
+                .scheduler
+                .foreground
+                .and_then(|k| k.run)
+                .map(e_runtime::operation::Target::Run)
+                .unwrap_or_default(),
+            _ => Default::default(),
+        };
         let is_input = matches!(request, AgentRequest::Input { .. });
         let trust_send = is_input && self.workspace_trust.is_some();
         if trust_send {
@@ -1856,7 +1868,7 @@ impl Actor {
                         operation,
                         command: RuntimeCommand::Agent(request),
                     },
-                    Default::default(),
+                    target,
                     None,
                     None,
                 )
@@ -1885,7 +1897,24 @@ impl Actor {
         {
             return Ok(());
         }
-        match &event.kind {
+        if let RuntimeEventKind::Operations(batch) = event.kind {
+            ensure!(
+                !self.bindings.starting() && event.operation.is_none(),
+                "Unexpected operation batch before readiness"
+            );
+            return self.reduce_batch(event.binding, batch).await;
+        }
+        self.evidence_event(event.binding, event.operation, event.kind)
+            .await
+    }
+
+    async fn evidence_event(
+        &mut self,
+        binding: Binding,
+        operation: Option<OperationId>,
+        kind: RuntimeEventKind,
+    ) -> anyhow::Result<()> {
+        match &kind {
             RuntimeEventKind::Agent(AgentEvent::Interaction(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
             )) if self.history_access.reviewing() => {
@@ -1918,6 +1947,11 @@ impl Actor {
             _ => {}
         }
         if self.bindings.starting() {
+            let event = RuntimeEvent {
+                binding,
+                operation,
+                kind,
+            };
             if matches!(event.kind, RuntimeEventKind::WorkspaceTrustRequired) {
                 return self.review_workspace_trust(event);
             }
@@ -1951,10 +1985,9 @@ impl Actor {
             return Ok(());
         }
         if self.backend == BackendId::Codex {
-            self.native_children_unverified |= codex::observed_collaboration(&event.kind);
+            self.native_children_unverified |= codex::observed_collaboration(&kind);
         }
-        let operation = event.operation;
-        match event.kind {
+        match kind {
             RuntimeEventKind::CapabilitiesChanged(caps) if self.backend == BackendId::Codex => {
                 self.evidence.full_access &= caps.full_access;
             }
@@ -2035,7 +2068,7 @@ impl Actor {
                 }
             }
             RuntimeEventKind::SteerDeferred | RuntimeEventKind::SteerWithdrawn { .. } => {
-                let withdrawn = match event.kind {
+                let withdrawn = match kind {
                     RuntimeEventKind::SteerWithdrawn { attempt } => attempt,
                     _ => None,
                 };
@@ -2102,9 +2135,7 @@ impl Actor {
                 self.scheduler.finish_flight();
                 self.consumed_submission()?;
             }
-            RuntimeEventKind::Agent(AgentEvent::Mcp(mcp)) => {
-                self.observe_mcp(event.binding, mcp)?
-            }
+            RuntimeEventKind::Agent(AgentEvent::Mcp(mcp)) => self.observe_mcp(binding, mcp)?,
             RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error {
                 code,
                 message,
@@ -2436,7 +2467,7 @@ impl Actor {
                 }
             }
             RuntimeEventKind::Operations(_) => {
-                anyhow::bail!("Worker dispatch cutover is not active")
+                anyhow::bail!("Nested operation batch")
             }
             RuntimeEventKind::Error(error) => {
                 if operation.is_some() && self.scheduler.withdrawal_attempt() == operation {
@@ -2523,6 +2554,7 @@ impl Actor {
         self.text.reset_binding();
         self.tasks.bridge = None;
         self.evidence = Evidence::default();
+        self.reset_dispatch();
         self.scheduler.clear_echo();
         if let Err(error) = self.bindings.stop().await {
             let _ = self.broadcast(Update::Failure(error.to_string()));
