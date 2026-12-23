@@ -2059,6 +2059,29 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         act(&mut d, generation, 9, binding, select("second")).await,
         None
     );
+    while !matches!(next(&mut d).await, ServerMessage::Update {
+        update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+            request_id, session_id, ..
+        })), ..
+    } if request_id == "select-2" && session_id == session)
+    {}
+    let cancel = |id: &str| Action::CancelQuestions {
+        session_id: session.clone(),
+        request_id: id.into(),
+    };
+    assert_rejected(
+        &mut d,
+        generation,
+        10,
+        binding,
+        cancel("select-1"),
+        "Question is no longer pending",
+    )
+    .await;
+    assert_eq!(
+        act(&mut d, generation, 11, binding, cancel("select-2")).await,
+        None
+    );
     loop {
         if matches!(next(&mut d).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. }
             if matches!(&record.fact, TimelineFact::RunFinished))
@@ -2170,7 +2193,11 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         wire.lines()
             .filter(|line| line.starts_with("decision "))
             .collect::<Vec<_>>(),
-        ["decision confirm-1 true", "decision select-1 second"]
+        [
+            "decision confirm-1 true",
+            "decision select-1 second",
+            "decision select-2 cancelled"
+        ]
     );
     let mut rejoined = endpoint.connect().await.unwrap();
     rejoined
@@ -3055,6 +3082,14 @@ fn native_fixture(args: &[String]) {
             "extension_ui_response" if request["id"] == "select-1" => {
                 assert_eq!(request["value"], "second");
                 writeln!(wire, "decision select-1 second").unwrap();
+                emit(
+                    json!({"type":"extension_ui_request","id":"select-2","method":"select","title":"Pick fixture value","options":["first", "second"]}),
+                );
+            }
+            "extension_ui_response" if request["id"] == "select-2" => {
+                assert_eq!(request["cancelled"], true);
+                assert!(request.get("value").is_none());
+                writeln!(wire, "decision select-2 cancelled").unwrap();
                 let next_command = Path::new("early-receipt").exists().then(|| {
                     let started = bridge.ok(json!({"action":"command", "call_id":"next", "command":"printf next"}));
                     let task_id = started["task_id"].clone();

@@ -1,5 +1,5 @@
 use super::*;
-use e_runtime::{CommandEnvelope, RuntimeCommand};
+use e_runtime::{AgentRequest, CommandEnvelope, RuntimeCommand};
 use std::{future::Future, io, pin::Pin, task::Poll};
 use tokio::{io::AsyncWrite, sync::oneshot, time::timeout};
 
