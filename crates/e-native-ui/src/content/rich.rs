@@ -10,6 +10,8 @@ pub trait Host: Clone + Send + Sync + 'static {
         view
     }
 
+    fn table_pending(&self) {}
+
     fn table(
         &self,
         raw: SharedString,
@@ -262,8 +264,15 @@ impl<H: Host> MarkdownPlugin for Table<H> {
         let (display, extensions) =
             self.0
                 .table(raw.clone(), inner_extensions(), offset, window, cx);
+        let state = window.use_keyed_state(("table", offset), cx, |_, cx| {
+            base::TextViewState::markdown("", cx)
+        });
+        state.update(cx, |state, cx| state.set_text(&display, cx));
+        if !display.is_empty() && state.read(cx).rendered_text().source().is_empty() {
+            self.0.table_pending();
+        }
         let table = view(
-            base::TextView::markdown(("table", offset), display).table_actions(|_, window, cx| {
+            base::TextView::new(&state).table_actions(|_, window, cx| {
                 // gpui-base 0.11 keys the handle by source start. This nested view
                 // contains just the table, so its local start is always zero.
                 let scroll = window

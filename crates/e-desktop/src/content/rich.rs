@@ -4,11 +4,26 @@ use e_native_ui::content::rich;
 use links::icons::Icons;
 pub(super) use rich::{prose, thinking_excerpt};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Default)]
+pub(crate) struct PendingLayout(Arc<AtomicBool>);
+
+impl PendingLayout {
+    pub(crate) fn ready(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn mark(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone)]
 struct Resources {
     cwd: Option<Arc<Path>>,
     images: Option<crate::ui::ReplyImages>,
+    layout: Option<PendingLayout>,
 }
 
 impl rich::Host for Resources {
@@ -16,6 +31,12 @@ impl rich::Host for Resources {
         let cwd = self.cwd.clone();
         view.link_tooltip(links::tooltip)
             .on_link_click(move |url, event, w, cx| links::click(url, event, cwd.as_deref(), w, cx))
+    }
+
+    fn table_pending(&self) {
+        if let Some(layout) = &self.layout {
+            layout.mark();
+        }
     }
 
     fn table(
@@ -58,6 +79,7 @@ impl MarkdownWorkspace {
         let markdown = rich::Markdown::new(Resources {
             cwd: cwd.clone(),
             images: None,
+            layout: None,
         });
         let no_links = markdown.clone().plugin(Icons::default());
         Self {
@@ -78,13 +100,28 @@ impl MarkdownWorkspace {
         images: Option<crate::ui::ReplyImages>,
         cx: &App,
     ) -> base::TextView {
-        let markdown = if let Some(images) = images {
-            rich::Markdown::new(Resources {
+        self.reply(view, icons, images, None, cx)
+    }
+
+    pub(super) fn reply(
+        &self,
+        view: base::TextView,
+        icons: Icons,
+        images: Option<crate::ui::ReplyImages>,
+        layout: Option<PendingLayout>,
+        cx: &App,
+    ) -> base::TextView {
+        let markdown = if images.is_some() || layout.is_some() {
+            let markdown = rich::Markdown::new(Resources {
                 cwd: self.cwd.clone(),
-                images: Some(images.clone()),
+                images: images.clone(),
+                layout,
             })
-            .plugin(icons)
-            .plugin(images)
+            .plugin(icons);
+            match images {
+                Some(images) => markdown.plugin(images),
+                None => markdown,
+            }
         } else if icons.is_empty() {
             self.no_links.clone()
         } else {

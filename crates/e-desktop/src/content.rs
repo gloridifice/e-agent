@@ -498,6 +498,8 @@ impl ToolSummaryLabel {
 }
 
 pub(crate) struct TranscriptFrame {
+    pub pending_layout:
+        Rc<std::cell::RefCell<std::collections::HashMap<usize, rich::PendingLayout>>>,
     pub callbacks: callback::Frame,
     pub clock: AnimationClock,
     pub reveal: Reveal,
@@ -933,7 +935,25 @@ pub fn transcript(
                             (body, prose, icons, images)
                         })
                     });
-                let state = reveal.reply(token, prose, window, cx);
+                let state = reveal.reply(token, prose.clone(), window, cx);
+                // The reply and its nested tables can finish parsing on different frames.
+                let layout = row_index.and_then(|row| {
+                    let pending =
+                        !prose.is_empty() && state.read(cx).rendered_text().source().is_empty();
+                    let tables = prose.contains('|');
+                    if !pending && !tables {
+                        return None;
+                    }
+                    let layout = rich::PendingLayout::default();
+                    if pending {
+                        layout.mark();
+                    }
+                    frame
+                        .pending_layout
+                        .borrow_mut()
+                        .insert(row, layout.clone());
+                    tables.then_some(layout)
+                });
                 let replies = chat.transcript.citation_replies.clone();
                 let measured = state.clone();
                 let scroll = chat.viewport.scroll.clone();
@@ -987,7 +1007,7 @@ pub fn transcript(
                                 }
                             })
                         })
-                        .child(chat.markdown().view(reply, icons, images, cx)),
+                        .child(chat.markdown().reply(reply, icons, images, layout, cx)),
                 );
                 stack = stack.child(
                     h_flex()

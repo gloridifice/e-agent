@@ -1462,6 +1462,46 @@ fn virtual_tool_tail_keeps_preview_while_responding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scrollback_crosses_long_replies_without_skipping_pixels(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let table = "| Step | Description |\n|---|---|\n".to_owned()
+        + &"| Build | A long description that pushes the table past synchronous parsing. |\n"
+            .repeat(70);
+    let mut items = vec![Item::User("start".into()), Item::Answer(table.into())];
+    items.extend((0..36).map(|i| Item::User(format!("message {i}"))));
+    items.push(Item::Answer("Last reply.\n\n".repeat(34).into()));
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let k = app.k;
+    let list = cx.update(|cx| app.view.read(cx).chats[&k].viewport.list.clone().unwrap());
+    let position = list.viewport_bounds().center();
+    let step = 190.;
+    for i in 1..=24 {
+        cx.update_window(app.handle, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(step))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let gap = cx.update(|cx| app.view.read(cx).chats[&k].viewport.bottom_gap());
+        let expected = step * i as f32;
+        assert!(
+            (gap - expected).abs() < 1.,
+            "expected {expected}px, got {gap}px"
+        );
+    }
+    assert_eq!(list.logical_scroll_top().item_ix, 1);
+}
+
+#[gpui::test]
 fn scrollback_requests_history_and_keeps_the_reading_position(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let k = app.k;

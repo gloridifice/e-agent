@@ -335,6 +335,7 @@ fn transcript_frame(
     );
     // GPUI holds the list's mutable borrow while rendering rows.
     content::TranscriptFrame {
+        pending_layout: Default::default(),
         callbacks: c.motion.callbacks.frame(animate && c.viewport.at_end(), w),
         clock,
         reveal,
@@ -418,6 +419,13 @@ fn chat(
         c.gallery.dirty = true;
     }
     let viewport = if let Some(state) = c.viewport.list.clone() {
+        let pending = frame.transcript.pending_layout.clone();
+        state.set_item_measurement_readiness(move |index, _| {
+            pending
+                .borrow()
+                .get(&index)
+                .is_none_or(|layout| layout.ready())
+        });
         let view = cx.weak_entity();
         let frame = std::rc::Rc::new(frame);
         let measure = frame.clone();
