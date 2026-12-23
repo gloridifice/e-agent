@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use e_runtime::{
     agent::{InteractionEvent, TimelineEvent, TimelineFact},
+    shared_session::ChildTaskStatus,
     AgentEvent, BackendId, OperationId, PromptInput,
 };
 use tokio::time::Instant;
@@ -105,12 +106,20 @@ pub(super) fn first_line(result: Option<&str>) -> Option<String> {
         })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CallbackTarget {
+    Pi,
+    Native { managed: bool },
+}
+
 impl CallbackBatch {
     pub(super) async fn reserve(
         lease: &Conversation,
         owner: &Parent,
-    ) -> anyhow::Result<Option<(Self, Vec<AppTask>)>> {
-        const MAX_COMMANDS: u32 = 4;
+        rows: &[ChildTaskStatus],
+        target: CallbackTarget,
+    ) -> anyhow::Result<Option<(Self, String)>> {
+        const MAX_COMMANDS: u32 = 16;
         const BATCH_BYTES: usize = 64 * 1024;
         let mut tasks = lease
             .pending_task_results(owner.binding.clone(), owner.epoch as i64, MAX_COMMANDS)
@@ -118,18 +127,24 @@ impl CallbackBatch {
         let Some(head) = tasks.first() else {
             return Ok(None);
         };
+        let format = |task: &AppTask| {
+            let label = rows.iter().find(|row| row.task == task.id.as_str());
+            result_prompt(task, label.map(|row| row.label.as_str()), target)
+        };
         let command = head.target_agent == "command";
         let mut take = 1;
+        let mut prompt = format(head);
         if command && head.parent_run.is_some() {
-            let mut bytes = result_prompt(head, true).len();
             for task in tasks.iter().skip(1) {
                 if task.target_agent != "command" || task.parent_run != head.parent_run {
                     break;
                 }
-                bytes += 1 + result_prompt(task, true).len();
-                if bytes > BATCH_BYTES {
+                let member = format(task);
+                if prompt.len() + 1 + member.len() > BATCH_BYTES {
                     break;
                 }
+                prompt.push('\n');
+                prompt.push_str(&member);
                 take += 1;
             }
         }
@@ -149,7 +164,7 @@ impl CallbackBatch {
                 command,
                 entered: false,
             },
-            tasks,
+            prompt,
         )))
     }
 
@@ -213,18 +228,14 @@ impl NativeDelivery {
     pub async fn begin(
         lease: &Conversation,
         owner: &Parent,
+        rows: &[ChildTaskStatus],
         managed: bool,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
-        let Some((batch, tasks)) = CallbackBatch::reserve(lease, owner).await? else {
+        let Some((batch, prompt)) =
+            CallbackBatch::reserve(lease, owner, rows, CallbackTarget::Native { managed }).await?
+        else {
             return Ok(None);
         };
-        let prompt = PromptInput::text(
-            tasks
-                .iter()
-                .map(|task| result_prompt(task, managed))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
         Ok(Some((
             Self {
                 batch,
@@ -233,7 +244,7 @@ impl NativeDelivery {
                 deadline: Instant::now() + Duration::from_secs(15 * 60),
                 timing: CallbackTiming::new(),
             },
-            prompt,
+            PromptInput::text(prompt),
         )))
     }
 
@@ -324,4 +335,91 @@ impl NativeDelivery {
         self.timing.received(consumed);
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn callback_reservation_does_not_cross_runs_children_or_epochs() -> anyhow::Result<()> {
+    use crate::storage::{
+        Binding, BindingId, ConversationId, RecordId, RunId, Store, TaskAdmission,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(Some(temp.path().join("state"))).await?;
+    let lease = store
+        .create(
+            ConversationId::random()?,
+            temp.path().into(),
+            "Batches".into(),
+        )
+        .await?;
+    let binding = BindingId::random()?;
+    lease
+        .add_binding(Binding {
+            id: binding.clone(),
+            agent_instance: "pi".into(),
+            compatibility: "test".into(),
+            native: None,
+        })
+        .await?;
+    lease
+        .activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let owner = Parent {
+        binding,
+        epoch: 2,
+        run: None,
+    };
+    let runs = [RunId::random()?, RunId::random()?];
+    let ids = (1..=6)
+        .map(|n| TaskId::parse(&format!("{n:032x}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (i, id) in ids.iter().enumerate() {
+        let child = i == 4;
+        let admission = TaskAdmission {
+            id: id.clone(),
+            parent_binding: owner.binding.clone(),
+            parent_epoch: if i == 0 { 1 } else { 2 },
+            parent_run: Some(runs[usize::from(i >= 3)].clone()),
+            target_agent: if child { "pi" } else { "command" }.into(),
+            prompt_summary: "Fixture".into(),
+            workspace: temp.path().into(),
+        };
+        if child {
+            lease.queue_task(admission).await?;
+        } else {
+            lease.queue_command(admission).await?;
+        }
+        lease
+            .transition_task_child(id.clone(), State::Queued, State::Running, None, None)
+            .await?;
+        SessionCallback {
+            state: State::Completed,
+            result: Some("Fixture result".into()),
+            reason: None,
+        }
+        .enqueue(&lease, id.clone(), State::Running)
+        .await?;
+    }
+    for expected in [1..3, 3..4, 4..5, 5..6] {
+        let (batch, prompt) = CallbackBatch::reserve(&lease, &owner, &[], CallbackTarget::Pi)
+            .await?
+            .unwrap();
+        let delivered = prompt
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .map(|entry| TaskId::parse(entry["task_id"].as_str().unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(delivered, ids[expected]);
+        batch.finish(&lease, true).await?;
+    }
+    assert!(
+        CallbackBatch::reserve(&lease, &owner, &[], CallbackTarget::Pi)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        lease.task(ids[0].clone()).await?.unwrap().delivery_state,
+        TaskDeliveryState::Pending
+    );
+    Ok(())
 }

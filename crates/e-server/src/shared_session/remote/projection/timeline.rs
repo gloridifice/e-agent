@@ -12,6 +12,8 @@ pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEn
     let fact = match &entry.fact {
         HistoryFact::User(body) => HistoryFact::User(prompt(body, receipts)),
         HistoryFact::Assistant(body) => HistoryFact::Assistant(text(body)),
+        HistoryFact::CallbackBatch(rows) => HistoryFact::CallbackBatch(super::callback_rows(rows)),
+        HistoryFact::CallbackSilent => HistoryFact::CallbackSilent,
         HistoryFact::Btw(_) | HistoryFact::Notice(_) => {
             HistoryFact::Notice("Session update".into())
         }

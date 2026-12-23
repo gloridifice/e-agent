@@ -95,6 +95,13 @@ impl AppTaskStrip {
         }
     }
 
+    pub(crate) fn slot(&self, id: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.task.slot)
+    }
+
     pub(crate) fn entries(&self) -> impl Iterator<Item = &DelegatedTask> {
         self.entries.iter().map(|entry| &entry.task)
     }

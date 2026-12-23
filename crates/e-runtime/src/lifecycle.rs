@@ -352,6 +352,8 @@ pub enum RuntimeEventKind {
         task: String,
         receipt: String,
     },
+    /// The shared Pi worker reported an aborted enclosing run before RunFinished.
+    PiRunAborted,
     Error(RuntimeError),
 }
 

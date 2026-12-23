@@ -70,6 +70,17 @@ node $runner run --plan target/local/plan.json
 
 `fixture` replays Preview privacy and sidebar tasks without a service. `offline` uses the actual local Desktop, service and installed Pi, Codex and DSH CLIs with disposable profiles and loopback model endpoints. Use trusted executables; directory isolation is not a sandbox. Offline cases exercise both directions of handoff, separate chats, interruption and queueing. Pi supplies the deterministic file and shell tools, history, delegation, independent launch and command cases. Full also checks queued handoffs, alias resolution, failed reads, refusal of unplanned launches, a deliberately unavailable handoff target, paused wake-ups and late child results. A disposable Pi fixture exits during a pending write review to check withdrawal without approval or replay. DSH covers an exact `deepseek-official/deepseek-v4-flash` selection with low effort, chat and reopen, directed handoffs, interruption, queueing, a native read and a denied shell review, and managed delegation. `history-dsh` exercises model-facing search/read. Select `spawn-dsh-pi` or `spawn-dsh-codex` explicitly for an independent launch; DSH is not itself an independent session target. These cases do not establish hosted behavior.
 
+### Callback batch rendering
+
+Build matching applications and service (`cargo build --locked -p e-agent -p e-desktop --bin e --bin e-server --bin e-desktop`). With the installed Pi CLI and Bash available, run each mode from an interactive terminal:
+
+```powershell
+node tools/acceptance/callback-batches.mjs desktop
+node tools/acceptance/callback-batches.mjs tui
+```
+
+The runner uses disposable application and Pi profiles and a loopback model, not hosted inference. Select `acceptance/baseline` and send `QA_CALLBACK_BATCHES`. Compare the 16-row and 4-row groups against `groups.jsonl`; scroll up if needed. On Desktop check a row's **Open log** action. Wait for one silent notice after the second group. Send `QA_CALLBACK_VISIBLE` in the same conversation; the previous notice stays, but the new turn has no notice after `QA_VISIBLE_CALLBACK_REPLY`. Capture live evidence, close normally, then reopen without sending (Desktop: select the saved chat from the sidebar). Compare order, intra- versus inter-batch spacing, notices and log affordance on replay. The runner prints its evidence directory. For Chinese, pass `target/debug zh-CN` after the mode and use the Desktop language picker if Desktop is still in English. Loopback request logs do not establish rendered acceptance.
+
 ### Thinking compatibility
 
 For [A11 and A12](../specs/agent-admission.md#required-outcomes), record the CLI version, route and observed mode: streamed text, streamed summary, completed block or progress only. Model effort controls and a field named `thinking` alone are not proof of display permission. Establish which fields the native interface publishes to the user. Do not treat missing evidence as proof that a feature is unavailable.

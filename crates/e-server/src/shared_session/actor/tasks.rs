@@ -1,11 +1,17 @@
 mod session;
-use crate::{delegation::command, storage::RunId};
+use crate::{
+    delegation::command,
+    storage::{Record, RecordContent, RecordId, RunId, Watermark},
+};
 use std::path::PathBuf;
 use tokio::sync::watch;
 
 use anyhow::{ensure, Context};
 use e_runtime::{
-    agent::ModelSelection,
+    agent::{
+        timeline::{ContentBlock, LifecycleOutcome, TurnStop},
+        InteractionEvent, ModelSelection, TimelineEvent, TimelineFact,
+    },
     shared_session::{
         ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, TaskReturn, Update,
     },
@@ -37,6 +43,8 @@ pub(super) struct Tasks {
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
     delivery: Option<NativeDelivery>,
+    callback: Option<CallbackObservation>,
+    trailing_silence: Option<Watermark>,
     pub bridge: Option<(Binding, Bridge)>,
     pub aliases: Option<Snapshot>,
     pending_results: bool,
@@ -66,12 +74,16 @@ impl TaskDisplays {
     }
 
     fn entered(&mut self, previews: &[delegation::CallbackPreview]) -> Vec<TaskReturn> {
+        let Some(lead) = previews.first() else {
+            return Vec::new();
+        };
         previews
             .iter()
             .filter_map(|preview| {
                 let row = self.remove_callback(&preview.id)?;
                 Some(TaskReturn {
                     task: row.task,
+                    batch: Some(lead.id.as_str().into()),
                     label: row.label,
                     succeeded: preview.succeeded,
                     first_line: preview.first_line.clone(),
@@ -79,6 +91,81 @@ impl TaskDisplays {
                 })
             })
             .collect()
+    }
+}
+
+struct CallbackObservation {
+    batch: TaskId,
+    visible: bool,
+    failed: bool,
+    pi_completed: bool,
+}
+
+impl CallbackObservation {
+    // True only on the first visible activity. A tool draft is not a call.
+    fn observe(&mut self, event: &AgentEvent) -> bool {
+        let fact = match event {
+            AgentEvent::Interaction(InteractionEvent::Error { .. }) => {
+                self.failed = true;
+                return false;
+            }
+            AgentEvent::Timeline(TimelineEvent::Append(record)) => match &record.fact {
+                TimelineFact::ToolSnapshot { fact, .. } => fact.as_ref(),
+                fact => fact,
+            },
+            _ => return false,
+        };
+        let visible = match fact {
+            TimelineFact::AssistantChunk {
+                text, reasoning, ..
+            } => !text.trim().is_empty() || !reasoning.trim().is_empty(),
+            TimelineFact::AssistantMessage {
+                text,
+                reasoning,
+                content,
+                ..
+            } => {
+                !text.trim().is_empty()
+                    || !reasoning.trim().is_empty()
+                    || content.iter().any(|part| match part {
+                        ContentBlock::Text(text) | ContentBlock::Reasoning(text) => {
+                            !text.trim().is_empty()
+                        }
+                        ContentBlock::Image { .. } => true,
+                        ContentBlock::Custom { .. } => false,
+                    })
+            }
+            TimelineFact::ToolCall(_)
+            | TimelineFact::ToolResult { .. }
+            | TimelineFact::SubagentStarted { .. } => true,
+            TimelineFact::TurnEnd {
+                reason,
+                error_message,
+                error_code,
+            } => {
+                let reason = reason.as_deref();
+                self.failed |= error_message.is_some()
+                    || error_code.is_some()
+                    || reason.is_some_and(|reason| {
+                        reason == "error" || TurnStop::from_reason(reason).is_some()
+                    });
+                self.pi_completed = reason == Some("stop");
+                false
+            }
+            TimelineFact::ResponseMetrics {
+                outcome: Some(LifecycleOutcome::Failure | LifecycleOutcome::Cancelled),
+                ..
+            } => {
+                self.failed = true;
+                false
+            }
+            _ => false,
+        };
+        visible && self.activity()
+    }
+
+    fn activity(&mut self) -> bool {
+        !std::mem::replace(&mut self.visible, true)
     }
 }
 
@@ -132,7 +219,8 @@ impl Tasks {
         parent: &Parent,
     ) -> anyhow::Result<Option<PromptInput>> {
         let Some((delivery, prompt)) =
-            NativeDelivery::begin(lease, parent, self.bridge.is_some()).await?
+            NativeDelivery::begin(lease, parent, &self.displays.rows, self.bridge.is_some())
+                .await?
         else {
             self.pending_results = false;
             return Ok(None);
@@ -175,6 +263,7 @@ impl Tasks {
         aliases: Option<Snapshot>,
     ) {
         self.coordinator.retire_parent();
+        self.callback = None;
         self.launches.clear();
         self.limits.clear();
         self.bridge = bridge.map(|bridge| (binding, bridge));
@@ -569,6 +658,18 @@ impl Actor {
             let _ = reply.send(Response::run_pending());
             return;
         }
+        if !matches!(action, Action::Receipt { .. } | Action::RefreshAliases)
+            && self.tasks.active_callback().is_some()
+            && self
+                .tasks
+                .callback
+                .as_mut()
+                .is_some_and(CallbackObservation::activity)
+        {
+            if let Err(error) = self.update_callback_silence(None).await {
+                eprintln!("Could not update callback history: {error}");
+            }
+        }
         if matches!(action, Action::SpawnSession { .. }) {
             match self.start_independent(&parent, &caller, action).await {
                 Ok(monitor) => session::reply_to_launch(monitor, reply),
@@ -831,6 +932,9 @@ impl Actor {
                     )
                     .await?;
                 self.discard_callbacks(discarded)?;
+                if consumed {
+                    self.finish_callback_display(true).await?;
+                }
                 let status = if consumed { "consumed" } else { "accepted" };
                 Ok(json!({"task_id": task.id, "status":status}))
             }
@@ -1009,11 +1113,86 @@ impl Actor {
         Ok(())
     }
 
-    fn publish_callbacks(&mut self, rows: Vec<TaskReturn>) -> anyhow::Result<()> {
-        if !rows.is_empty() {
-            self.broadcast(Update::CallbackEntered(rows))?;
+    async fn publish_callbacks(&mut self, rows: Vec<TaskReturn>) -> anyhow::Result<()> {
+        let Some(lead) = rows.first().and_then(|row| row.batch.as_deref()) else {
+            return Ok(());
+        };
+        let batch = TaskId::parse(lead)?;
+        let binding = self
+            .log
+            .as_ref()
+            .expect("callback transcript")
+            .task_parent()
+            .0;
+        self.lease
+            .as_ref()
+            .expect("callback lease")
+            .append(Record {
+                id: RecordId::random()?,
+                binding,
+                run: None,
+                native_item: None,
+                content: RecordContent::CallbackBatch { rows: rows.clone() },
+                attachments: Vec::new(),
+            })
+            .await?;
+        self.tasks.callback = Some(CallbackObservation {
+            batch,
+            visible: false,
+            failed: false,
+            pi_completed: false,
+        });
+        self.broadcast(Update::CallbackEntered(rows))
+    }
+
+    async fn update_callback_silence(&mut self, batch: Option<TaskId>) -> anyhow::Result<()> {
+        let remove = self.tasks.trailing_silence;
+        if remove.is_none() && batch.is_none() {
+            return Ok(());
+        }
+        let add = batch.map(|batch| {
+            (
+                self.log
+                    .as_ref()
+                    .expect("callback transcript")
+                    .task_parent()
+                    .0,
+                batch,
+            )
+        });
+        let add = self
+            .lease
+            .as_ref()
+            .expect("callback lease")
+            .update_callback_silence(remove, add)
+            .await?;
+        self.tasks.trailing_silence = add;
+        self.broadcast(Update::CallbackSilence {
+            remove: remove.map(Watermark::sequence),
+            add: add.map(Watermark::sequence),
+        })
+    }
+
+    async fn finish_callback_display(&mut self, consumed: bool) -> anyhow::Result<()> {
+        if let Some(callback) = self.tasks.callback.take().filter(|callback| {
+            consumed
+                && !callback.visible
+                && !callback.failed
+                && (self.backend != BackendId::Pi || callback.pi_completed)
+        }) {
+            self.update_callback_silence(Some(callback.batch)).await?;
         }
         Ok(())
+    }
+
+    pub(super) fn fail_callback_display(&mut self) {
+        if let Some(callback) = &mut self.tasks.callback {
+            callback.failed = true;
+        }
+    }
+
+    pub(super) fn seal_callback_sequence(&mut self) {
+        self.tasks.trailing_silence = None;
     }
 
     fn discard_callbacks(&mut self, ids: Vec<TaskId>) -> anyhow::Result<()> {
@@ -1042,21 +1221,29 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) fn observe_pi_callback(&mut self, task: &str, receipt: &str) -> anyhow::Result<()> {
+    pub(super) async fn observe_pi_callback(
+        &mut self,
+        task: &str,
+        receipt: &str,
+    ) -> anyhow::Result<()> {
         let rows = self
             .tasks
             .displays
             .entered(self.tasks.coordinator.enter_pi_callback(task, receipt));
-        self.publish_callbacks(rows)
+        self.publish_callbacks(rows).await
     }
 
     pub(super) async fn settle_pi_callback(&mut self) -> anyhow::Result<()> {
-        let discarded = self
+        let (consumed, discarded) = self
             .tasks
             .coordinator
             .settle_pi_followup(self.lease.as_ref().expect("active lease"))
             .await?;
-        self.discard_callbacks(discarded)
+        self.discard_callbacks(discarded)?;
+        if consumed {
+            self.finish_callback_display(true).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn task_progress(&mut self, progress: Progress) -> anyhow::Result<()> {
@@ -1128,6 +1315,7 @@ impl Actor {
                     .coordinator
                     .expire(self.lease.as_ref().expect("committed lease"))
                     .await?;
+                self.finish_callback_display(false).await?;
                 self.discard_callbacks(discarded)?;
                 return self.broadcast(Update::Failure("Pi did not confirm a child result. Inspect history tasks; results are not replayed.".into()));
             }
@@ -1166,7 +1354,11 @@ impl Actor {
         let lease = self.lease.as_ref().expect("committed lease");
         if self.backend == BackendId::Pi {
             if self.tasks.coordinator.can_offer() {
-                let discarded = self.tasks.coordinator.offer(lease, &parent).await?;
+                let discarded = self
+                    .tasks
+                    .coordinator
+                    .offer(lease, &parent, &self.tasks.displays.rows)
+                    .await?;
                 self.tasks.refresh_results(lease, &parent).await?;
                 self.discard_callbacks(discarded)?;
             }
@@ -1203,7 +1395,21 @@ impl Actor {
                 .tasks
                 .displays
                 .entered(delivery.enter(operation, event));
-            self.publish_callbacks(rows)?;
+            self.publish_callbacks(rows).await?;
+        }
+        let callback_event = if self.backend == BackendId::Pi {
+            self.tasks.coordinator.active_callback().is_some()
+        } else {
+            self.tasks.owns_delivery(operation)
+        };
+        if callback_event
+            && self
+                .tasks
+                .callback
+                .as_mut()
+                .is_some_and(|callback| callback.observe(event))
+        {
+            self.update_callback_silence(None).await?;
         }
         let settled = self.log.as_ref().is_some_and(|log| log.switch_ready());
         if let Some(consumed) = self
@@ -1223,6 +1429,7 @@ impl Actor {
             delivery
                 .finish(self.lease.as_ref().expect("committed lease"), consumed)
                 .await?;
+            self.finish_callback_display(consumed).await?;
             self.discard_callbacks(discarded)?;
             if !consumed {
                 self.broadcast(Update::Failure(format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())))?;

@@ -2015,6 +2015,9 @@ impl Client {
                     .await?;
                 self.tasks_changed = false;
             }
+            Update::CallbackSilence { remove, add } => {
+                self.transcript.callback_silence(remove, add)
+            }
             Update::CallbackDiscarded(tasks) => {
                 self.tasks.retain(|row| !tasks.contains(&row.task));
                 self.tasks_changed = true;

@@ -1,0 +1,288 @@
+use super::*;
+use std::collections::BTreeSet;
+
+pub(super) fn payloads(delivery: &Value, tag: &str) -> Vec<Value> {
+    let content = delivery["content"].as_str().expect("callback content");
+    content
+        .split(&format!("\n<{tag}>\n"))
+        .skip(1)
+        .map(|part| {
+            let (payload, _) = part.split_once(&format!("\n</{tag}>")).unwrap();
+            serde_json::from_str(payload).unwrap()
+        })
+        .collect()
+}
+
+pub(super) async fn check() {
+    tokio::time::timeout(Duration::from_secs(55), run())
+        .await
+        .expect("callback batches timed out");
+    println!("Pi callback batches: named results, 16+4, byte cutoff, silence and paged replay");
+}
+
+async fn run() {
+    let root = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut client, target) = queue_fixture(root.path()).await;
+    client
+        .send(&ClientMessage::Attach { target })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!()
+    };
+    let mut binding = None;
+    let mut live_batches = Vec::new();
+    let mut live_notices = BTreeSet::new();
+    for (i, (scenario, sizes, added, removed)) in [
+        ("silent", &[16, 4][..], 2, 1),
+        ("tool", &[16, 4][..], 1, 1),
+        ("answer", &[16, 4][..], 1, 1),
+        ("bytes", &[7, 1][..], 2, 1),
+        ("failed", &[1][..], 0, 0),
+        ("aborted", &[1][..], 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let admitted = root.path().join("workspace/admitted");
+        let _ = fs::remove_file(&admitted);
+        client
+            .send(&ClientMessage::Act {
+                generation: control.generation,
+                id: 1 + i as u64,
+                binding,
+                action: submit(
+                    &format!("callback-fixture:{scenario}"),
+                    PromptDelivery::Asap,
+                ),
+            })
+            .await
+            .unwrap();
+        let (mut groups, mut adds, mut removals, mut finished) = (0, 0, 0, 0);
+        loop {
+            let ServerMessage::Update { update, .. } = next(&mut client).await else {
+                continue;
+            };
+            match update {
+                Update::Binding(current) => binding = current,
+                Update::SubmissionEcho { .. } => fs::write(&admitted, []).unwrap(),
+                Update::CallbackEntered(rows) => {
+                    assert_eq!(rows.len(), sizes[groups], "{scenario}");
+                    let lead = &rows[0].task;
+                    assert!(rows.iter().all(|row| row.batch.as_ref() == Some(lead)
+                        && row.label.starts_with("Probe")
+                        && row.command_log.is_some()));
+                    if scenario == "silent" && groups == 0 {
+                        assert!(
+                            rows.iter().any(|row| !row.succeeded),
+                            "nonzero exit is not silent-callback failure"
+                        );
+                    }
+                    live_batches.push(rows);
+                    groups += 1;
+                }
+                Update::CallbackSilence { remove, add } => {
+                    if let Some(remove) = remove {
+                        assert!(live_notices.remove(&remove));
+                        removals += 1;
+                    }
+                    if let Some(add) = add {
+                        assert!(live_notices.insert(add));
+                        adds += 1;
+                    }
+                }
+                Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                    if groups > finished && matches!(record.fact, TimelineFact::RunFinished) =>
+                {
+                    finished += 1
+                }
+                Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                    e_runtime::agent::AgentStatus::Idle,
+                ))) if finished == sizes.len() => break,
+                _ => {}
+            }
+        }
+        assert_eq!((adds, removals), (added, removed), "{scenario}");
+    }
+    assert_eq!(
+        live_notices.len(),
+        2,
+        "later user turns must not remove sealed notices"
+    );
+    let tasks = Store::inspect_tasks(
+        Some(endpoint.state_dir().to_owned()),
+        ConversationId::parse(&conversation).unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !tasks.is_empty()
+            && tasks
+                .iter()
+                .all(|task| task.delivery_state == TaskDeliveryState::Consumed)
+    );
+    let mut reopened = endpoint.connect().await.unwrap();
+    reopened
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: Some(unretained_cursor()),
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        mode: AttachMode::Snapshot { state_events, .. },
+        ..
+    } = next(&mut reopened).await
+    else {
+        panic!("expected replacement history")
+    };
+    let mut first = true;
+    let mut replay = Vec::new();
+    let mut replay_notices = BTreeSet::new();
+    loop {
+        let ServerMessage::History { before, entries } = next(&mut reopened).await else {
+            panic!("expected page")
+        };
+        for entry in entries.into_iter().rev() {
+            match entry.fact {
+                HistoryFact::CallbackBatch(rows) => replay.push(rows),
+                HistoryFact::CallbackSilent => {
+                    replay_notices.insert(entry.sequence);
+                }
+                _ => {}
+            }
+        }
+        if first {
+            for _ in 0..state_events {
+                next(&mut reopened).await;
+            }
+            first = false;
+        }
+        let Some(before) = before else { break };
+        reopened
+            .send(&ClientMessage::Older { before })
+            .await
+            .unwrap();
+    }
+    replay.reverse();
+    assert_eq!(replay, live_batches);
+    assert_eq!(replay_notices, live_notices);
+    server.kill().await.unwrap();
+
+    let store = Store::open(Some(endpoint.state_dir().to_owned()))
+        .await
+        .unwrap();
+    let lease = store
+        .acquire(ConversationId::parse(&conversation).unwrap())
+        .await
+        .unwrap();
+    let through = lease.watermark().await.unwrap();
+    let mut after = Default::default();
+    loop {
+        let page = lease.records(through, after).await.unwrap();
+        assert!(page.records.iter().all(|(_, record)| !matches!(
+            record.content,
+            RecordContent::CallbackBatch { .. } | RecordContent::CallbackSilent { .. }
+        )));
+        let Some(next) = page.next_after else { break };
+        after = next;
+    }
+    let context = lease
+        .context_records(Default::default(), through)
+        .await
+        .unwrap();
+    assert!(context.iter().all(
+        |record| !record.body.contains("e_command_result") && !record.body.contains("Probe00")
+    ));
+}
+
+pub(super) fn native(scenario: &str, bridge: TaskBridge) {
+    let scenario = scenario.to_owned();
+    std::thread::spawn(move || {
+        wait_for_file("admitted");
+        let sizes: &[usize] = match scenario.as_str() {
+            "silent" | "answer" | "tool" => &[16, 4],
+            "bytes" => &[7, 1],
+            "failed" | "aborted" => &[1],
+            _ => panic!("unexpected scenario"),
+        };
+        let mut expected = std::collections::BTreeMap::new();
+        for i in 0..sizes.iter().sum::<usize>() {
+            let label = format!("Probe{i:02}");
+            let task = bridge.ok(
+                json!({"action":"command", "call_id":label, "label":label, "command":"fixture"}),
+            )["task_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let output = if scenario == "bytes" {
+                "a".repeat(8192)
+            } else {
+                "</e_command_result>".into()
+            };
+            bridge.ok(json!({"action":"command_output", "task_id":task, "output":output, "replace":true, "finished":true, "exit_code":if i == 0 { 7 } else { 0 }}));
+            while matches!(
+                bridge.ok(json!({"action":"status", "task_id":task}))["status"].as_str(),
+                Some("queued" | "running")
+            ) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            expected.insert(task, label);
+        }
+        finish_pi_turn("Queued all callback fixture commands");
+        for (i, &size) in sizes.iter().enumerate() {
+            let delivery = bridge.ok(json!({"action":"receive"}));
+            emit(json!({"type":"agent_start"}));
+            TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
+            emit(json!({"type":"turn_start"}));
+            let content = delivery["content"].as_str().unwrap();
+            assert!(content.len() <= 64 * 1024);
+            assert_eq!(content.matches("</e_command_result>").count(), size);
+            let rows = payloads(&delivery, "e_command_result");
+            assert_eq!(rows.len(), size);
+            assert_eq!(rows[0]["task_id"], delivery["task_id"]);
+            for row in rows {
+                assert_eq!(row["agent"], "command");
+                assert_eq!(
+                    row["label"],
+                    expected.remove(row["task_id"].as_str().unwrap()).unwrap()
+                );
+            }
+            let receipt = json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]});
+            if i != 0 || sizes.len() == 1 {
+                bridge.ok(receipt.clone());
+            }
+            match (scenario.as_str(), i) {
+                ("tool", 1) => {
+                    emit(
+                        json!({"type":"tool_execution_start","toolCallId":"look","toolName":"read","args":{"path":"marker.txt"}}),
+                    );
+                    emit(
+                        json!({"type":"tool_execution_end","toolCallId":"look","toolName":"read","result":{"content":[{"type":"text","text":"tool result"}]},"isError":false}),
+                    );
+                    finish_pi_turn("");
+                }
+                ("answer", 1) => finish_pi_turn("Visible callback answer"),
+                ("failed" | "aborted", _) => {
+                    let message = json!({"role":"assistant","content":[],"stopReason":if scenario == "failed" { "length" } else { "stop" }});
+                    emit(json!({"type":"message_end","message":message}));
+                    emit(json!({"type":"turn_end","message":message}));
+                    emit(json!({"type":"agent_settled","aborted":scenario == "aborted"}));
+                }
+                _ => finish_pi_turn(" \t "),
+            }
+            if i == 0 && sizes.len() > 1 {
+                bridge.ok(receipt);
+            }
+        }
+        assert!(expected.is_empty());
+    });
+}

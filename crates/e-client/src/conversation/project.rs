@@ -143,6 +143,17 @@ fn history_tool(
     }
 }
 
+fn callback_result(row: TaskReturn) -> Item {
+    Item::ChildResult {
+        task: Some(row.task),
+        batch: row.batch,
+        command_log: row.command_log,
+        label: row.label,
+        succeeded: row.succeeded,
+        summary: row.first_line.unwrap_or_default(),
+    }
+}
+
 fn tool_status(state: ActivityState) -> ToolStatus {
     match state {
         ActivityState::Success => ToolStatus::Completed,
@@ -237,6 +248,17 @@ impl Transcript {
         for entry in entries.into_iter().rev() {
             let mut item = match entry.fact {
                 HistoryFact::Btw(exchange) => Item::Btw(exchange),
+                HistoryFact::CallbackBatch(results) => {
+                    for row in results.into_iter().rev() {
+                        self.rows.push_front(Row::new(
+                            self.scope.local(),
+                            Id::Fixed,
+                            callback_result(row),
+                        ));
+                    }
+                    continue;
+                }
+                HistoryFact::CallbackSilent => Item::CallbackSilent,
                 HistoryFact::User(text) => Item::submitted(text),
                 HistoryFact::Assistant(text) => Item::Answer(Answer {
                     saved_sequence: Some(entry.sequence),
@@ -345,6 +367,7 @@ impl Transcript {
                 bytes += match &row.item {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
+                    Item::CallbackSilent => 0,
                     Item::Status(status) => status.reason.len(),
                     Item::Failure { text, code } => {
                         text.len() + code.as_ref().map_or(0, String::len)
@@ -501,6 +524,7 @@ impl Transcript {
                 !matches!(
                     row.item,
                     Item::Notice(_)
+                        | Item::CallbackSilent
                         | Item::Failure { .. }
                         | Item::Status(_)
                         | Item::ChildResult { .. }
@@ -586,13 +610,23 @@ impl Transcript {
             };
         }
         for row in results {
-            self.fixed(Item::ChildResult {
-                task: Some(row.task),
-                command_log: row.command_log,
-                label: row.label,
-                succeeded: row.succeeded,
-                summary: row.first_line.unwrap_or_default(),
-            });
+            self.fixed(callback_result(row));
+        }
+        self.dirty();
+    }
+
+    pub fn callback_silence(&mut self, remove: Option<u64>, add: Option<u64>) {
+        if let Some(sequence) = remove {
+            let key = self.scope.history(sequence);
+            self.rows
+                .retain(|row| row.key != key || !matches!(row.item, Item::CallbackSilent));
+        }
+        if let Some(sequence) = add {
+            self.rows.push_back(Row::new(
+                self.scope.history(sequence),
+                Id::Fixed,
+                Item::CallbackSilent,
+            ));
         }
         self.dirty();
     }

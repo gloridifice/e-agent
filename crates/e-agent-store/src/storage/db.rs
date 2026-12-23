@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -786,6 +786,42 @@ impl Database {
         Ok(notice)
     }
 
+    pub(super) fn update_callback_silence(
+        &mut self,
+        id: &ConversationId,
+        remove: Option<Watermark>,
+        add: Option<(BindingId, TaskId)>,
+    ) -> Result<Option<Watermark>> {
+        let dir = self.artifact_dir(id)?;
+        let tx = self.sql.transaction_with_behavior(Immediate)?;
+        if let Some(remove) = remove {
+            tx.execute(
+                "UPDATE records SET context_excluded = 1 WHERE conversation = ? AND seq = ?
+                 AND json_extract(body, '$.kind') = 'callback_silent'",
+                params![id, remove.0],
+            )?;
+        }
+        let mark = if let Some((binding, batch)) = add {
+            Some(append_record(
+                &tx,
+                &dir,
+                id,
+                Record {
+                    id: RecordId::random()?,
+                    binding,
+                    run: None,
+                    native_item: None,
+                    content: RecordContent::CallbackSilent { batch },
+                    attachments: Vec::new(),
+                },
+            )?)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(mark)
+    }
+
     pub(super) fn watermark(&self, id: &ConversationId) -> Result<Watermark> {
         Ok(Watermark(self.sql.query_row(
             "SELECT coalesce(max(seq), 0) FROM records WHERE conversation = ?",
@@ -816,7 +852,7 @@ impl Database {
         } else {
             "SELECT seq, id, binding, run, native_item, body FROM records
              WHERE conversation = ? AND seq > ? AND seq <= ?
-             AND json_extract(body, '$.kind') != 'btw' ORDER BY seq LIMIT ?"
+             AND json_extract(body, '$.kind') NOT IN ('btw', 'callback_batch', 'callback_silent') ORDER BY seq LIMIT ?"
         })?;
         let mut rows = query.query(params![id, after.0, through.0, PAGE_SIZE as i64 + 1])?;
         let mut records = Vec::new();

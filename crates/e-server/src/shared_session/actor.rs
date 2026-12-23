@@ -1884,7 +1884,10 @@ impl Actor {
                 }
             }
             RuntimeEventKind::CallbackInput { task, receipt } if self.backend == BackendId::Pi => {
-                self.observe_pi_callback(&task, &receipt)?;
+                self.observe_pi_callback(&task, &receipt).await?;
+            }
+            RuntimeEventKind::PiRunAborted if self.backend == BackendId::Pi => {
+                self.fail_callback_display();
             }
             RuntimeEventKind::SteeringAvailable => {
                 ensure!(
@@ -1945,6 +1948,7 @@ impl Actor {
                         content.clear();
                     }
                 }
+                self.seal_callback_sequence();
                 self.broadcast(Update::SubmissionEcho { submission, record })?;
                 self.scheduler.admitted();
                 self.scheduler.finish_flight();
@@ -2231,6 +2235,12 @@ impl Actor {
                         snapshot.raw_call = None;
                     }
                 }
+                if !self.tasks.owns_delivery(operation)
+                    && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
+                        if matches!(record.fact, e_runtime::agent::TimelineFact::UserMessage { .. }))
+                {
+                    self.seal_callback_sequence();
+                }
                 if owned_task_event {
                     self.observe_task_result(operation, &event).await?;
                 }
@@ -2272,6 +2282,9 @@ impl Actor {
                 }
             }
             RuntimeEventKind::Error(error) => {
+                if self.backend == BackendId::Pi && operation.is_none() {
+                    self.fail_callback_display();
+                }
                 if matches!(
                     error.kind,
                     RuntimeErrorKind::Rejected | RuntimeErrorKind::Unsupported
@@ -2546,6 +2559,8 @@ async fn page(
                 LocalRecord::CenteredNotice(text) => HistoryFact::Notice(text),
                 LocalRecord::Captured(record) => match record.content {
                     RecordContent::Btw { exchange } => HistoryFact::Btw(exchange),
+                    RecordContent::CallbackBatch { rows } => HistoryFact::CallbackBatch(rows),
+                    RecordContent::CallbackSilent { .. } => HistoryFact::CallbackSilent,
                     RecordContent::User { text } => HistoryFact::User(text),
                     RecordContent::Assistant { text } => HistoryFact::Assistant(text),
                     RecordContent::RunOutcome {

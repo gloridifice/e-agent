@@ -1650,21 +1650,21 @@ impl Client {
                     project_child_tasks(&mut self.state.lock().unwrap(), [task]);
                 }
                 Update::ChildSettled {
-                    task,
-                    label,
-                    succeeded,
-                    first_line,
-                    ..
+                    task, succeeded, ..
                 } => {
-                    let mut state = self.state.lock().unwrap();
-                    let slot = state
-                        .session
-                        .settle_app_task(&task, succeeded, Instant::now());
-                    if let (true, Some(first_line)) = (succeeded, first_line) {
-                        state.push_task_return(&task, label, slot.unwrap_or_default(), first_line);
-                    }
+                    self.state.lock().unwrap().session.settle_app_task(
+                        &task,
+                        succeeded,
+                        Instant::now(),
+                    );
                 }
-                Update::CallbackEntered(_) | Update::CallbackDiscarded(_) => (),
+                Update::CallbackEntered(rows) => {
+                    self.state.lock().unwrap().push_callback_batch(&rows)
+                }
+                Update::CallbackSilence { remove, add } => {
+                    self.state.lock().unwrap().callback_silence(remove, add)
+                }
+                Update::CallbackDiscarded(_) => (),
                 Update::Submissions(entries) => self.install_submissions(entries),
                 Update::SubmissionEcho { submission, record } => {
                     self.state.lock().unwrap().routed_echo(submission, record);
@@ -2438,6 +2438,8 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
     let HistoryEntry { sequence, fact } = entry;
     match fact {
         HistoryFact::Btw(exchange) => LocalTranscriptEntry::Btw { sequence, exchange },
+        HistoryFact::CallbackBatch(rows) => LocalTranscriptEntry::CallbackBatch(rows),
+        HistoryFact::CallbackSilent => LocalTranscriptEntry::CallbackSilent(sequence),
         HistoryFact::User(text) => LocalTranscriptEntry::User {
             sequence,
             text: e_runtime::reply_citations::visible_text(&text).into_owned(),

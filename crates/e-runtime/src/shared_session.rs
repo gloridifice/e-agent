@@ -627,6 +627,10 @@ pub enum Update {
         finished_unix_ms: Option<u64>,
     },
     CallbackEntered(Vec<TaskReturn>),
+    CallbackSilence {
+        remove: Option<u64>,
+        add: Option<u64>,
+    },
     CallbackDiscarded(Vec<String>),
     Submissions(Vec<Submission>),
     Notice(String),
@@ -637,6 +641,8 @@ pub enum Update {
 #[serde(deny_unknown_fields)]
 pub struct TaskReturn {
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     pub label: String,
     pub succeeded: bool,
     pub first_line: Option<String>,
@@ -731,6 +737,8 @@ impl ToolFacts {
 )]
 pub enum HistoryFact {
     Btw(BtwExchange),
+    CallbackBatch(Vec<TaskReturn>),
+    CallbackSilent,
     User(String),
     Assistant(String),
     Tool {

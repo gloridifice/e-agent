@@ -62,6 +62,7 @@ pub enum Item {
         timing: ToolTiming,
     },
     Notice(String),
+    CallbackSilent,
     Failure {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +74,8 @@ pub enum Item {
     ChildResult {
         #[serde(skip)]
         task: Option<String>,
+        #[serde(skip)]
+        batch: Option<String>,
         #[serde(skip)]
         command_log: Option<std::path::PathBuf>,
         label: String,

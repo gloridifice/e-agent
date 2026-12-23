@@ -218,7 +218,12 @@ impl ActivityRow {
 pub enum TranscriptFormat {
     Plain,
     CenteredNotice,
-    TaskReturn { label: String, slot: usize },
+    TaskReturn {
+        batch: Option<String>,
+        label: String,
+        slot: usize,
+        succeeded: bool,
+    },
     Markdown,
     Reasoning,
     UnknownFallback,

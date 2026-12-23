@@ -92,6 +92,8 @@ pub enum LocalTranscriptEntry {
         sequence: u64,
         text: String,
     },
+    CallbackBatch(Vec<e_runtime::shared_session::TaskReturn>),
+    CallbackSilent(u64),
 }
 
 pub use e_runtime::tool_snapshot::ToolSnapshot;
@@ -542,29 +544,64 @@ impl RuntimeState {
         self.render.transcript_cache.invalidate();
     }
 
-    pub fn push_task_return(&mut self, task: &str, label: String, slot: usize, first_line: String) {
-        let id = DisplayId::correlated("task-return", task);
-        if self.transcript.get(&id).is_some() {
-            return;
+    pub fn push_callback_batch(&mut self, rows: &[e_runtime::shared_session::TaskReturn]) {
+        for row in rows {
+            let id = DisplayId::correlated("task-return", &row.task);
+            if self.transcript.get(&id).is_some() {
+                continue;
+            }
+            let slot = self.session.app_task_slot(&row.task).unwrap_or_default();
+            let first_line = row
+                .first_line
+                .clone()
+                .filter(|line| !line.trim().is_empty())
+                .unwrap_or_else(|| {
+                    crate::i18n::tr(
+                        self.config.language,
+                        if row.succeeded {
+                            "callback.completed"
+                        } else {
+                            "callback.unsuccessful"
+                        },
+                    )
+                });
+            let copy_source = format!("↩︎ {} {first_line}", row.label);
+            self.transcript.append(
+                DisplayItem::Block(TranscriptBlock {
+                    id,
+                    unit: None,
+                    content: first_line,
+                    format: TranscriptFormat::TaskReturn {
+                        batch: row.batch.clone(),
+                        label: row.label.clone(),
+                        slot,
+                        succeeded: row.succeeded,
+                    },
+                    tone: DisplayTone::Dim,
+                    copy_source,
+                    streaming: false,
+                }),
+                None,
+            );
         }
-        let copy_source = if first_line.is_empty() {
-            format!("↩︎ {label}")
-        } else {
-            format!("↩︎ {label} {first_line}")
-        };
-        self.transcript.append(
-            DisplayItem::Block(TranscriptBlock {
-                id,
-                unit: None,
-                content: first_line,
-                format: TranscriptFormat::TaskReturn { label, slot },
-                tone: DisplayTone::Dim,
-                copy_source,
-                streaming: false,
-            }),
-            None,
-        );
         self.render.transcript_cache.invalidate();
+    }
+
+    pub fn callback_silence(&mut self, remove: Option<u64>, add: Option<u64>) {
+        if let Some(sequence) = remove {
+            let id = self.history_display(sequence);
+            if let Some(index) = self.transcript.position(&id) {
+                self.transcript.remove(index);
+                self.projector.remove_display_index(index);
+                self.render.transcript_cache.invalidate();
+            }
+        }
+        if let Some(sequence) = add {
+            self.centered_notice(
+                self.history_display(sequence),
+                crate::i18n::tr(self.config.language, "callback.silent"),
+            );
+        }
     }
 
     fn history_display(&self, sequence: u64) -> DisplayId {
@@ -616,6 +653,10 @@ impl RuntimeState {
                         },
                     );
                 }
+            }
+            LocalTranscriptEntry::CallbackBatch(rows) => self.push_callback_batch(rows),
+            LocalTranscriptEntry::CallbackSilent(sequence) => {
+                self.callback_silence(None, Some(*sequence))
             }
             LocalTranscriptEntry::CenteredNotice { sequence, text } => {
                 self.centered_notice(self.history_display(*sequence), text.clone());

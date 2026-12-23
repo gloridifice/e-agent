@@ -680,6 +680,15 @@ impl Conversation {
         .await
     }
 
+    pub async fn update_callback_silence(
+        &self,
+        remove: Option<Watermark>,
+        add: Option<(BindingId, TaskId)>,
+    ) -> Result<Option<Watermark>> {
+        self.request(move |db, id| db.update_callback_silence(id, remove, add))
+            .await
+    }
+
     pub async fn append(&self, record: Record) -> Result<Watermark> {
         self.append_with_context(record, None).await
     }
@@ -1104,7 +1113,10 @@ fn check_record(record: &Record) -> Result<()> {
     if record.run.is_none()
         != matches!(
             record.content,
-            RecordContent::BindingChanged { .. } | RecordContent::Btw { .. }
+            RecordContent::BindingChanged { .. }
+                | RecordContent::Btw { .. }
+                | RecordContent::CallbackBatch { .. }
+                | RecordContent::CallbackSilent { .. }
         )
     {
         return Err(Error::Invalid(

@@ -38,21 +38,28 @@ pub(super) enum Activity {
 pub(super) enum MessageKind {
     Activity(Activity),
     Emphasis,
+    Callback { continuation: bool },
     Markdown,
     User,
 }
 
 impl MessageKind {
-    fn classify(item: &Item) -> Option<Self> {
+    fn classify(item: &Item, previous: Option<&Item>) -> Option<Self> {
         Some(match item {
             Item::Thinking(text) if text.trim().is_empty() => return None,
             Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
             Item::Progress(_) => Self::Activity(Activity::Progress),
             Item::Status(_)
             | Item::Notice(_)
+            | Item::CallbackSilent
             | Item::Failure { .. }
-            | Item::ChildResult { .. }
             | Item::TurnOutcome(_) => Self::Emphasis,
+            Item::ChildResult { batch, .. } => Self::Callback {
+                continuation: batch.as_ref().is_some_and(|batch| {
+                    matches!(previous,
+                    Some(Item::ChildResult { batch: Some(prior), .. }) if prior == batch)
+                }),
+            },
             Item::Answer(_) => Self::Markdown,
             Item::Btw(_) | Item::Skill { .. } | Item::User(_) => Self::User,
         })
@@ -61,13 +68,17 @@ impl MessageKind {
     fn block(self) -> Block {
         match self {
             Self::Activity(_) => Block::Activity,
-            Self::Emphasis => Block::Emphasis,
+            Self::Emphasis | Self::Callback { .. } => Block::Emphasis,
             Self::Markdown | Self::User => Block::Message,
         }
     }
 
     pub(super) fn gap_after(self, previous: Option<&Row>) -> f32 {
-        self.block().gap_after(previous.map(|row| row.kind.block()))
+        if self == (Self::Callback { continuation: true }) {
+            4.
+        } else {
+            self.block().gap_after(previous.map(|row| row.kind.block()))
+        }
     }
 }
 
@@ -178,7 +189,7 @@ pub fn rows(items: &[Item], expanded: &HashMap<usize, bool>, compact: bool) -> V
         let first = i;
         let item = &items[i];
         i += group_len(&items[first..], grouping);
-        let Some(kind) = MessageKind::classify(item) else {
+        let Some(kind) = MessageKind::classify(item, items[..first].last()) else {
             continue;
         };
         match kind {
@@ -273,6 +284,34 @@ mod tests {
     }
 
     #[test]
+    fn callback_spacing_follows_delivery_boundaries_without_folding() {
+        let items = (0..21)
+            .map(|i| Item::ChildResult {
+                task: Some(i.to_string()),
+                batch: match i {
+                    0..16 => Some("0".into()),
+                    16..20 => Some("16".into()),
+                    _ => None,
+                },
+                label: format!("Probe{i}"),
+                succeeded: true,
+                summary: String::new(),
+                command_log: None,
+            })
+            .collect::<Vec<_>>();
+        let plan = rows(&items, &HashMap::new(), true);
+        assert_eq!(plan.len(), items.len());
+        for (i, row) in plan.iter().enumerate() {
+            assert_eq!(row.items, i..i + 1);
+            assert!(row.fold.is_none());
+            if let Some(previous) = plan[..i].last() {
+                let expected = if i == 16 || i == 20 { 16. } else { 4. };
+                assert_eq!(row.kind.gap_after(Some(previous)), expected, "row {i}");
+            }
+        }
+    }
+
+    #[test]
     fn compact_thinking_only_keeps_the_live_excerpt_and_closed_count() {
         let mut items = vec![
             Item::Thinking("first".into()),
@@ -360,6 +399,7 @@ mod tests {
             Item::TurnOutcome("failed".into()),
             Item::ChildResult {
                 task: None,
+                batch: None,
                 label: "Review".into(),
                 succeeded: true,
                 summary: "Done".into(),
@@ -367,6 +407,7 @@ mod tests {
             },
             Item::ChildResult {
                 task: None,
+                batch: None,
                 label: "WarmBuild".into(),
                 succeeded: false,
                 summary: "exit 101".into(),

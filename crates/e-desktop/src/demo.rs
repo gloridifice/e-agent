@@ -89,6 +89,7 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
             timing: ToolTiming,
         },
         Notice(String),
+        CallbackSilent,
         Failure {
             text: String,
             code: Option<String>,
@@ -99,6 +100,8 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
         ChildResult {
             #[serde(skip)]
             task: Option<String>,
+            #[serde(skip)]
+            batch: Option<String>,
             #[serde(skip)]
             command_log: Option<std::path::PathBuf>,
             label: String,
@@ -982,6 +985,7 @@ impl Demo {
                         entered.push(task.task.clone());
                         r.items.push(Item::ChildResult {
                             task: Some(task.task.clone()),
+                            batch: None,
                             command_log: task.command_log.clone(),
                             label: task.label.clone(),
                             succeeded: true,
@@ -1023,6 +1027,7 @@ impl Demo {
                     position,
                     Item::ChildResult {
                         task: None,
+                        batch: None,
                         command_log: None,
                         label: task.label,
                         succeeded: false,

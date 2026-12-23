@@ -323,6 +323,10 @@ impl SessionModel {
         self.app_tasks.settle(id, succeeded, now)
     }
 
+    pub(crate) fn app_task_slot(&self, id: &str) -> Option<usize> {
+        self.app_tasks.slot(id)
+    }
+
     pub fn clear_app_tasks(&mut self) {
         self.app_tasks = Default::default();
     }

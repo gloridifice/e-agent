@@ -698,6 +698,10 @@ async fn run(
                     switch_idle.send_replace(false);
                 }
                 if runtime.adapter.shared_extension_ui {
+                    if record.kind == "agent_settled" && record.bool("aborted") == Some(true) {
+                        io.runtime_events.send(None, RuntimeEventKind::PiRunAborted)
+                            .await.map_err(|error| error.to_string())?;
+                    }
                     if record.kind == "message_start" {
                         if let Some((task, receipt)) = record.field("message").and_then(|msg| {
                             (msg["role"] == "custom" && msg["customType"] == "pie-app-task-result").then_some(())?;

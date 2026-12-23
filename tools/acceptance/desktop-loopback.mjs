@@ -104,6 +104,35 @@ async function replyFor(ctx, messages, dsh = false) {
     .map(textOf);
   const n = results.length;
   const prior = () => (transcript + question).match(/QA_[A-F0-9]{12}/)?.[0] ?? 'NO_CONTEXT';
+  if (ctx.kind === 'callback-batches') {
+    if (question.includes('\n<e_command_result>\n')) {
+      const rows = [...question.matchAll(/\n<e_command_result>\n(.*?)\n<\/e_command_result>/g)]
+        .map(([, body]) => JSON.parse(body));
+      const batch = ctx.callbackGroups++;
+      if (rows.length !== [16, 4][batch] || rows.some(row => row.agent !== 'command' ||
+          !/^Probe\d{2}$/.test(row.label) || !/^[0-9a-f]{32}$/.test(row.task_id) ||
+          JSON.parse(row.result).output.trim() !== row.label)) throw Error('unexpected callback group');
+      for (const row of rows) {
+        if (!ctx.expectedLabels.delete(row.label)) throw Error('duplicate callback name');
+      }
+      ctx.record({ batch: batch + 1, labels: rows.map(row => row.label) });
+      await delay(750);
+      return ctx.visibleCallback && batch === 1 ? 'QA_VISIBLE_CALLBACK_REPLY' : ' \t ';
+    }
+    if (!['QA_CALLBACK_BATCHES', 'QA_CALLBACK_VISIBLE'].includes(question.trim())) return 'Callback batches';
+    if (n === 0) {
+      ctx.callbackGroups = 0;
+      ctx.expectedLabels = new Set();
+      ctx.visibleCallback = question.trim() === 'QA_CALLBACK_VISIBLE';
+    } else {
+      if (!JSON.parse(results.at(-1)).task_id) throw Error('background command did not start');
+      await delay(n === 20 ? 1500 : 250);
+    }
+    if (n === 20) return 'QA_ALL_COMMANDS_STARTED';
+    const label = `Probe${String(n + 1).padStart(2, '0')}`;
+    ctx.expectedLabels.add(label);
+    return call('e_command', { command: `printf '%s\\n' ${label}`, label, timeout: 10 });
+  }
   if (question.includes('\n<e_command_result>\n')) {
     ctx.callbacks = (ctx.callbacks ?? 0) + 1;
     if (['nonzero', 'command'].includes(ctx.kind) && !question.includes(commandResult[ctx.kind])) return 'NO_LOG';
@@ -213,7 +242,7 @@ export async function loopback(ctx, env) {
         body += chunk;
         if (body.length > 2 ** 20) throw Error('oversized request');
       }
-      const { model, input, messages, tools } = JSON.parse(body);
+      const { model, input, messages, tools, max_tokens, max_completion_tokens } = JSON.parse(body);
       if (req.url === '/v1/messages') {
         if ((req.headers['x-api-key'] ?? req.headers.authorization) !== 'sk-desktop-acceptance-only' &&
             req.headers.authorization !== 'Bearer sk-desktop-acceptance-only') throw Error('DSH synthetic token mismatch');
@@ -229,7 +258,9 @@ export async function loopback(ctx, env) {
         (req.headers.authorization && req.headers.authorization !== 'Bearer offline')
       )
         throw Error('route mismatch');
-      const reply = await replyFor(ctx, pi ? messages : input);
+      if (ctx.kind === 'callback-batches' && ctx.replay) throw Error('unexpected inference on replay');
+      const title = ctx.kind === 'callback-batches' && pi && (max_completion_tokens ?? max_tokens) === 48;
+      const reply = title ? 'Callback batches' : await replyFor(ctx, pi ? messages : input);
       if (!res.destroyed) {
         if (pi) piReply(res, model, reply);
         else respond(res, reply);

@@ -149,6 +149,12 @@ pub enum RecordContent {
     Btw {
         exchange: e_runtime::shared_session::BtwExchange,
     },
+    CallbackBatch {
+        rows: Vec<e_runtime::shared_session::TaskReturn>,
+    },
+    CallbackSilent {
+        batch: TaskId,
+    },
     User {
         text: String,
     },

@@ -794,6 +794,7 @@ fn centered_notice_lines(text: &str, state: &TuiApp, width: usize) -> Vec<Layout
 fn task_return_lines(
     label: &str,
     slot: usize,
+    succeeded: bool,
     first_line: &str,
     theme: &Theme,
     width: usize,
@@ -809,7 +810,11 @@ fn task_return_lines(
         line.push_span(Span::raw(" ".repeat(indent)));
         line.push_span(Span::styled(
             ARROW,
-            Style::default().fg(theme.task_color(slot)),
+            Style::default().fg(if succeeded {
+                theme.task_color(slot)
+            } else {
+                theme.coral
+            }),
         ));
         let label = crate::wrap::ellipsize_text(label, width.saturating_sub(line.width() + 1));
         if !label.is_empty() {
@@ -827,7 +832,7 @@ fn task_return_lines(
             ));
         }
     }
-    vec![Line::default().into(), line.into()]
+    vec![line.into()]
 }
 
 fn picture_rows(
@@ -919,9 +924,19 @@ fn display_item_lines(item: &DisplayItem, state: &TuiApp, area_width: usize) -> 
             centered_notice_lines(&block.content, state, area_width)
         }
         DisplayItem::Block(block) => match &block.format {
-            TranscriptFormat::TaskReturn { label, slot } => {
-                task_return_lines(label, *slot, &block.content, &state.theme(), area_width)
-            }
+            TranscriptFormat::TaskReturn {
+                label,
+                slot,
+                succeeded,
+                ..
+            } => task_return_lines(
+                label,
+                *slot,
+                *succeeded,
+                &block.content,
+                &state.theme(),
+                area_width,
+            ),
             _ => transcript_block_lines(block, state)
                 .into_iter()
                 .map(Into::into)
@@ -1084,9 +1099,18 @@ fn transcript_gap_after<'a>(
     else {
         return true;
     };
-    if matches!(&next.item, DisplayItem::Block(block) if matches!(block.format, TranscriptFormat::CenteredNotice | TranscriptFormat::TaskReturn { .. }))
-    {
-        return false;
+    if let DisplayItem::Block(block) = &next.item {
+        match &block.format {
+            TranscriptFormat::CenteredNotice => return false,
+            TranscriptFormat::TaskReturn { batch, .. } => {
+                return !batch.as_ref().is_some_and(|batch| {
+                    matches!(item,
+                    DisplayItem::Block(block) if matches!(&block.format,
+                        TranscriptFormat::TaskReturn { batch: Some(prior), .. } if prior == batch))
+                });
+            }
+            _ => {}
+        }
     }
     !(presentation_is_activity(item, presentation)
         && presentation_is_activity(&next.item, next_presentation))
@@ -1482,12 +1506,25 @@ mod tests {
     }
 
     #[test]
-    fn task_return_is_one_resizable_row_between_blank_lines() {
+    fn callback_returns_are_resizable_rows_separated_only_at_batch_boundaries() {
         let mut state = crate::runtime::RuntimeState::default();
         append_activity_run(&mut state, 0, 1);
-        for _ in 0..2 {
-            state.push_task_return("task", "ServerRoutes".into(), 1, "界👩‍💻字終".into());
-        }
+        let rows = (0..20)
+            .map(|i| e_runtime::shared_session::TaskReturn {
+                task: i.to_string(),
+                batch: Some(if i < 16 { "0" } else { "16" }.into()),
+                label: if i == 0 {
+                    "ServerRoutes".into()
+                } else {
+                    format!("Probe{i}")
+                },
+                succeeded: true,
+                first_line: Some("界👩‍💻字終".into()),
+                command_log: None,
+            })
+            .collect::<Vec<_>>();
+        state.push_callback_batch(&rows[..16]);
+        state.push_callback_batch(&rows[16..]);
         state.push_system_message("following");
 
         for (width, expected) in [(23, "界👩‍💻…"), (40, "界👩‍💻字終")] {
@@ -1503,8 +1540,11 @@ mod tests {
             assert!(rows[idx - 2].contains("tool-0"));
             assert_eq!(rows[idx - 1], "");
             assert_eq!(rows[idx].trim_start(), format!("↩︎ ServerRoutes {expected}"));
-            assert_eq!(rows[idx + 1], "");
-            assert!(rows[idx + 2].contains("following"));
+            assert!(rows[idx + 1..idx + 16].iter().all(|row| row.contains("↩︎")));
+            assert_eq!(rows[idx + 16], "");
+            assert!(rows[idx + 17..idx + 21].iter().all(|row| row.contains("↩︎")));
+            assert_eq!(rows[idx + 21], "");
+            assert!(rows[idx + 22].contains("following"));
         }
     }
 

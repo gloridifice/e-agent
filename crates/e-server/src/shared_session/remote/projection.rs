@@ -322,18 +322,11 @@ fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
             first_line: None,
             finished_unix_ms: *finished_unix_ms,
         },
-        Update::CallbackEntered(results) => Update::CallbackEntered(
-            results
-                .iter()
-                .map(|result| TaskReturn {
-                    task: result.task.clone(),
-                    label: "Task".into(),
-                    succeeded: result.succeeded,
-                    first_line: None,
-                    command_log: None,
-                })
-                .collect(),
-        ),
+        Update::CallbackEntered(results) => Update::CallbackEntered(callback_rows(results)),
+        Update::CallbackSilence { remove, add } => Update::CallbackSilence {
+            remove: *remove,
+            add: *add,
+        },
         Update::CallbackDiscarded(tasks) => Update::CallbackDiscarded(tasks.clone()),
         Update::Submissions(entries) => Update::Submissions(queue(entries, receipts)),
         Update::Failure(_) => Update::Failure("Remote operation failed".into()),
@@ -342,6 +335,20 @@ fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
         | Update::Workspace(_)
         | Update::Notice(_) => Update::Agent(heartbeat()),
     }
+}
+
+fn callback_rows(results: &[TaskReturn]) -> Vec<TaskReturn> {
+    results
+        .iter()
+        .map(|result| TaskReturn {
+            task: result.task.clone(),
+            batch: result.batch.clone(),
+            label: "Task".into(),
+            succeeded: result.succeeded,
+            first_line: None,
+            command_log: None,
+        })
+        .collect()
 }
 
 fn heartbeat() -> AgentEvent {

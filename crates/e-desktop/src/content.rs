@@ -83,9 +83,11 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
         Item::Thinking(_) => tr("思考过程", "Thinking"),
-        Item::Notice(_) | Item::Progress(_) | Item::Status(_) | Item::TurnOutcome(_) => {
-            tr("提示", "Notice")
-        }
+        Item::Notice(_)
+        | Item::CallbackSilent
+        | Item::Progress(_)
+        | Item::Status(_)
+        | Item::TurnOutcome(_) => tr("提示", "Notice"),
         Item::Failure { .. } => tr("错误", "Error"),
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
@@ -113,6 +115,10 @@ pub fn text(item: &Item) -> &str {
         | Item::Failure { text: s, .. }
         | Item::Progress(s)
         | Item::TurnOutcome(s) => s,
+        Item::CallbackSilent => tr(
+            "模型已收到回调，模型认为无需进一步操作",
+            "The model received the callback and decided no further action was needed.",
+        ),
         Item::Skill { original, .. } => original,
         Item::ChildResult { summary, .. } => summary,
         Item::Status(s) => &s.reason,
@@ -830,6 +836,7 @@ pub fn transcript(
                 label,
                 succeeded,
                 summary,
+                ..
             } => {
                 let flight = frame.callbacks.flight(task.as_deref());
                 let summary = if !summary.trim().is_empty() {
@@ -903,13 +910,13 @@ pub fn transcript(
                     view: cx.weak_entity(),
                 });
             }
-            Item::Notice(notice) | Item::TurnOutcome(notice) => {
+            Item::Notice(_) | Item::CallbackSilent | Item::TurnOutcome(_) => {
                 stack = stack.child(
                     div()
                         .text_center()
                         .text_size(type_size(13.))
                         .text_color(rgb(colors.message_secondary))
-                        .child(notice.clone()),
+                        .child(text(&items[i]).to_owned()),
                 );
             }
             Item::Answer(answer) => {

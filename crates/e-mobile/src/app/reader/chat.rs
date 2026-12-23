@@ -30,7 +30,18 @@ impl Mobile {
                 Some(Glyph::Info),
                 s.text(std::time::Instant::now(), |_, en| en).1,
             ),
-            Item::ChildResult { summary, .. } => (Some(Glyph::Workflow), summary.clone()),
+            Item::CallbackSilent => (
+                None,
+                "The model received the callback and decided no further action was needed.".into(),
+            ),
+            Item::ChildResult { label, summary, .. } => (
+                Some(Glyph::Workflow),
+                if summary.is_empty() {
+                    label.clone()
+                } else {
+                    summary.clone()
+                },
+            ),
             Item::Btw(exchange) => (Some(Glyph::MessageSquare), exchange.question.clone()),
         };
         let text = SharedString::from(body);

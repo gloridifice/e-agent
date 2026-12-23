@@ -34,6 +34,8 @@ use e_runtime::prompt_queue::{PromptDelivery, SubmissionPhase};
 
 #[path = "pi_shared/btw.rs"]
 mod btw;
+#[path = "pi_shared/callbacks.rs"]
+mod callbacks;
 #[path = "pi_shared/checkpoints.rs"]
 mod checkpoints;
 #[path = "pi_shared/controls.rs"]
@@ -67,6 +69,7 @@ async fn main() {
         {
             parity::claude(&args[1..])
         }
+        Some("callback-batches") => callbacks::check().await,
         Some("checkpoints") => checkpoints::check().await,
         Some("steering") => check_steering().await,
         Some("queue") => tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
@@ -87,6 +90,7 @@ async fn main() {
             read_only().await;
             btw::check().await;
             check_receipts().await;
+            callbacks::check().await;
             check_interrupt().await;
             tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
                 .await
@@ -1888,15 +1892,21 @@ impl TaskBridge {
     fn consume(&self, task: Value, receiver: JoinHandle<Value>, next_command: Option<Value>) {
         let delivery = receiver.join().unwrap();
         assert_eq!(delivery["task_id"], task);
-        assert_eq!(delivery["agent"], "codex");
+        let payloads = callbacks::payloads(&delivery, "e_task_result");
+        let [payload] = payloads.as_slice() else {
+            panic!("expected one child result")
+        };
+        assert_eq!(payload["task_id"], task);
+        assert_eq!(payload["agent"], "codex");
+        assert_eq!(payload["label"], "Managed");
         if fs::read_to_string("child-limit").is_ok_and(|s| s == "workspace_write") {
-            let result = delivery["result"].as_str().unwrap();
+            let result = payload["result"].as_str().unwrap();
             assert!(
                 result.contains("read_only") && result.ends_with(CHILD_ANSWER),
                 "{result}"
             );
         } else {
-            assert_eq!(delivery["result"], CHILD_ANSWER);
+            assert_eq!(payload["result"], CHILD_ANSWER);
         }
         let (code, error) = self.post(json!({"action":"status", "task_id":task}));
         assert_eq!(code, 403, "{error}");
@@ -1938,7 +1948,10 @@ impl TaskBridge {
             finish_pi_turn(answer);
             let next = self.ok(json!({"action":"receive"}));
             assert_eq!(next["task_id"], next_command);
-            assert_eq!(next["agent"], "command");
+            assert_eq!(
+                callbacks::payloads(&next, "e_command_result")[0]["agent"],
+                "command"
+            );
             emit(json!({"type":"agent_start"}));
             Self::callback_entry(&next_command, next["receipt"].as_str().unwrap());
             emit(json!({"type":"turn_start"}));
@@ -2316,10 +2329,10 @@ fn native_fixture(args: &[String]) {
                         assert!(!args.iter().any(|arg| arg == "--session"));
                         assert!(text.contains("<historical-reference>"));
                     } else {
-                        assert!(matches!(
-                            text,
-                            "initial" | "second" | "continue" | "background"
-                        ));
+                        assert!(
+                            matches!(text, "initial" | "second" | "continue" | "background")
+                                || text.starts_with("callback-fixture:")
+                        );
                     }
                 } else {
                     writeln!(wire, "prompt").unwrap();
@@ -2339,13 +2352,21 @@ fn native_fixture(args: &[String]) {
                 );
                 emit(json!({"type":"turn_start"}));
                 if queue_fixture {
+                    if let Some(scenario) = request["message"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("callback-fixture:")
+                    {
+                        callbacks::native(scenario, bridge.clone());
+                        continue;
+                    }
                     if request["message"] == "background" {
                         wait_for_file("admitted");
                         let receiver = bridge.clone();
                         std::thread::spawn(move || {
                             let delivery = receiver.ok(json!({"action":"receive"}));
                             let discarded = fs::read_to_string("discarded-callback").ok();
-                            let results = delivery["results"].as_array().unwrap();
+                            let results = callbacks::payloads(&delivery, "e_command_result");
                             assert_eq!(results.len(), 3 - usize::from(discarded.is_some()));
                             if let Some(id) = discarded {
                                 assert!(results.iter().all(|result| result["task_id"] != id));

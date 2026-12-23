@@ -35,7 +35,7 @@ fn snapshot() -> ToolSnapshot {
 const INPUT: &str = "read [#1]\n\nAttachments:\n[#1] \"C:\\\\PRIVATE-upload.png\"";
 
 #[test]
-fn history_keeps_page_bounds_and_tool_outcome_without_local_authority() {
+fn history_keeps_page_bounds_and_outcomes_without_local_authority() {
     let ServerMessage::History { before, entries } = projected(ServerMessage::History {
         before: Some(8),
         entries: vec![
@@ -61,6 +61,21 @@ fn history_keeps_page_bounds_and_tool_outcome_without_local_authority() {
                 sequence: 11,
                 fact: HistoryFact::Assistant("done".into()),
             },
+            HistoryEntry {
+                sequence: 12,
+                fact: HistoryFact::CallbackBatch(vec![TaskReturn {
+                    task: "lead".into(),
+                    batch: Some("lead".into()),
+                    label: "PRIVATE-label".into(),
+                    succeeded: true,
+                    first_line: Some("PRIVATE-summary".into()),
+                    command_log: Some("PRIVATE-log".into()),
+                }]),
+            },
+            HistoryEntry {
+                sequence: 13,
+                fact: HistoryFact::CallbackSilent,
+            },
         ],
     }) else {
         panic!()
@@ -68,13 +83,16 @@ fn history_keeps_page_bounds_and_tool_outcome_without_local_authority() {
     assert_eq!(before, Some(8));
     assert_eq!(
         entries.iter().map(|e| e.sequence).collect::<Vec<_>>(),
-        [8, 9, 11]
+        [8, 9, 11, 12, 13]
     );
     assert!(matches!(&entries[0].fact, HistoryFact::User(body) if body == "read [#1]"));
     assert!(
         matches!(&entries[1].fact, HistoryFact::Tool { facts, .. } if facts.valid() && facts.status == ToolStatus::Failed)
     );
     assert!(matches!(&entries[2].fact, HistoryFact::Assistant(body) if body == "done"));
+    assert!(matches!(&entries[3].fact, HistoryFact::CallbackBatch(rows)
+        if rows.len() == 1 && rows[0].batch.as_deref() == Some("lead") && rows[0].succeeded));
+    assert!(matches!(&entries[4].fact, HistoryFact::CallbackSilent));
 }
 
 fn row(fact: F) -> TimelineRecord {

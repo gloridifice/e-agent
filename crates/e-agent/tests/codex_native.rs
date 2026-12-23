@@ -1762,6 +1762,7 @@ fn server() {
                         result["task_id"].as_str().unwrap()
                     ));
                     if callback_fixture {
+                        assert_eq!(result["label"], "Verify");
                         shared_children::callback_denied(&managed_bridge);
                     }
                     reply(
