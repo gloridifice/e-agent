@@ -758,6 +758,17 @@ impl Actor {
             }
             _ => return Ok(()),
         };
+        self.confirm_route(control.operation, confirmed).await
+    }
+
+    pub(super) async fn confirm_route(
+        &mut self,
+        operation: OperationId,
+        confirmed: Option<&ModelSelection>,
+    ) -> anyhow::Result<()> {
+        let Some(control) = self.operations.route().filter(|c| c.operation == operation) else {
+            return Ok(());
+        };
         let discarded = control.submission.is_none();
         if let Some(model) = confirmed.filter(|model| confirms(model, &control.requested)) {
             let route = Route {

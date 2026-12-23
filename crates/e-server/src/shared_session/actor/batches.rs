@@ -5,6 +5,7 @@ impl Actor {
     pub(super) fn reset_dispatch(&mut self) {
         self.invalidate_private("Native binding retired");
         self.private = None;
+        self.review = None;
         self.stop_attempt = None;
         self.batch_sequence = 0;
         self.scheduler.set_foreground(None);
@@ -31,7 +32,10 @@ impl Actor {
                                 .log
                                 .as_ref()
                                 .is_some_and(|log| log.owns(Some(key.operation)))
-                            || self.operations.control().is_some(),
+                            || self
+                                .operations
+                                .control()
+                                .is_some_and(|c| c.operation == key.operation),
                         "Unowned foreground operation"
                     );
                     self.scheduler.set_foreground(Some(key));
@@ -57,8 +61,41 @@ impl Actor {
                     }
                     self.refused(key.unwrap(), reason).await?;
                 }
+                Fact::RouteConfirmed(model) => {
+                    let operation = key.unwrap().operation;
+                    if !self.record_readback(operation, Ok(model.clone())) {
+                        self.confirm_route(operation, Some(&model)).await?;
+                    }
+                }
+                Fact::ControlAccepted => self.accept_control(key.unwrap().operation, false),
+                Fact::ReplyWritten => {
+                    self.finish_continuation(key.unwrap().operation, None)?;
+                }
                 Fact::Evidence(kind) => {
                     let operation = key.map(|k| k.operation);
+                    if let Some(owner) = key {
+                        if let RuntimeEventKind::Agent(AgentEvent::Interaction(event)) =
+                            kind.as_ref()
+                        {
+                            if self.observe_review(owner, event)? {
+                                continue;
+                            }
+                        }
+                        match kind.as_ref() {
+                            RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, .. })
+                                if *id != owner.operation.0 =>
+                            {
+                                continue
+                            }
+                            RuntimeEventKind::Agent(AgentEvent::Mcp(_)) => {
+                                self.finish_continuation(owner.operation, None)?;
+                            }
+                            RuntimeEventKind::NativeControlFinished => {
+                                self.accept_control(owner.operation, true)
+                            }
+                            _ => (),
+                        }
+                    }
                     if matches!(
                         *kind,
                         RuntimeEventKind::SteerDeferred
@@ -101,13 +138,13 @@ impl Actor {
                     self.evidence_event(binding, operation, *kind).await?;
                 }
                 Fact::Detached => end = key,
-                _ => anyhow::bail!("Unexpected worker operation result"),
+                Fact::BranchOffered(_) => anyhow::bail!("Unrequested native branch offer"),
             }
         }
         if end.is_some() && end == self.scheduler.foreground {
             self.scheduler.set_foreground(None);
         }
-        Ok(())
+        self.reconsider()
     }
 
     async fn refused(&mut self, key: Attempt, reason: Refusal) -> anyhow::Result<()> {
@@ -160,7 +197,45 @@ impl Actor {
             self.fail_submission(&message(&reason), false);
             return Ok(());
         }
-        anyhow::bail!("{}", message(&reason))
+        let detail = message(&reason);
+        if self.refuse_control(key.operation, &reason).await? {
+            return Ok(());
+        }
+        if let Refusal::Uncertain(error) = reason {
+            return Err(error.into());
+        }
+        if self.answer_refused(key.operation, &detail)?
+            || self.finish_continuation(key.operation, Some(detail.clone()))?
+        {
+            return Ok(());
+        }
+        if self.owns_route_control(op) {
+            self.fail_route_control(&detail, false);
+        } else if self
+            .operations
+            .mcp()
+            .is_some_and(|owner| owner.operation == key.operation)
+        {
+            self.clear_mcp(Some(&detail))?;
+        } else if self.tasks.owns_delivery(op) {
+            self.log
+                .as_mut()
+                .context("Missing callback delivery")?
+                .rejection(op, RuntimeErrorKind::Rejected)
+                .await?
+                .context("Unconfirmed callback rejection")?;
+            self.finish_task_delivery(false).await?;
+        } else if !self.record_readback(key.operation, Err(detail.clone()))
+            && !self
+                .record_rejected(
+                    op,
+                    &e_runtime::RuntimeError::new(RuntimeErrorKind::Rejected, detail),
+                )
+                .await?
+        {
+            self.finish_text(key.operation.0, None).await;
+        }
+        Ok(())
     }
 }
 

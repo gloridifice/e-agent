@@ -55,6 +55,7 @@ mod private;
 mod records;
 mod recovery;
 mod remote;
+mod reviews;
 mod routes;
 mod scheduler;
 mod snapshot;
@@ -124,6 +125,8 @@ struct Actor {
     status: AgentStatus,
     live_model: Option<ModelSelection>,
     models: Vec<e_runtime::agent::ModelProvider>,
+    policy: Arc<crate::permissions::Policy>,
+    review: Option<reviews::Review>,
     approval: Option<ApprovalKey>,
     question: Option<(String, Vec<e_runtime::agent::Question>)>,
     pi_decision_ids: HashSet<String>,
@@ -683,6 +686,8 @@ impl Actor {
         let worktree_counts = store.tracking.subscribe();
         store.refresh_worktrees(&id);
         Ok(Self {
+            policy: crate::permissions::Policy::session(id.as_str()),
+            review: None,
             worktree_counts,
             store,
             prompts: registry
@@ -753,6 +758,7 @@ impl Actor {
         if self.subscriptions.owner() != owner {
             self.operations.controller_changed();
             self.invalidate_private("Controller changed");
+            self.invalidate_answer(false);
             self.scheduler.take_recovery();
         }
         result
@@ -1461,6 +1467,7 @@ impl Actor {
             Action::Interrupt | Action::StopMain => {
                 let stopping = matches!(action, Action::StopMain);
                 self.invalidate_private("Native action interrupted");
+                self.invalidate_answer(true);
                 self.withdraw_history_access("cancelled");
                 if stopping
                     && (self.scheduler.interrupt_operation().is_some()
@@ -1553,6 +1560,10 @@ impl Actor {
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
                 );
+                if self.review.is_some() {
+                    self.reply_decision(AgentRequest::DecideApproval { key, decision }, false)?;
+                    return Ok(None);
+                }
                 let request =
                     crate::permissions::registry::registered(self.backend).answer(key, decision);
                 self.dispatch(request).await?;
@@ -1578,6 +1589,16 @@ impl Actor {
                                 && self.binding() == Some(key.binding)),
                     "Confirmation is no longer pending on this binding and session"
                 );
+                if self.review.is_some() {
+                    self.reply_decision(
+                        AgentRequest::ApprovalAnswer {
+                            id: request_id,
+                            allow,
+                        },
+                        false,
+                    )?;
+                    return Ok(None);
+                }
                 self.dispatch(AgentRequest::ApprovalAnswer {
                     id: request_id,
                     allow,
@@ -1601,6 +1622,16 @@ impl Actor {
                         "Choose one of the options from the pending Pi question"
                     );
                 }
+                if self.review.is_some() {
+                    self.reply_decision(
+                        AgentRequest::AnswerQuestions {
+                            request_id,
+                            answers,
+                        },
+                        false,
+                    )?;
+                    return Ok(None);
+                }
                 self.dispatch(AgentRequest::AnswerQuestions {
                     request_id,
                     answers,
@@ -1614,6 +1645,10 @@ impl Actor {
                 request_id,
             } => {
                 self.pending_questions(&session_id, &request_id)?;
+                if self.review.is_some() {
+                    self.reply_decision(AgentRequest::CancelQuestions { request_id }, false)?;
+                    return Ok(None);
+                }
                 self.dispatch(AgentRequest::CancelQuestions { request_id })
                     .await?;
                 self.withdraw_question("cancelled")?;
@@ -1657,6 +1692,9 @@ impl Actor {
         )))?;
         self.refresh_history_access().await?;
         self.sync_child_decisions()?;
+        if self.review.is_some() {
+            return self.reconsider();
+        }
         let Some(key) = self
             .approval
             .as_ref()

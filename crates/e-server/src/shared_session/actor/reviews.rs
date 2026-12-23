@@ -1,0 +1,259 @@
+use super::*;
+use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Revoker, Scope, Target};
+
+pub(super) struct Review {
+    key: DecisionKey,
+    event: InteractionEvent,
+    visible: bool,
+    answer: Option<Answer>,
+}
+struct Answer {
+    operation: OperationId,
+    revoke: Arc<Revoker>,
+    automatic: bool,
+}
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.revoke.revoke();
+    }
+}
+
+impl Actor {
+    pub(super) fn invalidate_answer(&mut self, stopping: bool) {
+        if let Some(review) = &self.review {
+            if stopping && review.key.kind == DecisionKind::BackgroundTool {
+                return;
+            }
+            if let Some(answer) = &review.answer {
+                if stopping || !answer.automatic {
+                    answer.revoke.revoke();
+                }
+            }
+        }
+    }
+    pub(super) fn observe_review(
+        &mut self,
+        owner: Attempt,
+        event: &InteractionEvent,
+    ) -> anyhow::Result<bool> {
+        let background = owner.run.is_none() && owner.operation == OperationId(0);
+        let (kind, request) = match event {
+            InteractionEvent::Approval {
+                id,
+                label,
+                review: Some(review),
+                ..
+            } => {
+                ensure!(
+                    review.key.request_id == *id
+                        && review.key.binding == owner.binding
+                        && review.is_reviewable(label),
+                    "Invalid native review"
+                );
+                (
+                    if background {
+                        DecisionKind::BackgroundTool
+                    } else {
+                        DecisionKind::Tool
+                    },
+                    id,
+                )
+            }
+            InteractionEvent::Approval {
+                id, review: None, ..
+            } => (DecisionKind::Confirmation, id),
+            InteractionEvent::Question {
+                request_id,
+                session_id,
+                ..
+            } => {
+                ensure!(self.matches_session(session_id), "Invalid question session");
+                (DecisionKind::Questions, request_id)
+            }
+            InteractionEvent::ApprovalWithdrawn { key } => {
+                if self.review.as_ref().is_some_and(|r| {
+                    r.key.kind != DecisionKind::Questions
+                        && r.key.request == key.request_id
+                        && r.key.owner.binding == key.binding
+                }) {
+                    self.review = None;
+                    self.withdraw_approval()?;
+                }
+                return Ok(true);
+            }
+            InteractionEvent::QuestionResolved { request_id, .. } => {
+                if self.review.as_ref().is_some_and(|r| {
+                    r.key.kind == DecisionKind::Questions && r.key.request == *request_id
+                }) {
+                    self.review = None;
+                    self.question = None;
+                    self.broadcast(Update::Agent(AgentEvent::Interaction(event.clone())))?;
+                }
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        ensure!(
+            self.review.is_none()
+                && (!background || kind == DecisionKind::BackgroundTool)
+                && (background || self.scheduler.foreground == Some(owner)),
+            "Unowned or overlapping decision"
+        );
+        self.withdraw_history_access("superseded");
+        self.review = Some(Review {
+            key: DecisionKey {
+                owner,
+                kind,
+                request: request.clone(),
+            },
+            event: event.clone(),
+            visible: false,
+            answer: None,
+        });
+        Ok(true)
+    }
+
+    pub(super) fn reconsider(&mut self) -> anyhow::Result<()> {
+        let Some(review) = self.review.as_mut().filter(|r| r.answer.is_none()) else {
+            return Ok(());
+        };
+        if self.stop_attempt.is_some() && review.key.kind != DecisionKind::BackgroundTool {
+            return Ok(());
+        }
+        let mut changed = !review.visible;
+        match &mut review.event {
+            InteractionEvent::Approval {
+                id,
+                review: details,
+                ..
+            } => {
+                if let Some(details) = details {
+                    match self.policy.broker().decide(details.automation.as_ref()) {
+                        Ok(decision) => {
+                            let request = AgentRequest::DecideApproval {
+                                key: details.key.clone(),
+                                decision,
+                            };
+                            return self.reply_decision(request, true);
+                        }
+                        Err(reason) => {
+                            changed |= details.policy_reason != Some(reason);
+                            details.policy_reason = Some(reason);
+                        }
+                    }
+                }
+                self.approval = Some(ApprovalKey {
+                    binding: review.key.owner.binding,
+                    request_id: id.clone(),
+                });
+            }
+            InteractionEvent::Question {
+                request_id,
+                questions,
+                ..
+            } => self.question = Some((request_id.clone(), questions.clone())),
+            _ => unreachable!(),
+        }
+        if changed {
+            review.visible = true;
+            let event = review.event.clone();
+            self.broadcast(Update::Agent(AgentEvent::Interaction(event)))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reply_decision(
+        &mut self,
+        request: AgentRequest,
+        automatic: bool,
+    ) -> anyhow::Result<()> {
+        let operation = self.next_operation()?;
+        let review = self
+            .review
+            .as_mut()
+            .filter(|r| r.answer.is_none() && (automatic || r.visible))
+            .context("Decision no longer pending")?;
+        let k = &review.key;
+        ensure!(
+            self.stop_attempt.is_none() || k.kind == DecisionKind::BackgroundTool,
+            "Native turn is stopping"
+        );
+        let valid = match &request {
+            AgentRequest::DecideApproval { key, .. } => {
+                matches!(k.kind, DecisionKind::Tool | DecisionKind::BackgroundTool)
+                    && key.binding == k.owner.binding
+                    && key.request_id == k.request
+            }
+            AgentRequest::ApprovalAnswer { id, .. } => {
+                k.kind == DecisionKind::Confirmation && *id == k.request
+            }
+            AgentRequest::AnswerQuestions { request_id, .. }
+            | AgentRequest::CancelQuestions { request_id } => {
+                k.kind == DecisionKind::Questions && *request_id == k.request
+            }
+            _ => false,
+        };
+        ensure!(valid, "Decision kind or target mismatch");
+        let (revoke, auth) = Revoker::issue(k.owner.binding, operation, Scope::Decision(k.clone()));
+        let revoke = Arc::new(revoke);
+        if automatic {
+            let (
+                AgentRequest::DecideApproval { decision, .. },
+                InteractionEvent::Approval {
+                    review: Some(details),
+                    ..
+                },
+            ) = (&request, &review.event)
+            else {
+                anyhow::bail!("Not a tool review")
+            };
+            if !self
+                .policy
+                .authorize(&revoke, details.automation.as_ref(), *decision)
+            {
+                return Ok(());
+            }
+        }
+        self.bindings
+            .worker()
+            .context("Missing decision worker")?
+            .command_sender()
+            .try_submit(
+                CommandEnvelope {
+                    operation,
+                    command: RuntimeCommand::Agent(request),
+                },
+                k.owner.run.map(Target::Run).unwrap_or_default(),
+                Some(auth),
+                None,
+            )?;
+        review.answer = Some(Answer {
+            operation,
+            revoke,
+            automatic,
+        });
+        Ok(())
+    }
+
+    pub(super) fn answer_refused(
+        &mut self,
+        operation: OperationId,
+        reason: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(r) = self
+            .review
+            .as_mut()
+            .filter(|r| r.answer.as_ref().is_some_and(|a| a.operation == operation))
+        else {
+            return Ok(false);
+        };
+        let answer = r.answer.take().unwrap();
+        if !answer.automatic {
+            self.broadcast(Update::Failure(reason.into()))?;
+        } else if matches!(&r.event,InteractionEvent::Approval{review:Some(details),..} if self.policy.broker().decide(details.automation.as_ref()).is_ok())
+        {
+            anyhow::bail!("Automatic decision could not be reconciled: {reason}");
+        }
+        Ok(true)
+    }
+}

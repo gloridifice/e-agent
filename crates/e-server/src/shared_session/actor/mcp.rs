@@ -2,6 +2,8 @@ use super::*;
 use e_runtime::mcp::{McpEvent, McpOperation, McpPatch, McpRequest};
 
 pub(super) struct Operation {
+    pub(super) operation: OperationId,
+    continuations: Vec<(OperationId, e_runtime::operation::Revoker, bool)>,
     client: u64,
     generation: u64,
     binding: Binding,
@@ -137,8 +139,10 @@ impl Actor {
         } else {
             200
         };
-        self.dispatch(AgentRequest::Mcp(request)).await?;
+        let operation = self.dispatch(AgentRequest::Mcp(request)).await?;
         self.operations.start(Barrier::Mcp(Operation {
+            operation,
+            continuations: Vec::new(),
             client,
             generation: self.subscriptions.generation(),
             binding,
@@ -225,10 +229,45 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) fn finish_continuation(
+        &mut self,
+        operation: OperationId,
+        error: Option<String>,
+    ) -> anyhow::Result<bool> {
+        let Some(owner) = self.operations.mcp_mut() else {
+            return Ok(false);
+        };
+        let Some(index) = owner
+            .continuations
+            .iter()
+            .position(|(id, _, _)| *id == operation)
+        else {
+            return Ok(false);
+        };
+        let (_, revoke, prompt) = owner.continuations.remove(index);
+        revoke.revoke();
+        if let Some(message) = error {
+            let event = McpEvent::Notice {
+                id: owner.wire_id.clone(),
+                message,
+            };
+            let binding = owner.binding;
+            self.observe_mcp(binding, event)?;
+        } else if prompt {
+            owner.prompt = None;
+        } else {
+            owner.link = None;
+        }
+        Ok(true)
+    }
+
     pub(super) fn clear_mcp(&mut self, error: Option<&str>) -> anyhow::Result<()> {
         let Some(owner) = self.operations.take_mcp() else {
             return Ok(());
         };
+        for (_, revoke, _) in owner.continuations {
+            revoke.revoke();
+        }
         if let Some(error) = error.filter(|_| {
             !owner.cancelled
                 && !owner.finished

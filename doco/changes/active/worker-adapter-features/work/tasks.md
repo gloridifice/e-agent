@@ -75,6 +75,7 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 - [ ] 3.3 Migrate service reducers for non-steering intents before deleting preflights.
   - Supply an I/O-free live permission witness to managed worker launches. Verify revocation before commitment and reevaluation of pending parent and ordinary child requests on policy edits; never call the file-backed resolver under the ledger lock.
+  - Verification (reducer checkpoint): `cargo test --locked -j4 -p e-server --lib -- actor::recovery permissions::` passed 8 tests, including the in-memory launch snapshot and revocation of a pending background grant across downgrade and re-upgrade. This is not evidence of native replies. The operation-specific reducers precede the coordinated sender transition; integrated Record, control, MCP, side and child outcomes remain pending.
   - Dependencies: 3.2
   - Design: [service obligations by intent](implement.md#45-other-operation-families)
   - Acceptance: Exercise [S13, S15, S17, S19 and S24](specs/worker-dispatch.md#acceptance-scenarios). Include [model readback under one lease](implement.md#worked-example-a-model-change-immediately-followed-by-input), [native controls and private reply](implement.md#native-controls-and-the-private-reply) including detached refusal and local compaction failure, temporary Record restoration, [keyed decisions and early stop](implement.md#review-and-interrupt-routing), MCP continuations, metadata jobs and handoff failures. Keep private results private and account for every hold on refusal.

@@ -2,8 +2,10 @@ use super::*;
 use e_runtime::shared_session::NativeControl;
 
 pub(super) struct PendingControl {
-    operation: OperationId,
+    pub(super) operation: OperationId,
     confirmed: bool,
+    fallback: Option<(Binding, u64)>,
+    accepted: bool,
     pub(super) deadline: Option<Instant>,
 }
 
@@ -82,6 +84,8 @@ impl Actor {
         self.operations.start(Barrier::Control(PendingControl {
             operation,
             confirmed: false,
+            fallback: None,
+            accepted: false,
             deadline: Some(Instant::now() + Duration::from_secs(600)),
         }))?;
         self.broadcast(Update::Agent(AgentEvent::Session(
@@ -94,6 +98,78 @@ impl Actor {
             .await?;
         }
         Ok(())
+    }
+
+    pub(super) fn accept_control(&mut self, operation: OperationId, finished: bool) {
+        if let Some(owner) = self
+            .operations
+            .control_mut()
+            .filter(|owner| owner.operation == operation)
+        {
+            owner.accepted = true;
+            owner.confirmed |= finished;
+            self.private_reply(None);
+        }
+    }
+
+    pub(super) async fn refuse_control(
+        &mut self,
+        operation: OperationId,
+        reason: &e_runtime::operation::Refusal,
+    ) -> anyhow::Result<bool> {
+        if self
+            .operations
+            .control()
+            .is_none_or(|c| c.operation != operation)
+        {
+            return Ok(false);
+        }
+        if let e_runtime::operation::Refusal::Uncertain(error) = reason {
+            return Err(error.clone().into());
+        }
+        let control = self.operations.take_control().unwrap();
+        let allowed = self.private.as_ref().is_some_and(|p| {
+            p.operation == operation
+                && p.request.is_some()
+                && p.deadline > Instant::now()
+                && self.subscriptions.owns_live(p.owner.0, p.owner.1)
+        });
+        let error = if let Some((binding, watermark)) = control.fallback.filter(|_| {
+            allowed
+                && !control.accepted
+                && matches!(reason, e_runtime::operation::Refusal::Unsupported)
+        }) {
+            async {
+                ensure!(
+                    self.binding() == Some(binding)
+                        && self
+                            .lease
+                            .as_ref()
+                            .context("Missing history")?
+                            .watermark()
+                            .await?
+                            .sequence()
+                            == watermark,
+                    "Source changed before local compaction"
+                );
+                self.local_compact().await
+            }
+            .await
+            .err()
+            .map(|e| e.to_string())
+        } else {
+            Some(super::batches::message(reason))
+        };
+        if !self.private_reply(error.clone()) {
+            if let Some(message) = error {
+                self.broadcast(Update::Failure(message))?;
+            }
+        }
+        self.private = None;
+        self.broadcast(Update::Agent(AgentEvent::Session(
+            SessionEvent::ControlPending(false),
+        )))?;
+        Ok(true)
     }
 
     async fn local_compact(&mut self) -> anyhow::Result<()> {
@@ -187,6 +263,7 @@ impl Actor {
             && !self.live.compacting()
         {
             self.operations.take_control();
+            self.private = None;
             self.broadcast(Update::Agent(AgentEvent::Session(
                 SessionEvent::ControlPending(false),
             )))?;

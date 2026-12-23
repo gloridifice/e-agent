@@ -21,6 +21,7 @@ pub(super) struct Execution {
     restore_route: bool,
     baseline: Option<ModelSelection>,
     target: Option<ModelSelection>,
+    readback: Option<Result<ModelSelection, String>>,
     fence: OperationId,
     body: Option<OperationId>,
     request: Option<String>,
@@ -163,6 +164,7 @@ impl Actor {
             restore_route: record.restore_route,
             baseline: None,
             target: None,
+            readback: None,
             fence,
             body: None,
             request: None,
@@ -296,112 +298,137 @@ impl Actor {
             }) if owner.fence.0 == *record_id
                 && !matches!(owner.phase, Phase::Body | Phase::Held) =>
             {
-                let phase = owner.phase;
-                if !self.matches_session(session_id) {
-                    return Ok(());
+                if self.matches_session(session_id) {
+                    self.record_readback(OperationId(*record_id), result.clone());
                 }
-                let current = match result {
-                    Ok(model) => model.clone(),
-                    Err(error) => {
-                        let owner = self.operations.record_mut().unwrap();
-                        owner.error = Some(error.clone());
-                        if phase == Phase::Baseline {
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_readback(
+        &mut self,
+        operation: OperationId,
+        result: Result<ModelSelection, String>,
+    ) -> bool {
+        let Some(owner) = self.operations.record_mut().filter(|c| {
+            c.fence == operation
+                && !matches!(c.phase, Phase::Body | Phase::Held)
+                && c.readback.is_none()
+        }) else {
+            return false;
+        };
+        owner.readback = Some(result);
+        true
+    }
+
+    async fn apply_readback(
+        &mut self,
+        phase: Phase,
+        result: Result<ModelSelection, String>,
+    ) -> anyhow::Result<()> {
+        let current = match &result {
+            Ok(model) => model.clone(),
+            Err(error) => {
+                let owner = self.operations.record_mut().unwrap();
+                owner.error = Some(error.clone());
+                if phase == Phase::Baseline {
+                    return self.finish_record().await;
+                }
+                if phase == Phase::Selecting {
+                    return self.restore_record().await;
+                }
+                return self.hold_record(format!("Record state is unconfirmed: {error}. Cancel to reconcile; the body will not be replayed."));
+            }
+        };
+        if !self.record_native_idle() {
+            let message =
+                "Native work changed during Record preparation; dependent work remains held"
+                    .to_owned();
+            if phase == Phase::Baseline {
+                self.operations.record_mut().unwrap().error = Some(message);
+                return self.finish_record().await;
+            }
+            return self.hold_record(message);
+        }
+        match phase {
+            Phase::Baseline => {
+                if self.operations.record().unwrap().error.is_some() {
+                    return self.finish_record().await;
+                }
+                let state = &self
+                    .scheduler
+                    .head()
+                    .context("Missing Record")?
+                    .record
+                    .as_ref()
+                    .unwrap()
+                    .state;
+                let target =
+                    match e_runtime::prompt_queue::record_route(state, &self.models, &current) {
+                        Ok(target) => target,
+                        Err(error) => {
+                            self.operations.record_mut().unwrap().error = Some(error);
                             return self.finish_record().await;
                         }
-                        if phase == Phase::Selecting {
-                            return self.restore_record().await;
-                        }
-                        return self.hold_record(format!("Record state is unconfirmed: {error}. Cancel to reconcile; the body will not be replayed."));
-                    }
-                };
-                if !self.record_native_idle() {
-                    let message = "Native work changed during Record preparation; dependent work remains held".to_owned();
-                    if phase == Phase::Baseline {
-                        self.operations.record_mut().unwrap().error = Some(message);
-                        return self.finish_record().await;
-                    }
-                    return self.hold_record(message);
+                    };
+                let owner = self.operations.record_mut().unwrap();
+                owner.baseline = Some(current.clone());
+                owner.target = Some(target.clone());
+                if target == current {
+                    self.record_body().await?;
+                } else {
+                    self.record_select(target, Phase::Selecting).await?;
                 }
-                match phase {
-                    Phase::Baseline => {
-                        if self.operations.record().unwrap().error.is_some() {
-                            return self.finish_record().await;
-                        }
-                        let state = &self
-                            .scheduler
-                            .head()
-                            .context("Missing Record")?
-                            .record
-                            .as_ref()
-                            .unwrap()
-                            .state;
-                        let target = match e_runtime::prompt_queue::record_route(
-                            state,
-                            &self.models,
-                            &current,
-                        ) {
-                            Ok(target) => target,
-                            Err(error) => {
-                                self.operations.record_mut().unwrap().error = Some(error);
-                                return self.finish_record().await;
-                            }
+            }
+            Phase::Selecting => {
+                let owner = self.operations.record().unwrap();
+                if owner.error.is_some() {
+                    return self.restore_record().await;
+                }
+                if owner
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| super::submissions::confirms(&current, target))
+                {
+                    self.record_body().await?;
+                } else {
+                    self.operations.record_mut().unwrap().error = Some(
+                        "Native model did not confirm the temporary route; body was not sent"
+                            .into(),
+                    );
+                    self.restore_record().await?;
+                }
+            }
+            Phase::Settling => {
+                let owner = self.operations.record().unwrap();
+                if !owner.restore_route {
+                    if owner.baseline.as_ref() != Some(&current) {
+                        let route = Route {
+                            backend: self.backend,
+                            model: Some(current.clone()),
                         };
-                        let owner = self.operations.record_mut().unwrap();
-                        owner.baseline = Some(current.clone());
-                        owner.target = Some(target.clone());
-                        if target == current {
-                            self.record_body().await?;
-                        } else {
-                            self.record_select(target, Phase::Selecting).await?;
-                        }
-                    }
-                    Phase::Selecting => {
-                        let owner = self.operations.record().unwrap();
-                        if owner.error.is_some() {
-                            return self.restore_record().await;
-                        }
-                        if owner
-                            .target
+                        self.lease
                             .as_ref()
-                            .is_some_and(|target| super::submissions::confirms(&current, target))
-                        {
-                            self.record_body().await?;
-                        } else {
-                            self.operations.record_mut().unwrap().error = Some("Native model did not confirm the temporary route; body was not sent".into());
-                            self.restore_record().await?;
-                        }
+                            .context("Missing Record lease")?
+                            .save_shared_route(serde_json::to_string(&route)?)
+                            .await?;
+                        self.publish_confirmed_route(route, Some(&current))?;
                     }
-                    Phase::Settling => {
-                        let owner = self.operations.record().unwrap();
-                        if !owner.restore_route {
-                            if owner.baseline.as_ref() != Some(&current) {
-                                let route = Route {
-                                    backend: self.backend,
-                                    model: Some(current.clone()),
-                                };
-                                self.lease
-                                    .as_ref()
-                                    .context("Missing Record lease")?
-                                    .save_shared_route(serde_json::to_string(&route)?)
-                                    .await?;
-                                self.publish_confirmed_route(route, Some(&current))?;
-                            }
-                            return self.finish_record().await;
-                        }
-                        if owner.baseline.as_ref() == Some(&current) {
-                            self.finish_record().await?;
-                        } else {
-                            self.restore_record().await?;
-                        }
-                    }
-                    Phase::Restoring => {
-                        if self.operations.record().unwrap().baseline.as_ref() == Some(&current) {
-                            self.finish_record().await?;
-                        } else {
-                            self.hold_record("Native model restoration is unconfirmed; dependent work remains held. Cancel to reconcile.".into())?;
-                        }
-                    }
-                    _ => (),
+                    return self.finish_record().await;
+                }
+                if owner.baseline.as_ref() == Some(&current) {
+                    self.finish_record().await?;
+                } else {
+                    self.restore_record().await?;
+                }
+            }
+            Phase::Restoring => {
+                if self.operations.record().unwrap().baseline.as_ref() == Some(&current) {
+                    self.finish_record().await?;
+                } else {
+                    self.hold_record("Native model restoration is unconfirmed; dependent work remains held. Cancel to reconcile.".into())?;
                 }
             }
             _ => (),
@@ -421,6 +448,13 @@ impl Actor {
     }
 
     pub(super) async fn advance_record(&mut self) -> anyhow::Result<()> {
+        if let Some((phase, result)) = self
+            .operations
+            .record_mut()
+            .and_then(|owner| Some((owner.phase, owner.readback.take()?)))
+        {
+            return self.apply_readback(phase, result).await;
+        }
         if self.operations.record().is_some_and(|owner| {
             owner.phase == Phase::Body
                 && (owner.completed

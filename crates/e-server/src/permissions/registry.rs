@@ -15,10 +15,8 @@ pub(crate) fn registered(backend: BackendId) -> &'static dyn Handler {
 
 pub(crate) fn launch(backend: BackendId, id: &str) -> LaunchPolicy {
     if registered(backend).native_turn_policy() {
-        let id = id.to_owned();
-        LaunchPolicy::Managed(LivePermissions::new(move || {
-            super::current(&id).effective()
-        }))
+        let policy = super::Policy::session(id);
+        LaunchPolicy::Managed(LivePermissions::new(move || policy.snapshot().level()))
     } else {
         LaunchPolicy::NativeDefault
     }

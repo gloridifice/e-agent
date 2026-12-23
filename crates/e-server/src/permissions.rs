@@ -7,6 +7,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+mod live;
+pub(crate) use live::Policy;
 pub(crate) mod registry;
 use tokio::sync::watch;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -102,7 +104,7 @@ pub(crate) fn subscribe() -> watch::Receiver<()> {
     CHANGES.subscribe()
 }
 pub(crate) fn save(session: Option<&str>, level: Option<Level>) -> Result<()> {
-    save_at(&path()?, session, level)?;
+    live::edit(session, level)?;
     CHANGES.send_replace(());
     Ok(())
 }
