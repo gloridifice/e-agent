@@ -1,0 +1,855 @@
+use std::{path::Path, time::Duration};
+
+use e_adapter_pi::{process::PiLaunchOptions, session_worker::PiFactory};
+use e_runtime::{
+    agent::{AgentEvent, InteractionEvent, TimelineEvent, TimelineFact},
+    operation::*,
+    AgentRequest, ApprovalDecision, ApprovalKey, Binding, CommandEnvelope, CommandSender,
+    OperationId, PromptInput, RuntimeCommand, RuntimeEventKind, RuntimeHandle, SubmissionTicket,
+    ToolOperation,
+};
+use serde_json::Value;
+
+struct Worker {
+    root: tempfile::TempDir,
+    runtime: RuntimeHandle,
+    seen: Vec<Projection>,
+    seq: u64,
+}
+
+impl Worker {
+    async fn start(instance: u64, shared: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mut launch = PiLaunchOptions::for_cwd(root.path());
+        launch.executable = "node".into();
+        launch.executable_args = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/dispatch_peer.mjs")
+            .display()
+            .to_string()];
+        launch.shared_extension_ui = shared;
+        launch.session_dir = Some(root.path().join("sessions"));
+        Self::launch(instance, root, launch).await
+    }
+
+    async fn launch(instance: u64, root: tempfile::TempDir, launch: PiLaunchOptions) -> Self {
+        let mut runtime = PiFactory::open_dispatch(Binding { instance, epoch: 1 }, launch).unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(8), runtime.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .kind
+            {
+                RuntimeEventKind::Ready(_) => break,
+                RuntimeEventKind::Error(error) => panic!("Pi startup: {error}"),
+                _ => {}
+            }
+        }
+        Self {
+            root,
+            runtime,
+            seen: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    fn sender(&self) -> CommandSender {
+        self.runtime.command_sender()
+    }
+
+    fn send(&self, id: u64, req: AgentRequest, target: Target) -> SubmissionTicket {
+        self.sender()
+            .try_submit(
+                CommandEnvelope {
+                    operation: OperationId(id),
+                    command: RuntimeCommand::Agent(req),
+                },
+                target,
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+    }
+
+    fn withdraw(&self, id: u64, steer: &SubmissionTicket, run: RunKey, approved: bool) {
+        let target = steer.operation();
+        let auth = approved.then(|| {
+            Revoker::issue(
+                self.runtime.binding(),
+                OperationId(id),
+                Scope::Withdraw {
+                    target,
+                    group: true,
+                },
+            )
+            .1
+        });
+        self.sender()
+            .try_submit(
+                CommandEnvelope {
+                    operation: OperationId(id),
+                    command: RuntimeCommand::CancelSteer { target },
+                },
+                Target::Run(run),
+                auth,
+                Some(steer.clone()),
+            )
+            .unwrap();
+    }
+
+    async fn until(&mut self, predicate: impl Fn(&Projection) -> bool) -> Projection {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(8), self.runtime.recv())
+                .await
+                .unwrap_or_else(|_| panic!("Pi dispatch timed out: {:?}", self.seen))
+                .expect("Pi worker closed before evidence");
+            assert_eq!(event.binding, self.runtime.binding());
+            match event.kind {
+                RuntimeEventKind::Operations(batch) => {
+                    assert!(batch.sequence > self.seq);
+                    self.seq = batch.sequence;
+                    let result = batch.facts.iter().find(|p| predicate(p)).cloned();
+                    self.seen.extend(batch.facts);
+                    if let Some(result) = result {
+                        return result;
+                    }
+                }
+                RuntimeEventKind::Error(error) => {
+                    panic!("Pi worker failed: {error}; received {:?}", self.seen)
+                }
+                event => panic!("Unbatched live event: {event:?}"),
+            }
+        }
+    }
+
+    async fn prompt(&mut self, id: u64, text: &str) -> RunKey {
+        self.send(
+            id,
+            AgentRequest::Input {
+                prompt: PromptInput::text(text),
+            },
+            Target::BindingOnly,
+        );
+        self.until(|p| {
+            p.key.operation == OperationId(id)
+                && matches!(
+                    p.fact,
+                    Fact::ReadinessChanged {
+                        condition: Condition::Steering,
+                        ready: true,
+                        ..
+                    }
+                )
+        })
+        .await
+        .key
+        .run
+        .unwrap()
+    }
+
+    async fn interrupt(&mut self, id: u64, run: RunKey) {
+        self.sender()
+            .try_interrupt(OperationId(id), Target::Run(run))
+            .unwrap();
+        self.until(|p| {
+            p.key.operation == OperationId(id)
+                && matches!(
+                    p.fact.as_evidence(),
+                    Some(RuntimeEventKind::NativeControlFinished)
+                )
+        })
+        .await;
+    }
+
+    async fn saw_prompt_write(&self, text: &str) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !self
+                .writes()
+                .iter()
+                .any(|frame| frame["message"].as_str().is_some_and(|s| s.contains(text)))
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    fn writes(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.root.path().join("writes.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+fn evidence(p: &Projection) -> Option<&RuntimeEventKind> {
+    p.fact.as_evidence()
+}
+
+fn settled(p: &Projection) -> bool {
+    matches!(
+        evidence(p),
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+            InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            }
+        )))
+    )
+}
+
+fn consumed(p: &Projection) -> bool {
+    matches!(evidence(p), Some(RuntimeEventKind::SteerConsumed(_)))
+}
+
+#[tokio::test]
+async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
+    let mut a = Worker::start(1, true).await;
+    let mut b = Worker::start(2, true).await;
+    let ra = a.prompt(1, "A ordinary input").await;
+    let rb = b.prompt(1, "B ordinary input").await;
+    let sa = a.send(
+        2,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("withdraw-me"),
+        },
+        Target::Run(ra),
+    );
+    b.send(
+        2,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("consume"),
+        },
+        Target::Run(rb),
+    );
+    a.withdraw(3, &sa, ra, false);
+    a.until(|p| {
+        p.key.operation == OperationId(3)
+            && matches!(
+                p.fact,
+                Fact::ReviewRequired {
+                    target: OperationId(2),
+                    group: true
+                }
+            )
+    })
+    .await;
+    assert!(!a.writes().iter().any(|frame| frame["message"]
+        .as_str()
+        .is_some_and(|text| text.contains("\"cancel\""))));
+    a.withdraw(4, &sa, ra, true);
+    a.until(|p| {
+        p.key.operation == OperationId(4)
+            && matches!(
+                p.fact,
+                Fact::WithdrawalAccepted {
+                    target: OperationId(2)
+                }
+            )
+    })
+    .await;
+    a.until(|p| {
+        p.key.operation == OperationId(4)
+            && matches!(
+                p.fact,
+                Fact::Withdrawn {
+                    target: OperationId(2)
+                }
+            )
+    })
+    .await;
+    b.until(settled).await;
+    a.interrupt(5, ra).await;
+    assert_eq!(b.seen.iter().filter(|p| consumed(p)).count(), 1);
+    assert!(!a.seen.iter().any(consumed));
+    assert!(a.seen.iter().any(settled));
+    for (worker, expected) in [(a, 2), (b, 1)] {
+        assert_eq!(
+            worker
+                .writes()
+                .iter()
+                .filter(|frame| frame["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("/__pie_shared_steer")))
+                .count(),
+            expected
+        );
+        let mut runtime = worker.runtime;
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn dispatch_stop_fences_unresolved_input_without_retiring_healthy_pi() {
+    let mut worker = Worker::start(1, true).await;
+    let mut run = worker.prompt(1, "first enclosing run").await;
+    for (id, (text, wins)) in [("consume-wins", true), ("defer", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let steer = worker.send(
+            2 + 2 * id as u64,
+            AgentRequest::Steer {
+                prompt: PromptInput::text(text),
+            },
+            Target::Run(run),
+        );
+        worker.saw_prompt_write(text).await;
+        let cancel = 3 + 2 * id as u64;
+        worker.withdraw(cancel, &steer, run, true);
+        let result = worker
+            .until(|p| {
+                p.key.operation == OperationId(cancel)
+                    && matches!(p.fact, Fact::Withdrawn { .. } | Fact::Refused(_))
+            })
+            .await;
+        assert!(matches!(result.fact, Fact::Refused(Refusal::Failed(_))));
+        assert_eq!(
+            worker
+                .seen
+                .iter()
+                .any(|p| p.key.operation == steer.operation() && consumed(p)),
+            wins
+        );
+        assert_eq!(
+            worker
+                .seen
+                .iter()
+                .any(|p| p.key.operation == steer.operation()
+                    && matches!(evidence(p), Some(RuntimeEventKind::SteerDeferred))),
+            !wins
+        );
+    }
+    worker.send(
+        6,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("stop-pending"),
+        },
+        Target::Run(run),
+    );
+    // Wait for actual native writes, not the command's enqueue acknowledgement.
+    worker.saw_prompt_write("stop-pending").await;
+    worker.interrupt(7, run).await;
+    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(6)
+        && matches!(evidence(p), Some(RuntimeEventKind::SteerUnresolved))));
+    let commands = worker.writes();
+    let abort = commands.iter().position(|f| f["type"] == "abort").unwrap();
+    assert_eq!(commands[abort + 1]["type"], "get_state");
+    run = worker.prompt(8, "successor").await;
+    worker.interrupt(9, run).await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_stop_before_echo_and_unanswered_withdrawal_preserve_delivery_identity() {
+    let mut worker = Worker::start(1, true).await;
+    worker.send(
+        1,
+        AgentRequest::Input {
+            prompt: PromptInput::text("stop-before-echo"),
+        },
+        Target::BindingOnly,
+    );
+    worker.saw_prompt_write("stop-before-echo").await;
+    worker
+        .sender()
+        .try_interrupt(OperationId(2), Target::Prompt(OperationId(1)))
+        .unwrap();
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(2)
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(1)
+        && matches!(evidence(p), Some(RuntimeEventKind::PromptCancelled { .. }))));
+    assert!(
+        !worker.seen.iter().any(|p| p.key.operation == OperationId(1)
+            && matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptAdmission { .. }
+                )))
+            ))
+    );
+
+    let run = worker.prompt(3, "new input").await;
+    let steer = worker.send(
+        4,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("lost-withdrawal"),
+        },
+        Target::Run(run),
+    );
+    worker.saw_prompt_write("lost-withdrawal").await;
+    worker.withdraw(5, &steer, run, true);
+    let err = tokio::time::timeout(Duration::from_secs(8), worker.runtime.join())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, e_runtime::RuntimeErrorKind::Uncertain);
+    while let Ok(event) = worker.runtime.try_recv() {
+        if let RuntimeEventKind::Operations(batch) = event.kind {
+            worker.seen.extend(batch.facts);
+        }
+    }
+    assert!(!worker
+        .seen
+        .iter()
+        .any(|p| consumed(p) || matches!(p.fact, Fact::Withdrawn { .. })));
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|frame| frame["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("\"cancel\"")))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn dispatch_route_readback_and_handled_command() {
+    let mut worker = Worker::start(1, true).await;
+    let route = |effort: &str| AgentRequest::ModelSet {
+        provider: "fixture".into(),
+        model: "updated".into(),
+        reasoning_effort: Some(effort.into()),
+    };
+    worker.send(1, route("max"), Target::BindingOnly);
+    worker
+        .until(|p| {
+            matches!(p.fact, Fact::Refused(Refusal::Failed(_))) && p.key.operation == OperationId(1)
+        })
+        .await;
+    worker.send(
+        2,
+        AgentRequest::CapturePromptState { record_id: 21 },
+        Target::BindingOnly,
+    );
+    let capture = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptStateCaptured { record_id: 21, .. }
+                )))
+            )
+        })
+        .await;
+    assert!(
+        matches!(capture.fact.as_evidence(), Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptStateCaptured { result: Ok(route), .. }))) if route.model == "initial" && route.reasoning_effort.as_deref() == Some("low"))
+    );
+    worker.send(3, route("high"), Target::BindingOnly);
+    worker.until(|p| matches!(&p.fact, Fact::RouteConfirmed(route) if route.model == "updated" && route.reasoning_effort.as_deref() == Some("high"))).await;
+    worker.send(
+        4,
+        AgentRequest::Record {
+            record_id: 22,
+            request: Box::new(AgentRequest::Command {
+                line: "/fixture_title".into(),
+                images: vec![],
+            }),
+        },
+        Target::BindingOnly,
+    );
+    worker
+        .until(|p| p.key.operation == OperationId(4) && settled(p))
+        .await;
+    assert!(worker.seen.iter().any(|p| matches!(
+        evidence(p),
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+            InteractionEvent::PromptDispatched {
+                record_id: Some(22),
+                ..
+            }
+        )))
+    )));
+    assert!(!worker.seen.iter().any(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) if record.fact == TimelineFact::RunStarted)));
+    let writes = worker.writes();
+    let command = writes
+        .iter()
+        .position(|f| f["message"] == "/fixture_title")
+        .unwrap();
+    assert_eq!(writes[command + 1]["type"], "get_state");
+    worker.send(
+        5,
+        AgentRequest::Command {
+            line: "/fixture_title fail".into(),
+            images: vec![],
+        },
+        Target::BindingOnly,
+    );
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(5) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    assert!(!worker
+        .seen
+        .iter()
+        .any(|p| p.key.operation == OperationId(5) && settled(p)));
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_tool_decision_needs_the_live_kind_binding_and_witness() {
+    let mut worker = Worker::start(1, true).await;
+    let run = worker.prompt(1, "permission").await;
+    let approval = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Approval { .. }
+                )))
+            )
+        })
+        .await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+        review: Some(review),
+        ..
+    }))) = evidence(&approval)
+    else {
+        panic!("No verified tool review");
+    };
+    assert!(matches!(review.automation, Some(ToolOperation::Native)));
+    let binding = worker.runtime.binding();
+    let send_decision = |id, kind, revoked: bool| {
+        let op = OperationId(id);
+        let request_id = "review-1".to_owned();
+        let (witness, auth) = Revoker::issue(
+            binding,
+            op,
+            Scope::Decision(DecisionKey {
+                owner: approval.key,
+                kind,
+                request: request_id.clone(),
+            }),
+        );
+        if revoked {
+            witness.revoke();
+        }
+        worker.sender().try_submit(
+            CommandEnvelope {
+                operation: op,
+                command: RuntimeCommand::Agent(AgentRequest::DecideApproval {
+                    key: ApprovalKey {
+                        binding,
+                        request_id,
+                    },
+                    decision: ApprovalDecision::Approve,
+                }),
+            },
+            Target::Run(run),
+            Some(auth),
+            None,
+        )
+    };
+    send_decision(2, DecisionKind::Confirmation, false).unwrap();
+    assert!(matches!(
+        send_decision(3, DecisionKind::Tool, true),
+        Err(e_runtime::SubmitError::Invalid)
+    ));
+    send_decision(4, DecisionKind::Tool, false).unwrap();
+    worker.until(settled).await;
+    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(2)
+        && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))));
+    let writes = worker.writes();
+    let confirms = writes
+        .iter()
+        .filter(|frame| frame["type"] == "extension_ui_response")
+        .collect::<Vec<_>>();
+    assert_eq!(confirms.len(), 1);
+    assert_eq!(confirms[0]["id"], "review-1");
+    assert_eq!(confirms[0]["confirmed"], true);
+    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(4)
+        && matches!(
+            evidence(p),
+            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                InteractionEvent::ApprovalWithdrawn { .. }
+            )))
+        )));
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_private_generation_has_its_own_session_qualified_reply() {
+    let mut worker = Worker::start(1, true).await;
+    let run = worker.prompt(1, "foreground must remain active").await;
+    worker.send(
+        2,
+        AgentRequest::GenerateText {
+            id: 42,
+            instruction: "A private title".into(),
+            text: "background data".into(),
+            max_tokens: 48,
+        },
+        Target::BindingOnly,
+    );
+    let result = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::GeneratedText {
+                    id: 42,
+                    ..
+                }))
+            )
+        })
+        .await;
+    assert_eq!(result.key.operation, OperationId(2));
+    assert!(
+        matches!(evidence(&result), Some(RuntimeEventKind::Agent(AgentEvent::GeneratedText { text: Some(text), .. })) if text == "tool-free fixture answer")
+    );
+    assert!(!worker.seen.iter().any(settled));
+    worker.interrupt(3, run).await;
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|frame| frame["type"] == "prompt")
+            .count(),
+        2
+    );
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_readback() {
+    let mut worker = Worker::start(1, false).await;
+    let root = worker.root.path();
+    let sessions = root.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let local = sessions.join("local.jsonl");
+    let foreign = sessions.join("foreign.jsonl");
+    for (path, cwd) in [(&local, root.to_owned()), (&foreign, root.join("sessions"))] {
+        std::fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::json!({"type":"session", "cwd":cwd, "id":"attached-session"})
+            ),
+        )
+        .unwrap();
+    }
+    let attach = |path: &Path| AgentRequest::Attach {
+        session_id: path.display().to_string(),
+    };
+    worker.send(1, attach(&foreign), Target::BindingOnly);
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(1) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    worker.send(2, attach(&local), Target::BindingOnly);
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(2)
+                && matches!(
+                    evidence(p),
+                    Some(RuntimeEventKind::Agent(AgentEvent::Session(
+                        e_runtime::agent::SessionEvent::Status(e_runtime::agent::AgentStatus::Idle)
+                    )))
+                )
+        })
+        .await;
+    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(2) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Session(e_runtime::agent::SessionEvent::Attached(attached)))) if attached.id.ends_with("local.jsonl"))));
+    let writes = worker.writes();
+    let switches = writes
+        .iter()
+        .filter(|frame| frame["type"] == "switch_session")
+        .collect::<Vec<_>>();
+    assert_eq!(switches.len(), 1);
+    assert!(switches[0]["sessionPath"]
+        .as_str()
+        .unwrap()
+        .ends_with("local.jsonl"));
+    worker.send(3, AgentRequest::Ping, Target::BindingOnly);
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(3)
+                && matches!(
+                    evidence(p),
+                    Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                        InteractionEvent::Heartbeat
+                    )))
+                )
+        })
+        .await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+async fn installed_worker(delegated_child: bool) -> Worker {
+    let package = std::env::var("EAGENT_PI_PACKAGE")
+        .expect("Set EAGENT_PI_PACKAGE to Pi's installed npm package directory");
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = PiLaunchOptions::for_cwd(root.path());
+    launch.executable = "node".into();
+    launch.executable_args = vec![
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/dispatch_native.mjs")
+            .display()
+            .to_string(),
+        package,
+    ];
+    launch.trust = e_adapter_pi::process::ProjectTrust::Reject;
+    launch.shared_extension_ui = true;
+    launch.delegated_child = delegated_child;
+    launch.session_dir = Some(root.path().join("sessions"));
+    launch.initial_route = Some(e_runtime::agent::ModelSelection {
+        provider: "dispatch-test".into(),
+        model: "baseline".into(),
+        reasoning_effort: Some("off".into()),
+    });
+    Worker::launch(1, root, launch).await
+}
+
+#[tokio::test]
+#[ignore = "requires EAGENT_PI_PACKAGE pointing at the installed Pi npm package; loopback only"]
+async fn dispatch_installed_pi_child_uses_the_same_one_time_tool_receipt() {
+    let mut worker = installed_worker(true).await;
+    std::fs::write(worker.root.path().join("release-model"), "release").unwrap();
+    worker.send(
+        1,
+        AgentRequest::Input {
+            prompt: PromptInput::text("dispatch native child"),
+        },
+        Target::BindingOnly,
+    );
+    approve_installed_tool(&mut worker, 2).await;
+    worker.until(settled).await;
+    assert!(worker.root.path().join("approved-tool.json").exists());
+    assert!(!worker.root.path().join("sessions").exists());
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires EAGENT_PI_PACKAGE pointing at the installed Pi npm package; loopback only"]
+async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
+    let mut worker = installed_worker(false).await;
+    let run = worker.prompt(1, "dispatch native main").await;
+    let root = worker.root.path().to_owned();
+    let wait_admissions = |count| {
+        let file = root.join("steer-admission");
+        async move {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while std::fs::read_to_string(&file).map_or(0, |text| text.lines().count()) < count
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    let steer = worker.send(
+        2,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("WITHDRAW_BEFORE_NATIVE_BOUNDARY"),
+        },
+        Target::Run(run),
+    );
+    wait_admissions(1).await;
+    worker.withdraw(3, &steer, run, true);
+    worker
+        .until(|p| {
+            p.key.operation == OperationId(3)
+                && matches!(
+                    p.fact,
+                    Fact::Withdrawn {
+                        target: OperationId(2)
+                    }
+                )
+        })
+        .await;
+    worker.send(
+        4,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("CONSUME_AFTER_NATIVE_BOUNDARY"),
+        },
+        Target::Run(run),
+    );
+    wait_admissions(2).await;
+    assert!(!root.join("approved-tool.json").exists());
+    std::fs::write(root.join("release-model"), "release").unwrap();
+    approve_installed_tool(&mut worker, 5).await;
+    worker.until(settled).await;
+    assert_eq!(
+        worker
+            .seen
+            .iter()
+            .filter(|p| consumed(p))
+            .map(|p| p.key.operation)
+            .collect::<Vec<_>>(),
+        vec![OperationId(4)]
+    );
+    assert!(root.join("approved-tool.json").exists());
+    worker.runtime.shutdown().await.unwrap();
+    let requests = std::fs::read_to_string(root.join("model-requests.jsonl")).unwrap();
+    assert!(requests.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
+    assert!(!requests.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+    let sessions: Vec<_> = std::fs::read_dir(root.join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    let session = std::fs::read_to_string(&sessions[0]).unwrap();
+    assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
+    assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+}
+
+async fn approve_installed_tool(worker: &mut Worker, operation: u64) {
+    let tool = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Approval {
+                        review: Some(_),
+                        ..
+                    }
+                )))
+            )
+        })
+        .await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+        review: Some(review),
+        ..
+    }))) = evidence(&tool)
+    else {
+        unreachable!()
+    };
+    assert!(matches!(review.automation, Some(ToolOperation::Native)));
+    assert!(!worker.root.path().join("approved-tool.json").exists());
+    let key = review.key.clone();
+    let (_, auth) = Revoker::issue(
+        key.binding,
+        OperationId(operation),
+        Scope::Decision(DecisionKey {
+            owner: tool.key,
+            kind: DecisionKind::Tool,
+            request: key.request_id.clone(),
+        }),
+    );
+    worker
+        .sender()
+        .try_submit(
+            CommandEnvelope {
+                operation: OperationId(operation),
+                command: RuntimeCommand::Agent(AgentRequest::DecideApproval {
+                    key,
+                    decision: ApprovalDecision::Approve,
+                }),
+            },
+            Target::Run(tool.key.run.unwrap()),
+            Some(auth),
+            None,
+        )
+        .unwrap();
+}

@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { request } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import registerSharedSteering from "./pie-steering-companion.mjs";
 
 // Survive a companion reload without exporting the capability to subprocesses.
 const bridgeKey = Symbol.for("pie.app-task-bridge");
@@ -207,62 +208,6 @@ export function registerManagedDelegation(pi) {
     pi.registerTool({ ...modelAliasTool({ managed: true }), exposure: "direct" });
   }
   return true;
-}
-
-function registerSharedSteering(pi) {
-  const command = "__pie_shared_steer_v4";
-  const customType = "pie-shared-steer";
-  const withdrawn = new Set();
-  let pending;
-  let active = false;
-  // Pi has no selective dequeue. Revoke the ID before finalization, redact it
-  // before persistence, and omit its empty entry on every later model request.
-  pi.on("message_end", ({ message }) => {
-    if (message.role !== "custom" || message.customType !== customType) return;
-    const id = message.details?.id;
-    if (pending === id) pending = undefined;
-    if (withdrawn.delete(id)) {
-      return { message: { ...message, content: [], details: { id, withdrawn: true } } };
-    }
-  });
-  pi.on("context", ({ messages }) => {
-    const kept = messages.filter(m => !(m.role === "custom" && m.customType === customType && m.details?.withdrawn === true));
-    if (kept.length !== messages.length) return { messages: kept };
-  });
-  const finish = () => { active = false; };
-  pi.on("agent_start", () => { active = true; });
-  pi.on("agent_end", finish);
-  pi.on("agent_settled", finish);
-  pi.registerCommand(command, {
-    description: "Internal application steering",
-    handler: async (args, ctx) => {
-      const { id, text, cancel } = JSON.parse(args);
-      if (typeof id !== "string" || !/^e-steer-[0-9a-f]{32}$/.test(id)) {
-        throw new Error("Invalid steering identity");
-      }
-      if (cancel === true) {
-        if (pending !== id) {
-          ctx.ui.setStatus(command, `${id} too_late`);
-          return;
-        }
-        withdrawn.add(id);
-        pending = undefined;
-        ctx.ui.setStatus(command, `${id} withdrawn`);
-        return;
-      }
-      if (typeof text !== "string" || !text.trim() || pending || withdrawn.has(id)) {
-        throw new Error("Invalid steering input");
-      }
-      if (!active || ctx.isIdle()) {
-        ctx.ui.setStatus(command, `${id} deferred`);
-        return;
-      }
-      pending = id;
-      pi.sendMessage({ customType, content: text, display: false, details: { id } },
-        { deliverAs: "steer", triggerTurn: true });
-      ctx.ui.setStatus(command, `${id} sending`);
-    },
-  });
 }
 
 const TOOL = "spawn_agent";

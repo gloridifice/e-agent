@@ -10,6 +10,7 @@ mod checkpoint;
 mod compaction_store;
 mod companion;
 mod discovery;
+mod dispatch_worker;
 pub mod framing;
 pub mod process;
 pub mod protocol;

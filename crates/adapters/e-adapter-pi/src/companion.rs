@@ -4,17 +4,34 @@ pub(super) struct Assets(tempfile::TempDir, pub(super) String);
 
 impl Assets {
     pub(super) fn materialize() -> anyhow::Result<Self> {
+        Self::write(false)
+    }
+
+    pub(super) fn materialize_dispatch() -> anyhow::Result<Self> {
+        Self::write(true)
+    }
+
+    fn write(receipts: bool) -> anyhow::Result<Self> {
         let directory = tempfile::tempdir()?;
         let mut nonce = [0u8; 24];
         getrandom::fill(&mut nonce)
             .map_err(|e| anyhow::anyhow!("Pi hook initialization failed: {e}"))?;
         let tag = format!("pie-permission-{:02x?}", nonce);
-        let hook = include_str!("permission.mjs").replace("__PIE_PERMISSION_TAG__", &tag);
+        let hook = include_str!("permission.mjs")
+            .replace("__PIE_PERMISSION_TAG__", &tag)
+            .replace(
+                "__PIE_PERMISSION_RECEIPT__",
+                if receipts { "enabled" } else { "disabled" },
+            );
         for (name, source) in [
             ("pie-permission.mjs", hook.as_str()),
             ("pie-companion.mjs", include_str!("companion.mjs")),
             ("pie-mcp-companion.mjs", include_str!("mcp_companion.mjs")),
             ("pie-subagents.mjs", include_str!("subagents.mjs")),
+            (
+                "pie-steering-companion.mjs",
+                include_str!("steering_companion.mjs"),
+            ),
             ("pie-btw-companion.mjs", include_str!("btw_companion.mjs")),
             ("pie-side-companion.mjs", include_str!("side_companion.mjs")),
             ("pie-side-helper.mjs", include_str!("side_helper.mjs")),

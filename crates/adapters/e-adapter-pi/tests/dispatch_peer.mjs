@@ -1,0 +1,142 @@
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let streaming = false;
+let stopped = false;
+let timestamp = 0;
+let printing;
+let pending;
+let replies = 0;
+let model = 'initial';
+let effort = 'low';
+let title;
+let sessionId = 'native-session';
+let sessionFile;
+const extension = process.argv.find(arg => arg.endsWith('pie-permission.mjs'));
+const tag = extension && readFileSync(extension, 'utf8').match(/ctx\.ui\.confirm\("([^"]+)"/)[1];
+
+const out = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+if (tag) out({ type:'extension_ui_request', id:'boot', method:'setStatus', statusKey:tag+'-ready', statusText:sessionId });
+const response = (command, data, success = true) => out({ type: 'response', id: command.id, command: command.type, success, data });
+const status = (nonce, value) => out({ type: 'extension_ui_request', id: 'notice', method: 'setStatus', statusKey: '__pie_shared_steer_v4', statusText: nonce + ' ' + value });
+const custom = (type, nonce, text, withdrawn = false) => out({ type, message: { role: 'custom', customType: 'pie-shared-steer', content: text, details: { id: nonce, withdrawn } } });
+const end = (aborted = false) => {
+  streaming = false;
+  pending = undefined;
+  out({ type: 'agent_end' });
+  out({ type: 'agent_settled', aborted });
+};
+
+for await (const line of input) {
+  const command = JSON.parse(line);
+  appendFileSync('writes.jsonl', JSON.stringify(command) + '\n');
+  switch (command.type) {
+    case 'get_state':
+      response(command, { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: false, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort });
+      break;
+    case 'get_messages': response(command, {messages:[]}); break;
+    case 'get_commands': response(command, {commands: [
+      ...tag ? [{name:'__pie_shared_steer_v4', source:'extension'}] : [],
+      {name:'fixture_title', source:'extension'},
+      {name:'__pie_btw_v1', source:'extension'},
+    ]}); break;
+    case 'get_available_models': response(command, {models:[{provider:'fixture', id:'initial'}, {provider:'fixture', id:'updated'}]}); break;
+    case 'set_model': model = command.modelId; response(command, {provider:command.provider, id:model}); break;
+    case 'set_thinking_level':
+      if (command.level === 'max') response(command, undefined, false);
+      else { effort = command.level; response(command, {level:effort}); }
+      break;
+    case 'switch_session':
+      sessionFile = command.sessionPath;
+      sessionId = JSON.parse(readFileSync(sessionFile, 'utf8').split('\n')[0]).id;
+      response(command, {cancelled:false});
+      break;
+    case 'prompt': {
+      if (command.message.startsWith('/__pie_btw_v1 ')) {
+        const {id} = JSON.parse(command.message.slice('/__pie_btw_v1 '.length));
+        response(command, {disposition:'handled'});
+        out({type:'extension_ui_request', method:'setStatus', id:'foreign', statusKey:'pie-btw-v1',
+          statusText:JSON.stringify({id, sessionId:'elsewhere', ok:true, text:'FOREIGN'})});
+        out({type:'extension_ui_request', method:'setStatus', id:'text', statusKey:'pie-btw-v1',
+          statusText:JSON.stringify({id, sessionId, ok:true, text:'tool-free fixture answer'})});
+        break;
+      }
+      if (command.message.startsWith('/__pie_shared_steer_v4 ')) {
+        const {id, text, cancel} = JSON.parse(command.message.split(' ').slice(1).join(' '));
+        if (!cancel) {
+          pending = { id, text, command };
+          if (text === 'withdraw-me' || text === 'defer') break;
+          status(id, 'sending');
+          custom('message_start', id, text);
+          if (text === 'consume') {
+            custom('message_end', 'foreign-nonce', text);
+            custom('message_end', id, text);
+            response(command, {disposition:'handled'});
+            custom('message_end', id, text);
+            end();
+          } else {
+            response(command, {disposition:'handled'});
+          }
+        } else if (pending?.text === 'withdraw-me') {
+          status(id, 'sending');
+          status(id, 'withdrawn');
+          response(command, {disposition:'handled'});
+          response(pending.command, {disposition:'handled'});
+          custom('message_end', id, [], true);
+        } else if (pending?.text === 'lost-withdrawal') {
+          process.exit(0);
+        } else if (pending?.text === 'defer') {
+          status(id, 'deferred');
+          response(pending.command, {disposition:'handled'});
+          status(id, 'too_late');
+          response(command, {disposition:'handled'});
+        } else {
+          custom('message_end', id, pending.text);
+          status(id, 'too_late');
+          response(command, {disposition:'handled'});
+        }
+        break;
+      }
+      if (command.message.startsWith('/fixture_title')) {
+        if (command.message.endsWith(' fail')) {
+          out({type:'extension_error', event:'command', extensionPath:'command:fixture_title', error:'synthetic command failure'});
+        } else {
+          title = 'title from extension';
+        }
+        response(command, {disposition:'handled'});
+        break;
+      }
+      stopped = false;
+      streaming = true;
+      printing = command;
+      out({type:'agent_start'});
+      if (command.message === 'stop-before-echo') {
+        response(command, {disposition:'started'});
+        break;
+      }
+      const message = {role:'user', content:[{type:'text', text:command.message}], timestamp: ++timestamp};
+      out({type:'message_end', message});
+      response(command, {disposition:'started'});
+      if (command.message === 'permission') {
+        out({type:'extension_ui_request', method:'confirm', id:'review-1', title:tag,
+          message:JSON.stringify({id:'tool/1', tool:'not_in_inventory', input:{cwd:'/elsewhere', operation:'custom'}, nonce:'11111111-2222-4333-a444-555555555555'})});
+      }
+      break;
+    }
+    case 'extension_ui_response':
+      if (command.id !== 'review-1' || ++replies !== 1 || typeof command.confirmed !== 'boolean') process.exit(1);
+      out({type:'extension_ui_request', method:'setStatus', id:'receipt', statusKey:tag+'-result',
+        statusText:JSON.stringify({id:'tool/1', nonce:'11111111-2222-4333-a444-555555555555', allowed:command.confirmed})});
+      end();
+      break;
+    case 'abort':
+      if (!printing || stopped) process.exit(1);
+      stopped = true;
+      end(true);
+      response(command);
+      break;
+    case 'clear_queue': response(command, {}); break;
+    default: process.exit(1);
+  }
+}

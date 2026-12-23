@@ -125,7 +125,7 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
 }
 
 pub(super) fn refresh_stats(adapter: &mut PiAdapter) -> AdapterOutput {
-    if adapter.last_attached_session.is_none() {
+    if adapter.ledger_owns_stats || adapter.last_attached_session.is_none() {
         return AdapterOutput::default();
     }
     if adapter.pending_stats_request.is_some() {

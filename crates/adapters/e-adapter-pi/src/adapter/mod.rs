@@ -157,6 +157,7 @@ pub struct PiAdapter {
     pending_queue: queue::PendingQueue,
     pending_stats_request: Option<String>,
     stats_refresh_queued: bool,
+    ledger_owns_stats: bool,
 }
 
 impl PiAdapter {
@@ -272,7 +273,29 @@ impl PiAdapter {
             pending_queue: queue::PendingQueue::default(),
             pending_stats_request: None,
             stats_refresh_queued: false,
+            ledger_owns_stats: false,
         }
+    }
+
+    pub(super) fn with_ledger_owned_stats(mut self) -> Self {
+        self.ledger_owns_stats = true;
+        self
+    }
+
+    pub(super) fn dispatch_state(&mut self, data: &Value) -> Vec<AgentEvent> {
+        let mut output = session::state_response(self, Some(data));
+        output.merge(model::available_model_catalog(self));
+        debug_assert!(output.commands.is_empty());
+        output.events
+    }
+
+    pub(super) fn dispatch_attachment(&mut self, data: &Value) -> Vec<AgentEvent> {
+        self.last_attached_session = None;
+        self.current_turn = 0;
+        self.pending_tool_result_messages.clear();
+        self.preparing_tools.clear();
+        self.derived_title = None;
+        self.dispatch_state(data)
     }
 
     pub fn with_compaction_model_path(mut self, path: std::path::PathBuf) -> Self {

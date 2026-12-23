@@ -1,0 +1,418 @@
+use std::collections::VecDeque;
+
+use e_agent_adapter::process::{OwnedProcess, ProcessError};
+use e_agent_kernel::timing::{startup_budget, startup_stage, StartupStage};
+use e_runtime::{Capabilities, DispatchEndpoint, Support};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::ChildStdout,
+    sync::mpsc,
+};
+
+use super::*;
+use crate::{companion::Assets, framing::JsonlDecoder, process::launch_command};
+
+pub(super) async fn run(
+    mut endpoint: DispatchEndpoint,
+    table: Arc<Features<Pi>>,
+    mut launch: PiLaunchOptions,
+) -> Result<()> {
+    let now = std::time::Instant::now();
+    let startup = startup_budget(BackendId::Pi, now);
+    let assets = tokio::select! {
+        biased;
+        _ = endpoint.shutdown.wait_for(|b| *b) => return Ok(()),
+        init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Initialize, startup, now), setup(&mut launch)) => init.map_err(|_| transport_error())??,
+    };
+    let (mut child, guidance, tag) = assets;
+    let (Some(mut input), Some(output), Some(mut stderr)) =
+        (child.take_stdin(), child.take_stdout(), child.take_stderr())
+    else {
+        return child
+            .close()
+            .await
+            .map_err(|_| cleanup())
+            .and(Err(transport_error()));
+    };
+    let stderr_task =
+        tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
+    let mut reader = Reader::new(output);
+    let initialized = tokio::select! {
+        biased;
+        _ = endpoint.shutdown.wait_for(|b| *b) => Ok(None),
+        init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Control, startup, std::time::Instant::now()),
+            initialize(&endpoint.events, &launch, &mut input, &mut reader, tag.as_ref().filter(|_| launch.shared_extension_ui).map(|assets| assets.1.as_str()))) => {
+            match init { Ok(result) => result.map(Some), Err(_) => Err(transport_error()) }
+        },
+    };
+    let close: Cleanup = Box::pin(async move {
+        let closed = child.close().await;
+        stderr_task.abort();
+        let _ = stderr_task.await;
+        drop((guidance, tag));
+        closed.map_err(|_| cleanup())
+    });
+    let state = match initialized {
+        Ok(Some(state)) => state,
+        other => {
+            drop(input);
+            drop(reader);
+            close.await?;
+            return other.map(|_| ());
+        }
+    };
+    let permission_tag = state.review.tag().map(str::to_owned);
+    Driver::new(BackendId::Pi, endpoint, table, state)
+        .run(
+            input,
+            |incoming| reader.pump(incoming, permission_tag),
+            close,
+            budget,
+        )
+        .await
+}
+
+fn cleanup() -> RuntimeError {
+    RuntimeError::new(
+        RuntimeErrorKind::CleanupUnconfirmed,
+        "Could not verify the Pi process tree teardown",
+    )
+}
+
+async fn setup(
+    launch: &mut PiLaunchOptions,
+) -> Result<(OwnedProcess, Option<tempfile::TempDir>, Option<Assets>)> {
+    let assets = if launch.execution == ExecutionBoundary::Native
+        && (!launch.delegated_child || launch.shared_extension_ui)
+    {
+        let assets = tokio::task::spawn_blocking(Assets::materialize_dispatch)
+            .await
+            .map_err(|_| transport_error())?
+            .map_err(|_| transport_error())?;
+        if launch.shared_extension_ui {
+            launch
+                .extension_paths
+                .push(assets.directory().join("pie-permission.mjs"));
+        }
+        if !launch.delegated_child {
+            if launch.shared_extension_ui {
+                launch
+                    .extension_paths
+                    .push(assets.directory().join("pie-steering-companion.mjs"));
+            }
+            launch
+                .extension_paths
+                .push(assets.directory().join("pie-btw-companion.mjs"));
+        }
+        Some(assets)
+    } else {
+        None
+    };
+    let (command, guidance) = launch_command(launch)
+        .await
+        .map_err(|_| transport_error())?;
+    let process = OwnedProcess::spawn(command).map_err(|error| match error {
+        ProcessError::Spawn(_) => transport_error(),
+        ProcessError::Own(_) => cleanup(),
+    })?;
+    Ok((process, guidance, assets))
+}
+
+async fn initialize(
+    events: &e_runtime::RuntimeEventSender,
+    launch: &PiLaunchOptions,
+    output: &mut tokio::process::ChildStdin,
+    reader: &mut Reader,
+    permission_tag: Option<&str>,
+) -> Result<State> {
+    let session_root = launch
+        .session_dir
+        .clone()
+        .unwrap_or_else(|| crate::session_index::project_session_root(&launch.cwd));
+    let mut projector = PiAdapter::new(&launch.cwd, &session_root).with_ledger_owned_stats();
+    projector.shared_extension_ui = launch.shared_extension_ui;
+    let mut startup_events = Vec::new();
+    let mut permission_session = None;
+    let mut session = None;
+    let mut steering_available = false;
+    let mut text_available = false;
+    let mut allowed_commands = Default::default();
+    for command in projector.startup_commands() {
+        let value = serde_json::to_value(command).map_err(|_| transport_error())?;
+        let kind = value["type"].as_str().ok_or_else(transport_error)?;
+        let id = value["id"].as_str().ok_or_else(transport_error)?;
+        let mut frame = serde_json::to_vec(&value).map_err(|_| transport_error())?;
+        frame.push(b'\n');
+        output
+            .write_all(&frame)
+            .await
+            .map_err(|_| transport_error())?;
+        output.flush().await.map_err(|_| transport_error())?;
+        let record = loop {
+            let record = reader.next().await?;
+            if record.kind == "response" {
+                if record.string("command") != Some(kind)
+                    || record.string("id") != Some(id)
+                    || record.bool("success") != Some(true)
+                {
+                    return Err(transport_error());
+                }
+                break record;
+            }
+            // Launch extensions can emit passive UI updates before RPC starts.
+            // An unowned interactive request or run is not a ready binding.
+            match classify_notice(&record, permission_tag)? {
+                Selector::PermissionReady => {
+                    let native = record
+                        .string("statusText")
+                        .filter(|native| native.len() <= 256)
+                        .ok_or_else(transport_error)?;
+                    if permission_session.replace(native.to_owned()).is_some() {
+                        return Err(transport_error());
+                    }
+                    continue;
+                }
+                Selector::Ignored | Selector::Stream if startup_events.len() < 48 => {}
+                _ => return Err(transport_error()),
+            }
+            let projection = projector.record(record);
+            if !projection.commands.is_empty() {
+                return Err(transport_error());
+            }
+            startup_events.extend(projection.events);
+        };
+        let data = record.field("data").ok_or_else(transport_error)?;
+        match kind {
+            "get_state" => {
+                let id = data["sessionId"]
+                    .as_str()
+                    .filter(|id| {
+                        !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+                    })
+                    .ok_or_else(transport_error)?;
+                if !route::native_idle(data)
+                    || (launch.execution == ExecutionBoundary::ReadOnly || launch.delegated_child)
+                        && !data["sessionFile"].is_null()
+                    || launch
+                        .initial_route
+                        .as_ref()
+                        .is_some_and(|expected| !route::same_selection(data, expected))
+                {
+                    return Err(rejected(
+                        "Pi did not confirm the requested idle launch profile",
+                    ));
+                }
+                session = Some(id.to_owned());
+            }
+            "get_commands" => {
+                let commands = data["commands"].as_array().ok_or_else(transport_error)?;
+                steering_available = permission_tag.is_some()
+                    && !launch.delegated_child
+                    && commands.iter().any(|entry| {
+                        entry["source"] == "extension" && entry["name"] == steering::COMMAND
+                    });
+                text_available = launch.execution == ExecutionBoundary::Native
+                    && !launch.delegated_child
+                    && commands.iter().any(|entry| {
+                        entry["source"] == "extension" && entry["name"] == text::COMMAND
+                    });
+                allowed_commands = foreground::commands(commands);
+            }
+            "get_messages" if !data["messages"].is_array() => return Err(transport_error()),
+            "get_available_models" if !data["models"].is_array() => return Err(transport_error()),
+            _ => {}
+        }
+        let projection = projector.record(record);
+        if !projection.commands.is_empty() {
+            return Err(transport_error());
+        }
+        startup_events.extend(projection.events);
+    }
+    let session = session.ok_or_else(transport_error)?;
+    if permission_tag.is_some() && permission_session.as_deref() != Some(&session) {
+        return Err(rejected(
+            "Pi did not confirm the permission hook in the attached session",
+        ));
+    }
+    if startup_events.len() > 64
+        || startup_events
+            .iter()
+            .any(|event| serialized_bound(event) >= MAX_RECEIPT)
+    {
+        return Err(transport_error());
+    }
+    for event in startup_events {
+        events
+            .send(None, RuntimeEventKind::Agent(event))
+            .await
+            .map_err(|_| transport_error())?;
+    }
+    let support = |available| {
+        if available {
+            Support::Available {
+                constraints: Vec::new(),
+            }
+        } else {
+            Support::Unsupported
+        }
+    };
+    events
+        .send(
+            None,
+            RuntimeEventKind::Ready(Capabilities {
+                execution: launch.execution,
+                resume: support(launch.execution == ExecutionBoundary::Native),
+                steering: support(steering_available),
+                approvals: support(permission_tag.is_some()),
+                ..Capabilities::default()
+            }),
+        )
+        .await
+        .map_err(|_| transport_error())?;
+    Ok(State {
+        wire: Wire {
+            session,
+            next_id: 0,
+        },
+        execution: launch.execution,
+        shared: launch.shared_extension_ui,
+        projector,
+        run: foreground::State::new(allowed_commands),
+        steering: steering::State::new(steering_available),
+        review: review::State::new(permission_tag.map(str::to_owned)),
+        route: route::State::new(launch, session_root),
+        text: text::State::new(text_available),
+    })
+}
+
+struct Reader {
+    stdout: ChildStdout,
+    decoder: JsonlDecoder,
+    buffered: VecDeque<Result<RpcRecord>>,
+}
+
+impl Reader {
+    fn new(stdout: ChildStdout) -> Self {
+        Self {
+            stdout,
+            decoder: JsonlDecoder::new(MAX_FRAME),
+            buffered: VecDeque::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Result<RpcRecord> {
+        loop {
+            if let Some(record) = self.buffered.pop_front() {
+                return record;
+            }
+            let mut chunk = [0; 8192];
+            let read = self
+                .stdout
+                .read(&mut chunk)
+                .await
+                .map_err(|_| transport_error())?;
+            if read == 0 {
+                return Err(transport_error());
+            }
+            self.buffered
+                .extend(self.decoder.push(&chunk[..read]).into_iter().map(|record| {
+                    record.map_err(|_| transport_error()).and_then(|value| {
+                        RpcRecord::from_value(value).map_err(|_| transport_error())
+                    })
+                }));
+        }
+    }
+
+    async fn pump(
+        mut self,
+        incoming: mpsc::Sender<Incoming<Pi>>,
+        permission_tag: Option<String>,
+    ) -> Result<()> {
+        loop {
+            let record = self.next().await?;
+            let msg = if record.kind == "response" {
+                let id = record.string("id").ok_or_else(transport_error)?;
+                let mut fields = id
+                    .strip_prefix("e-dispatch/")
+                    .ok_or_else(transport_error)?
+                    .rsplitn(3, '/');
+                let serial = fields.next().and_then(|s| s.parse::<u64>().ok());
+                let method = fields.next();
+                let session = fields.next().filter(|s| !s.is_empty());
+                if serial.is_none()
+                    || method.is_none()
+                    || method != record.string("command")
+                    || record.bool("success").is_none()
+                {
+                    return Err(transport_error());
+                }
+                Incoming::Response(
+                    RpcId {
+                        wire_id: id.to_owned(),
+                        session: session.ok_or_else(transport_error)?.to_owned(),
+                    },
+                    record,
+                )
+            } else {
+                let key = classify_notice(&record, permission_tag.as_deref())?;
+                match key {
+                    Selector::PermissionReady => return Err(uncertain()),
+                    Selector::ToolRequest => Incoming::Reverse(vec![key], record),
+                    _ => Incoming::Notification(vec![key], record),
+                }
+            };
+            incoming.send(msg).await.map_err(|_| transport_error())?;
+        }
+    }
+}
+
+fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
+    if record.kind == "extension_ui_request" {
+        return Ok(match record.string("method") {
+            Some("confirm") if tag.is_some() && record.string("title") == tag => {
+                Selector::ToolRequest
+            }
+            Some("setStatus") => match record.string("statusKey") {
+                Some(key) if key == steering::COMMAND => Selector::SteerStatus,
+                Some(key) if key == text::STATUS => Selector::PrivateText,
+                Some(key) if tag.is_some_and(|tag| key.strip_suffix("-result") == Some(tag)) => {
+                    Selector::ToolReceipt
+                }
+                Some(key) if tag.is_some_and(|tag| key.strip_suffix("-ready") == Some(tag)) => {
+                    Selector::PermissionReady
+                }
+                _ => Selector::Stream,
+            },
+            Some("notify" | "setTitle" | "set_editor_text") => Selector::Stream,
+            Some("setWidget") => Selector::Ignored,
+            _ => return Err(transport_error()),
+        });
+    }
+    let message = record.field("message");
+    Ok(match record.kind.as_str() {
+        "message_start" | "message_update" | "message_end"
+            if message.is_some_and(|message| {
+                message["role"] == "custom" && message["customType"] == steering::CUSTOM
+            }) =>
+        {
+            Selector::SteerMessage
+        }
+        "message_end" if message.is_some_and(|message| message["role"] == "user") => Selector::Run,
+        "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
+        "turn_start"
+        | "turn_end"
+        | "message_start"
+        | "message_update"
+        | "message_end"
+        | "tool_execution_start"
+        | "tool_execution_end"
+        | "compaction_start"
+        | "compaction_end"
+        | "auto_retry_start"
+        | "auto_retry_end"
+        | "queue_update"
+        | "extension_error" => Selector::Stream,
+        "tool_execution_update" => Selector::Ignored,
+        _ => return Err(transport_error()),
+    })
+}

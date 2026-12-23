@@ -10,9 +10,10 @@ pub(crate) struct Handler;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Call {
-    id: String,
+    pub(super) id: String,
     tool: String,
     input: Value,
+    pub(super) nonce: Option<String>,
 }
 
 impl PermissionHandler for Handler {
@@ -20,9 +21,12 @@ impl PermissionHandler for Handler {
     fn operation(&self, call: &Call) -> Option<ToolOperation> {
         let input = call.input.as_object()?;
         Some(match call.tool.as_str() {
-            "bash" => ToolOperation::Command {
-                line: input.get("command")?.as_str()?.to_owned(),
-                exact: input.len() == 1,
+            "bash" => match input.get("command").and_then(Value::as_str) {
+                Some(line) => ToolOperation::Command {
+                    line: line.to_owned(),
+                    exact: input.len() == 1,
+                },
+                None => ToolOperation::Native,
             },
             "read" | "grep" | "ls" | "find" | "tool_search" => ToolOperation::Read,
             "write" | "edit" => ToolOperation::Change,
@@ -38,11 +42,22 @@ impl PermissionHandler for Handler {
 }
 
 impl Handler {
-    pub(super) fn hook_review(key: ApprovalKey, message: &str) -> Option<(String, ApprovalReview)> {
-        let call: Call = serde_json::from_str(message).ok()?;
-        if call.id.trim().is_empty() || call.tool.trim().is_empty() {
+    pub(super) fn parse_call(message: &str) -> Option<Call> {
+        if message.len() > 60_000 {
             return None;
         }
+        let call: Call = serde_json::from_str(message).ok()?;
+        let identity = |text: &str| {
+            !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+        };
+        (identity(&call.id) && identity(&call.tool) && call.input.is_object()).then_some(call)
+    }
+
+    pub(super) fn hook_review(key: ApprovalKey, message: &str) -> Option<(String, ApprovalReview)> {
+        Self::review(key, Self::parse_call(message)?)
+    }
+
+    pub(super) fn review(key: ApprovalKey, call: Call) -> Option<(String, ApprovalReview)> {
         let operation = Self.operation(&call)?;
         let action = match operation {
             ToolOperation::Command { .. } => ApprovalAction::Command,

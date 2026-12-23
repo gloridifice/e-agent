@@ -236,6 +236,15 @@ pub struct PiFactory {
 }
 
 impl PiFactory {
+    /// Staged worker for typed submissions and ordered operation-batch consumers only.
+    /// Do not connect this to `open_with_idle` callers or the legacy runner.
+    pub fn open_dispatch(
+        binding: Binding,
+        options: PiLaunchOptions,
+    ) -> Result<RuntimeHandle, RuntimeError> {
+        super::dispatch_worker::open(binding, options)
+    }
+
     pub fn open_session(
         binding: Binding,
         options: PiLaunchOptions,

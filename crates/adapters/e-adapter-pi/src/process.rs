@@ -227,65 +227,76 @@ pub struct PiProcess {
     guidance_dir: Option<tempfile::TempDir>,
 }
 
+pub(crate) async fn launch_command(
+    options: &PiLaunchOptions,
+) -> anyhow::Result<(tokio::process::Command, Option<tempfile::TempDir>)> {
+    options.validate_execution()?;
+    let guidance = if options.system_guidance.is_empty() {
+        None
+    } else {
+        let text = options.system_guidance.join("\n\n");
+        Some(tokio::task::spawn_blocking(move || materialize_guidance(&text)).await??)
+    };
+    let args = options.args(guidance.as_ref().map(|(_, path)| path.as_path()));
+    let guidance_dir = guidance.map(|(dir, _)| dir);
+    let executable = options.locate_executable().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE"
+        )
+    })?;
+    let mut command = e_runtime::background_process::async_command(&executable);
+    e_agent_adapter::process::detach_pane_context(&mut command);
+    command
+        .args(&options.executable_args)
+        .args(args)
+        .current_dir(&options.cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    command
+        .env_remove(APP_BRIDGE_URL)
+        .env_remove(APP_BRIDGE_TOKEN)
+        .env_remove(APP_BRIDGE_SCOPE)
+        .env_remove(APP_BRIDGE_TARGETS)
+        .env_remove(MODEL_ALIASES_FILE)
+        // Stale parent environments must not pass retired bridge credentials to tools.
+        .env_remove("PIE_APP_BRIDGE_URL")
+        .env_remove("PIE_APP_BRIDGE_TOKEN")
+        .env_remove("PIE_MODEL_ALIASES_FILE");
+    if let Some(bridge) = &options.app_bridge {
+        command
+            .env(APP_BRIDGE_URL, &bridge.url)
+            .env(APP_BRIDGE_TOKEN, &bridge.token)
+            .env(APP_BRIDGE_TARGETS, serde_json::to_string(&bridge.targets)?);
+        if bridge.shared_parent {
+            command.env(APP_BRIDGE_SCOPE, "shared-parent");
+        }
+    }
+    if let Some(path) = &options.model_aliases_file {
+        command.env(MODEL_ALIASES_FILE, path);
+    }
+    Ok((command, guidance_dir))
+}
+
 impl PiProcess {
     pub async fn spawn(options: &PiLaunchOptions) -> anyhow::Result<Self> {
-        options.validate_execution()?;
-        let guidance = if options.system_guidance.is_empty() {
-            None
-        } else {
-            let text = options.system_guidance.join("\n\n");
-            Some(tokio::task::spawn_blocking(move || materialize_guidance(&text)).await??)
-        };
-        let args = options.args(guidance.as_ref().map(|(_, path)| path.as_path()));
-        let guidance_dir = guidance.map(|(dir, _)| dir);
-        let executable = options.locate_executable().ok_or_else(|| {
-            anyhow::anyhow!(
-                "Pi executable not found; install Pi or configure --pi or EAGENT_PI_EXECUTABLE"
-            )
-        })?;
-        let mut command = e_runtime::background_process::async_command(&executable);
-        e_agent_adapter::process::detach_pane_context(&mut command);
-        command
-            .args(&options.executable_args)
-            .args(args)
-            .current_dir(&options.cwd)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        command
-            .env_remove(APP_BRIDGE_URL)
-            .env_remove(APP_BRIDGE_TOKEN)
-            .env_remove(APP_BRIDGE_SCOPE)
-            .env_remove(APP_BRIDGE_TARGETS)
-            .env_remove(MODEL_ALIASES_FILE)
-            // Stale parent environments must not pass retired bridge credentials to tools.
-            .env_remove("PIE_APP_BRIDGE_URL")
-            .env_remove("PIE_APP_BRIDGE_TOKEN")
-            .env_remove("PIE_MODEL_ALIASES_FILE");
-        if let Some(bridge) = &options.app_bridge {
-            command
-                .env(APP_BRIDGE_URL, &bridge.url)
-                .env(APP_BRIDGE_TOKEN, &bridge.token)
-                .env(APP_BRIDGE_TARGETS, serde_json::to_string(&bridge.targets)?);
-            if bridge.shared_parent {
-                command.env(APP_BRIDGE_SCOPE, "shared-parent");
-            }
-        }
-        if let Some(path) = &options.model_aliases_file {
-            command.env(MODEL_ALIASES_FILE, path);
-        }
+        let (mut command, guidance_dir) = launch_command(options).await?;
         #[cfg(unix)]
         let exit_signal = {
             use tokio::signal::unix::{signal, SignalKind};
             command.process_group(0);
             signal(SignalKind::child())?
         };
+        let executable = command
+            .as_std()
+            .get_program()
+            .to_string_lossy()
+            .into_owned();
         let mut child = command.spawn().map_err(|error| {
             anyhow::anyhow!(
-                "cannot start Pi RPC with `{}` (resolved as `{}`): {error}. Install @earendil-works/pi-coding-agent and ensure its bin directory is on PATH",
-                options.executable,
-                executable.display()
+                "cannot start Pi RPC with `{}` (resolved as `{executable}`): {error}. Install @earendil-works/pi-coding-agent and ensure its bin directory is on PATH",
+                options.executable
             )
         })?;
         let stdin = child

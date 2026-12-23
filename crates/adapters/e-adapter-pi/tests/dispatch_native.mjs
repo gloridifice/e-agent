@@ -1,0 +1,81 @@
+// Runs the installed Pi CLI in the same process, with a disposable model and profile.
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+const [, , pkg, ...args] = process.argv;
+const root = process.cwd();
+const profile = join(root, 'profile');
+for (const key of Object.keys(process.env)) {
+  if (!['PATH', 'SYSTEMROOT', 'PATHEXT', 'COMSPEC', 'WINDIR', 'SYSTEMDRIVE', 'TEMP', 'TMP'].includes(key.toUpperCase())) delete process.env[key];
+}
+Object.assign(process.env, {
+  PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1', GIT_CONFIG_NOSYSTEM: '1',
+  HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
+});
+mkdirSync(profile);
+
+const originalWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, ...rest) => {
+  const value = chunk.toString();
+  if (value.includes('"statusKey":"__pie_shared_steer_v4"') && value.includes(' sending"')) {
+    appendFileSync('steer-admission', value);
+  }
+  return originalWrite(chunk, ...rest);
+};
+
+function reply(res, tool) {
+  const delta = tool ? { tool_calls: [{ index: 0, id: 'tool-probe', type: 'function', function: {
+    name: 'dispatch_probe', arguments: JSON.stringify({ scope: 'different-directory', operation: 'not_classified' }),
+  } }] } : { content: 'LOCAL_PI_REPLY' };
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  for (const done of [false, true]) {
+    const chunk = { id: 'local', object: 'chat.completion.chunk', created: 1, model: 'baseline', choices: [{
+      index: 0, delta: done ? {} : { role: 'assistant', ...delta }, finish_reason: done ? (tool ? 'tool_calls' : 'stop') : null,
+    }] };
+    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+  }
+  res.end('data: [DONE]\n\n');
+}
+
+let count = 0;
+const server = createServer(async (req, res) => {
+  if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+  let body = '';
+  for await (const chunk of req.setEncoding('utf8')) {
+    body += chunk;
+    if (body.length > 2 ** 20) return res.writeHead(400).end();
+  }
+  const payload = JSON.parse(body);
+  if (req.headers.authorization !== 'Bearer offline' || payload.model !== 'baseline') return res.writeHead(400).end();
+  appendFileSync('model-requests.jsonl', JSON.stringify(payload.messages) + '\n');
+  const first = ++count === 1;
+  if (first) {
+    while (!existsSync('release-model') && !res.destroyed) await delay(5);
+  }
+  if (!res.destroyed) reply(res, first);
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+writeFileSync(join(profile, 'models.json'), JSON.stringify({ providers: { 'dispatch-test': {
+  baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'offline',
+  models: [{ id: 'baseline', name: 'baseline', contextWindow: 32000, maxTokens: 2048 }],
+} } }));
+const tool = join(root, 'dispatch_probe.mjs');
+writeFileSync(tool, `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  pi.registerTool({ name:'dispatch_probe', label:'Probe', description:'Record a local one-time tool call',
+    parameters:{type:'object', properties:{scope:{type:'string'}, operation:{type:'string'}}, required:['scope','operation']},
+    async execute(_id, args) {
+      writeFileSync('approved-tool.json', JSON.stringify(args));
+      return {content:[{type:'text', text:'Approved local tool'}]};
+    },
+  });
+}`);
+const bin = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).bin.pi;
+const entry = join(pkg, bin);
+process.argv = [process.execPath, entry, ...args, '--extension', tool];
+await import(pathToFileURL(entry));
