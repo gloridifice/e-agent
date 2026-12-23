@@ -1,5 +1,6 @@
 //! Pi's staged worker. The ordered operation-batch consumer must be installed before cutover.
 mod foreground;
+mod reverse;
 mod review;
 mod route;
 mod steering;
@@ -34,9 +35,9 @@ const MAX_RECEIPT: usize = 2 * 1024 * 1024;
 
 pub(super) fn open(binding: Binding, launch: PiLaunchOptions) -> Result<RuntimeHandle> {
     launch.validate_execution()?;
-    if launch.app_bridge.is_some() {
+    if launch.app_bridge.is_some() && (!launch.shared_extension_ui || launch.delegated_child) {
         return Err(rejected(
-            "Pi's application callbacks are not yet qualified on dispatch",
+            "Pi dispatch requires an interactive parent for the application bridge",
         ));
     }
     let table = table()?;
@@ -48,9 +49,9 @@ pub(super) fn open(binding: Binding, launch: PiLaunchOptions) -> Result<RuntimeH
 
 fn budget(slot: Slot) -> Duration {
     match slot {
-        // Pi has no kernel prompt-lifetime timeout. The SDK requires a finite
-        // lease; admission and abort still have their own shorter frame budgets.
-        Slot::Prompt | Slot::Command => Duration::from_secs(60 * 60),
+        // Admission is bounded; the regular echo removes this clock. Native
+        // retries and interruption have their own deadlines.
+        Slot::Prompt | Slot::Command => Duration::from_secs(30),
         Slot::Steer | Slot::Withdraw => Duration::from_secs(15),
         Slot::Interrupt => Duration::from_secs(40),
         _ => Duration::from_secs(30),
@@ -66,6 +67,7 @@ struct State {
     run: foreground::State,
     steering: steering::State,
     review: review::State,
+    reverse: reverse::State,
     route: route::State,
     text: text::State,
 }
@@ -85,6 +87,7 @@ enum DomainState<'a> {
     Stop(&'a mut foreground::State),
     Steering(&'a mut steering::State),
     Review(&'a mut review::State),
+    Reverse(&'a mut reverse::State),
     Route(route::Domain<'a>),
     Text(&'a mut text::State),
 }
@@ -101,7 +104,11 @@ enum Selector {
     Stream,
     ToolRequest,
     ToolReceipt,
+    ExtensionRequest,
     PermissionReady,
+    BridgeReady,
+    CallbackStart,
+    CallbackMessage,
     SteerStatus,
     SteerMessage,
     PrivateText,
@@ -124,11 +131,15 @@ impl Protocol for Pi {
                 run: &mut state.run,
                 projector: &mut state.projector,
                 review: &mut state.review,
+                reverse: &mut state.reverse,
                 steering: &state.steering,
             }),
             Slot::Interrupt => DomainState::Stop(&mut state.run),
             Slot::Steer | Slot::Withdraw => DomainState::Steering(&mut state.steering),
             Slot::ToolDecision => DomainState::Review(&mut state.review),
+            Slot::Confirmation | Slot::Answers | Slot::CancelQuestions => {
+                DomainState::Reverse(&mut state.reverse)
+            }
             Slot::Generate => DomainState::Text(&mut state.text),
             _ => DomainState::Route(route::Domain {
                 state: &mut state.route,
@@ -174,6 +185,17 @@ impl Protocol for Pi {
                 return fail("Pi tool request is no longer pending");
             }
         }
+        if matches!(
+            slot,
+            Slot::Confirmation | Slot::Answers | Slot::CancelQuestions
+        ) {
+            let Some(Scope::Decision(key)) = scope else {
+                return fail("Missing Pi extension decision scope");
+            };
+            if !state.reverse.matches(key, &state.wire.session) {
+                return fail("Pi extension request is no longer pending");
+            }
+        }
         Ok(())
     }
 
@@ -198,11 +220,28 @@ impl Protocol for Pi {
                     && (step == 0 || state.steering.permits_withdraw(key))
             }
             Slot::ToolDecision => state.shared && state.review.permits(key, &state.wire.session),
+            Slot::Confirmation | Slot::Answers | Slot::CancelQuestions => {
+                state.reverse.permits(key, &state.wire.session)
+            }
             Slot::ClearAsap => !state.shared,
             Slot::Attach => !state.shared && state.route.can_attach(),
             Slot::Generate => state.text.permits(key),
             _ => true,
         }
+    }
+
+    fn take_refusal(state: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
+        state.reverse.take_refusal(token)
+    }
+
+    fn reply_written(
+        d: Domain<'_>,
+        key: &DecisionKey,
+    ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
+        let DomainState::Reverse(state) = d.feature else {
+            return Err(uncertain());
+        };
+        state.written(key)
     }
 
     fn bytes(fact: &Fact) -> usize {
@@ -218,6 +257,10 @@ impl Protocol for Pi {
                     serialized_bound(record).saturating_add(json_heap(payload))
                 }
                 RuntimeEventKind::NativeInputAnchor(anchor) => anchor.capacity(),
+                RuntimeEventKind::CallbackInput { task, receipt } => {
+                    task.capacity().saturating_add(receipt.capacity())
+                }
+                RuntimeEventKind::Retrying(_) => 0,
                 RuntimeEventKind::SteerDeferred
                 | RuntimeEventKind::SteerUnresolved
                 | RuntimeEventKind::NativeControlFinished
@@ -306,9 +349,9 @@ fn table() -> Result<Arc<Features<Pi>>> {
                 compaction_route: Unsupported,
                 reload: Unsupported,
                 decide_approval: Supported(review::DECIDE),
-                approval_answer: Unsupported,
-                answer_questions: Unsupported,
-                cancel_questions: Unsupported,
+                approval_answer: Supported(reverse::CONFIRM),
+                answer_questions: Supported(reverse::ANSWER),
+                cancel_questions: Supported(reverse::CANCEL),
                 mcp: McpSlots {
                     get: Unsupported,
                     save: Unsupported,

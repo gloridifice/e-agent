@@ -23,12 +23,15 @@ pub(super) const INTERRUPT: Handler<Pi, Interrupt> = Handler {
 pub(super) struct State {
     current: Option<Run>,
     allowed_commands: HashSet<String>,
+    bridge: bool,
+    callbacks: HashSet<String>,
 }
 
 pub(super) struct Domain<'a> {
     pub run: &'a mut State,
     pub projector: &'a mut PiAdapter,
     pub review: &'a mut review::State,
+    pub reverse: &'a mut reverse::State,
     pub steering: &'a steering::State,
 }
 
@@ -50,6 +53,8 @@ struct Run {
     aborted: bool,
     local_fence: bool,
     stop: Option<Stop>,
+    native: Option<Callback>,
+    retry: bool,
 }
 
 struct Stop {
@@ -65,10 +70,12 @@ enum Admission {
 }
 
 impl State {
-    pub fn new(allowed_commands: HashSet<String>) -> Self {
+    pub fn new(allowed_commands: HashSet<String>, bridge: bool) -> Self {
         Self {
             current: None,
             allowed_commands,
+            bridge,
+            callbacks: HashSet::new(),
         }
     }
     pub fn permits(&self, key: Attempt, session: &str) -> bool {
@@ -124,9 +131,13 @@ pub(super) fn commands(commands: &[Value]) -> HashSet<String> {
 }
 
 fn register_prompt(hooks: &mut Hooks<Pi>) {
+    hooks.native_run(qualify_callback);
+    hooks.handle(Selector::CallbackStart, callback_start);
+    hooks.handle(Selector::CallbackMessage, callback_message);
     hooks.handle(Selector::Run, run_notice);
     hooks.handle(Selector::Stream, stream);
     hooks.handle(Selector::ToolRequest, tool_request);
+    hooks.handle(Selector::ExtensionRequest, extension_request);
     hooks.handle(Selector::Ignored, ignore);
     hooks.response(response);
     hooks.observe(settlement_observer);
@@ -219,6 +230,8 @@ async fn start<Q>(mut lease: OpLease<Pi, Q>, text: String, command: bool) -> Fin
             aborted: false,
             local_fence: false,
             stop: None,
+            native: None,
+            retry: false,
         });
         Ok(frame)
     });
@@ -294,17 +307,11 @@ fn response(
                 _ => return Err(uncertain()),
             };
             run.response = Some(response);
-            if response == Admission::Rejected
-                && !run
-                    .stop
-                    .as_ref()
-                    .is_some_and(|stop| view.committed(stop.key))
-            {
-                effects.push(Effect::Terminal(
-                    run.key,
-                    Fact::Refused(Refusal::Failed(rejected(
-                        "Pi rejected input before admission",
-                    ))),
+            if response == Admission::Rejected && !view.stopping() {
+                effects.retain(|effect| !matches!(effect, Effect::Prove(_)));
+                effects.push(Effect::RejectedBeforeAdmission(
+                    step,
+                    rejected("Pi rejected input before admission"),
                 ));
             } else if response == Admission::Local {
                 effects.push(Effect::Project(run.key, run.admission(false)));
@@ -345,22 +352,31 @@ fn run_notice(
         return Err(uncertain());
     }
     let mut effects = vec![];
-    run.dispatched(&mut effects);
+    if run.native.is_none() {
+        run.dispatched(&mut effects);
+    }
     match record.kind.as_str() {
-        "agent_start" if !run.started && run.ended.is_none() => {
+        "agent_start" if run.ended.is_none() && (!run.started || run.burst_ended) => {
+            if !run.started {
+                effects.extend(project(domain.projector, run.key, record)?);
+            }
             run.started = true;
-            effects.extend(project(domain.projector, run.key, record)?);
+            run.burst_ended = false;
             if run.echo && domain.steering.available() {
                 effects.push(Effect::Ready(run.key, Condition::Steering, true));
             }
         }
-        "message_end" if !run.echo && run.ended.is_none() => {
+        "message_end" if run.native.is_none() && !run.echo && run.ended.is_none() => {
             let message = record.field("message").ok_or_else(uncertain)?;
             if !matches_echo(message, &run.text) {
                 return Err(uncertain());
             }
             run.echo = true;
             effects.push(Effect::Admit(run.key));
+            effects.push(Effect::ForegroundDeadline(
+                view.step(run.key).ok_or_else(uncertain)?,
+                None,
+            ));
             effects.push(Effect::Project(run.key, run.admission(true)));
             if let Some(timestamp) = message["timestamp"].as_u64() {
                 effects.push(Effect::Project(
@@ -385,8 +401,20 @@ fn run_notice(
                 return Err(uncertain());
             }
             run.burst_ended = true;
+            if run.retry {
+                effects.push(Effect::RetryDeadline(
+                    view.step(run.key).ok_or_else(uncertain)?,
+                    None,
+                ));
+                effects.push(Effect::Project(
+                    run.key,
+                    Fact::evidence(RuntimeEventKind::Retrying(false)),
+                ));
+                run.retry = false;
+            }
             effects.push(Effect::Ready(run.key, Condition::Steering, false));
             effects.extend(domain.review.retire(run.key));
+            effects.extend(domain.reverse.retire(run.key));
             let facts = project(domain.projector, run.key, record)?
                 .into_iter()
                 .map(|effect| match effect {
@@ -408,6 +436,147 @@ fn run_notice(
             // A repeated initial echo is not another delivery.
         }
         _ => return Err(uncertain()),
+    }
+    Ok(effects)
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Callback {
+    task_id: String,
+    receipt: String,
+    session: String,
+}
+
+impl Callback {
+    fn valid(&self, session: &str) -> bool {
+        self.session == session
+            && [&self.task_id, &self.receipt].iter().all(|id| {
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+
+    fn marker(record: &RpcRecord) -> Option<Self> {
+        let text = record
+            .string("statusText")
+            .filter(|text| text.len() <= 1024)?;
+        serde_json::from_str(text).ok()
+    }
+}
+
+fn qualify_callback(state: &super::State, record: &RpcRecord) -> bool {
+    state.run.bridge
+        && record.kind == "extension_ui_request"
+        && record.string("method") == Some("setStatus")
+        && state.review.tag().is_some_and(|tag| {
+            record
+                .string("statusKey")
+                .and_then(|key| key.strip_suffix("-callback"))
+                == Some(tag)
+        })
+        && Callback::marker(record).is_some_and(|callback| {
+            callback.valid(&state.wire.session) && !state.run.callbacks.contains(&callback.receipt)
+        })
+}
+
+fn callback_start(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let DomainState::Foreground(domain) = d.feature else {
+        return Err(uncertain());
+    };
+    let callback = record
+        .and_then(Callback::marker)
+        .filter(|callback| callback.valid(&d.wire.session))
+        .ok_or_else(uncertain)?;
+    if domain.run.callbacks.contains(&callback.receipt) {
+        return Ok(vec![]);
+    }
+    let key = view
+        .foreground()
+        .filter(|key| view.step(*key).is_some_and(|step| step.number == 0) && view.committed(*key))
+        .ok_or_else(uncertain)?;
+    if !domain.run.bridge || domain.run.callbacks.len() >= 65536 {
+        return Err(uncertain());
+    }
+    domain.run.current = Some(Run {
+        key,
+        session: d.wire.session.clone(),
+        display_session: String::new(),
+        request: String::new(),
+        record: None,
+        text: String::new(),
+        command: false,
+        command_failed: false,
+        dispatched: true,
+        response: Some(Admission::Started),
+        started: false,
+        echo: false,
+        burst_ended: false,
+        ended: None,
+        aborted: false,
+        local_fence: false,
+        stop: None,
+        native: Some(callback),
+        retry: false,
+    });
+    Ok(vec![])
+}
+
+fn callback_message(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let DomainState::Foreground(domain) = d.feature else {
+        return Err(uncertain());
+    };
+    let record = record.ok_or_else(uncertain)?;
+    let callback: Callback = serde_json::from_value(
+        record
+            .field("message")
+            .and_then(|msg| msg.get("details"))
+            .ok_or_else(uncertain)?
+            .clone(),
+    )
+    .map_err(|_| uncertain())?;
+    if !domain.run.bridge || !callback.valid(&d.wire.session) {
+        return Err(uncertain());
+    }
+    if domain.run.callbacks.contains(&callback.receipt) || record.kind != "message_end" {
+        return Ok(vec![]);
+    }
+    let run = owned_run(domain.run, view)?;
+    if run.ended.is_some()
+        || run
+            .native
+            .as_ref()
+            .is_some_and(|expected| expected != &callback && !run.echo)
+    {
+        return Err(uncertain());
+    }
+    let (key, original) = (run.key, run.native.as_ref() == Some(&callback));
+    if original {
+        run.echo = true;
+    }
+    if domain.run.callbacks.len() >= 65536 {
+        return Err(uncertain());
+    }
+    domain.run.callbacks.insert(callback.receipt.clone());
+    let mut effects = vec![Effect::Project(
+        key,
+        Fact::evidence(RuntimeEventKind::CallbackInput {
+            task: callback.task_id,
+            receipt: callback.receipt,
+        }),
+    )];
+    if original && domain.steering.available() {
+        effects.push(Effect::Ready(key, Condition::Steering, true));
     }
     Ok(effects)
 }
@@ -483,6 +652,36 @@ fn stream(
     if record.kind == "tool_execution_end" {
         effects.extend(domain.review.tool_finished(run.key, record));
     }
+    match record.kind.as_str() {
+        "auto_retry_start" => {
+            let ms = record
+                .field("delayMs")
+                .and_then(Value::as_u64)
+                .filter(|ms| *ms <= i32::MAX as u64)
+                .ok_or_else(uncertain)?;
+            run.retry = true;
+            effects.push(Effect::RetryDeadline(
+                view.step(run.key).ok_or_else(uncertain)?,
+                Some(Instant::now() + Duration::from_millis(ms) + Duration::from_secs(30)),
+            ));
+            effects.push(Effect::Project(
+                run.key,
+                Fact::evidence(RuntimeEventKind::Retrying(true)),
+            ));
+        }
+        "turn_start" | "auto_retry_end" if run.retry => {
+            run.retry = false;
+            effects.push(Effect::RetryDeadline(
+                view.step(run.key).ok_or_else(uncertain)?,
+                None,
+            ));
+            effects.push(Effect::Project(
+                run.key,
+                Fact::evidence(RuntimeEventKind::Retrying(false)),
+            ));
+        }
+        _ => {}
+    }
     effects.extend(project(domain.projector, run.key, record)?);
     Ok(effects)
 }
@@ -531,13 +730,52 @@ fn tool_request(
     let DomainState::Foreground(domain) = d.feature else {
         return Err(uncertain());
     };
-    let run = owned_run(domain.run, view)?;
-    if !run.echo || !run.started || run.stop.is_some() || run.ended.is_some() {
-        return Err(uncertain());
+    let record = record.ok_or_else(uncertain)?;
+    let Ok(run) = owned_run(domain.run, view) else {
+        return domain.reverse.refuse(record);
+    };
+    if !run.echo || !run.started || view.stopping() || run.ended.is_some() {
+        return domain.reverse.refuse(record);
     }
-    domain
-        .review
-        .open(run.key, &run.session, record.ok_or_else(uncertain)?)
+    match domain.review.open(run.key, &run.session, record) {
+        Ok(effects) => Ok(effects),
+        Err(_) if !domain.review.tracks(record.string("id")) => domain.reverse.refuse(record),
+        Err(error) => Err(error),
+    }
+}
+
+fn extension_request(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let DomainState::Foreground(domain) = d.feature else {
+        return Err(uncertain());
+    };
+    let record = record.ok_or_else(uncertain)?;
+    let Ok(run) = owned_run(domain.run, view) else {
+        return domain.reverse.refuse(record);
+    };
+    if !run.started
+        || view.stopping()
+        || run.ended.is_some()
+        || run.command
+        || domain.review.tracks(record.string("id"))
+    {
+        return domain.reverse.refuse(record);
+    }
+    let display_session = domain
+        .projector
+        .tip_availability()
+        .attached_session
+        .ok_or_else(uncertain)?;
+    domain.reverse.open(
+        run.key,
+        &run.session,
+        &display_session,
+        record,
+        domain.projector.shared_extension_ui,
+    )
 }
 
 fn settlement_observer(
@@ -641,6 +879,13 @@ impl Run {
             );
         } else {
             effects.push(Effect::Project(self.key, idle()));
+        }
+        if self.native.is_some() {
+            effects.push(Effect::Terminal(
+                self.key,
+                Fact::evidence(RuntimeEventKind::NativeControlFinished),
+            ));
+            return Ok(());
         }
         effects.push(Effect::Terminal(
             self.key,

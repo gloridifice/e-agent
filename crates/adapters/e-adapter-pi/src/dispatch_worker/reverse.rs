@@ -1,0 +1,331 @@
+use e_runtime::{
+    agent::{InteractionEvent, Question, QuestionOption, ToolCapability},
+    ApprovalKey,
+};
+
+use super::*;
+use crate::protocol::{extension_ui_request, ExtensionUiResponse};
+
+pub(super) const CONFIRM: Handler<Pi, Confirmation> = Handler {
+    start: confirm,
+    register: |_| {},
+};
+pub(super) const ANSWER: Handler<Pi, Answers> = Handler {
+    start: answer,
+    register: |_| {},
+};
+pub(super) const CANCEL: Handler<Pi, CancelQuestions> = Handler {
+    start: cancel,
+    register: |_| {},
+};
+
+#[derive(Default)]
+pub(super) struct State {
+    pending: Option<Pending>,
+    serial: u64,
+    refusals: std::collections::HashMap<u64, (String, bool)>,
+}
+struct Pending {
+    key: DecisionKey,
+    session: String,
+    due: Option<Instant>,
+    options: Vec<String>,
+    answer: Option<Attempt>,
+}
+
+pub(super) fn identity(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
+pub(super) fn encode(id: String, response: ExtensionUiResponse) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(&RpcCommand::ExtensionUiResponse { id, response })
+        .map_err(|_| stale())?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_FRAME {
+        return Err(stale());
+    }
+    Ok(bytes)
+}
+
+impl State {
+    pub fn refuse(&mut self, record: &RpcRecord) -> Result<Effects> {
+        let id = record
+            .string("id")
+            .filter(|id| identity(id))
+            .ok_or_else(uncertain)?;
+        // An ambiguous duplicate cannot safely be answered, not even negatively.
+        if self.pending.as_ref().is_some_and(|p| p.key.request == id)
+            || self.refusals.len() >= e_runtime::CONTROL_CAPACITY
+            || self.refusals.values().any(|(pending, _)| pending == id)
+        {
+            return Err(uncertain());
+        }
+        self.serial = self.serial.checked_add(1).ok_or_else(uncertain)?;
+        self.refusals.insert(
+            self.serial,
+            (id.to_owned(), record.string("method") == Some("confirm")),
+        );
+        Ok(vec![Effect::RefuseReverse {
+            token: self.serial,
+            deadline: Instant::now() + Duration::from_secs(10),
+        }])
+    }
+
+    pub fn take_refusal(&mut self, token: u64) -> Result<Option<Vec<u8>>> {
+        self.refusals
+            .remove(&token)
+            .map(|(id, confirm)| {
+                encode(
+                    id,
+                    if confirm {
+                        ExtensionUiResponse::Confirmed { confirmed: false }
+                    } else {
+                        ExtensionUiResponse::Cancelled { cancelled: true }
+                    },
+                )
+            })
+            .transpose()
+    }
+
+    pub fn open(
+        &mut self,
+        owner: Attempt,
+        session: &str,
+        display_session: &str,
+        record: &RpcRecord,
+        shared: bool,
+    ) -> Result<Effects> {
+        let mut effects = vec![];
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.due.is_some_and(|d| d <= Instant::now()))
+        {
+            effects.extend(self.retire(owner));
+        }
+        let Some(request) = extension_ui_request(record)
+            .ok()
+            .filter(|r| identity(&r.id))
+        else {
+            effects.extend(self.refuse(record)?);
+            return Ok(effects);
+        };
+        let displayable = |text: &str| {
+            text.len() <= 4096
+                && !text.trim().is_empty()
+                && !text.chars().any(|ch| ch.is_control() && ch != '\n')
+        };
+        let confirmation = request.method == "confirm";
+        let select = request.method == "select";
+        let valid = self.pending.is_none()
+            && (confirmation
+                || select
+                || !shared && matches!(request.method.as_str(), "input" | "editor"))
+            && [
+                &request.title,
+                &request.message,
+                &request.placeholder,
+                &request.prefill,
+            ]
+            .iter()
+            .all(|text| text.as_deref().is_none_or(displayable))
+            && (!confirmation
+                || request
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| !title.contains('\n')))
+            && (!select
+                || (!request.options.is_empty()
+                    && request.options.len() <= 32
+                    && request.options.iter().enumerate().all(|(i, option)| {
+                        displayable(option)
+                            && !option.contains('\n')
+                            && !request.options[..i].contains(option)
+                    })));
+        let due = match record.field("timeout") {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => value.as_f64().and_then(|ms| {
+                if ms == 0.0 {
+                    Some(None)
+                } else if (1.0..=2147483647.0).contains(&ms) {
+                    Some(Some(Instant::now() + Duration::from_millis(ms as u64)))
+                } else {
+                    None
+                }
+            }),
+        };
+        let Some(due) = due.filter(|_| valid) else {
+            effects.extend(self.refuse(record)?);
+            return Ok(effects);
+        };
+        let key = DecisionKey {
+            owner,
+            kind: if confirmation {
+                DecisionKind::Confirmation
+            } else {
+                DecisionKind::Questions
+            },
+            request: request.id.clone(),
+        };
+        let event = if confirmation {
+            InteractionEvent::Approval {
+                id: request.id,
+                capability: ToolCapability::Generic,
+                label: request.title.unwrap_or_default(),
+                reason: request.message.unwrap_or_default(),
+                review: None,
+            }
+        } else {
+            InteractionEvent::Question {
+                request_id: request.id,
+                session_id: display_session.to_owned(),
+                questions: vec![Question {
+                    id: "value".into(),
+                    question: request
+                        .message
+                        .or(request.placeholder)
+                        .or(request.prefill)
+                        .or_else(|| request.title.clone())
+                        .unwrap_or_default(),
+                    header: request.title,
+                    options: select.then(|| {
+                        request
+                            .options
+                            .iter()
+                            .map(|label| QuestionOption {
+                                label: label.clone(),
+                                description: None,
+                            })
+                            .collect()
+                    }),
+                    multi_select: false,
+                }],
+            }
+        };
+        self.pending = Some(Pending {
+            key: key.clone(),
+            session: session.to_owned(),
+            due,
+            options: request.options,
+            answer: None,
+        });
+        effects.extend([
+            Effect::Open(key),
+            Effect::Project(owner, agent(AgentEvent::Interaction(event))),
+        ]);
+        Ok(effects)
+    }
+
+    pub fn retire(&mut self, owner: Attempt) -> Effects {
+        if self.pending.as_ref().is_none_or(|p| p.key.owner != owner) {
+            return vec![];
+        }
+        let key = self.pending.take().unwrap().key;
+        vec![
+            Effect::Close(key.clone()),
+            Effect::Project(owner, agent(AgentEvent::Interaction(resolved(&key)))),
+        ]
+    }
+
+    pub fn matches(&self, key: &DecisionKey, session: &str) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            &p.key == key && p.session == session && p.due.is_none_or(|d| d > Instant::now())
+        })
+    }
+
+    pub fn permits(&self, attempt: Attempt, session: &str) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.answer == Some(attempt) && self.matches(&p.key, session))
+    }
+
+    pub fn written(&mut self, key: &DecisionKey) -> Result<Vec<InteractionEvent>> {
+        if self.pending.as_ref().is_none_or(|p| p.key != *key) {
+            return Err(uncertain());
+        }
+        self.pending = None;
+        Ok(vec![resolved(key)])
+    }
+}
+
+fn resolved(key: &DecisionKey) -> InteractionEvent {
+    match key.kind {
+        DecisionKind::Confirmation => InteractionEvent::ApprovalWithdrawn {
+            key: ApprovalKey {
+                binding: key.owner.binding,
+                request_id: key.request.clone(),
+            },
+        },
+        _ => InteractionEvent::QuestionResolved {
+            request_id: key.request.clone(),
+            outcome: "closed".into(),
+        },
+    }
+}
+
+fn confirm(
+    _: Context<Pi>,
+    lease: OpLease<Pi, Confirmation>,
+    Confirmation(_, confirmed): Confirmation,
+) -> Workflow {
+    reply(lease, move |_| {
+        Ok(ExtensionUiResponse::Confirmed { confirmed })
+    })
+}
+fn cancel(_: Context<Pi>, lease: OpLease<Pi, CancelQuestions>, _: CancelQuestions) -> Workflow {
+    reply(lease, |_| {
+        Ok(ExtensionUiResponse::Cancelled { cancelled: true })
+    })
+}
+fn answer(_: Context<Pi>, lease: OpLease<Pi, Answers>, Answers(_, answers): Answers) -> Workflow {
+    reply(lease, move |options| {
+        let [answer] = answers.as_slice() else {
+            return Err(stale());
+        };
+        if answer.id != "value" {
+            return Err(stale());
+        }
+        let value = match (answer.custom.as_deref(), answer.selected.as_slice()) {
+            (Some(value), []) if options.is_empty() => value,
+            (None, [value]) if options.contains(value) => value,
+            _ => return Err(stale()),
+        };
+        if value.is_empty() || value.len() > 4096 {
+            return Err(stale());
+        }
+        Ok(ExtensionUiResponse::Value {
+            value: value.to_owned(),
+        })
+    })
+}
+fn reply<Q: Send + 'static>(
+    lease: OpLease<Pi, Q>,
+    response: impl FnOnce(&[String]) -> Result<ExtensionUiResponse> + Send + 'static,
+) -> Workflow {
+    Box::pin(async move {
+        let result = lease.decision().and_then(|key| {
+            lease.transition(|d| {
+                let DomainState::Reverse(state) = d.feature else {
+                    return Err(stale());
+                };
+                if !state.matches(&key, &d.wire.session) {
+                    return Err(stale());
+                }
+                let pending = state.pending.as_mut().ok_or_else(stale)?;
+                let bytes = encode(key.request, response(&pending.options)?)?;
+                pending.answer = Some(lease.key());
+                Ok((
+                    bytes,
+                    pending
+                        .due
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(10))
+                        .min(Instant::now() + Duration::from_secs(10)),
+                ))
+            })?
+        });
+        match result {
+            Ok((bytes, deadline)) => lease.reply_once(bytes, deadline).await,
+            Err(error) => lease.fail(error),
+        }
+    })
+}

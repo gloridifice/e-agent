@@ -720,6 +720,13 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
 }
 
 async fn installed_worker(delegated_child: bool) -> Worker {
+    installed_worker_with_bridge(delegated_child, None).await
+}
+
+async fn installed_worker_with_bridge(
+    delegated_child: bool,
+    bridge: Option<e_adapter_pi::process::PiAppBridge>,
+) -> Worker {
     let package = std::env::var("EAGENT_PI_PACKAGE")
         .expect("Set EAGENT_PI_PACKAGE to Pi's installed npm package directory");
     let root = tempfile::tempdir().unwrap();
@@ -735,6 +742,7 @@ async fn installed_worker(delegated_child: bool) -> Worker {
     launch.trust = e_adapter_pi::process::ProjectTrust::Reject;
     launch.shared_extension_ui = true;
     launch.delegated_child = delegated_child;
+    launch.app_bridge = bridge;
     launch.session_dir = Some(root.path().join("sessions"));
     launch.initial_route = Some(e_runtime::agent::ModelSelection {
         provider: "dispatch-test".into(),
@@ -837,6 +845,117 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     let session = std::fs::read_to_string(&sessions[0]).unwrap();
     assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
     assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_opens_an_owned_callback_without_a_host_prompt() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "a".repeat(64);
+    let url = format!("http://{}/tasks", bridge.local_addr().unwrap());
+    let (give, delivered) = tokio::sync::oneshot::channel();
+    let (acked, ack) = tokio::sync::oneshot::channel();
+    let expected = token.clone();
+    let server = tokio::spawn(async move {
+        let mut delivery = Some(delivered);
+        let task = "b".repeat(32);
+        let receipt = "c".repeat(32);
+        loop {
+            let (mut conn, _) = bridge.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let request: Value = loop {
+                let mut bytes = [0u8; 2048];
+                let n = conn.read(&mut bytes).await.unwrap();
+                assert!(n > 0 && buffer.len() < 8192);
+                buffer.extend_from_slice(&bytes[..n]);
+                let text = std::str::from_utf8(&buffer).unwrap();
+                if let Some((headers, body)) = text.split_once("\r\n\r\n") {
+                    assert!(headers
+                        .to_ascii_lowercase()
+                        .contains(&format!("authorization: bearer {expected}")));
+                    if let Ok(json) = serde_json::from_str(body) {
+                        break json;
+                    }
+                }
+            };
+            let value = match request["action"].as_str() {
+                Some("receive") => {
+                    let Some(trigger) = delivery.take() else {
+                        // The task endpoint holds the next long poll while the callback runs.
+                        tokio::spawn(async move {
+                            let _ = conn.read_u8().await;
+                        });
+                        continue;
+                    };
+                    trigger.await.unwrap();
+                    serde_json::json!({"task_id":task,"receipt":receipt,"content":"LOCAL_CALLBACK_ONLY"})
+                }
+                Some("receipt") => {
+                    assert_eq!(request["task_id"], task);
+                    assert_eq!(request["receipt"], receipt);
+                    let _ = acked.send(());
+                    break;
+                }
+                other => panic!("unexpected bridge request {other:?}"),
+            };
+            let body = value.to_string();
+            conn.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let mut worker = installed_worker_with_bridge(
+        false,
+        Some(e_adapter_pi::process::PiAppBridge::with_targets(
+            url,
+            token,
+            true,
+            vec!["pi"],
+        )),
+    )
+    .await;
+    std::fs::write(worker.root.path().join("release-model"), "release").unwrap();
+    give.send(()).unwrap();
+    let run = worker
+        .until(|p| matches!(p.fact, Fact::NativeRun))
+        .await
+        .key
+        .unwrap();
+    let input = worker
+        .until(|p| matches!(evidence(p), Some(RuntimeEventKind::CallbackInput { .. })))
+        .await;
+    assert_eq!(input.key, Some(run));
+    approve_installed_tool(&mut worker, 1).await;
+    worker
+        .until(|p| {
+            p.key == Some(run)
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(8), ack)
+        .await
+        .unwrap()
+        .unwrap();
+    server.await.unwrap();
+    assert!(
+        std::fs::read_to_string(worker.root.path().join("model-requests.jsonl"))
+            .unwrap()
+            .contains("LOCAL_CALLBACK_ONLY")
+    );
+    assert!(!worker.seen.iter().any(|p| matches!(
+        evidence(p),
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+            InteractionEvent::PromptDispatched { .. }
+        )))
+    )));
+    worker.runtime.shutdown().await.unwrap();
 }
 
 async fn approve_installed_tool(worker: &mut Worker, operation: u64) {

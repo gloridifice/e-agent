@@ -21,6 +21,7 @@ delete process.env.EAGENT_APP_BRIDGE_SCOPE;
 delete process.env.EAGENT_APP_BRIDGE_TARGETS;
 const { url: bridgeUrl, token: bridgeToken, scope: bridgeScope, targets: bridgeTargets } = globalThis[bridgeKey] ?? {};
 const sharedParent = bridgeScope === "shared-parent";
+const dispatchTag = "__PIE_DISPATCH_TAG__";
 const sessionKey = (ctx) => ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId();
 
 function bridgeCall(action, sessionId, args, signal) {
@@ -176,10 +177,22 @@ function registerApplicationDelegation(pi) {
     }
     if (!current()) return;
     const { task_id, receipt, content } = delivery;
+    if (dispatchTag && (![task_id, receipt].every(id => typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) ||
+        typeof content !== "string" || Buffer.byteLength(content) > 96 * 1024)) {
+      ctx.ui.notify("Invalid application task delivery. Inspect /tasks.", "error");
+      return;
+    }
     inFlight = { task_id, receipt };
+    const details = dispatchTag ? { ...inFlight, session: ctx.sessionManager.getSessionId() } : inFlight;
     try {
-      pi.sendMessage({ customType, display: false, details: { task_id, receipt }, content },
-      { deliverAs: "followUp", triggerTurn: true });
+      const sent = pi.sendMessage({ customType, display: false, details, content },
+        { deliverAs: "followUp", triggerTurn: true });
+      if (dispatchTag) void Promise.resolve(sent).catch(() => {
+        if (current() && inFlight?.receipt === receipt) {
+          inFlight = undefined;
+          ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
+        }
+      });
     } catch {
       ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
       inFlight = undefined;
@@ -187,7 +200,18 @@ function registerApplicationDelegation(pi) {
     // The host releases the next delivery only after settlement or expiry.
     void receive(ctx, owner);
   };
-  pi.on("session_start", (_event, ctx) => void receive(ctx, sessionKey(ctx)));
+  pi.on("session_start", (_event, ctx) => {
+    if (dispatchTag) ctx.ui.setStatus(`${dispatchTag}-bridge`, ctx.sessionManager.getSessionId());
+    void receive(ctx, sessionKey(ctx));
+  });
+  if (dispatchTag) pi.on("before_agent_start", (event, ctx) => {
+    const details = event.message?.details;
+    if (event.messageType === "custom" && event.message.customType === customType && inFlight &&
+        details?.task_id === inFlight.task_id && details.receipt === inFlight.receipt &&
+        details.session === ctx.sessionManager.getSessionId()) {
+      ctx.ui.setStatus(`${dispatchTag}-callback`, JSON.stringify(details));
+    }
+  });
   pi.on("agent_end", (event, ctx) => {
     const pending = inFlight;
     if (!pending || !(event.messages ?? []).some((m) => m.customType === customType &&

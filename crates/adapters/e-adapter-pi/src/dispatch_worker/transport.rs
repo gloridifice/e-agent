@@ -100,9 +100,19 @@ async fn setup(
                     .extension_paths
                     .push(assets.directory().join("pie-steering-companion.mjs"));
             }
-            launch
-                .extension_paths
-                .push(assets.directory().join("pie-btw-companion.mjs"));
+            if launch.app_bridge.is_some() {
+                // The managed companion installs steering itself for a shared parent.
+                launch
+                    .extension_paths
+                    .retain(|path| path != &assets.directory().join("pie-steering-companion.mjs"));
+                launch
+                    .extension_paths
+                    .push(assets.directory().join("pie-companion.mjs"));
+            } else {
+                launch
+                    .extension_paths
+                    .push(assets.directory().join("pie-btw-companion.mjs"));
+            }
         }
         Some(assets)
     } else {
@@ -133,6 +143,7 @@ async fn initialize(
     projector.shared_extension_ui = launch.shared_extension_ui;
     let mut startup_events = Vec::new();
     let mut permission_session = None;
+    let mut bridge_session = None;
     let mut session = None;
     let mut steering_available = false;
     let mut text_available = false;
@@ -162,12 +173,17 @@ async fn initialize(
             // Launch extensions can emit passive UI updates before RPC starts.
             // An unowned interactive request or run is not a ready binding.
             match classify_notice(&record, permission_tag)? {
-                Selector::PermissionReady => {
+                selected @ (Selector::PermissionReady | Selector::BridgeReady) => {
                     let native = record
                         .string("statusText")
                         .filter(|native| native.len() <= 256)
                         .ok_or_else(transport_error)?;
-                    if permission_session.replace(native.to_owned()).is_some() {
+                    let session = if selected == Selector::PermissionReady {
+                        &mut permission_session
+                    } else {
+                        &mut bridge_session
+                    };
+                    if session.replace(native.to_owned()).is_some() {
                         return Err(transport_error());
                     }
                     continue;
@@ -234,6 +250,11 @@ async fn initialize(
             "Pi did not confirm the permission hook in the attached session",
         ));
     }
+    if launch.app_bridge.is_some() && bridge_session.as_deref() != Some(&session) {
+        return Err(rejected(
+            "Pi did not confirm the application bridge in the attached session",
+        ));
+    }
     if startup_events.len() > 64
         || startup_events
             .iter()
@@ -277,9 +298,10 @@ async fn initialize(
         execution: launch.execution,
         shared: launch.shared_extension_ui,
         projector,
-        run: foreground::State::new(allowed_commands),
+        run: foreground::State::new(allowed_commands, launch.app_bridge.is_some()),
         steering: steering::State::new(steering_available),
         review: review::State::new(permission_tag.map(str::to_owned)),
+        reverse: reverse::State::default(),
         route: route::State::new(launch, session_root),
         text: text::State::new(text_available),
     })
@@ -356,8 +378,10 @@ impl Reader {
             } else {
                 let key = classify_notice(&record, permission_tag.as_deref())?;
                 match key {
-                    Selector::PermissionReady => return Err(uncertain()),
-                    Selector::ToolRequest => Incoming::Reverse(vec![key], record),
+                    Selector::PermissionReady | Selector::BridgeReady => return Err(uncertain()),
+                    Selector::ToolRequest | Selector::ExtensionRequest => {
+                        Incoming::Reverse(vec![key], record)
+                    }
                     _ => Incoming::Notification(vec![key], record),
                 }
             };
@@ -381,10 +405,17 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-ready") == Some(tag)) => {
                     Selector::PermissionReady
                 }
+                Some(key) if tag.is_some_and(|tag| key.strip_suffix("-bridge") == Some(tag)) => {
+                    Selector::BridgeReady
+                }
+                Some(key) if tag.is_some_and(|tag| key.strip_suffix("-callback") == Some(tag)) => {
+                    Selector::CallbackStart
+                }
                 _ => Selector::Stream,
             },
             Some("notify" | "setTitle" | "set_editor_text") => Selector::Stream,
             Some("setWidget") => Selector::Ignored,
+            Some("confirm" | "select" | "input" | "editor") => Selector::ExtensionRequest,
             _ => return Err(transport_error()),
         });
     }
@@ -396,6 +427,13 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
             }) =>
         {
             Selector::SteerMessage
+        }
+        "message_start" | "message_update" | "message_end"
+            if message.is_some_and(|message| {
+                message["role"] == "custom" && message["customType"] == "pie-app-task-result"
+            }) =>
+        {
+            Selector::CallbackMessage
         }
         "message_end" if message.is_some_and(|message| message["role"] == "user") => Selector::Run,
         "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
