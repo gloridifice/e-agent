@@ -297,9 +297,7 @@ pub(super) async fn run(
                 }
             }
             Event::TextDeadline => actor.expire_text(),
-            Event::PrivateDeadline => {
-                actor.invalidate_private("Native action timed out; outcome is unconfirmed")
-            }
+            Event::PrivateDeadline => actor.expire_private(),
             Event::McpDeadline => {
                 actor
                     .retire("Native MCP settlement timed out; the operation was not replayed")
@@ -439,9 +437,6 @@ pub(super) async fn run(
                     actor.native(event).await
                 }
                 .await;
-                if pending.is_some() {
-                    continue;
-                }
                 if let Err(error) = result {
                     if actor.bindings.starting() && actor.workspace_trust.is_some() {
                         actor.fail_workspace_trust(&error.to_string()).await;
@@ -457,6 +452,7 @@ pub(super) async fn run(
                     )
                     .await;
             }
+            Event::Published(None) if actor.binding() != observed_binding => {}
             Event::Native(None) | Event::Published(None) => {
                 actor
                     .retire("Native worker disconnected; unsettled input will not be replayed")
@@ -464,6 +460,10 @@ pub(super) async fn run(
             }
         }
         actor.expire_history_access();
+        // Other wakeups can service stop and deadlines, but cannot advance a split batch.
+        if pending.is_some() {
+            continue;
+        }
         actor.advance_workspace_trust().await;
         if actor.bindings.switching() && !actor.owns_switch() {
             actor
@@ -1523,7 +1523,7 @@ impl Actor {
                     self.operations.cancellation().is_none()
                         && self.approval.as_ref() == Some(&key)
                         && self.binding() == Some(key.binding),
-                    "Approval is no longer pending on this binding"
+                    reviews::STALE_APPROVAL
                 );
                 self.reply_decision(AgentRequest::DecideApproval { key, decision }, false)?;
                 return Ok(None);
@@ -1540,7 +1540,7 @@ impl Actor {
                             .as_ref()
                             .is_some_and(|key| key.request_id == request_id
                                 && self.binding() == Some(key.binding)),
-                    "Confirmation is no longer pending on this binding and session"
+                    reviews::STALE_CONFIRMATION
                 );
                 self.reply_decision(
                     AgentRequest::ApprovalAnswer {
@@ -1625,7 +1625,7 @@ impl Actor {
             .as_ref()
             .filter(|(id, _)| id == request_id && self.matches_session(session_id))
             .map(|(_, questions)| questions.as_slice())
-            .context("Question is no longer pending on this binding and session")
+            .context(reviews::STALE_QUESTION)
     }
 
     fn register_pi_decision(&mut self, id: &str) -> anyhow::Result<()> {

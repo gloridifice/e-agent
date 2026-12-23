@@ -271,7 +271,12 @@ async fn steering(stop: Option<bool>, defer: bool) {
         })
         .await
         .unwrap();
-    let ServerMessage::Attached { control, .. } = next(&mut client).await else {
+    let ServerMessage::Attached {
+        control,
+        conversation,
+        ..
+    } = next(&mut client).await
+    else {
         panic!("missing attachment")
     };
     client
@@ -335,14 +340,63 @@ async fn steering(stop: Option<bool>, defer: bool) {
         }
     };
     if let Some(pending) = stop {
-        if pending {
-            let confirmed =
-                withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+        let review = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+        let stale_review = if pending {
             assert_eq!(
-                act(&mut client, control.generation, 5, binding, confirmed).await,
+                act(&mut client, control.generation, 5, binding, review).await,
                 None
             );
+            None
         } else {
+            Some(review)
+        };
+        let mut successor = endpoint.connect().await.unwrap();
+        successor
+            .send(&ClientMessage::Attach {
+                target: AttachTarget::Existing {
+                    conversation,
+                    cursor: Some(unretained_cursor()),
+                },
+            })
+            .await
+            .unwrap();
+        let ServerMessage::Attached {
+            control: observer, ..
+        } = next(&mut successor).await
+        else {
+            panic!("missing observer")
+        };
+        assert!(!observer.controller);
+        successor
+            .send(&ClientMessage::TakeControl {
+                generation: observer.generation,
+                id: 1,
+            })
+            .await
+            .unwrap();
+        let mut control = observer;
+        loop {
+            match next(&mut successor).await {
+                ServerMessage::Update {
+                    update: Update::Control(current),
+                    ..
+                } => control = current,
+                ServerMessage::Reply { id: 1, error } => {
+                    assert_eq!(error, None);
+                    break;
+                }
+                ServerMessage::WithdrawalRequired { .. } => {
+                    panic!("review transferred to replacement controller")
+                }
+                _ => (),
+            }
+        }
+        assert!(control.controller);
+        drop(client);
+        let mut client = successor;
+        if let Some(review) = stale_review {
+            let stale = act(&mut client, control.generation, 2, binding, review).await;
+            assert!(stale.unwrap().contains("queue changed"));
             assert_eq!(
                 act(
                     &mut client,

@@ -52,6 +52,17 @@ impl Actor {
         true
     }
 
+    pub(super) fn expire_private(&mut self) {
+        if self
+            .private
+            .as_ref()
+            .and_then(Pending::deadline)
+            .is_some_and(|due| due <= Instant::now())
+        {
+            self.invalidate_private("Native action timed out; outcome is unconfirmed");
+        }
+    }
+
     pub(super) fn invalidate_private(&mut self, reason: &str) {
         self.scheduler.invalidate_review();
         if let Some(wait) = &self.private {
@@ -123,6 +134,22 @@ impl Actor {
         self.phase(SubmissionPhase::CancellingSteer)
     }
 
+    pub(super) fn steer_non_recallable(&mut self, key: Attempt) -> anyhow::Result<()> {
+        if self.scheduler.steer() != Some(key.operation)
+            || key.run != self.scheduler.foreground.and_then(|k| k.run)
+        {
+            return Ok(());
+        }
+        if let Some(withdrawal) = self.private.as_mut().and_then(|p| p.withdrawal.as_mut()) {
+            if withdrawal.target == key.operation {
+                withdrawal.prior = SubmissionPhase::Dispatched;
+            }
+        } else {
+            self.phase(SubmissionPhase::Dispatched)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lost_withdrawal(&mut self) {
         if self
             .private
@@ -139,6 +166,7 @@ impl Actor {
         key: Attempt,
         fact: Fact,
     ) -> anyhow::Result<()> {
+        self.expire_private();
         let Some(wait) = self.private.as_ref() else {
             return Ok(());
         };

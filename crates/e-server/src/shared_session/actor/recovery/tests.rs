@@ -88,20 +88,12 @@ async fn dispatched(received: &mut mpsc::Receiver<RuntimeCommand>) -> RuntimeCom
         .expect("native command")
 }
 
-#[tokio::test]
-async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() -> anyhow::Result<()>
-{
-    use e_runtime::operation::{
-        Attempt, Batch, Condition, Fact, HoldReason, Projection, Refusal, RunKey,
-    };
-    let root = tempfile::tempdir()?;
-    let (mut actor, mut received) = conversation(root.path(), BackendId::Cursor, Ok(())).await?;
-    submit(&mut actor, 1, "first").await?;
-    actor.dispatch_queued().await?;
-    dispatched(&mut received).await;
-    let binding = actor.binding().unwrap();
-    let prompt = actor.scheduler.prompt().unwrap();
-    let batch = |sequence, facts: Vec<(OperationId, Fact)>| RuntimeEvent {
+use e_runtime::operation::{
+    Attempt, Batch, Condition, Fact, HoldReason, Projection, Refusal, RunKey,
+};
+
+fn run_batch(binding: Binding, sequence: u64, facts: Vec<(OperationId, Fact)>) -> RuntimeEvent {
+    RuntimeEvent {
         binding,
         operation: None,
         kind: RuntimeEventKind::Operations(Batch {
@@ -118,20 +110,28 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
                 })
                 .collect(),
         }),
-    };
-    let interaction = |e| Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Interaction(e)));
-    let status = |s| {
-        Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Session(
-            SessionEvent::Status(s),
-        )))
-    };
-    let ready = |revision| Fact::ReadinessChanged {
-        condition: Condition::Steering,
-        revision,
-        ready: true,
-    };
+    }
+}
+
+fn interaction(event: InteractionEvent) -> Fact {
+    Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Interaction(event)))
+}
+
+fn status(status: AgentStatus) -> Fact {
+    Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Session(
+        SessionEvent::Status(status),
+    )))
+}
+
+async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, mpsc::Receiver<RuntimeCommand>)> {
+    let (mut actor, mut received) = conversation(root, BackendId::Cursor, Ok(())).await?;
+    submit(&mut actor, 1, "first").await?;
+    actor.dispatch_queued().await?;
+    dispatched(&mut received).await;
+    let prompt = actor.scheduler.prompt().unwrap();
     actor
-        .native(batch(
+        .native(run_batch(
+            actor.binding().unwrap(),
             1,
             vec![
                 (prompt, Fact::Reserved),
@@ -168,6 +168,99 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
         )
         .await?;
     submit(&mut actor, 3, "last").await?;
+    Ok((actor, received))
+}
+
+async fn control(actor: &mut Actor, id: u64, action: Action) {
+    actor
+        .message(
+            7,
+            ClientMessage::Act {
+                generation: actor.subscriptions.generation(),
+                id,
+                binding: actor.binding(),
+                action,
+            },
+            None,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn stop_overtakes_withdrawal_before_the_initial_reply() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut received) = queued_steer(root.path()).await?;
+    actor.dispatch_queued().await?;
+    assert!(matches!(
+        dispatched(&mut received).await,
+        RuntimeCommand::Agent(AgentRequest::Steer { .. })
+    ));
+    let target = actor.scheduler.steer().unwrap();
+    let submission = actor.scheduler.head().unwrap().id;
+    let (tx, mut replies) = mpsc::channel(32);
+    actor.subscriptions.register(7, None, None, tx, None);
+    actor.subscriptions.take_control(7)?;
+    control(
+        &mut actor,
+        8,
+        Action::WithdrawAsap {
+            submission,
+            confirmation: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(dispatched(&mut received).await, RuntimeCommand::CancelSteer{target:t} if t==target)
+    );
+    let withdrawal = actor.scheduler.withdrawal_attempt().unwrap();
+    control(&mut actor, 9, Action::StopMain).await;
+    assert!(matches!(
+        dispatched(&mut received).await,
+        RuntimeCommand::Agent(AgentRequest::Interrupt)
+    ));
+    actor
+        .native(run_batch(
+            actor.binding().unwrap(),
+            2,
+            vec![(
+                withdrawal,
+                Fact::ReviewRequired {
+                    target,
+                    group: true,
+                },
+            )],
+        ))
+        .await?;
+    let mut answers = Vec::new();
+    while let Ok(message) = replies.try_recv() {
+        match message.as_ref() {
+            ServerMessage::Reply { id, error } => answers.push((*id, error.is_some())),
+            ServerMessage::WithdrawalRequired { .. } => panic!("stopped review was revived"),
+            _ => (),
+        }
+    }
+    assert_eq!(answers, [(8, true), (9, false)]);
+    assert_eq!(
+        actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+        2
+    );
+    actor.stop_worker().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut received) = queued_steer(root.path()).await?;
+    let binding = actor.binding().unwrap();
+    let batch = |sequence, facts| run_batch(binding, sequence, facts);
+    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let ready = |revision| Fact::ReadinessChanged {
+        condition: Condition::Steering,
+        revision,
+        ready: true,
+    };
     let id = actor.scheduler.head().unwrap().id;
     for (sequence, refusal) in [
         (
@@ -177,7 +270,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
                 observed_revision: 0,
             },
         ),
-        (4, Refusal::Unsupported),
+        (5, Refusal::Unsupported),
     ] {
         actor.dispatch_queued().await?;
         assert!(matches!(
@@ -185,26 +278,15 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
             RuntimeCommand::Agent(AgentRequest::Steer { .. })
         ));
         let steer = actor.scheduler.steer().unwrap();
-        if sequence == 4 {
-            actor.phase(SubmissionPhase::Dispatched)?;
+        if sequence == 5 {
             let (tx, mut replies) = mpsc::channel(16);
             actor.subscriptions.register(7, None, None, tx, None);
             actor.subscriptions.take_control(7)?;
-            actor
-                .message(
-                    7,
-                    ClientMessage::Act {
-                        generation: actor.subscriptions.generation(),
-                        id: 8,
-                        binding: Some(binding),
-                        action: Action::WithdrawAsap {
-                            submission: id,
-                            confirmation: None,
-                        },
-                    },
-                    None,
-                )
-                .await;
+            let withdraw = || Action::WithdrawAsap {
+                submission: id,
+                confirmation: None,
+            };
+            control(&mut actor, 8, withdraw()).await;
             assert!(
                 matches!(dispatched(&mut received).await, RuntimeCommand::CancelSteer {target} if target==steer)
             );
@@ -213,7 +295,13 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
                 assert!(!matches!(*msg, ServerMessage::Reply { .. }));
             }
             actor
-                .native(batch(3, vec![(child, Fact::Refused(Refusal::Unsupported))]))
+                .native(batch(
+                    3,
+                    vec![
+                        (steer, Fact::SteerNonRecallable),
+                        (child, Fact::Refused(Refusal::Unsupported)),
+                    ],
+                ))
                 .await?;
             assert!(matches!(
                 *replies.try_recv()?,
@@ -230,6 +318,44 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
                 actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
                 2
             );
+            control(&mut actor, 9, withdraw()).await;
+            assert!(
+                matches!(dispatched(&mut received).await,RuntimeCommand::CancelSteer{target} if target==steer)
+            );
+            let late = actor.scheduler.withdrawal_attempt().unwrap();
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(16)).await;
+            actor
+                .native(batch(
+                    4,
+                    vec![(
+                        late,
+                        Fact::ReviewRequired {
+                            target: steer,
+                            group: true,
+                        },
+                    )],
+                ))
+                .await?;
+            tokio::time::resume();
+            let mut timeouts = 0;
+            while let Ok(msg) = replies.try_recv() {
+                match msg.as_ref() {
+                    ServerMessage::Reply {
+                        id: 9,
+                        error: Some(message),
+                    } if message.contains("timed out") => timeouts += 1,
+                    ServerMessage::WithdrawalRequired { .. } | ServerMessage::Reply { .. } => {
+                        panic!("late review answered an expired private request")
+                    }
+                    _ => (),
+                }
+            }
+            assert_eq!(timeouts, 1);
+            assert_eq!(
+                actor.submission_projection()[0].phase,
+                SubmissionPhase::Dispatched
+            );
         }
         actor
             .native(batch(
@@ -245,8 +371,8 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
     }
     actor
         .native(batch(
-            5,
-            vec![(prompt, ready(4)), (prompt, status(AgentStatus::Running))],
+            6,
+            vec![(prompt, ready(5)), (prompt, status(AgentStatus::Running))],
         ))
         .await?;
     actor.dispatch_queued().await?;
@@ -261,7 +387,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
     assert!(actor.scheduler.steer().is_none());
     actor
         .native(batch(
-            6,
+            7,
             vec![
                 (prompt, status(AgentStatus::Idle)),
                 (

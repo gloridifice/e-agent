@@ -109,6 +109,7 @@ impl Actor {
     }
 
     pub(super) fn accept_control(&mut self, operation: OperationId, finished: bool) {
+        self.expire_private();
         if let Some(control) = self
             .operations
             .control_mut()
@@ -135,6 +136,7 @@ impl Actor {
         if let Refusal::Uncertain(error) = reason {
             return Err(error.clone().into());
         }
+        self.expire_private();
         let control = self.operations.take_control().unwrap();
         let error = if let Some((binding, watermark)) = control
             .fallback

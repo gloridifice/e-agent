@@ -77,15 +77,7 @@ impl Actor {
                 } => self
                     .scheduler
                     .readiness(key.unwrap(), condition, revision, ready),
-                Fact::SteerNonRecallable => {
-                    let key = key.unwrap();
-                    if self.scheduler.steer() == Some(key.operation)
-                        && key.run == self.scheduler.foreground.and_then(|k| k.run)
-                        && self.scheduler.withdrawal_attempt().is_none()
-                    {
-                        self.phase(SubmissionPhase::Dispatched)?;
-                    }
-                }
+                Fact::SteerNonRecallable => self.steer_non_recallable(key.unwrap())?,
                 Fact::ReviewRequired { .. }
                 | Fact::WithdrawalAccepted { .. }
                 | Fact::Withdrawn { .. } => self.withdrawal_result(key.unwrap(), fact).await?,

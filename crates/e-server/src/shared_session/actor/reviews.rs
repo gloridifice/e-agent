@@ -1,6 +1,11 @@
 use super::*;
 use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Revoker, Scope, Target};
 
+pub(super) const STALE_APPROVAL: &str = "Approval is no longer pending on this binding";
+pub(super) const STALE_CONFIRMATION: &str =
+    "Confirmation is no longer pending on this binding and session";
+pub(super) const STALE_QUESTION: &str = "Question is no longer pending on this binding and session";
+
 pub(super) struct Review {
     key: DecisionKey,
     event: InteractionEvent,
@@ -178,7 +183,14 @@ impl Actor {
             .review
             .as_mut()
             .filter(|r| r.answer.is_none() && (automatic || r.visible))
-            .context("Decision no longer pending")?;
+            .context(match &request {
+                AgentRequest::DecideApproval { .. } => STALE_APPROVAL,
+                AgentRequest::ApprovalAnswer { .. } => STALE_CONFIRMATION,
+                AgentRequest::AnswerQuestions { .. } | AgentRequest::CancelQuestions { .. } => {
+                    STALE_QUESTION
+                }
+                _ => "Decision no longer pending",
+            })?;
         let k = &review.key;
         ensure!(
             self.stop_attempt.is_none() || k.kind == DecisionKind::BackgroundTool,
