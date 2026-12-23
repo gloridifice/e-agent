@@ -210,12 +210,11 @@ async fn drive<P: Protocol>(
 ) -> Result<()> {
     let mut waiting = VecDeque::<Submission>::new();
     loop {
-        let (failed, retiring, deadline, stop, ordinary, control) = ctx.inspect(|l| {
+        let (failed, retiring, deadline, ordinary, control) = ctx.inspect(|l| {
             (
                 l.gate.fenced(),
                 l.retiring,
                 l.deadline(),
-                l.stop_deadline(),
                 l.out.room::<P>(Lane::Ordinary),
                 l.out.room::<P>(Lane::Control),
             )
@@ -241,8 +240,9 @@ async fn drive<P: Protocol>(
             Some(s) = ports.stop.recv() => s,
             _ = until(deadline) => {
                 let now = Instant::now();
+                let (stop, expired) = ctx.inspect(|l| (l.stop_deadline(), l.expired(now)))?;
                 if stop.is_some_and(|d| d <= now) { return Err(uncertain()) }
-                for owner in ctx.inspect(|l| l.expired(now))? {
+                for owner in expired {
                     ctx.lifecycle(owner, Cause::Timeout(owner.key))?;
                     if let Some((_, task)) = owners.values().find(|(o,_)| *o == owner) {
                         task.abort();

@@ -85,6 +85,7 @@ impl<P: Protocol> Entry<P> {
 }
 struct Stop {
     key: Attempt,
+    target: Attempt,
     limit: Instant,
     clock: StopClock,
     backend: BackendId,
@@ -367,6 +368,7 @@ impl<P: Protocol> Ledger<P> {
             let now = s.accepted.into_std();
             self.stop = Some(Stop {
                 key,
+                target: self.gate.foreground().ok_or_else(uncertain)?,
                 backend: shared.backend,
                 limit: stop_observation_budget(shared.backend, now)
                     .deadline()
@@ -548,6 +550,19 @@ impl<P: Protocol> Ledger<P> {
         if self.stop_deadline().is_some_and(|limit| limit <= now) {
             return Err(uncertain());
         }
+        let stop = self
+            .stop
+            .as_mut()
+            .filter(|s| s.key == step.key && step.number == 1);
+        if let Some(s) = &stop {
+            if self.gate.foreground() != Some(s.target)
+                || self.entries[&s.target.operation]
+                    .retry
+                    .is_some_and(|due| due <= now)
+            {
+                return Err(uncertain());
+            }
+        }
         let id = step.key.operation;
         let e = self.entries.get_mut(&id).ok_or_else(uncertain)?;
         if matches!(e.mode, Mode::Prompt(_, Some(limit)) if limit <= now)
@@ -573,11 +588,12 @@ impl<P: Protocol> Ledger<P> {
                 .map(Into::into);
             e.step_deadline = None;
         }
-        if let Some(stop) = self
-            .stop
-            .as_mut()
-            .filter(|s| s.key == step.key && step.number == 1)
-        {
+        if let Some(stop) = stop {
+            // Writer commitment supersedes only the linked retry episode, not settlement.
+            self.entries
+                .get_mut(&stop.target.operation)
+                .ok_or_else(uncertain)?
+                .retry = None;
             stop.clock = StopClock::start(stop.backend, now.into_std())
         }
         Ok(true)

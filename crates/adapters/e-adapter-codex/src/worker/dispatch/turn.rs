@@ -707,7 +707,11 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         .step(key)
         .ok_or_else(|| fault("Missing Codex prompt clock owner"))?;
     let mut effects = vec![];
-    if view.stopping() && run.retry.active {
+    let stop_committed = runs
+        .stop
+        .as_ref()
+        .is_some_and(|stop| stop.key.run == key.run && view.committed(stop.key));
+    if stop_committed && run.retry.active {
         run.pause_retry(step, None, &mut effects);
     }
     match method.as_str() {
@@ -795,7 +799,7 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
                 }
             }
         }
-        "error" => run.retry_notice(step, params, view.stopping(), &mut effects),
+        "error" => run.retry_notice(step, params, stop_committed, &mut effects),
         _ => {}
     }
     Ok(effects)

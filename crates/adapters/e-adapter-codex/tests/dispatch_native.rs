@@ -1164,15 +1164,56 @@ async fn retry_clock() {
     dir.flag("recover-first-retry");
     until(&mut handle, |p| has(p, 1, |k| matches!(k, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if matches!(&record.fact, timeline::TimelineFact::RetryFinished { outcome: timeline::LifecycleOutcome::Success, .. })))).await;
     tokio::time::advance(Duration::from_secs(301)).await;
-    dir.flag("begin-second-retry");
+    dir.flag("retry-before-stop");
     until(&mut handle, |p| {
         has(p, 1, |k| matches!(k, RuntimeEventKind::Retrying(true)))
     })
     .await;
     tokio::time::advance(Duration::from_secs(299)).await;
+    handle
+        .command_sender()
+        .try_interrupt(OperationId(3), Target::Prompt(OperationId(1)))
+        .unwrap();
+    let limit = std::time::Instant::now() + WAIT;
+    while !dir.0.join("stop-written").exists() {
+        assert!(std::time::Instant::now() < limit);
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(2)).await;
+    submit(&handle, 4, input("still stopping"), Target::BindingOnly);
+    until(&mut handle, |p| {
+        assert!(!has(p, 1, is_idle));
+        p.key.is_some_and(|k| k.operation == OperationId(4))
+            && matches!(
+                p.fact,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::Stopping,
+                    ..
+                })
+            )
+    })
+    .await;
+    dir.flag("release-stop-reply");
+    dir.flag("release-interrupt");
+    until(&mut handle, |p| has(p, 1, is_idle)).await;
+    dir.flag("begin-second-retry");
+    submit(&handle, 5, input("successor"), Target::BindingOnly);
+    until(&mut handle, |p| {
+        has(p, 5, |k| matches!(k, RuntimeEventKind::Retrying(true)))
+    })
+    .await;
+    tokio::time::advance(Duration::from_secs(299)).await;
+    handle
+        .command_sender()
+        .try_interrupt(OperationId(6), Target::Prompt(OperationId(1)))
+        .unwrap();
+    until(&mut handle, |p| {
+        p.key.is_some_and(|k| k.operation == OperationId(6)) && matches!(p.fact, Fact::Refused(_))
+    })
+    .await;
     dir.flag("repeat-second-retry");
     until(&mut handle, |p| {
-        has(p, 1, |k| matches!(k, RuntimeEventKind::Retrying(true)))
+        has(p, 5, |k| matches!(k, RuntimeEventKind::Retrying(true)))
     })
     .await;
     tokio::time::advance(Duration::from_secs(2)).await;
@@ -1186,7 +1227,8 @@ async fn retry_clock() {
             .kind,
         RuntimeErrorKind::Uncertain
     );
-    assert_eq!(dir.writes("turn/start"), 1);
+    assert_eq!(dir.writes("turn/start"), 2);
+    assert_eq!(dir.writes("turn/interrupt"), 1);
 }
 
 fn send(value: Value) {
@@ -1365,12 +1407,16 @@ fn peer() {
                 }
                 reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
                 if mode == "retry-clock" {
-                    for flag in [
-                        "begin-first-retry",
-                        "recover-first-retry",
-                        "begin-second-retry",
-                        "repeat-second-retry",
-                    ] {
+                    let flags: &[&str] = if turns == 1 {
+                        &[
+                            "begin-first-retry",
+                            "recover-first-retry",
+                            "retry-before-stop",
+                        ]
+                    } else {
+                        &["begin-second-retry", "repeat-second-retry"]
+                    };
+                    for &flag in flags {
                         wait(flag);
                         if flag == "recover-first-retry" {
                             notify(
@@ -1445,6 +1491,10 @@ fn peer() {
                     wait("release-second");
                     reply(id, json!({}));
                     continue;
+                }
+                if mode == "retry-clock" {
+                    fs::write("stop-written", "1").unwrap();
+                    wait("release-stop-reply");
                 }
                 reply(id, json!({}));
                 fs::write("interrupt-ack", "1").unwrap();
