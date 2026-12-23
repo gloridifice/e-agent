@@ -139,14 +139,15 @@ impl CodexFactory {
         }
         Ok(())
     }
-}
 
-impl RuntimeFactory for CodexFactory {
-    fn backend(&self) -> BackendId {
-        BackendId::Codex
+    /// Stage 2 endpoint for operation-batch consumers. Not a replacement for
+    /// `RuntimeFactory::open` until reverse replies and the service cutover land.
+    pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        self.validate_launch(&launch)?;
+        worker::dispatch::spawn(self.clone(), launch)
     }
 
-    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+    fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {
         use RuntimeErrorKind::{Rejected, Unsupported};
         self.validate_paths(&launch.cwd)?;
         if launch.continuation.as_ref().is_some_and(|reference| {
@@ -166,7 +167,7 @@ impl RuntimeFactory for CodexFactory {
         }) {
             return Err(RuntimeError::new(Rejected, "Invalid initial Codex route"));
         }
-        policy::validate(&launch)?;
+        policy::validate(launch)?;
         if launch
             .system_guidance
             .iter()
@@ -183,6 +184,17 @@ impl RuntimeFactory for CodexFactory {
                 "Codex host tool registration is not qualified",
             ));
         }
+        Ok(())
+    }
+}
+
+impl RuntimeFactory for CodexFactory {
+    fn backend(&self) -> BackendId {
+        BackendId::Codex
+    }
+
+    fn open(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
+        self.validate_launch(&launch)?;
         let executable = self.executable.clone();
         let command_approvals = self.command_approvals;
         let shared_steering = self.shared_steering;

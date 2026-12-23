@@ -17,6 +17,7 @@ pub(crate) struct Pending {
     pub item_id: String,
     pub kind: Kind,
     pub answered: bool,
+    pub full_only: bool,
 }
 
 pub(crate) enum Kind {
@@ -41,6 +42,134 @@ pub(crate) struct NativeQuestion {
 struct NativeOption {
     label: String,
     description: String,
+}
+
+pub(crate) fn one_time_callback(
+    method: &str,
+    params: &Value,
+    local_id: &str,
+    key: ApprovalKey,
+    local_environment: bool,
+) -> Option<(Kind, InteractionEvent)> {
+    let supplied = |name| params.get(name).is_some_and(|v: &Value| !v.is_null());
+    if supplied("environmentId") && (!local_environment || params["environmentId"] != "local") {
+        return None;
+    }
+    let (action, capability, label, allowed_extras): (_, _, _, &[_]) = match method {
+        "item/commandExecution/requestApproval" => {
+            let kind = optional_text(params, "kind")?.unwrap_or("command");
+            if !super::protocol::valid_id(kind)
+                || optional_text(params, "approvalId")?
+                    .is_some_and(|id| !super::protocol::valid_id(id))
+                || optional_text(params, "cwd")?
+                    .is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute())
+                || optional_text(params, "command")?.is_some_and(|line| line.trim().is_empty())
+                || supplied("commandActions") && !params["commandActions"].is_array()
+                || supplied("proposedExecpolicyAmendment")
+                    && !params["proposedExecpolicyAmendment"]
+                        .as_array()?
+                        .iter()
+                        .all(Value::is_string)
+                || supplied("proposedNetworkPolicyAmendments")
+                    && !params["proposedNetworkPolicyAmendments"].is_array()
+            {
+                return None;
+            }
+            // Unknown operation kinds qualify only with Codex's explicit one-time choice.
+            if supplied("availableDecisions") {
+                if params["availableDecisions"]
+                    .as_array()?
+                    .iter()
+                    .filter(|v| v.as_str() == Some("accept"))
+                    .count()
+                    != 1
+                {
+                    return None;
+                }
+            } else if kind != "command" {
+                return None;
+            }
+            (
+                ApprovalAction::Command,
+                ToolCapability::Command,
+                "Codex one-time execution request",
+                &[
+                    "command",
+                    "environmentId",
+                    "cwd",
+                    "kind",
+                    "approvalId",
+                    "commandActions",
+                    "availableDecisions",
+                    "proposedExecpolicyAmendment",
+                    "proposedNetworkPolicyAmendments",
+                ],
+            )
+        }
+        "item/fileChange/requestApproval" if !supplied("grantRoot") => (
+            ApprovalAction::FileChange,
+            ToolCapability::Edit,
+            "Codex one-time file request",
+            &[],
+        ),
+        _ => return None,
+    };
+    if params.as_object()?.iter().any(|(name, value)| {
+        !value.is_null()
+            && !matches!(
+                name.as_str(),
+                "threadId" | "turnId" | "itemId" | "startedAtMs" | "reason"
+            )
+            && !allowed_extras.contains(&name.as_str())
+    }) {
+        return None;
+    }
+    if params
+        .get("startedAtMs")
+        .is_some_and(|v| !v.is_null() && !v.is_u64())
+    {
+        return None;
+    }
+    // Opaque callbacks are never offered for a controller to approve blindly.
+    // The existing broker accepts this evidence only at Full, or sends a denial.
+    let mut fields = Vec::new();
+    let mut bytes = 0;
+    for name in ["reason", "command", "cwd"] {
+        if let Some(text) = optional_text(params, name)? {
+            bytes += text.len();
+            if bytes > 64 * 1024 {
+                return None;
+            }
+            fields.push(field(name, text));
+        }
+    }
+    let mut review = ApprovalReview {
+        automation: Some(e_runtime::ToolOperation::CurrentRequestOnly),
+        key,
+        action,
+        scope: ApprovalScope::Once,
+        fields,
+        reason: None,
+        policy_reason: None,
+        child_task: None,
+    };
+    if !review.fields.is_empty() && !review.is_reviewable(label) {
+        return None;
+    }
+    review.fields = vec![field(
+        "Request",
+        "One-time native request; detailed review unavailable",
+    )];
+    Some((
+        Kind::Approval(None),
+        InteractionEvent::Approval {
+            id: local_id.into(),
+            capability,
+            label: label.into(),
+            reason: String::new(),
+            review: Some(review),
+        },
+    ))
 }
 
 pub(crate) fn present(
@@ -80,7 +209,7 @@ pub(crate) fn present(
                                     | "proposedNetworkPolicyAmendments"
                             ),
                             "item/permissions/requestApproval" => {
-                                matches!(name.as_str(), "permissions" | "cwd")
+                                matches!(name.as_str(), "permissions" | "cwd" | "environmentId")
                             }
                             _ => false,
                         }

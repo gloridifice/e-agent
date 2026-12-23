@@ -1,0 +1,483 @@
+//! Stage 2 endpoint. Do not feed operation batches to the ordered ingress actor.
+mod controls;
+mod turn;
+
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+};
+
+use e_agent_adapter::dispatch as sdk;
+use e_agent_adapter::dispatch::{
+    Effect, Feature, FeatureSlots, Features, Incoming, McpSlots, Protocol, Slot,
+};
+use e_runtime::{
+    operation::{Attempt, Fact, HoldReason, Refusal, Scope, Target},
+    DispatchEndpoint,
+};
+use serde::Serialize;
+
+use super::*;
+
+struct Codex;
+
+type Lease<Q> = sdk::OpLease<Codex, Q>;
+type Context = sdk::Context<Codex>;
+type View<'a> = sdk::View<'a, Codex>;
+type Hooks = sdk::Hooks<Codex>;
+type FrameOut = sdk::Frame<Codex>;
+type Result<T> = sdk::Result<T>;
+
+struct State {
+    session: Session,
+    runs: turn::Runs,
+    route: controls::Route,
+    read: controls::Readback,
+}
+
+struct Session {
+    thread: Arc<str>,
+    cwd: String,
+    shared: bool,
+    sandbox: Option<Sandbox>,
+    guidance: Vec<String>,
+}
+
+enum Domain<'a> {
+    Run(&'a Session, &'a mut turn::Runs),
+    Route(&'a Session, &'a mut controls::Route),
+    Read(&'a mut controls::Readback),
+    Compact(&'a Session, &'a mut turn::Runs),
+    Local,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Selector {
+    Turn,
+    Settings,
+    Closed,
+    Reverse,
+}
+
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct Rpc {
+    thread: Arc<str>,
+    id: Id,
+}
+
+enum Message {
+    Reply(ValueOrError),
+    Notice(String, Value),
+    Reverse,
+}
+
+type ValueOrError = std::result::Result<Value, i64>;
+
+impl Protocol for Codex {
+    type State = State;
+    type Domain<'a> = Domain<'a>;
+    type Selector = Selector;
+    type Rpc = Rpc;
+    type Message = Message;
+    type Baseline = ();
+    const MAX_FRAME: usize = MAX_OUTBOUND_FRAME;
+    const MAX_RECEIPT: usize = 8 * 1024 * 1024;
+
+    fn domain(s: &mut State, slot: Slot) -> Domain<'_> {
+        match slot {
+            Slot::Prompt | Slot::Steer | Slot::Interrupt => Domain::Run(&s.session, &mut s.runs),
+            Slot::ModelGet | Slot::ModelSet => Domain::Route(&s.session, &mut s.route),
+            Slot::Compact => Domain::Compact(&s.session, &mut s.runs),
+            Slot::ListSessions | Slot::McpGet | Slot::McpReload | Slot::ExportHistory => {
+                Domain::Read(&mut s.read)
+            }
+            _ => Domain::Local,
+        }
+    }
+
+    fn validate(
+        s: &State,
+        slot: Slot,
+        target: Target,
+        _: Option<&Scope>,
+    ) -> std::result::Result<(), Refusal> {
+        if slot == Slot::Interrupt
+            && s.runs
+                .compact
+                .as_ref()
+                .and_then(|op| op.key.run)
+                .is_some_and(|run| target == Target::Run(run))
+        {
+            return Err(Refusal::Unavailable {
+                reason: HoldReason::NoForeground,
+                observed_revision: 0,
+            });
+        }
+        if !allowed(&s.session, slot) {
+            return Err(Refusal::Failed(RuntimeError::new(
+                Rejected,
+                "Operation is not available on this Codex binding",
+            )));
+        }
+        Ok(())
+    }
+
+    fn permitted(s: &State, key: Attempt, slot: Slot, _: u64) -> bool {
+        allowed(&s.session, slot)
+            && match slot {
+                Slot::Prompt | Slot::Steer | Slot::Interrupt => s.runs.permitted(key, slot),
+                Slot::ModelSet => s.route.target.as_ref().is_some_and(|p| p.key == key),
+                _ => true,
+            }
+    }
+
+    fn bytes(fact: &Fact) -> usize {
+        const BASE: usize = 2048;
+        BASE.saturating_add(match fact {
+            Fact::Evidence(kind) => match &**kind {
+                RuntimeEventKind::Agent(event) => encoded_size(event),
+                RuntimeEventKind::SteerConsumed(record) => encoded_size(record),
+                RuntimeEventKind::CapturedTool { record, payload } => {
+                    encoded_size(record).saturating_add(value_size(payload))
+                }
+                RuntimeEventKind::HistoryExport(export) => {
+                    export.source_id.capacity()
+                        + export.head_turn.as_ref().map_or(0, String::capacity)
+                        + export.items.capacity() * size_of::<e_runtime::HistoryItem>()
+                        + export.omissions.capacity() * size_of::<e_runtime::HistoryOmission>()
+                        + export
+                            .items
+                            .iter()
+                            .map(|item| {
+                                item.item_id.capacity()
+                                    + item.turn_id.capacity()
+                                    + match &item.content {
+                                        e_runtime::HistoryContent::Assistant(text)
+                                        | e_runtime::HistoryContent::User(text) => text.capacity(),
+                                    }
+                            })
+                            .sum::<usize>()
+                }
+                RuntimeEventKind::NativeInputAnchor(id) => id.capacity(),
+                RuntimeEventKind::Error(error) => error.message.capacity(),
+
+                RuntimeEventKind::NativeCompaction(NativeCompaction { reusable: None, .. })
+                | RuntimeEventKind::NativeCollaboration
+                | RuntimeEventKind::Retrying(_)
+                | RuntimeEventKind::NativeControlFinished
+                | RuntimeEventKind::SteerUnresolved => 0,
+                _ => usize::MAX,
+            },
+            Fact::RouteConfirmed(model) => encoded_size(model),
+            Fact::Refused(Refusal::Failed(error) | Refusal::Uncertain(error)) => {
+                error.message.capacity()
+            }
+            _ => 0,
+        })
+    }
+}
+
+fn encoded_size(value: &impl Serialize) -> usize {
+    struct Count(usize);
+    impl io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0.saturating_mul(3))
+}
+
+fn value_size(value: &Value) -> usize {
+    // Account for container allocations as well as payload text (small JSON
+    // values can take much more space in memory than their serialized size).
+    match value {
+        Value::Array(values) => {
+            values.capacity() * size_of::<Value>() + values.iter().map(value_size).sum::<usize>()
+        }
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| {
+                8 * (size_of::<String>() + size_of::<Value>()) + key.capacity() + value_size(value)
+            })
+            .sum(),
+        Value::String(text) => text.capacity(),
+        _ => 0,
+    }
+}
+
+fn allowed(session: &Session, slot: Slot) -> bool {
+    match slot {
+        Slot::Steer | Slot::Compact => session.shared && session.sandbox.is_none(),
+        Slot::ModelSet => session.shared,
+        Slot::ExportHistory | Slot::ListSessions | Slot::McpGet | Slot::McpReload => {
+            session.sandbox.is_none()
+        }
+        _ => true,
+    }
+}
+
+fn handler<Q>(
+    start: fn(Context, Lease<Q>, Q) -> sdk::Workflow,
+    register: fn(&mut Hooks),
+) -> sdk::Handler<Codex, Q> {
+    sdk::Handler { start, register }
+}
+
+fn table() -> Result<Arc<Features<Codex>>> {
+    use Feature::{Supported, Unsupported};
+    static TABLE: OnceLock<Result<Arc<Features<Codex>>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            Features::try_new(FeatureSlots {
+                prompt: handler(turn::prompt, turn::register_prompt),
+                interrupt: handler(turn::interrupt, turn::register_interrupt),
+                steering: Supported(handler(turn::steer, turn::register_steer)),
+                withdrawal: Unsupported,
+                clear_asap: Unsupported,
+                model_get: Supported(handler(controls::model_get, |_| {})),
+                model_set: Supported(handler(controls::model_set, controls::register_route)),
+                ping: Supported(handler(controls::ping, |_| {})),
+                capture_prompt_state: Unsupported,
+                record: Unsupported,
+                command: Unsupported,
+                compact: Supported(handler(controls::compact, controls::register_compact)),
+                compaction_route: Unsupported,
+                reload: Unsupported,
+                // Reverse-call migration is blocked on worker-owned replies in the SDK.
+                decide_approval: Unsupported,
+                approval_answer: Unsupported,
+                answer_questions: Unsupported,
+                cancel_questions: Unsupported,
+                mcp: McpSlots {
+                    get: Supported(handler(controls::mcp_get, controls::register_read)),
+                    save: Unsupported,
+                    action: Unsupported,
+                    reload: Supported(handler(controls::mcp_reload, controls::register_read)),
+                    continuation: Unsupported,
+                },
+                generate_text: Unsupported,
+                history: Unsupported,
+                export_history: Supported(handler(controls::export, controls::register_read)),
+                prepare_branch: Unsupported,
+                attach: Unsupported,
+                list_sessions: Supported(handler(controls::list, controls::register_read)),
+                new_input: Unsupported,
+                host_tool_response: Unsupported,
+            })
+            .map(Arc::new)
+        })
+        .clone()
+}
+
+pub(crate) fn spawn(
+    factory: crate::CodexFactory,
+    launch: LaunchRequest,
+) -> Result<e_runtime::RuntimeHandle> {
+    if launch.execution == e_runtime::ExecutionBoundary::Native
+        && matches!(launch.policy, e_runtime::LaunchPolicy::Managed(_))
+    {
+        return Err(blocked(
+            "Staged Codex dispatch requires an I/O-free live permission source",
+        ));
+    }
+    let table = table()?;
+    Ok(e_runtime::spawn_dispatch_runtime(
+        launch.binding,
+        move |endpoint| run(table, factory, launch, endpoint),
+    ))
+}
+
+async fn run(
+    table: Arc<Features<Codex>>,
+    factory: crate::CodexFactory,
+    launch: LaunchRequest,
+    mut endpoint: DispatchEndpoint,
+) -> Result<()> {
+    if *endpoint.shutdown.borrow() {
+        return Ok(());
+    }
+    let budget = startup_budget(BackendId::Codex, Instant::now().into_std());
+    let executable = tokio::select! {
+        biased;
+        _ = endpoint.shutdown.wait_for(|b| *b) => return Ok(()),
+        result = factory.probe_executable(&launch.cwd) => result?,
+    };
+    let mut wire = Wire::spawn(&executable, &launch.cwd)?;
+    let shared_steering = factory.shared_steering;
+    let mut startup = Actor::new(endpoint.events.clone(), false, shared_steering);
+    let ready = tokio::select! {
+        biased;
+        _ = endpoint.shutdown.wait_for(|b| *b) => None,
+        result = timeout_at(budget.deadline().into(), async {
+            startup.start(&mut wire, &launch, factory.delegated_child).await?;
+            startup.output.send(None, RuntimeEventKind::Ready(staged_capabilities(&startup))).await
+        }) => {
+            Some(result.map_err(|_| uncertain("Codex startup deadline elapsed")).and_then(|r| r))
+        },
+    };
+    match ready {
+        Some(Ok(())) => {}
+        Some(Err(error)) => return wire.shutdown().await.and(Err(error)),
+        None => return wire.shutdown().await,
+    }
+    let thread: Arc<str> = startup.thread.into();
+    let state = State {
+        session: Session {
+            thread: thread.clone(),
+            cwd: startup.cwd,
+            shared: shared_steering,
+            sandbox: startup.sandbox,
+            guidance: startup.system_guidance,
+        },
+        route: controls::Route {
+            current: startup.current,
+            models: startup.models,
+            target: None,
+        },
+        read: controls::Readback::default(),
+        runs: turn::Runs::default(),
+    };
+    let (writer, mut reader, process, startup_last_id) = wire.into_dispatch();
+    let shutdown = endpoint.shutdown.clone();
+    sdk::Driver::new(BackendId::Codex, endpoint, table, state)
+        .run(
+            writer,
+            move |tx| async move {
+                loop {
+                    let incoming = match reader.read().await? {
+                        Frame::Response {
+                            id: Id::Number(n), ..
+                        } if (1..=startup_last_id).contains(&n) => continue,
+                        Frame::Response { id, result } => Incoming::Response(
+                            Rpc {
+                                thread: thread.clone(),
+                                id,
+                            },
+                            Message::Reply(result),
+                        ),
+                        Frame::Request { .. } => {
+                            Incoming::Reverse(vec![Selector::Reverse], Message::Reverse)
+                        }
+                        Frame::Notification { method, params } => {
+                            let selector = match method.as_str() {
+                                "thread/settings/updated" => Selector::Settings,
+                                "thread/closed" => Selector::Closed,
+                                "turn/started"
+                                | "turn/completed"
+                                | "item/started"
+                                | "item/completed"
+                                | "error"
+                                | "item/agentMessage/delta"
+                                | "item/reasoning/summaryTextDelta"
+                                | "item/reasoning/textDelta"
+                                | "item/plan/delta"
+                                | "item/commandExecution/outputDelta"
+                                | "item/fileChange/outputDelta" => Selector::Turn,
+                                _ => continue,
+                            };
+                            Incoming::Notification(vec![selector], Message::Notice(method, params))
+                        }
+                    };
+                    tx.send(incoming)
+                        .await
+                        .map_err(|_| fault("Codex driver closed"))?;
+                }
+            },
+            Box::pin(super::super::wire::cleanup(process)),
+            |slot| match slot {
+                Slot::Compact => Duration::from_secs(300),
+                // SDK does not yet disarm the outer operation deadline on admission.
+                Slot::Prompt => Duration::from_secs(60 * 60),
+                Slot::Interrupt => Duration::from_secs(100),
+                _ => RPC_TIMEOUT,
+            },
+        )
+        .await?;
+    // The SDK may return Ok after an explicit Hold. A normal worker exit here
+    // must correspond to shutdown, not a held effect or a lost native peer.
+    if !*shutdown.borrow() {
+        return Err(uncertain("Codex retired before orderly shutdown"));
+    }
+    Ok(())
+}
+
+fn staged_capabilities(startup: &Actor) -> Capabilities {
+    let mut caps = startup.capabilities();
+    caps.approvals = unqualified("Reverse decisions are not available on the staged Codex worker");
+    caps.questions = caps.approvals.clone();
+    caps
+}
+
+fn native_frame(
+    thread: Arc<str>,
+    key: Attempt,
+    sequence: u32,
+    method: &'static str,
+    params: Value,
+) -> Result<FrameOut> {
+    let id = Id::Text(format!("e-op-{}-{sequence}", key.operation.0));
+    Ok(FrameOut {
+        bytes: super::super::wire::encode(&json!({"id":id,"method":method,"params":params}))?,
+        rpc: Some(Rpc { thread, id }),
+        deadline: Instant::now() + RPC_TIMEOUT,
+    })
+}
+
+fn evidence(event: RuntimeEventKind) -> Fact {
+    Fact::evidence(event)
+}
+fn agent(event: AgentEvent) -> Fact {
+    evidence(RuntimeEventKind::Agent(event))
+}
+fn interaction(event: InteractionEvent) -> Fact {
+    agent(AgentEvent::Interaction(event))
+}
+fn status(status: AgentStatus) -> Fact {
+    agent(AgentEvent::Session(SessionEvent::Status(status)))
+}
+fn timeline(fact: TimelineFact) -> Fact {
+    agent(AgentEvent::Timeline(TimelineEvent::Append(
+        history::record(fact),
+    )))
+}
+fn terminal_error(key: Attempt, error: RuntimeError) -> Effect {
+    Effect::Terminal(key, Fact::Refused(Refusal::Failed(error)))
+}
+fn blocked(message: &'static str) -> RuntimeError {
+    RuntimeError::new(Rejected, message)
+}
+fn lifecycle_timeout(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+    Err(uncertain(
+        "Codex operation timed out without qualified native evidence",
+    ))
+}
+fn lifecycle_cleanup(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+    Ok(vec![])
+}
+fn transferred(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+    Ok(vec![])
+}
+fn transfer_hooks(hooks: &mut Hooks) {
+    hooks.transferable(transferred);
+    hooks.on_timeout(lifecycle_timeout);
+    hooks.on_cleanup(lifecycle_cleanup);
+}
+
+fn reply(msg: Option<&Message>) -> Result<&ValueOrError> {
+    match msg {
+        Some(Message::Reply(result)) => Ok(result),
+        _ => Err(fault("Invalid Codex response routing")),
+    }
+}
+
+fn step(view: &View<'_>) -> Result<sdk::Step> {
+    match view.cause {
+        sdk::Cause::Response(step) => Ok(step),
+        _ => Err(fault("Missing Codex response step")),
+    }
+}

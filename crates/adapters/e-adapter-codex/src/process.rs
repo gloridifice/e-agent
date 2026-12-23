@@ -86,7 +86,8 @@ impl Process {
         #[cfg(windows)]
         {
             self.tree.stop()?;
-            self.child.wait().await.map(|_| ())
+            self.child.wait().await?;
+            self.tree.wait_empty().await
         }
     }
 }
@@ -113,8 +114,10 @@ mod platform {
                 THREADENTRY32,
             },
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Threading::{
@@ -131,6 +134,29 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+
+        pub(crate) async fn wait_empty(&self) -> io::Result<()> {
+            loop {
+                let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        self.0.as_raw_handle(),
+                        JobObjectBasicAccountingInformation,
+                        (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                        size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if info.ActiveProcesses == 0 {
+                    return Ok(());
+                }
+                // Termination is asynchronous; the caller owns the cleanup deadline.
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
     }
 

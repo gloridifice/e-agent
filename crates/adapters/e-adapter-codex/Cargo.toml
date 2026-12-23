@@ -8,6 +8,10 @@ homepage.workspace = true
 publish.workspace = true
 description = "Native Codex app-server adapter for e"
 
+[[test]]
+name = "dispatch_native"
+harness = false
+
 [dependencies]
 e-agent-kernel.workspace = true
 e-runtime.workspace = true

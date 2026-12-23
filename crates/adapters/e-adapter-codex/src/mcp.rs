@@ -4,10 +4,10 @@ use e_runtime::{
 };
 use serde_json::{json, Value};
 
-use super::wire::Wire;
+use super::wire::Exchange;
 
 pub(super) async fn request(
-    wire: &mut Wire,
+    wire: &mut impl Exchange,
     thread: &str,
     request: McpRequest,
 ) -> Result<Vec<McpEvent>, RuntimeError> {
@@ -55,7 +55,7 @@ pub(super) async fn request(
     Ok(events)
 }
 
-async fn inspect(wire: &mut Wire, thread: &str) -> Result<McpSnapshot, RuntimeError> {
+async fn inspect(wire: &mut impl Exchange, thread: &str) -> Result<McpSnapshot, RuntimeError> {
     let mut snapshot = McpSnapshot::default();
     let mut cursor: Option<String> = None;
     for _ in 0..4 {

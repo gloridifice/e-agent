@@ -30,6 +30,7 @@ use super::{
     wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
 };
 
+pub(super) mod dispatch;
 mod steering;
 
 fn compaction_item(item: &Value) -> Option<&str> {
@@ -63,7 +64,7 @@ pub(crate) async fn run(
         )
     })?;
     let mut wire = Wire::spawn(&executable, &launch.cwd)?;
-    let mut actor = Actor::new(&endpoint, command_approvals, shared_steering);
+    let mut actor = Actor::new(endpoint.events.clone(), command_approvals, shared_steering);
     let result = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|stop| *stop) => Ok(()),
@@ -156,22 +157,7 @@ impl Active {
     }
 
     fn item(&mut self, id: &str) -> Result<&mut Item, RuntimeError> {
-        if !protocol::valid_id(id) {
-            return Err(fault("Invalid Codex item identity"));
-        }
-        let step = self.items.len() as u64 + 1;
-        match self.items.entry(id.to_owned()) {
-            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
-            std::collections::hash_map::Entry::Vacant(entry) if step <= MAX_ITEMS as u64 => {
-                Ok(entry.insert(Item {
-                    step,
-                    state: ItemState::Observed,
-                    tool: None,
-                    compaction: false,
-                }))
-            }
-            _ => Err(fault("Codex turn exceeded its item ledger bound")),
-        }
+        item_entry(&mut self.items, id)
     }
 }
 
@@ -202,9 +188,9 @@ struct Resolved {
 }
 
 impl Actor {
-    fn new(endpoint: &RuntimeEndpoint, command_approvals: bool, shared_steering: bool) -> Self {
+    fn new(output: RuntimeEventSender, command_approvals: bool, shared_steering: bool) -> Self {
         Self {
-            output: endpoint.events.clone(),
+            output,
             thread: String::new(),
             cwd: String::new(),
             current: None,
@@ -238,14 +224,17 @@ impl Actor {
         mut main_stop: e_runtime::MainStopReceiver,
     ) -> Result<(), RuntimeError> {
         let budget = startup_budget(BackendId::Codex, Instant::now().into_std());
-        timeout_at(
-            budget.deadline().into(),
-            self.start(wire, launch, delegated_child),
-        )
+        timeout_at(budget.deadline().into(), async {
+            self.start(wire, launch, delegated_child).await?;
+            self.output
+                .send(None, RuntimeEventKind::Ready(self.capabilities()))
+                .await
+        })
         .await
         .map_err(|_| {
             uncertain("Codex initialization timed out; attachment could not be confirmed")
         })??;
+        wire.enable_legacy_staging();
         loop {
             let deadline = self
                 .active
@@ -551,9 +540,7 @@ impl Actor {
                 )
                 .await?;
         }
-        self.output
-            .send(None, RuntimeEventKind::Ready(self.capabilities()))
-            .await
+        Ok(())
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -681,11 +668,17 @@ impl Actor {
                         "Codex approval is no longer pending for this binding",
                     ));
                 };
-                wire.reply(
-                    pending.wire_id.clone(),
-                    interaction::approval_response(grant, decision),
-                )
-                .await?;
+                let wire_id = pending.wire_id.clone();
+                let full_only = pending.full_only;
+                let grant = grant.clone();
+                wire.finish_write().await?;
+                let decision = if full_only && !self.full_approval_level() {
+                    e_runtime::ApprovalDecision::Deny
+                } else {
+                    decision
+                };
+                wire.reply(wire_id, interaction::approval_response(&grant, decision))
+                    .await?;
                 self.resolve_interaction("answered").await
             }
             AgentRequest::AnswerQuestions {
@@ -1026,32 +1019,7 @@ impl Actor {
                 "Codex has not settled its previous turn",
             ));
         }
-        if prompt.is_empty() || prompt.parts.len() > 64 {
-            return Err(RuntimeError::new(
-                Rejected,
-                "Codex requires a non-empty, bounded prompt",
-            ));
-        }
-        let mut parts = Vec::new();
-        let mut bytes = 0;
-        for part in prompt.parts {
-            let PromptPart::Text(text) = part else {
-                return Err(unsupported("Codex image submission is not qualified"));
-            };
-            bytes += text.len();
-            if bytes > MAX_OUTBOUND_FRAME / 2 {
-                return Err(RuntimeError::new(
-                    Rejected,
-                    "Codex prompt exceeds its byte limit",
-                ));
-            }
-            if parts.is_empty() && text.trim_start().starts_with('/') {
-                return Err(unsupported(
-                    "Native slash commands are not supported by this Codex adapter",
-                ));
-            }
-            parts.push(json!({"type":"text","text":text,"textElements":[]}));
-        }
+        let parts = prompt_parts(prompt)?;
         self.next_turn = self
             .next_turn
             .checked_add(1)
@@ -1071,22 +1039,11 @@ impl Actor {
             output: HashMap::new(),
             file_reviews: HashMap::new(),
         });
-        let mut params = json!({"threadId":self.thread,"input":parts});
+        let mut params = prompt_params(&self.thread, parts, &self.system_guidance);
         if self.shared_steering {
             params["clientUserMessageId"] = json!(self.client_input_id(operation));
         }
-        if !self.system_guidance.is_empty() {
-            let context = codex_additional_context(&self.system_guidance)
-                .into_iter()
-                .map(|(key, value)| (key, json!({"kind":"application", "value":value})))
-                .collect::<serde_json::Map<_, _>>();
-            params["additionalContext"] = Value::Object(context);
-        }
-        let level = self
-            .managed
-            .as_ref()
-            .filter(|(_, eligible)| *eligible)
-            .map(|(source, _)| source.level());
+        let level = live_turn_level(self.managed.as_ref());
         let full = level == Some(e_runtime::PermissionLevel::Full);
         if self.managed_full != full {
             self.managed_full = full;
@@ -1098,21 +1055,7 @@ impl Actor {
                 .await?;
         }
         self.native_auto = level == Some(e_runtime::PermissionLevel::Automatic);
-        if let Some(policy) = &self.sandbox {
-            policy.configure_turn(&mut params);
-        } else if level.is_some() && !full {
-            params["approvalPolicy"] = json!("on-request");
-            params["approvalsReviewer"] = json!(if self.native_auto {
-                "auto_review"
-            } else {
-                "user"
-            });
-            params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
-        } else if self.managed_full {
-            params["approvalsReviewer"] = json!("user");
-            params["approvalPolicy"] = json!("never");
-            params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
-        }
+        configure_turn(&mut params, self.sandbox.as_ref(), level);
         let id = match wire.request("turn/start", params).await {
             Ok(id) => id,
             Err(e) if e.kind == Rejected => {
@@ -1682,10 +1625,23 @@ impl Actor {
                 &params,
                 &local_id,
                 &self.thread,
-                key,
+                key.clone(),
                 file_fields,
                 self.local_environment,
-            ) {
+            )
+            .or_else(|| {
+                self.full_approval_level()
+                    .then(|| {
+                        interaction::one_time_callback(
+                            method,
+                            &params,
+                            &local_id,
+                            key,
+                            self.local_environment,
+                        )
+                    })
+                    .flatten()
+            }) {
                 if self.native_auto {
                     if let InteractionEvent::Approval {
                         review: Some(review),
@@ -1699,12 +1655,15 @@ impl Actor {
                         }
                     }
                 }
+                let full_only = matches!(&event, InteractionEvent::Approval { review: Some(review), .. }
+                    if review.automation == Some(e_runtime::ToolOperation::CurrentRequestOnly));
                 let pending = Pending {
                     wire_id: id,
                     local_id,
                     item_id: item_id.into(),
                     kind,
                     answered: false,
+                    full_only,
                 };
                 if self.pending.is_some() {
                     self.waiting.push_back((pending, event));
@@ -1743,6 +1702,12 @@ impl Actor {
             e_agent_adapter::permission::review_declined(reason),
         )
         .await
+    }
+
+    fn full_approval_level(&self) -> bool {
+        self.managed
+            .as_ref()
+            .is_some_and(|(source, _)| source.level() == e_runtime::PermissionLevel::Full)
     }
 
     fn remove_waiting(&mut self, matches: impl Fn(&Pending) -> bool) {
@@ -1996,22 +1961,7 @@ impl Actor {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        if !active
-            .items
-            .get(&delta.item_id)
-            .is_some_and(|item| item.state == ItemState::Started)
-            || (active.output.len() >= MAX_BUFFERED_TOOLS
-                && !active.output.contains_key(&delta.item_id))
-        {
-            return;
-        }
-        let (tail, truncated) = active.output.entry(delta.item_id).or_default();
-        let (text, dropped) = protocol::text_tail(&delta.delta, TOOL_TAIL_BYTES);
-        let remove = (tail.len() + text.len()).saturating_sub(TOOL_TAIL_BYTES);
-        let remove = tail.ceil_char_boundary(remove);
-        tail.drain(..remove);
-        tail.push_str(text);
-        *truncated |= dropped || remove != 0;
+        collect_tail(&active.items, &mut active.output, delta);
     }
 
     async fn project_item(&mut self, mut item: Value, completed: bool) -> Result<(), RuntimeError> {
@@ -2125,36 +2075,12 @@ impl Actor {
             }
         }
         for fact in facts.into_iter().flatten() {
-            let payload = self
-                .shared_steering
-                .then(|| match &fact {
-                    TimelineFact::ToolCall(_) => item.get("arguments").or_else(|| {
-                        (item["type"] == "commandExecution")
-                            .then(|| item.get("command"))
-                            .flatten()
-                    }),
-                    TimelineFact::ToolResult { .. } => item
-                        .get("result")
-                        .filter(|value| !value.is_null())
-                        .or_else(|| item.get("aggregatedOutput"))
-                        .or_else(|| item.get("contentItems")),
-                    _ => None,
-                })
-                .flatten()
-                .filter(|value| !value.is_null());
-            if let Some(payload) = payload {
-                self.output
-                    .send(
-                        self.active.as_ref().map(|active| active.operation),
-                        RuntimeEventKind::CapturedTool {
-                            record: history::record(fact),
-                            payload: payload.clone(),
-                        },
-                    )
-                    .await?;
-            } else {
-                self.timeline(fact).await?;
-            }
+            self.output
+                .send(
+                    self.active.as_ref().map(|active| active.operation),
+                    project_fact(self.shared_steering, &item, fact),
+                )
+                .await?;
         }
         Ok(())
     }
@@ -2238,6 +2164,147 @@ impl Actor {
     }
 }
 
+fn item_entry<'a>(
+    items: &'a mut HashMap<String, Item>,
+    id: &str,
+) -> Result<&'a mut Item, RuntimeError> {
+    if !protocol::valid_id(id) {
+        return Err(fault("Invalid Codex item identity"));
+    }
+    let step = items.len() as u64 + 1;
+    match items.entry(id.into()) {
+        std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) if step <= MAX_ITEMS as u64 => Ok(entry
+            .insert(Item {
+                step,
+                state: ItemState::Observed,
+                tool: None,
+                compaction: false,
+            })),
+        _ => Err(fault("Codex turn exceeded its item ledger bound")),
+    }
+}
+
+fn collect_tail(
+    items: &HashMap<String, Item>,
+    output: &mut HashMap<String, (String, bool)>,
+    delta: Delta,
+) {
+    if !items
+        .get(&delta.item_id)
+        .is_some_and(|item| item.state == ItemState::Started)
+        || output.len() >= MAX_BUFFERED_TOOLS && !output.contains_key(&delta.item_id)
+    {
+        return;
+    }
+    let (tail, truncated) = output.entry(delta.item_id).or_default();
+    let (text, dropped) = protocol::text_tail(&delta.delta, TOOL_TAIL_BYTES);
+    let remove = tail.ceil_char_boundary((tail.len() + text.len()).saturating_sub(TOOL_TAIL_BYTES));
+    tail.drain(..remove);
+    tail.push_str(text);
+    *truncated |= dropped || remove != 0;
+}
+
+fn project_fact(capture: bool, item: &Value, fact: TimelineFact) -> RuntimeEventKind {
+    let payload = capture
+        .then(|| match &fact {
+            TimelineFact::ToolCall(_) => item.get("arguments").or_else(|| {
+                (item["type"] == "commandExecution")
+                    .then(|| item.get("command"))
+                    .flatten()
+            }),
+            TimelineFact::ToolResult { .. } if item["type"] != "imageGeneration" => item
+                .get("result")
+                .filter(|v| !v.is_null())
+                .or_else(|| item.get("aggregatedOutput"))
+                .or_else(|| item.get("contentItems")),
+            _ => None,
+        })
+        .flatten()
+        .filter(|v| !v.is_null());
+    let record = history::record(fact);
+    match payload {
+        Some(payload) => RuntimeEventKind::CapturedTool {
+            record,
+            payload: payload.clone(),
+        },
+        None => RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+    }
+}
+
+fn prompt_parts(prompt: PromptInput) -> Result<Vec<Value>, RuntimeError> {
+    if prompt.is_empty() || prompt.parts.len() > 64 {
+        return Err(RuntimeError::new(
+            Rejected,
+            "Codex requires a non-empty, bounded prompt",
+        ));
+    }
+    let mut parts = Vec::new();
+    let mut bytes = 0;
+    for part in prompt.parts {
+        let PromptPart::Text(text) = part else {
+            return Err(unsupported("Codex image submission is not qualified"));
+        };
+        bytes += text.len();
+        if bytes > MAX_OUTBOUND_FRAME / 2 {
+            return Err(RuntimeError::new(
+                Rejected,
+                "Codex prompt exceeds its byte limit",
+            ));
+        }
+        if parts.is_empty() && text.trim_start().starts_with('/') {
+            return Err(unsupported(
+                "Native slash commands are not supported by this Codex adapter",
+            ));
+        }
+        parts.push(json!({"type":"text","text":text,"textElements":[]}));
+    }
+    Ok(parts)
+}
+
+fn prompt_params(thread: &str, parts: Vec<Value>, guidance: &[String]) -> Value {
+    let mut params = json!({"threadId":thread,"input":parts});
+    if !guidance.is_empty() {
+        let context = codex_additional_context(guidance)
+            .into_iter()
+            .map(|(key, value)| (key, json!({"kind":"application", "value":value})))
+            .collect::<serde_json::Map<_, _>>();
+        params["additionalContext"] = Value::Object(context);
+    }
+    params
+}
+
+fn live_turn_level(
+    managed: Option<&(e_runtime::LivePermissions, bool)>,
+) -> Option<e_runtime::PermissionLevel> {
+    managed
+        .filter(|(_, eligible)| *eligible)
+        .map(|(source, _)| source.level())
+}
+
+fn configure_turn(
+    params: &mut Value,
+    sandbox: Option<&Sandbox>,
+    level: Option<e_runtime::PermissionLevel>,
+) {
+    use e_runtime::PermissionLevel::*;
+    if let Some(sandbox) = sandbox {
+        sandbox.configure_turn(params);
+    } else if let Some(level) = level {
+        params["approvalPolicy"] = json!(if level == Full { "never" } else { "on-request" });
+        params["approvalsReviewer"] = json!(if level == Automatic {
+            "auto_review"
+        } else {
+            "user"
+        });
+        params["sandboxPolicy"] = if level == Full {
+            json!({"type":"dangerFullAccess"})
+        } else {
+            json!({"type":"readOnly","networkAccess":false})
+        };
+    }
+}
+
 fn bind_turn(active: &mut Active, turn: &Turn) -> Result<(), RuntimeError> {
     if turn.id.is_empty()
         || turn.id.len() > 256
@@ -2253,7 +2320,10 @@ fn bind_turn(active: &mut Active, turn: &Turn) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-async fn read_thread(wire: &mut Wire, thread: &str) -> Result<Thread, RuntimeError> {
+async fn read_thread(
+    wire: &mut impl super::wire::Exchange,
+    thread: &str,
+) -> Result<Thread, RuntimeError> {
     let result: ThreadRead = decode_value(
         wire.exchange(
             "thread/read",

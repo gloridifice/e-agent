@@ -9,7 +9,7 @@ use e_runtime::{RuntimeError, RuntimeErrorKind::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{
-    io::BufReader,
+    io::{AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout},
     time,
 };
@@ -45,13 +45,58 @@ pub(crate) enum Frame {
 
 pub(crate) struct Wire {
     process: Process,
-    input: FrameWriter<ChildStdin>,
+    input: Input,
     output: BufReader<ChildStdout>,
     record: Vec<u8>,
     next: i64,
 }
 
+enum Input {
+    Direct(ChildStdin),
+    Staged(FrameWriter<ChildStdin>),
+    Moving,
+}
+
+pub(super) struct Reader {
+    output: BufReader<ChildStdout>,
+    record: Vec<u8>,
+}
+
+impl Reader {
+    pub(super) async fn read(&mut self) -> Result<Frame, RuntimeError> {
+        Wire::read_record(&mut self.output, &mut self.record).await
+    }
+}
+
+pub(super) async fn cleanup(process: Process) -> Result<(), RuntimeError> {
+    match time::timeout(Duration::from_secs(5), process.shutdown()).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(RuntimeError::new(
+            CleanupUnconfirmed,
+            "Could not confirm Codex process cleanup",
+        )),
+    }
+}
+
 impl Wire {
+    pub(super) fn into_dispatch(self) -> (ChildStdin, Reader, Process, i64) {
+        let Input::Direct(input) = self.input else {
+            unreachable!("dispatch transfers directly from exclusive startup")
+        };
+        let reader = Reader {
+            output: self.output,
+            record: self.record,
+        };
+        (input, reader, self.process, self.next)
+    }
+
+    pub(super) fn enable_legacy_staging(&mut self) {
+        let Input::Direct(input) = std::mem::replace(&mut self.input, Input::Moving) else {
+            unreachable!("legacy staging starts after exclusive startup")
+        };
+        self.input = Input::Staged(FrameWriter::new(input));
+    }
+
     pub(crate) fn spawn(executable: &Path, cwd: &Path) -> Result<Self, RuntimeError> {
         let mut process = Process::spawn(executable, cwd).map_err(|e| {
             RuntimeError::new(
@@ -71,7 +116,7 @@ impl Wire {
             .ok_or_else(|| fault("Missing Codex stdout"))?;
         Ok(Self {
             process,
-            input: FrameWriter::new(input),
+            input: Input::Direct(input),
             output: BufReader::new(output),
             record: Vec::new(),
             next: 0,
@@ -81,21 +126,17 @@ impl Wire {
     pub(crate) async fn shutdown(self) -> Result<(), RuntimeError> {
         drop(self.input);
         drop(self.output);
-        match time::timeout(Duration::from_secs(5), self.process.shutdown()).await {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(RuntimeError::new(
-                CleanupUnconfirmed,
-                "Could not confirm Codex process cleanup",
-            )),
-        }
+        cleanup(self.process).await
     }
 
     pub(crate) async fn read(&mut self) -> Result<Frame, RuntimeError> {
-        if self.input.pending() {
-            tokio::select! {
-                biased;
-                written = self.input.finish() => written.map_err(|_| fault("Could not complete Codex stdin frame"))?,
-                frame = Self::read_record(&mut self.output, &mut self.record) => return frame,
+        if let Input::Staged(input) = &mut self.input {
+            if input.pending() {
+                tokio::select! {
+                    biased;
+                    written = input.finish() => written.map_err(|_| fault("Could not complete Codex stdin frame"))?,
+                    frame = Self::read_record(&mut self.output, &mut self.record) => return frame,
+                }
             }
         }
         Self::read_record(&mut self.output, &mut self.record).await
@@ -131,8 +172,9 @@ impl Wire {
         method: &'static str,
         params: Value,
     ) -> Result<Id, RuntimeError> {
-        let id = self.stage_request(method, params, None).await?;
-        self.finish_write().await?;
+        let id = self.request_id()?;
+        self.write(json!({"id":id,"method":method,"params":params}))
+            .await?;
         Ok(id)
     }
 
@@ -143,13 +185,17 @@ impl Wire {
         ticket: Option<WriteTicket>,
     ) -> Result<Id, RuntimeError> {
         self.finish_write().await?;
+        let id = self.request_id()?;
+        self.stage(json!({"id":id,"method":method,"params":params}), ticket)?;
+        Ok(id)
+    }
+
+    fn request_id(&mut self) -> Result<Id, RuntimeError> {
         self.next = self
             .next
             .checked_add(1)
             .ok_or_else(|| fault("Codex request ID space exhausted"))?;
-        let id = Id::Number(self.next);
-        self.stage(json!({"id":id,"method":method,"params":params}), ticket)?;
-        Ok(id)
+        Ok(Id::Number(self.next))
     }
 
     pub(crate) async fn initialize(&mut self, experimental: bool) -> Result<(), RuntimeError> {
@@ -181,7 +227,7 @@ impl Wire {
         .await
     }
 
-    // A bounded exclusive exchange for initialization and idle read-only operations.
+    // Exclusive startup, detached probes and the legacy worker only.
     pub(crate) async fn exchange(
         &mut self,
         method: &'static str,
@@ -207,26 +253,48 @@ impl Wire {
     }
 
     async fn write(&mut self, message: Value) -> Result<(), RuntimeError> {
+        if let Input::Direct(input) = &mut self.input {
+            let bytes = encode(&message)?;
+            return time::timeout(RPC_TIMEOUT, async {
+                input.write_all(&bytes).await?;
+                input.flush().await
+            })
+            .await
+            .map_err(|_| fault("Codex stdin deadline elapsed"))?
+            .map_err(|_| fault("Could not complete Codex stdin frame"));
+        }
         self.finish_write().await?;
         self.stage(message, None)?;
         self.finish_write().await
     }
 
     fn stage(&mut self, message: Value, ticket: Option<WriteTicket>) -> Result<(), RuntimeError> {
-        let bytes = jsonl::encode_frame(&message, MAX_OUTBOUND_FRAME).map_err(|_| {
-            RuntimeError::new(Rejected, "Codex request exceeds the protocol record limit")
-        })?;
-        self.input
-            .stage(bytes, time::Instant::now() + RPC_TIMEOUT, ticket)
+        let Input::Staged(input) = &mut self.input else {
+            unreachable!("only the legacy writer accepts staging tickets")
+        };
+        input
+            .stage(
+                encode(&message)?,
+                time::Instant::now() + RPC_TIMEOUT,
+                ticket,
+            )
             .map_err(|_| fault("Could not stage Codex stdin frame"))
     }
 
-    async fn finish_write(&mut self) -> Result<(), RuntimeError> {
-        self.input
+    pub(super) async fn finish_write(&mut self) -> Result<(), RuntimeError> {
+        let Input::Staged(input) = &mut self.input else {
+            unreachable!("only the legacy writer has a pending write to finish")
+        };
+        input
             .finish()
             .await
             .map_err(|_| fault("Could not complete Codex stdin frame"))
     }
+}
+
+pub(super) fn encode(message: &Value) -> Result<Vec<u8>, RuntimeError> {
+    jsonl::encode_frame(message, MAX_OUTBOUND_FRAME)
+        .map_err(|_| RuntimeError::new(Rejected, "Codex request exceeds the protocol record limit"))
 }
 
 #[cfg(test)]
@@ -295,6 +363,26 @@ fn decode(bytes: &[u8]) -> Result<Frame, RuntimeError> {
         id: id.ok_or_else(malformed)?,
         result,
     })
+}
+
+/// Single-reader request/reply transport. The live implementation waits on its
+/// operation lease; only an unattached Wire may read exclusively here.
+pub(super) trait Exchange {
+    fn exchange(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> impl std::future::Future<Output = Result<Value, RuntimeError>> + Send;
+}
+
+impl Exchange for Wire {
+    fn exchange(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> impl std::future::Future<Output = Result<Value, RuntimeError>> + Send {
+        Wire::exchange(self, method, params)
+    }
 }
 
 pub(crate) fn decode_value<T: serde::de::DeserializeOwned>(

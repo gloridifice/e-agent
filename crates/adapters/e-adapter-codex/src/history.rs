@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{
     protocol::{self, Page, Turn, TurnStatus},
-    wire::{decode_value, fault, Wire},
+    wire::{decode_value, fault, Exchange, Wire},
 };
 
 const MAX_HISTORY_BYTES: usize = 512 * 1024;
@@ -103,7 +103,7 @@ pub(crate) async fn snapshot(
 }
 
 pub(crate) async fn export(
-    wire: &mut Wire,
+    wire: &mut impl Exchange,
     thread: &str,
     request: HistoryExportRequest,
 ) -> Result<HistoryExport, RuntimeError> {

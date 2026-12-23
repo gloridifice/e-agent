@@ -1710,6 +1710,9 @@ fn server() {
                         json!({"id":204,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"not-local","command":"echo private","cwd":cwd,"environmentId":"remote"}}),
                     );
                     emit(
+                        json!({"id":205,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"opaque","kind":"new-native-operation","availableDecisions":["accept","decline","acceptForSession"]}}),
+                    );
+                    emit(
                         json!({"id":203,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"unknown","command":"PRIVATE_NO_CWD"}}),
                     );
                     continue;
@@ -1923,7 +1926,9 @@ fn server() {
             None if queue_fixture && id == shared_queue::REVIEW => {
                 shared_queue::native_decision(&thread, &msg["result"]);
             }
-            None if id == 201 => assert_eq!(msg["result"], json!({"decision":"accept"})),
+            None if id == 201 || id == 205 => {
+                assert_eq!(msg["result"], json!({"decision":"accept"}))
+            }
             None if id == 202 => assert_eq!(
                 msg["result"],
                 json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
