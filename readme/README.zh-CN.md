@@ -45,6 +45,8 @@ Windows Release 版 · 2400 × 1600 px · 200% 缩放
 
 ### 桌面端
 
+![桌面端会话展示公式、Rust 代码和 Mermaid 流程图，右侧工具预览显示文件改动](desktop.webp)
+
 从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载 **Windows x64** 安装程序或便携版 ZIP，或下载 **macOS（Apple Silicon）** 的 DMG。打开 e，添加项目目录，选择智能体。
 
 ### 终端界面（TUI）
@@ -65,17 +67,19 @@ cargo install e-agent --locked
 
 安装所选智能体的官方 CLI 并登录即可。
 
-六款智能体均支持桌面端和 TUI。连接任一智能体后，都可用 `/btw` 临时提问。
+🟢 已完整支持，并经过长期使用验证<br>
+🟡 已支持，但尚未经过长期使用验证
 
-| 智能体 | 自动获取模型列表 | `/compact` | 原生插入 |
-|---|---|---|:---:|
-| Pi | 两端均支持 | 原生压缩 | ✓ |
-| Codex | 两端均支持 | 原生压缩 | ✓ |
-| Claude Code | 仅桌面端 | 本地截断 | — |
-| Cursor | 仅桌面端 | 本地截断 | — |
-| Antigravity | 两端均支持 | 本地截断 | — |
-| DeepSeek Harness (DSH) | 仅桌面端 | 本地截断 | — |
+| 智能体 | 支持状态 |
+|---|---|
+| Pi | 🟢 |
+| Codex | 🟢 |
+| Claude Code | 🟡 |
+| Cursor | 🟡 |
+| Antigravity | 🟡 |
+| DeepSeek Harness (DSH) | 🟡 |
 
+如果希望支持其他智能体，欢迎提交 Issue。
 本地截断限制下一轮发送的上下文，不删除聊天记录。验证标准见[智能体兼容性](../doco/specs/agent-admission.md)。
 
 ### 更新
@@ -89,10 +93,9 @@ cargo install e-agent --locked
 - 恢复已保存的会话、排队发送提示，在对话轮次之间切换模型或调整推理强度。
 - 将会话交接给其他智能体，或在后台委派任务。具体支持情况因智能体而异。
 - 查看流式渲染的 Markdown、语法高亮代码、表格、图表和代码差异。
+- 连接任一智能体后，都可用 `/btw` 临时提问。
 
 ### 桌面端
-
-![桌面端会话展示公式、Rust 代码和 Mermaid 流程图，右侧工具预览显示文件改动](desktop.webp)
 
 - 按项目管理会话，通过标签页和分栏组织工作区，自由停靠集成终端。
 - 查看图片集、图表和公式，拖放本地文件到输入框即可引用。

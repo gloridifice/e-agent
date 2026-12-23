@@ -45,6 +45,8 @@ L’application de bureau utilise GPUI plutôt qu’un navigateur intégré pour
 
 ### Application de bureau
 
+![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
+
 Depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases), téléchargez le programme d’installation ou le ZIP portable pour **Windows x64**, ou le DMG pour **macOS (Apple Silicon)**. Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
 
 ### TUI
@@ -63,19 +65,21 @@ Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de l
 
 ### Connecter un agent
 
-Installez l’outil en ligne de commande officiel de l’agent de votre choix, puis connectez-vous.
+Il suffit d’installer l’outil en ligne de commande officiel de l’agent de votre choix et de vous connecter.
 
-Les six agents sont disponibles dans l’application de bureau et le TUI. Utilisez `/btw` pour poser une question à part à l’agent connecté.
+🟢 Prise en charge complète, validée par une utilisation prolongée<br>
+🟡 Pris en charge, mais pas encore validé par une utilisation prolongée
 
-| Agent | Détection automatique des modèles | `/compact` | Steering natif |
-|---|---|---|:---:|
-| Pi | Les deux | Compression native | ✓ |
-| Codex | Les deux | Compression native | ✓ |
-| Claude Code | Bureau uniquement | Troncature locale | — |
-| Cursor | Bureau uniquement | Troncature locale | — |
-| Antigravity | Les deux | Troncature locale | — |
-| DeepSeek Harness (DSH) | Bureau uniquement | Troncature locale | — |
+| Agent | Prise en charge |
+|---|---|
+| Pi | 🟢 |
+| Codex | 🟢 |
+| Claude Code | 🟡 |
+| Cursor | 🟡 |
+| Antigravity | 🟡 |
+| DeepSeek Harness (DSH) | 🟡 |
 
+Si vous souhaitez qu’un autre agent soit pris en charge, n’hésitez pas à ouvrir une issue.
 La troncature locale limite le contexte envoyé au tour suivant sans effacer l’historique. Voir les [critères de compatibilité des agents](../doco/specs/agent-admission.md).
 
 ### Mise à jour
@@ -89,10 +93,9 @@ Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’instal
 - Reprenez une conversation, mettez des demandes en attente et changez de modèle ou de niveau de raisonnement entre deux échanges.
 - Transférez une conversation à un autre agent ou déléguez des tâches en arrière-plan, selon les agents utilisés.
 - Consultez le Markdown au fil de la réponse, le code avec coloration syntaxique, les tableaux, les diagrammes et les différences de code.
+- Utilisez `/btw` pour poser une question à part à n’importe quel agent connecté.
 
 ### Application de bureau
-
-![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
 
 - Classez les conversations par projet, organisez les onglets et les volets et ancrez le terminal intégré.
 - Consultez les galeries d’images, les graphiques et les formules. Glissez des fichiers locaux dans la zone de saisie pour les référencer.

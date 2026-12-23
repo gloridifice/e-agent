@@ -45,6 +45,8 @@ The desktop app uses GPUI instead of an embedded browser to stay responsive and 
 
 ### Desktop
 
+![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
+
 Download the installer or portable ZIP for **Windows x64**, or the DMG for **macOS (Apple Silicon)**, from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Open e, add a project folder, and select an agent.
 
 ### TUI
@@ -63,19 +65,21 @@ Run `e` in your project directory. Use `e --help` for launch options or `/help` 
 
 ### Connect an agent
 
-Install your agent’s official CLI and sign in.
+Just install your agent’s official CLI and sign in.
 
-All six agents work in Desktop and TUI. Use `/btw` to ask a side question on any attached agent.
+🟢 Complete and validated through long-term use  
+🟡 Supported but not yet validated through long-term use
 
-| Agent | Automatic model discovery | `/compact` | Native Steering |
-|---|---|---|:---:|
-| Pi | Both | Native | ✓ |
-| Codex | Both | Native | ✓ |
-| Claude Code | Desktop only | Local cutoff | — |
-| Cursor | Desktop only | Local cutoff | — |
-| Antigravity | Both | Local cutoff | — |
-| DeepSeek Harness (DSH) | Desktop only | Local cutoff | — |
+| Agent | Support | 
+|---|---|
+| Pi | 🟢 | 
+| Codex | 🟢 |
+| Claude Code | 🟡 | 
+| Cursor | 🟡 | 
+| Antigravity | 🟡 | 
+| DeepSeek Harness (DSH) | 🟡 | 
 
+If you’d like us to support another agent, feel free to open an issue.
 A local cutoff limits the context sent on the next turn without deleting history. See [Agent compatibility](doco/specs/agent-admission.md) for qualification criteria.
 
 ### Update
@@ -89,10 +93,9 @@ Close both clients and stop `e-server`. Rerun the installer, replace the portabl
 - Resume saved conversations, queue prompts, and switch models or reasoning effort between turns.
 - Hand a conversation off to another agent or delegate work in the background. Support varies by agent.
 - Review streaming Markdown, highlighted code, tables, diagrams, and diffs.
+- Use `/btw` to ask a side question on any attached agent.
 
 ### Desktop
-
-![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
 
 - Organize conversations by project, arrange tabs and panes, and dock an integrated terminal.
 - Browse image galleries, charts, and formulas. Reference local files by dropping them into the composer.
