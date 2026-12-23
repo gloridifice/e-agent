@@ -1,6 +1,8 @@
-use e_agent_acp::permission::Acp;
+use std::path::Path;
+
+use e_agent_acp::permission::{Acp, AcpCall, Handler};
 use e_runtime::{
-    agent::{ActivityState, TimelineFact, ToolCapability},
+    agent::{ActivityState, InteractionEvent, TimelineFact, ToolCapability},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope, ToolOperation,
 };
 use serde_json::Value;
@@ -22,6 +24,40 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub fn supplement(&mut self, params: &Value, custom: bool) {
+        if self.full_only.is_some() {
+            return;
+        }
+        let tool = &params["toolCall"];
+        let exact = tool["rawInput"]["cwd"]
+            .as_str()
+            .is_some_and(|cwd| Path::new(cwd).is_absolute())
+            && tool["rawInput"]["command"].is_string()
+            && tool["_meta"].is_null()
+            && tool["name"].is_null()
+            && params["_meta"].is_null()
+            && !custom;
+        let operation = Acp.operation(AcpCall {
+            kind: tool["kind"].as_str(),
+            command: tool["rawInput"]["command"]
+                .as_str()
+                .or_else(|| tool["title"].as_str().and_then(unquote)),
+            mcp: Acp::mcp(tool),
+            exact,
+        });
+        self.fields.automation = Some(operation.unwrap_or(ToolOperation::Native));
+    }
+
+    pub fn event(&self) -> InteractionEvent {
+        InteractionEvent::Approval {
+            id: self.fields.key.request_id.clone(),
+            capability: self.capability.clone(),
+            label: self.label.into(),
+            reason: "Cursor requests one-time permission".into(),
+            review: Some(self.fields.clone()),
+        }
+    }
+
     pub fn restrict_to_full(&mut self, key: ApprovalKey) -> ApprovalKey {
         self.label = "Cursor native tool";
         self.capability = ToolCapability::Generic;

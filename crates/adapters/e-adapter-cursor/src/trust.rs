@@ -27,12 +27,13 @@ pub struct Retry {
 
 pub(super) struct TrustedStart {
     pub transport: Transport,
-    pub guards: Arc<[fs::File]>,
+    pub proof: TrustProof,
     pub profile: Profile,
 }
 
+#[derive(Clone)]
 pub struct TrustProof {
-    target: Target,
+    target: Arc<Target>,
     executable: Option<PathBuf>,
     _guards: Arc<[fs::File]>,
 }
@@ -164,19 +165,20 @@ impl Retry {
             true,
             &self.profile,
         ))?;
+        let proof = TrustProof {
+            target: Arc::new(self.target),
+            executable: self.executable,
+            _guards: guards,
+        };
         if let Err(start) = self.start.send(TrustedStart {
             transport,
-            guards: guards.clone(),
+            proof: proof.clone(),
             profile: self.profile,
         }) {
             super::close(start.transport).await?;
             return Err(changed());
         }
-        Ok(TrustProof {
-            target: self.target,
-            executable: self.executable,
-            _guards: guards,
-        })
+        Ok(proof)
     }
 }
 

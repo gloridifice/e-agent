@@ -1,3 +1,4 @@
+pub(super) mod live;
 mod progress;
 use e_agent_kernel::{
     progress::Activity,
@@ -123,21 +124,33 @@ fn usage_distinguishes_missing_limits_from_spent_and_unused_windows() {
         .any(|w| w.minutes == 10080 && w.remaining == 100));
 }
 
+pub(super) enum Endpoint {
+    Legacy(RuntimeEndpoint),
+    Dispatch(
+        e_runtime::DispatchEndpoint,
+        std::sync::Arc<e_agent_adapter::dispatch::Features<live::Claude>>,
+    ),
+}
+
 pub(super) async fn run<T>(
-    mut endpoint: RuntimeEndpoint,
+    endpoint: Endpoint,
     launch: LaunchRequest,
     explicit: Option<PathBuf>,
     parent: Option<super::Parent<T>>,
 ) -> Result<()> {
     let budget = startup_budget(BackendId::Claude, Instant::now().into_std());
     let exe = transport::locate(explicit)?;
-    if *endpoint.shutdown.borrow() {
+    let (events, mut shutdown) = match &endpoint {
+        Endpoint::Legacy(ep) => (ep.events.clone(), ep.shutdown.clone()),
+        Endpoint::Dispatch(ep, _) => (ep.events.clone(), ep.shutdown.clone()),
+    };
+    if *shutdown.borrow() {
         return Ok(());
     }
-    let Some(version) = transport::check_version(&exe, &mut endpoint.shutdown).await? else {
+    let Some(version) = transport::check_version(&exe, &mut shutdown).await? else {
         return Ok(());
     };
-    if *endpoint.shutdown.borrow() {
+    if *shutdown.borrow() {
         return Ok(());
     }
     let session = request_id()?;
@@ -153,18 +166,33 @@ pub(super) async fn run<T>(
             .map(|m| m.model.as_str()),
         allowed_tools(launch.execution),
     )?;
-    let mut shutdown = endpoint.shutdown.clone();
     let outcome = tokio::select! {
         biased;
-        _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+        _ = shutdown.wait_for(|stop| *stop) => Ok(None),
         outcome = async {
-            let state = timeout_at(budget.deadline().into(), ready(&mut pipe, &endpoint, launch, session, version, parent))
-                .await.map_err(|_| error(RuntimeErrorKind::Uncertain, "Claude Code readiness deadline exceeded; no input was sent"))??;
-            serve(&mut pipe, &mut endpoint, state).await
+            timeout_at(budget.deadline().into(), ready(&mut pipe, &events, launch, session, version, parent))
+                .await.map_err(|_| error(RuntimeErrorKind::Uncertain, "Claude Code readiness deadline exceeded; no input was sent"))?
+                .map(Some)
         } => outcome,
     };
-    pipe.close().await?;
-    outcome
+    match (outcome, endpoint) {
+        (Ok(Some(state)), Endpoint::Dispatch(endpoint, table)) => {
+            live::drive(pipe, endpoint, state, table).await
+        }
+        (Ok(Some(state)), Endpoint::Legacy(mut endpoint)) => {
+            let outcome = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+                outcome = serve(&mut pipe, &mut endpoint, state) => outcome,
+            };
+            pipe.close().await?;
+            outcome
+        }
+        (outcome, _) => {
+            pipe.close().await?;
+            outcome.map(drop)
+        }
+    }
 }
 
 async fn initialize(
@@ -272,7 +300,7 @@ async fn register<T>(
 
 async fn ready<T>(
     pipe: &mut Transport,
-    endpoint: &RuntimeEndpoint,
+    events: &RuntimeEventSender,
     launch: LaunchRequest,
     session: String,
     version: &'static str,
@@ -315,17 +343,19 @@ async fn ready<T>(
         parent.confirm(bridge)?;
     }
     let state = Session {
-        events: endpoint.events.clone(),
-        allowed: allowed_tools(launch.execution),
-        application,
-        cwd: launch.cwd,
-        session,
+        events: events.clone(),
         route,
         catalog,
-        version,
-        turn: 0,
-        active: None,
-        approvals: HashSet::new(),
+        stream: Stream {
+            allowed: allowed_tools(launch.execution),
+            application,
+            cwd: launch.cwd,
+            session,
+            version,
+            turn: 0,
+            active: None,
+            approvals: HashSet::new(),
+        },
     };
     state
         .emit(
@@ -394,7 +424,7 @@ async fn serve(
                 None => return Ok(()),
             },
         }
-        if let Some(active) = &mut state.active {
+        if let Some(active) = &mut state.stream.active {
             active.publish_progress(&state.events).await?;
         }
         state.settle().await?;
@@ -402,18 +432,34 @@ async fn serve(
 }
 
 struct Session {
-    allowed: &'static str,
-    application: HashSet<String>,
+    stream: Stream,
     events: RuntimeEventSender,
-    cwd: PathBuf,
-    session: String,
     route: ModelSelection,
     catalog: Catalog,
+}
+
+struct Stream {
+    allowed: &'static str,
+    application: HashSet<String>,
+    cwd: PathBuf,
+    session: String,
     version: &'static str,
     turn: u64,
     active: Option<Active>,
     // Native approval IDs cannot be reused anywhere in this binding.
     approvals: HashSet<String>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Stream;
+    fn deref(&self) -> &Stream {
+        &self.stream
+    }
+}
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut Stream {
+        &mut self.stream
+    }
 }
 
 struct Active {
@@ -426,6 +472,7 @@ struct Active {
     initialized: bool,
     admitted: bool,
     lifecycle_due: Option<Instant>,
+    lifecycle: Option<LifecycleEnd>,
     interrupted: Option<Interrupt>,
     terminal: Option<End>,
     native_error: bool,
@@ -474,7 +521,49 @@ enum End {
     Aborted,
 }
 
+#[derive(Clone, Copy)]
+enum LifecycleEnd {
+    Complete,
+    Cancelled,
+}
+
+impl LifecycleEnd {
+    fn agrees(self, result: End) -> bool {
+        matches!(
+            (self, result),
+            (Self::Complete, End::Complete) | (Self::Cancelled, End::Aborted) | (_, End::Error)
+        )
+    }
+}
+
 impl Active {
+    fn new(op: OperationId, turn: u64, input_id: String, input: String) -> Self {
+        let now = Instant::now();
+        Self {
+            op,
+            turn,
+            input_id,
+            input,
+            admission: now + ADMISSION_LIMIT,
+            activity: Activity::new(now.into_std()),
+            initialized: false,
+            admitted: false,
+            lifecycle_due: None,
+            lifecycle: None,
+            interrupted: None,
+            terminal: None,
+            native_error: false,
+            auth_error: false,
+            rate_limited: false,
+            message: None,
+            step_base: 0,
+            display_bytes: 0,
+            received_bytes: 0,
+            tools: HashMap::new(),
+            reviews: Default::default(),
+        }
+    }
+
     fn deadline(&self) -> Option<Instant> {
         self.interrupted
             .as_ref()
@@ -571,12 +660,7 @@ impl Session {
                 timeline(&self.events, op, TimelineFact::TurnStart).await?;
                 pipe.send(&json!({"type":"user", "uuid":id, "session_id":self.session,
                     "parent_tool_use_id":null, "message":{"role":"user","content":input}})).await?;
-                self.active = Some(Active {
-                    op, turn: self.turn, input_id: id, input: input.into(), admission: Instant::now() + ADMISSION_LIMIT,
-                    activity: Activity::new(Instant::now().into_std()),
-                    initialized: false, admitted: false, lifecycle_due: None, interrupted: None, terminal: None, native_error: false, auth_error: false, rate_limited: false,
-                    message: None, step_base: 0, display_bytes: 0, received_bytes: 0, tools: HashMap::new(), reviews: Default::default(),
-                });
+                self.active = Some(Active::new(op, self.turn, id, input.into()));
                 Ok(())
             }
             RuntimeCommand::Agent(AgentRequest::Interrupt) => {
@@ -589,7 +673,7 @@ impl Session {
                 self.withdraw().await
             }
             RuntimeCommand::Agent(AgentRequest::DecideApproval { key, decision }) => {
-                let pending = self.active.as_mut().filter(|a| a.interrupted.is_none() && a.terminal.is_none())
+                let pending = self.stream.active.as_mut().filter(|a| a.interrupted.is_none() && a.terminal.is_none())
                     .filter(|_| key.binding == self.events.binding())
                     .filter(|a| a.reviews.front().is_some_and(|p| p.id == key.request_id))
                     .and_then(|a| a.reviews.pop_front());
@@ -646,28 +730,68 @@ impl Session {
             "keep_alive" => return Ok(()),
             _ => {}
         }
-        if text(&frame, "session_id") != Some(&self.session) {
+        let workspace = reported_workspace(&frame).await;
+        let mut effects = Vec::new();
+        self.stream.reduce_native(
+            &frame,
+            workspace.as_deref(),
+            &self.route.model,
+            &mut effects,
+        )?;
+        let op = self.active.as_ref().map(|a| a.op);
+        for effect in effects {
+            if let Some(id) = effect.closed_tool {
+                self.remove_reviews(|p| p.tool_id == id).await?;
+            }
+            self.emit(op, effect.event).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Stream {
+    fn reduce_native(
+        &mut self,
+        frame: &Value,
+        workspace: Option<&std::path::Path>,
+        model: &str,
+        effects: &mut Vec<NativeEffect>,
+    ) -> Result<()> {
+        let kind = text(frame, "type").ok_or_else(invalid)?;
+        if text(frame, "session_id") != Some(&self.session) {
             return Err(invalid());
         }
         if kind == "system" {
-            return self.system(&frame);
+            return self.system(frame, workspace, model);
         }
         if kind == "command_lifecycle" && has_sdk_catalog(self.version) {
             let active = self
                 .active
                 .as_mut()
-                .filter(|turn| text(&frame, "command_uuid") == Some(&turn.input_id))
+                .filter(|turn| text(frame, "command_uuid") == Some(&turn.input_id))
                 .ok_or_else(invalid)?;
-            match (text(&frame, "state"), active.terminal) {
-                (Some("queued" | "started"), None) if !active.admitted => {}
-                (Some("completed"), Some(End::Complete | End::Error))
-                | (Some("cancelled"), Some(End::Aborted | End::Error))
-                    if active.lifecycle_due.is_some() =>
+            let lifecycle = match text(frame, "state") {
+                Some("queued" | "started")
+                    if !active.admitted
+                        && active.lifecycle.is_none()
+                        && active.terminal.is_none() =>
                 {
-                    active.lifecycle_due = None;
+                    return Ok(())
                 }
+                Some("completed") => LifecycleEnd::Complete,
+                Some("cancelled") => LifecycleEnd::Cancelled,
                 _ => return Err(invalid()),
+            };
+            if active.lifecycle.is_some()
+                || active.terminal.is_some_and(|end| !lifecycle.agrees(end))
+            {
+                return Err(invalid());
             }
+            active.lifecycle = Some(lifecycle);
+            active.lifecycle_due = active
+                .terminal
+                .is_none()
+                .then(|| Instant::now() + CONTROL_LIMIT);
             return Ok(());
         }
         let active = self
@@ -676,7 +800,7 @@ impl Session {
             .filter(|a| a.initialized && a.terminal.is_none())
             .ok_or_else(invalid)?;
         if !frame["parent_tool_use_id"].is_null() {
-            let parent = text(&frame, "parent_tool_use_id").ok_or_else(invalid)?;
+            let parent = text(frame, "parent_tool_use_id").ok_or_else(invalid)?;
             if self.allowed != "default"
                 || !active
                     .tools
@@ -701,7 +825,7 @@ impl Session {
                 _ => Err(invalid()),
             },
             "user" if frame.get("isReplay").and_then(Value::as_bool) == Some(true) => {
-                if text(&frame, "uuid") != Some(&active.input_id)
+                if text(frame, "uuid") != Some(&active.input_id)
                     || active.admitted
                     || text(&frame["message"], "role") != Some("user")
                     || text(&frame["message"], "content") != Some(&active.input)
@@ -709,41 +833,33 @@ impl Session {
                     return Err(invalid());
                 }
                 active.admitted = true;
-                let (op, id, input) = (active.op, active.input_id.clone(), active.input.clone());
-                timeline(
-                    &self.events,
-                    op,
+                effects.push(NativeEffect::event(timeline_event(
                     TimelineFact::UserMessage {
-                        text: input,
+                        text: active.input.clone(),
                         source_kind: Some("user".into()),
                         content: Vec::new(),
                         source: MessageSource::default(),
                     },
-                )
-                .await?;
-                self.emit(
-                    Some(op),
-                    AgentEvent::Interaction(InteractionEvent::PromptAdmission {
-                        request_id: id,
+                )));
+                effects.push(NativeEffect::event(AgentEvent::Interaction(
+                    InteractionEvent::PromptAdmission {
+                        request_id: active.input_id.clone(),
                         session_id: self.session.clone(),
                         expects_run: true,
-                    }),
-                )
-                .await
+                    },
+                )));
+                Ok(())
             }
-            "user" => self.tool_results(&frame).await,
-            "stream_event" => stream(&self.events, active, &frame["event"]).await,
-            "assistant" => {
-                assistant(
-                    &self.events,
-                    active,
-                    &frame,
-                    self.allowed,
-                    &self.application,
-                    &self.cwd,
-                )
-                .await
-            }
+            "user" => self.tool_results(frame, effects),
+            "stream_event" => stream(effects, active, &frame["event"]),
+            "assistant" => assistant(
+                effects,
+                active,
+                frame,
+                self.allowed,
+                &self.application,
+                &self.cwd,
+            ),
             "result" => {
                 if has_sdk_catalog(self.version)
                     && frame
@@ -753,9 +869,9 @@ impl Session {
                     return Err(invalid());
                 }
                 let end = match (
-                    text(&frame, "subtype"),
+                    text(frame, "subtype"),
                     frame["is_error"].as_bool(),
-                    text(&frame, "terminal_reason"),
+                    text(frame, "terminal_reason"),
                 ) {
                     (Some("success"), Some(false), Some("completed")) => End::Complete,
                     (
@@ -779,7 +895,16 @@ impl Session {
                 active.rate_limited |= frame["api_error_status"].as_u64() == Some(429);
                 active.terminal = Some(end);
                 if has_sdk_catalog(self.version) {
-                    active.lifecycle_due = Some(Instant::now() + CONTROL_LIMIT);
+                    if active
+                        .lifecycle
+                        .is_some_and(|lifecycle| !lifecycle.agrees(end))
+                    {
+                        return Err(invalid());
+                    }
+                    active.lifecycle_due = active
+                        .lifecycle
+                        .is_none()
+                        .then(|| Instant::now() + CONTROL_LIMIT);
                 }
                 Ok(())
             }
@@ -787,7 +912,12 @@ impl Session {
         }
     }
 
-    fn system(&mut self, frame: &Value) -> Result<()> {
+    fn system(
+        &mut self,
+        frame: &Value,
+        workspace: Option<&std::path::Path>,
+        model: &str,
+    ) -> Result<()> {
         match text(frame, "subtype") {
             Some("init") => {
                 let active = self
@@ -795,11 +925,10 @@ impl Session {
                     .as_mut()
                     .filter(|a| !a.initialized)
                     .ok_or_else(invalid)?;
-                let cwd = text(frame, "cwd").ok_or_else(invalid)?;
                 let tools = frame["tools"].as_array().ok_or_else(invalid)?;
-                if text(frame, "model") != Some(&self.route.model)
+                if text(frame, "model") != Some(model)
                     || text(frame, "claude_code_version") != Some(self.version)
-                    || !std::fs::canonicalize(cwd).is_ok_and(|reported| reported == self.cwd)
+                    || workspace != Some(self.cwd.as_path())
                 {
                     return Err(invalid());
                 }
@@ -829,7 +958,8 @@ impl Session {
                 | "task_progress"
                 | "task_notification"
                 | "files_persisted"
-                | "local_command_output",
+                | "local_command_output"
+                | "ui_invalidate",
             ) => {}
             Some("api_retry") => {
                 if let Some(active) = self
@@ -861,7 +991,7 @@ impl Session {
         Ok(())
     }
 
-    async fn tool_results(&mut self, frame: &Value) -> Result<()> {
+    fn tool_results(&mut self, frame: &Value, effects: &mut Vec<NativeEffect>) -> Result<()> {
         let blocks = frame["message"]["content"].as_array().ok_or_else(invalid)?;
         for block in blocks {
             if text(block, "type") != Some("tool_result") {
@@ -907,26 +1037,28 @@ impl Session {
                 None | Some(Some(false)) => ActivityState::Success,
                 _ => return Err(invalid()),
             };
-            let op = active.op;
-            self.remove_reviews(|p| p.tool_id == id).await?;
-            timeline(&self.events, op, tool_result(id, state)).await?;
+            effects.push(NativeEffect {
+                event: timeline_event(tool_result(id, state)),
+                closed_tool: Some(id.into()),
+            });
         }
         Ok(())
     }
 
-    async fn review(&mut self, pipe: &mut Transport, frame: Value) -> Result<()> {
-        let id = text(&frame, "request_id")
-            .filter(|id| valid_id(id))
-            .ok_or_else(invalid)?;
-        if self.approvals.len() >= 4096 || !self.approvals.insert(id.into()) {
-            return Err(invalid());
-        }
+    fn prepare_review(
+        &mut self,
+        frame: &Value,
+        binding: e_runtime::Binding,
+        stopping: bool,
+    ) -> std::result::Result<Pending, &'static str> {
+        let id = text(frame, "request_id").ok_or("Claude Code did not identify the request")?;
         let request = &frame["request"];
         let pending = self
             .active
             .as_mut()
             .filter(|a| {
-                frame.get("session_id").is_none_or(|id| id == &self.session)
+                !stopping
+                    && frame.get("session_id").is_none_or(|id| id == &self.session)
                     && self.allowed == "default"
                     && a.admitted
                     && a.interrupted.is_none()
@@ -947,7 +1079,6 @@ impl Session {
                 let ToolAuthorization::Available(expected) = &tool.authorization else {
                     return Err("Claude Code requested a disabled tool");
                 };
-                tool.reviewed = true;
                 if text(request, "subtype") != Some("can_use_tool")
                     || text(request, "tool_name") != Some(&tool.name)
                 {
@@ -957,42 +1088,16 @@ impl Session {
                     return Err("Claude Code requested a user answer, not tool permission");
                 }
                 expected.verify(&self.cwd, &tool.name, &request["input"])?;
-                Ok((active.op, tool_id, tool.name.as_str()))
+                Ok((tool_id, tool))
             });
-        let (op, tool_id, tool) = match pending {
-            Ok(matched) => matched,
-            Err(reason) => {
-                decision_reply(pipe, id, None).await?;
-                if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
-                    self.emit(
-                        Some(active.op),
-                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
-                            reason,
-                        )),
-                    )
-                    .await?;
-                }
-                return Ok(());
-            }
-        };
+        let (tool_id, owned_tool) = pending?;
         let key = ApprovalKey {
-            binding: self.events.binding(),
+            binding,
             request_id: id.into(),
         };
-        let review = match tools::review(key, request, tool) {
-            Ok(review) => review,
-            Err(reason) => {
-                decision_reply(pipe, id, None).await?;
-                return self
-                    .emit(
-                        Some(op),
-                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
-                            reason,
-                        )),
-                    )
-                    .await;
-            }
-        };
+        let tool = owned_tool.name.as_str();
+        let review = tools::review(key, request, tool)?;
+        owned_tool.reviewed = true;
         let application = self.application.contains(tool);
         let capability = if !matches!(tool, "Write" | "Edit") {
             e_runtime::agent::ToolCapability::Generic
@@ -1002,8 +1107,7 @@ impl Session {
             e_runtime::agent::ToolCapability::Create
         };
         let label = format!("Claude Code: {tool}");
-        let active = self.active.as_mut().expect("active review turn");
-        active.reviews.push_back(Pending {
+        Ok(Pending {
             id: id.into(),
             tool_id: tool_id.into(),
             request: request.clone(),
@@ -1019,7 +1123,39 @@ impl Session {
                 .into(),
                 review: Some(review),
             },
-        });
+        })
+    }
+}
+
+impl Session {
+    async fn review(&mut self, pipe: &mut Transport, frame: Value) -> Result<()> {
+        let id = text(&frame, "request_id")
+            .filter(|id| valid_id(id))
+            .ok_or_else(invalid)?;
+        if self.approvals.len() >= 4096 || !self.approvals.insert(id.into()) {
+            return Err(invalid());
+        }
+        let pending = match self
+            .stream
+            .prepare_review(&frame, self.events.binding(), false)
+        {
+            Ok(pending) => pending,
+            Err(reason) => {
+                decision_reply(pipe, id, None).await?;
+                if let Some(active) = self.active.as_ref().filter(|a| a.interrupted.is_none()) {
+                    self.emit(
+                        Some(active.op),
+                        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
+                            reason,
+                        )),
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+        };
+        let active = self.active.as_mut().expect("active review turn");
+        active.reviews.push_back(pending);
         if active.reviews.len() == 1 {
             self.publish_front().await?;
         }
@@ -1144,16 +1280,42 @@ fn auth_error() -> RuntimeError {
 }
 
 async fn decision_reply(pipe: &mut Transport, id: &str, input: Option<Value>) -> Result<()> {
+    pipe.send(&decision_frame(id, input)).await
+}
+
+fn decision_frame(id: &str, input: Option<Value>) -> Value {
     let response = match input {
         Some(input) => json!({"behavior":"allow", "updatedInput":input}),
         None => {
             json!({"behavior":"deny", "message":"A one-time permission was not granted."})
         }
     };
-    pipe.send(&json!({"type":"control_response", "response":{"subtype":"success","request_id":id,"response":response}})).await
+    json!({"type":"control_response", "response":{"subtype":"success","request_id":id,"response":response}})
 }
 
-async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value) -> Result<()> {
+struct NativeEffect {
+    event: AgentEvent,
+    closed_tool: Option<String>,
+}
+
+impl NativeEffect {
+    fn event(event: AgentEvent) -> Self {
+        Self {
+            event,
+            closed_tool: None,
+        }
+    }
+}
+
+async fn reported_workspace(frame: &Value) -> Option<PathBuf> {
+    if text(frame, "type") == Some("system") && text(frame, "subtype") == Some("init") {
+        tokio::fs::canonicalize(text(frame, "cwd")?).await.ok()
+    } else {
+        None
+    }
+}
+
+fn stream(effects: &mut Vec<NativeEffect>, active: &mut Active, event: &Value) -> Result<()> {
     match text(event, "type") {
         Some("message_start") => {
             active.message(text(&event["message"], "id").ok_or_else(invalid)?)?;
@@ -1184,9 +1346,7 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
             *message.streamed.entry(index).or_default() += value.len();
             active.count_text(value, 0)?;
             active.activity.observe(Instant::now().into_std(), None);
-            timeline(
-                events,
-                active.op,
+            effects.push(NativeEffect::event(timeline_event(
                 TimelineFact::AssistantChunk {
                     text: value.into(),
                     reasoning: String::new(),
@@ -1194,8 +1354,7 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
                     step: Some(active.step_base + index),
                     usage: None,
                 },
-            )
-            .await?;
+            )));
         }
         Some("content_block_start" | "content_block_delta") => {
             if active.message.as_ref().is_some_and(|m| !m.stopped) {
@@ -1219,8 +1378,8 @@ async fn stream(events: &RuntimeEventSender, active: &mut Active, event: &Value)
     Ok(())
 }
 
-async fn assistant(
-    events: &RuntimeEventSender,
+fn assistant(
+    effects: &mut Vec<NativeEffect>,
     active: &mut Active,
     frame: &Value,
     allowed: &str,
@@ -1253,9 +1412,7 @@ async fn assistant(
             {
                 let value = text(block, "text").ok_or_else(invalid)?;
                 active.count_text(value, streamed)?;
-                timeline(
-                    events,
-                    active.op,
+                effects.push(NativeEffect::event(timeline_event(
                     TimelineFact::AssistantMessage {
                         saved_sequence: None,
                         text: value.into(),
@@ -1265,8 +1422,7 @@ async fn assistant(
                         step: Some(active.step_base + index),
                         usage: None,
                     },
-                )
-                .await?;
+                )));
             }
             Some("tool_use") => {
                 let id = text(block, "id")
@@ -1308,7 +1464,9 @@ async fn assistant(
                 }
                 if available {
                     let activity = tools::activity(id.into(), name, input).ok_or_else(invalid)?;
-                    timeline(events, active.op, TimelineFact::ToolCall(activity)).await?;
+                    effects.push(NativeEffect::event(timeline_event(TimelineFact::ToolCall(
+                        activity,
+                    ))));
                 }
             }
             Some("text" | "thinking" | "redacted_thinking") => {}
@@ -1324,17 +1482,16 @@ fn tool_result(id: &str, state: ActivityState) -> TimelineFact {
 
 async fn timeline(events: &RuntimeEventSender, op: OperationId, fact: TimelineFact) -> Result<()> {
     events
-        .send(
-            Some(op),
-            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
-                TimelineRecord {
-                    sequence: None,
-                    time_ms: None,
-                    surface: None,
-                    source_sequences: Vec::new(),
-                    fact,
-                },
-            ))),
-        )
+        .send(Some(op), RuntimeEventKind::Agent(timeline_event(fact)))
         .await
+}
+
+fn timeline_event(fact: TimelineFact) -> AgentEvent {
+    AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+        sequence: None,
+        time_ms: None,
+        surface: None,
+        source_sequences: Vec::new(),
+        fact,
+    }))
 }

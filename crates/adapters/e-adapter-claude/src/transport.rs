@@ -119,7 +119,28 @@ pub(super) struct Transport {
     process: OwnedProcess,
     input: ChildStdin,
     output: mpsc::Receiver<Result<Value, RuntimeError>>,
-    reader: JoinHandle<()>,
+    reader: Reader,
+}
+
+struct Reader(JoinHandle<()>);
+
+impl Reader {
+    async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(super) struct LiveTransport {
+    pub input: ChildStdin,
+    pub output: mpsc::Receiver<Result<Value, RuntimeError>>,
+    pub cleanup: e_agent_adapter::dispatch::Cleanup,
 }
 
 impl Transport {
@@ -189,7 +210,7 @@ impl Transport {
             process,
             input,
             output,
-            reader,
+            reader: Reader(reader),
         })
     }
 
@@ -216,15 +237,25 @@ impl Transport {
     }
 
     pub(super) async fn close(mut self) -> Result<(), RuntimeError> {
-        self.reader.abort();
-        let _ = (&mut self.reader).await;
+        self.reader.stop().await;
         self.process.close().await.map_err(|_| cleanup_error())
     }
-}
 
-impl Drop for Transport {
-    fn drop(&mut self) {
-        self.reader.abort();
+    pub(super) fn into_live(self) -> LiveTransport {
+        let Self {
+            mut process,
+            input,
+            output,
+            reader,
+        } = self;
+        LiveTransport {
+            input,
+            output,
+            cleanup: Box::pin(async move {
+                reader.stop().await;
+                process.close().await.map_err(|_| cleanup_error())
+            }),
+        }
     }
 }
 
@@ -289,23 +320,7 @@ async fn exchange(
                 continue;
             }
             // A setter's local command replay does not acknowledge the model or admit a prompt.
-            if kind == Some("user")
-                && frame["isReplay"].as_bool() == Some(true)
-                && frame["parent_tool_use_id"].is_null()
-                && text(&frame["message"], "role") == Some("user")
-                && replay.is_some_and(|model| {
-                    text(&frame["message"], "content")
-                        .and_then(|content| {
-                            content.strip_prefix("<local-command-stdout>Set model to ")
-                        })
-                        .and_then(|content| content.strip_suffix("</local-command-stdout>"))
-                        .is_some_and(|value| {
-                            value == model
-                                || value.strip_prefix('`').and_then(|v| v.strip_suffix('`'))
-                                    == Some(model)
-                        })
-                })
-            {
+            if replay.is_some_and(|expected| model_notice(&frame) == Some(expected)) {
                 replay = None;
                 continue;
             }
@@ -319,6 +334,25 @@ async fn exchange(
             "Claude Code control reply timed out",
         )
     })?
+}
+
+pub(super) fn model_notice(frame: &Value) -> Option<&str> {
+    if text(frame, "type") != Some("user")
+        || frame["isReplay"] != true
+        || !frame["parent_tool_use_id"].is_null()
+        || text(&frame["message"], "role") != Some("user")
+    {
+        return None;
+    }
+    let value = text(&frame["message"], "content")?
+        .strip_prefix("<local-command-stdout>Set model to ")?
+        .strip_suffix("</local-command-stdout>")?;
+    Some(
+        value
+            .strip_prefix('`')
+            .and_then(|v| v.strip_suffix('`'))
+            .unwrap_or(value),
+    )
 }
 
 pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
