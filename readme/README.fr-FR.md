@@ -65,14 +65,18 @@ Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de l
 
 Installez l’outil en ligne de commande officiel de l’agent de votre choix, puis connectez-vous.
 
-| Agent | Bureau | TUI | Détection automatique des modèles | Question à part (`/btw`) | Compression du contexte (`/compact`) |
-|---|:---:|:---:|---|:---:|:---:|
-| Pi | ✓ | ✓ | Les deux | ✓ | ✓ |
-| Codex | ✓ | ✓ | Les deux | ✓ | ✓ |
-| Claude Code | ✓ | ✓ | Bureau uniquement | ✓ | — |
-| Cursor | ✓ | ✓ | Bureau uniquement | — | — |
-| Antigravity | ✓ | ✓ | Les deux | — | — |
-| DeepSeek Harness (DSH) | ✓ | ✓ | Modèle par défaut de DSH uniquement | — | — |
+Les six agents sont disponibles dans l’application de bureau et le TUI. Utilisez `/btw` pour poser une question à part à l’agent connecté.
+
+| Agent | Détection automatique des modèles | `/compact` | Steering natif |
+|---|---|---|:---:|
+| Pi | Les deux | Compression native | ✓ |
+| Codex | Les deux | Compression native | ✓ |
+| Claude Code | Bureau uniquement | Troncature locale | — |
+| Cursor | Bureau uniquement | Troncature locale | — |
+| Antigravity | Les deux | Troncature locale | — |
+| DeepSeek Harness (DSH) | Bureau uniquement | Troncature locale | — |
+
+La troncature locale limite le contexte envoyé au tour suivant sans effacer l’historique. Voir les [critères de compatibilité des agents](../doco/specs/agent-admission.md).
 
 ### Mise à jour
 

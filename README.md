@@ -65,14 +65,18 @@ Run `e` in your project directory. Use `e --help` for launch options or `/help` 
 
 Install your agent’s official CLI and sign in.
 
-| Agent | Desktop | TUI | Automatic model discovery | Side questions (`/btw`) | Compact context (`/compact`) |
-|---|:---:|:---:|---|:---:|:---:|
-| Pi | ✓ | ✓ | Both | ✓ | ✓ |
-| Codex | ✓ | ✓ | Both | ✓ | ✓ |
-| Claude Code | ✓ | ✓ | Desktop only | ✓ | — |
-| Cursor | ✓ | ✓ | Desktop only | — | — |
-| Antigravity | ✓ | ✓ | Both | — | — |
-| DeepSeek Harness (DSH) | ✓ | ✓ | Native default only | — | — |
+All six agents work in Desktop and TUI. Use `/btw` to ask a side question on any attached agent.
+
+| Agent | Automatic model discovery | `/compact` | Native Steering |
+|---|---|---|:---:|
+| Pi | Both | Native | ✓ |
+| Codex | Both | Native | ✓ |
+| Claude Code | Desktop only | Local cutoff | — |
+| Cursor | Desktop only | Local cutoff | — |
+| Antigravity | Both | Local cutoff | — |
+| DeepSeek Harness (DSH) | Desktop only | Local cutoff | — |
+
+A local cutoff limits the context sent on the next turn without deleting history. See [Agent compatibility](doco/specs/agent-admission.md) for qualification criteria.
 
 ### Update
 
