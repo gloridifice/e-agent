@@ -160,6 +160,7 @@ enum Event {
     Candidate(Option<RuntimeEvent>),
     Command(Option<Command>),
     Bridge(Binding, crate::delegation::Request),
+    BridgeDeadline,
     Task(crate::delegation::Progress),
     PiIdle,
     Native(Option<RuntimeEvent>),
@@ -244,6 +245,7 @@ pub(super) async fn run(
             command = commands.recv() => Event::Command(command),
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             Ok(()) = permission_changes.changed() => Event::Permissions,
+            _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
@@ -401,6 +403,7 @@ pub(super) async fn run(
             }
             Event::Command(None) => break,
             Event::Bridge(binding, request) => actor.bridge_request(binding, request).await,
+            Event::BridgeDeadline => {}
             Event::Task(progress) => {
                 if let Err(error) = actor.task_progress(progress).await {
                     actor.retire(&error.to_string()).await;
@@ -459,6 +462,7 @@ pub(super) async fn run(
                     .await
             }
         }
+        actor.advance_bridge().await;
         actor.expire_history_access();
         // Other wakeups can service stop and deadlines, but cannot advance a split batch.
         if pending.is_some() {

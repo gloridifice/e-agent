@@ -147,6 +147,102 @@ fn status(status: AgentStatus) -> Fact {
     )))
 }
 
+#[tokio::test]
+async fn mcp_history_waits_only_for_its_dispatched_prompt() -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = conversation(root.path(), BackendId::Dsh, Ok(())).await?;
+    let binding = actor.binding().unwrap();
+    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Dsh).await?;
+    let host = bridge.host_mcp();
+    actor.tasks.bridge = Some((binding, bridge));
+    submit(&mut actor, 1, "first").await?;
+    actor.dispatch_queued().await?;
+    dispatched(&mut peer).await;
+    let prompt = actor.scheduler.prompt().unwrap();
+    actor
+        .native(run_batch(
+            binding,
+            1,
+            vec![
+                (prompt, Fact::Reserved),
+                (
+                    prompt,
+                    interaction(InteractionEvent::PromptDispatched {
+                        session_id: "native".into(),
+                        request_id: "first".into(),
+                        record_id: None,
+                    }),
+                ),
+            ],
+        ))
+        .await?;
+
+    let search = async || -> anyhow::Result<serde_json::Value> {
+        let address = host
+            .url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix("/mcp")
+            .unwrap();
+        let mut socket = tokio::net::TcpStream::connect(address).await?;
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"e_history_search","arguments":{"keyword":"missing"}}}"#;
+        socket.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",host.bearer_token,body.len()).as_bytes()).await?;
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await?;
+        Ok(serde_json::from_str(
+            response.split_once("\r\n\r\n").unwrap().1,
+        )?)
+    };
+    let run = async {
+        for expire in [true, false] {
+            let call = search();
+            tokio::pin!(call);
+            let request = tokio::select! {
+                request = actor.tasks.bridge.as_mut().unwrap().1.recv() => request,
+                response = &mut call => panic!("early MCP result: {response:?}"),
+            };
+            actor.bridge_request(binding, request).await;
+            let deadline = actor
+                .tasks
+                .admission_deadline()
+                .expect("call must await native proof");
+            if expire {
+                tokio::time::sleep_until(deadline).await;
+            } else {
+                actor
+                    .native(run_batch(
+                        binding,
+                        2,
+                        vec![
+                            (
+                                prompt,
+                                interaction(InteractionEvent::PromptAdmission {
+                                    session_id: "native".into(),
+                                    request_id: "first".into(),
+                                    expects_run: true,
+                                }),
+                            ),
+                            (prompt, status(AgentStatus::Running)),
+                        ],
+                    ))
+                    .await?;
+            }
+            actor.advance_bridge().await;
+            let response = call.await?;
+            assert_eq!(response["result"]["isError"], expire, "{response}");
+            if expire {
+                assert!(response.to_string().contains("active parent run"));
+            } else {
+                assert!(response.to_string().contains("records"));
+            }
+        }
+        actor.stop_worker().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(6), run).await?
+}
+
 async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
     let (mut actor, mut received) = conversation(root, BackendId::Cursor, Ok(())).await?;
     submit(&mut actor, 1, "first").await?;

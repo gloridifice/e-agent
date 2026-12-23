@@ -245,6 +245,15 @@ impl LiveTranscript {
         self.admitted_prompt().is_some()
     }
 
+    pub(crate) fn awaiting_admission(&self, op: OperationId) -> bool {
+        self.native_input.as_ref().is_some_and(|input| {
+            input.op == op
+                && input.request_id.is_some()
+                && !input.context_excluded
+                && input.state == DeliveryState::Uncertain
+        })
+    }
+
     pub(crate) fn admitted_prompt(&self) -> Option<OperationId> {
         self.native_input
             .as_ref()

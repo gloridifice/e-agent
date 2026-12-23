@@ -46,11 +46,18 @@ pub(super) struct Tasks {
     callback: Option<CallbackObservation>,
     trailing_silence: Option<Watermark>,
     pub bridge: Option<(Binding, Bridge)>,
+    awaiting_run: Option<AwaitingRun>,
     pub aliases: Option<Snapshot>,
     pending_results: bool,
     pub(super) callbacks_paused: bool,
     stopping: std::collections::HashSet<String>,
     started: bool,
+}
+
+struct AwaitingRun {
+    owner: e_runtime::operation::Attempt,
+    deadline: tokio::time::Instant,
+    request: Request,
 }
 
 #[derive(Default)]
@@ -228,6 +235,10 @@ impl Tasks {
         self.delivery = Some(delivery);
         self.refresh_results(lease, parent).await?;
         Ok(Some(prompt))
+    }
+
+    pub(super) fn admission_deadline(&self) -> Option<tokio::time::Instant> {
+        self.awaiting_run.as_ref().map(|wait| wait.deadline)
     }
 
     pub(super) fn delivery_deadline(&self) -> Option<tokio::time::Instant> {
@@ -558,6 +569,33 @@ impl Actor {
         self.sync_child_decisions()
     }
 
+    pub(super) async fn advance_bridge(&mut self) {
+        let Some(wait) = self.tasks.awaiting_run.take() else {
+            return;
+        };
+        if wait.request.reply.is_closed() {
+            return;
+        }
+        let owner = wait.owner;
+        if self.scheduler.foreground == Some(owner)
+            && self.operations.cancellation().is_none()
+            && self.binding() == Some(owner.binding)
+            && tokio::time::Instant::now() < wait.deadline
+        {
+            if let Some(log) = &self.log {
+                if log.admitted_prompt() == Some(owner.operation) {
+                    self.bridge_request(owner.binding, wait.request).await;
+                    return;
+                }
+                if log.awaiting_admission(owner.operation) {
+                    self.tasks.awaiting_run = Some(wait);
+                    return;
+                }
+            }
+        }
+        let _ = wait.request.reply.send(Response::run_pending());
+    }
+
     pub(super) async fn bridge_request(&mut self, binding: Binding, request: Request) {
         if request.reply.is_closed() && !matches!(request.action, Action::Receipt { .. }) {
             return;
@@ -654,6 +692,27 @@ impl Actor {
             _ => !self.tasks.coordinator.awaiting_receipt() && log.admitted(),
         };
         if !allowed {
+            // The first MCP call can beat the same prompt's admission on stdout.
+            // Wait for that exact run, never treating the call itself as proof.
+            if let Some(owner) = self.scheduler.foreground.filter(|owner| {
+                matches!(caller, Caller::Mcp)
+                    && self.tasks.awaiting_run.is_none()
+                    && !self.tasks.delivering()
+                    && owner.binding == binding
+                    && self.scheduler.prompt() == Some(owner.operation)
+                    && log.awaiting_admission(owner.operation)
+            }) {
+                self.tasks.awaiting_run = Some(AwaitingRun {
+                    owner,
+                    deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                    request: Request {
+                        caller,
+                        action,
+                        reply,
+                    },
+                });
+                return;
+            }
             let _ = reply.send(Response::run_pending());
             return;
         }
