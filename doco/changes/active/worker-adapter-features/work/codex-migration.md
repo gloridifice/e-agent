@@ -95,21 +95,21 @@ contracts and task status are unchanged.
    detached probes, workspace qualification, process/tree ownership and
    semantic projection. Do not leave staged ingress as a fallback.
 
-## Remaining SDK and acceptance gaps
+## SDK follow-up
 
-- The SDK currently classifies `Ping` and `ModelGet` as exclusive `Query`
-  operations, so they return a scoped busy refusal while a prompt or mutation
-  owns the binding. The old local heartbeat/catalog reads were allowed in
-  flight. If Stage 3 needs those reads while busy, qualify them as local
-  snapshots at the common gate, not as hidden Codex exchanges. No shared SDK
-  change was made here.
-- The ordered interrupt pauses the retry episode when it writes stop. The SDK
-  only permits the Prompt reducer to change that prompt's retry clock; the
-  interrupt workflow cannot clear it on writer commitment. The staged prompt
-  pauses it on the next owned native turn observation while stopping. If the
-  existing retry deadline expires first, the binding retires conservatively
-  instead of claiming cancellation. Exact timer precedence would need a
-  stop-owned, linked SDK clock transition.
+- Codex opts `Ping` and `ModelGet` into `Handler::snapshot()` with an immutable
+  `LocalSnapshot` read. The ledger orders the read and publication together.
+  A busy binding can report a heartbeat and its last confirmed catalog, never
+  the pending selection. Snapshots cannot queue frames. Ordinary handlers for
+  these slots still use the native query gate; reconciliation keeps its own fence.
+- The SDK captures the exact foreground attempt at stop admission. The first
+  authorized stop frame commits under the ledger lock and clears only that
+  target's unexpired retry deadline. A queued stop cannot pause retry, and a
+  late commitment cannot rescue an expired episode. Admission, prompt limits,
+  RPC and stop clocks remain independent. No receipt or settlement is inferred.
+
+## Remaining acceptance gaps
+
 - Stage 3 has not wired service permission edits, controller disconnect and
   pending parent/child re-evaluation to this endpoint. No actor, queue,
   transcript, UI, hosted provider or A20 qualification is implied.
@@ -119,6 +119,17 @@ contracts and task status are unchanged.
 Windows x64, Codex CLI **0.178.0**. Cargo build and test commands were scoped
 with `-j 4`.
 
+- SDK follow-up: `cargo test --locked -j 4 -p e-agent-kernel --test operation_gate -p e-agent-adapter --test dispatch -p e-adapter-codex --test dispatch_native`
+  passed. Before the fix, the staged worker retired after a stop write at retry
+  second 299 and refused a catalog read during settings confirmation. The kernel
+  also allowed a snapshot to queue a frame. The peer now withholds the interrupt
+  reply and turn end past second 300, verifies the stop fence, then releases
+  both. A stale stop cannot extend the successor's retry or write another
+  interrupt. The peer checks heartbeat during stop and the prior catalog during
+  mutation. An SDK native `ModelGet` stays blocked during a run and writes after
+  detachment. Both installed checks below passed again without account inference.
+  Scoped formatting and Clippy passed with five pre-existing Codex `op_ref`
+  warnings; `-D warnings` also encounters existing `e-runtime` lints.
 - `cargo test --locked -j 4 -p e-adapter-codex --test dispatch_native`: real
   child/stdin/stdout, controlled peer. C1/S04/S06/S09/S11 cover both steer
   receipt orders, wrong identities and duplicates, a refused withdrawal,
