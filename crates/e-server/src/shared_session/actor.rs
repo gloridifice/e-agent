@@ -1800,9 +1800,7 @@ impl Actor {
         if is_input {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
-        let permit = sender
-            .try_reserve(e_runtime::Lane::of_agent(&request))
-            .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
+        let permit = sender.try_reserve(e_runtime::Lane::of_agent(&request))?;
         if task_result {
             log.prepare_task_result(operation, &mut request).await?;
         } else if let AgentRequest::Steer { prompt } = &mut request {

@@ -182,14 +182,26 @@ async fn next(client: &mut Connection) -> ServerMessage {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Race {
+    Defer,
+    Settle,
+    StopBefore,
+    StopAfter,
+    Disconnect,
+    Lost,
+}
+
 async fn check_steering() {
-    for (stop, defer) in [
-        (None, true),
-        (None, false),
-        (Some(false), false),
-        (Some(true), false),
+    for race in [
+        Race::Defer,
+        Race::Settle,
+        Race::StopBefore,
+        Race::StopAfter,
+        Race::Disconnect,
+        Race::Lost,
     ] {
-        tokio::time::timeout(Duration::from_secs(12), steering(stop, defer))
+        tokio::time::timeout(Duration::from_secs(12), steering(race))
             .await
             .expect("shared Pi did not steer and settle within the fixture run");
     }
@@ -233,7 +245,8 @@ async fn withdrawal_review(
     }
 }
 
-async fn steering(stop: Option<bool>, defer: bool) {
+async fn steering(race: Race) {
+    let defer = race == Race::Defer;
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
@@ -241,8 +254,11 @@ async fn steering(stop: Option<bool>, defer: bool) {
     if defer {
         fs::write(cwd.join("defer-before-cancel"), []).unwrap();
     }
-    if stop.is_some() {
+    if matches!(race, Race::StopBefore | Race::StopAfter) {
         fs::write(cwd.join("hold-withdrawal"), []).unwrap();
+    }
+    if matches!(race, Race::Disconnect | Race::Lost) {
+        fs::write(cwd.join("gate-withdrawal"), []).unwrap();
     }
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
@@ -339,7 +355,8 @@ async fn steering(stop: Option<bool>, defer: bool) {
             }
         }
     };
-    if let Some(pending) = stop {
+    if matches!(race, Race::StopBefore | Race::StopAfter) {
+        let pending = race == Race::StopAfter;
         let review = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
         let stale_review = if pending {
             assert_eq!(
@@ -513,25 +530,145 @@ async fn steering(stop: Option<bool>, defer: bool) {
         );
         return;
     }
-    let stale = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+    if matches!(race, Race::Disconnect | Race::Lost) {
+        let review = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+        assert_eq!(
+            act(&mut client, control.generation, 5, binding, review).await,
+            None
+        );
+        while !cwd.join("cancel-written").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            act(
+                &mut client,
+                control.generation,
+                6,
+                binding,
+                submit("new sibling", PromptDelivery::Asap)
+            )
+            .await,
+            None
+        );
+        let wire = || fs::read_to_string(cwd.join("native-wire")).unwrap();
+        let before = "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\n";
+        assert_eq!(wire(), before);
+        if race == Race::Disconnect {
+            drop(client);
+            let mut watch = endpoint.connect().await.unwrap();
+            watch
+                .send(&ClientMessage::WatchPresence {
+                    conversations: vec![conversation.clone()],
+                })
+                .await
+                .unwrap();
+            while watch
+                .recv::<PresenceSnapshot>()
+                .await
+                .unwrap()
+                .unwrap()
+                .rows
+                != [(conversation.clone(), FrontendPresence::Unattached)]
+            {}
+            fs::write(cwd.join("release-cancel"), []).unwrap();
+            while !wire().ends_with("keep after turn\n") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                wire(),
+                format!("{before}steer new sibling\nkeep after turn\n")
+            );
+        } else {
+            fs::write(cwd.join("lose-cancel"), []).unwrap();
+            fs::write(cwd.join("release-cancel"), []).unwrap();
+            let mut held = false;
+            loop {
+                match client.recv::<ServerMessage>().await.unwrap().unwrap() {
+                    ServerMessage::Update {
+                        update: Update::Submissions(rows),
+                        ..
+                    } => {
+                        held |= matches!(&rows[..], [head,sibling,tail] if head.id == steer && head.phase == SubmissionPhase::Uncertain && sibling.text == "new sibling" && tail.id == after_turn);
+                    }
+                    ServerMessage::Update {
+                        update: Update::Binding(None),
+                        ..
+                    } => break,
+                    ServerMessage::Reply { .. } | ServerMessage::WithdrawalRequired { .. } => {
+                        panic!("duplicate withdrawal reply")
+                    }
+                    msg => assert!(!echo(msg, "withdraw while running")),
+                }
+            }
+            assert!(held);
+            assert_eq!(wire(), before);
+        }
+        return;
+    }
+    let _cancelled = withdrawal_review(&mut client, control.generation, 4, binding, steer, 1).await;
+    client
+        .send(&ClientMessage::Act {
+            generation: control.generation,
+            id: 5,
+            binding: Some(binding),
+            action: submit("later steer", PromptDelivery::Asap),
+        })
+        .await
+        .unwrap();
+    let mut accepted = false;
+    let mut sibling = None;
+    while !accepted || sibling.is_none() {
+        match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Submissions(rows),
+                ..
+            } => {
+                sibling = rows
+                    .iter()
+                    .find(|entry| entry.text == "later steer")
+                    .map(|row| row.id);
+            }
+            ServerMessage::Reply { id: 5, error } => {
+                assert_eq!(error, None);
+                accepted = true;
+            }
+            _ => (),
+        }
+    }
+    let sibling = sibling.unwrap();
+    let stale = withdrawal_review(&mut client, control.generation, 6, binding, steer, 2).await;
     assert_eq!(
         act(
             &mut client,
             control.generation,
-            5,
+            7,
+            binding,
+            Action::WithdrawAsap {
+                submission: sibling,
+                confirmation: None
+            }
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        act(
+            &mut client,
+            control.generation,
+            8,
             binding,
             submit("later steer", PromptDelivery::Asap)
         )
         .await,
         None
     );
-    assert!(act(&mut client, control.generation, 6, binding, stale)
+    assert!(act(&mut client, control.generation, 9, binding, stale)
         .await
         .unwrap()
         .contains("queue changed"));
-    let confirmed = withdrawal_review(&mut client, control.generation, 7, binding, steer, 2).await;
+    let confirmed = withdrawal_review(&mut client, control.generation, 10, binding, steer, 2).await;
     assert_eq!(
-        act(&mut client, control.generation, 8, binding, confirmed).await,
+        act(&mut client, control.generation, 11, binding, confirmed).await,
         None
     );
     loop {
@@ -576,7 +713,7 @@ async fn steering(stop: Option<bool>, defer: bool) {
         act(
             &mut client,
             control.generation,
-            9,
+            12,
             binding,
             Action::WithdrawAfterTurn {
                 submission: after_turn
@@ -589,7 +726,7 @@ async fn steering(stop: Option<bool>, defer: bool) {
         act(
             &mut client,
             control.generation,
-            10,
+            13,
             binding,
             submit("inside run", PromptDelivery::Asap),
         )
@@ -615,14 +752,14 @@ async fn steering(stop: Option<bool>, defer: bool) {
                     let confirmed = withdrawal_review(
                         &mut client,
                         control.generation,
-                        11,
+                        14,
                         binding,
                         entry.id,
                         1,
                     )
                     .await;
                     assert_eq!(
-                        act(&mut client, control.generation, 12, binding, confirmed).await,
+                        act(&mut client, control.generation, 15, binding, confirmed).await,
                         None
                     );
                 }
@@ -646,7 +783,7 @@ async fn steering(stop: Option<bool>, defer: bool) {
         act(
             &mut client,
             control.generation,
-            13,
+            16,
             binding,
             submit("next run", PromptDelivery::Asap)
         )
@@ -688,7 +825,7 @@ async fn steering(stop: Option<bool>, defer: bool) {
         act(
             &mut client,
             control.generation,
-            14,
+            17,
             binding,
             submit("unverified", PromptDelivery::Asap)
         )
@@ -849,12 +986,42 @@ async fn interrupted_callbacks(resume: Option<Action>) {
         }
     }
     let binding = binding.unwrap();
-    assert_eq!(
-        act(&mut client, generation, 2, binding, Action::Interrupt).await,
-        None
-    );
+    let stop_main = resume.is_none();
+    if stop_main {
+        let cwd = temp.path().join("workspace");
+        fs::write(cwd.join("hold-child"), []).unwrap();
+        for (id, action) in [
+            (
+                2,
+                Action::Delegate {
+                    agent: "pi".into(),
+                    brief: CHILD_BRIEF.into(),
+                },
+            ),
+            (3, submit("discard after turn", PromptDelivery::AfterTurn)),
+            (4, submit("discard asap", PromptDelivery::Asap)),
+        ] {
+            assert_eq!(
+                act(&mut client, generation, id, binding, action).await,
+                None
+            );
+        }
+        while !cwd.join("child-live").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            act(&mut client, generation, 5, binding, Action::StopMain).await,
+            None
+        );
+    } else {
+        assert_eq!(
+            act(&mut client, generation, 2, binding, Action::Interrupt).await,
+            None
+        );
+    }
+    let expected = 3 + usize::from(stop_main);
     let mut idle = false;
-    while !idle || completed < 3 {
+    while !idle || completed < expected {
         match next(&mut client).await {
             ServerMessage::Update {
                 update:
@@ -900,7 +1067,10 @@ async fn interrupted_callbacks(resume: Option<Action>) {
         )
     };
     let pending = tasks().await.unwrap();
-    assert_eq!(pending.len(), 3);
+    assert_eq!(pending.len(), expected);
+    assert!(pending
+        .iter()
+        .all(|t| t.child_state == TaskChildState::Completed));
     assert!(
         pending
             .iter()
@@ -920,9 +1090,11 @@ async fn interrupted_callbacks(resume: Option<Action>) {
         {
             paused = callbacks_paused;
             assert_eq!(tasks.len(), pending.len());
-            assert!(tasks.iter().all(|row| row.returning()
-                && row.command
-                && pending.iter().any(|task| task.id.as_str() == row.task)));
+            assert_eq!(tasks.iter().filter(|row| row.command).count(), 3);
+            assert!(tasks
+                .iter()
+                .all(|row| row.returning()
+                    && pending.iter().any(|task| task.id.as_str() == row.task)));
         }
     }
     assert!(paused);
@@ -2479,6 +2651,10 @@ fn pi_child_fixture(args: &[String]) {
                 emit(json!({"type":"agent_start"}));
                 emit(json!({"type":"message_end","message":{"role":"user","content":text}}));
                 emit(json!({"type":"turn_start"}));
+                if Path::new("hold-child").exists() {
+                    fs::write("child-live", []).unwrap();
+                    wait_for_file("parent-aborted");
+                }
                 finish_pi_turn("Deterministic Pi child answer");
             }
             _ => panic!("unexpected Pi child command: {request}"),
@@ -2515,8 +2691,10 @@ fn callback_start(delivery: &Value) {
 
 fn native_fixture(args: &[String]) {
     let restricted = args.iter().any(|arg| arg == "--no-session");
+    let child =
+        restricted && (Path::new("early-receipt").exists() || Path::new("hold-child").exists());
     if args.iter().any(|arg| arg.ends_with("pie-permission.mjs")) {
-        let session = if restricted && Path::new("early-receipt").exists() {
+        let session = if child {
             "child-fixture"
         } else if !restricted && Path::new("checkpoint-fixture").exists() {
             "checkpoints-pi"
@@ -2525,7 +2703,7 @@ fn native_fixture(args: &[String]) {
         };
         announce_hooks(session);
     }
-    if restricted && Path::new("early-receipt").exists() {
+    if child {
         return pi_child_fixture(args);
     }
     if restricted && (Path::new("btw-fixture").exists() || Path::new("checkpoint-fixture").exists())
@@ -2653,8 +2831,18 @@ fn native_fixture(args: &[String]) {
                                 steer_status(id, "too_late");
                             } else {
                                 writeln!(wire, "withdraw exact steer").unwrap();
+                                if cwd.join("gate-withdrawal").exists() {
+                                    fs::write("cancel-written", []).unwrap();
+                                    wait_for_file("release-cancel");
+                                    if cwd.join("lose-cancel").exists() {
+                                        return;
+                                    }
+                                }
                                 if !cwd.join("hold-withdrawal").exists() {
                                     steer_status(id, "withdrawn");
+                                    emit(
+                                        json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id,"withdrawn":true},"content":[]}}),
+                                    );
                                 }
                             }
                             reply(json!({"disposition":"handled"}));
@@ -2683,6 +2871,12 @@ fn native_fixture(args: &[String]) {
                             "withdraw while running" | "inside run" => {
                                 pending_steer = Some((id.to_owned(), text.to_owned()));
                             }
+                            "new sibling" => {
+                                emit(
+                                    json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
+                                );
+                                finish_pi_turn("sibling consumed");
+                            }
                             "next run" => finish_pi_turn("fixture original run settled"),
                             "unverified" => {
                                 finish_pi_turn("fixture original run settled");
@@ -2691,7 +2885,7 @@ fn native_fixture(args: &[String]) {
                         }
                         continue;
                     }
-                    assert!(matches!(text, "hold run" | "next run"));
+                    assert!(matches!(text, "hold run" | "next run" | "keep after turn"));
                     writeln!(wire, "{text}").unwrap();
                     reply(json!({"disposition":"started"}));
                     emit(json!({"type":"agent_start"}));
@@ -2826,6 +3020,7 @@ fn native_fixture(args: &[String]) {
                 emit(json!({"type":"agent_settled","aborted":true}));
                 reply(json!({}));
                 bridge.ok(late_command.take().unwrap());
+                fs::write("parent-aborted", []).unwrap();
             }
             "extension_ui_response" if request["id"] == "tool-confirm" => {
                 panic!("expired native confirmation received an answer")

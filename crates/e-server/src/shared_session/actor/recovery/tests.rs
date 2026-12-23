@@ -3,11 +3,16 @@ use e_runtime::{spawn_dispatch_runtime, RuntimeError};
 use std::path::Path;
 use tokio::time::timeout;
 
+struct Peer {
+    commands: mpsc::Receiver<RuntimeCommand>,
+    events: e_runtime::RuntimeEventSender,
+}
+
 async fn conversation(
     root: &Path,
     backend: BackendId,
     cleanup: Result<(), RuntimeError>,
-) -> anyhow::Result<(Actor, mpsc::Receiver<RuntimeCommand>)> {
+) -> anyhow::Result<(Actor, Peer)> {
     let workspace = root.join("workspace");
     std::fs::create_dir(&workspace)?;
     let store = Store::open(Some(root.join("state"))).await?;
@@ -48,8 +53,15 @@ async fn conversation(
     )
     .await?;
     actor.log = Some(log);
-    let (observed, received) = mpsc::channel(8);
+    let peer = install(&mut actor, cleanup).await?;
+    Ok((actor, peer))
+}
+
+async fn install(actor: &mut Actor, cleanup: Result<(), RuntimeError>) -> anyhow::Result<Peer> {
+    let (observed, commands) = mpsc::channel(8);
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let worker = spawn_dispatch_runtime(actor.allocate_binding()?, |mut endpoint| async move {
+        let _ = tx.send(endpoint.events.clone());
         loop {
             let command = tokio::select! {
                 _ = endpoint.shutdown.wait_for(|stop| *stop) => return cleanup,
@@ -63,7 +75,10 @@ async fn conversation(
         }
     });
     actor.bindings.install(worker, None).await?;
-    Ok((actor, received))
+    Ok(Peer {
+        commands,
+        events: rx.await?,
+    })
 }
 
 async fn submit(actor: &mut Actor, id: u64, text: &str) -> anyhow::Result<Option<ServerMessage>> {
@@ -81,8 +96,8 @@ async fn submit(actor: &mut Actor, id: u64, text: &str) -> anyhow::Result<Option
         .await
 }
 
-async fn dispatched(received: &mut mpsc::Receiver<RuntimeCommand>) -> RuntimeCommand {
-    timeout(Duration::from_secs(5), received.recv())
+async fn dispatched(received: &mut Peer) -> RuntimeCommand {
+    timeout(Duration::from_secs(5), received.commands.recv())
         .await
         .expect("native command deadline")
         .expect("native command")
@@ -123,7 +138,7 @@ fn status(status: AgentStatus) -> Fact {
     )))
 }
 
-async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, mpsc::Receiver<RuntimeCommand>)> {
+async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
     let (mut actor, mut received) = conversation(root, BackendId::Cursor, Ok(())).await?;
     submit(&mut actor, 1, "first").await?;
     actor.dispatch_queued().await?;
@@ -184,6 +199,153 @@ async fn control(actor: &mut Actor, id: u64, action: Action) {
             None,
         )
         .await;
+}
+
+#[tokio::test]
+async fn overloaded_dispatch_preserves_stop_and_shutdown_without_preparing_a_delivery(
+) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_steer(root.path()).await?;
+    let sender = actor.bindings.worker().unwrap().command_sender();
+    let mut permits = Vec::new();
+    for lane in [e_runtime::Lane::Ordinary, e_runtime::Lane::Control] {
+        while let Ok(permit) = sender.try_reserve(lane) {
+            permits.push(permit);
+        }
+        assert!(matches!(
+            sender.try_reserve(lane),
+            Err(e_runtime::SubmitError::Full)
+        ));
+    }
+    for _ in 0..e_runtime::EVENT_CAPACITY {
+        peer.events
+            .send(
+                None,
+                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Status(
+                    AgentStatus::Running,
+                ))),
+            )
+            .await?;
+    }
+    actor.dispatch_queued().await?;
+    let rows = actor.submission_projection();
+    let failure = rows[0]
+        .display
+        .as_ref()
+        .unwrap()
+        .failure
+        .as_deref()
+        .unwrap();
+    assert!(failure.contains("overloaded"), "{failure}");
+    assert_eq!(
+        actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+        1
+    );
+    let (tx, mut replies) = mpsc::channel(16);
+    actor.subscriptions.register(7, None, None, tx, None);
+    actor.subscriptions.take_control(7)?;
+    control(&mut actor, 8, Action::StopMain).await;
+    assert!(matches!(
+        dispatched(&mut peer).await,
+        RuntimeCommand::Agent(AgentRequest::Interrupt)
+    ));
+    assert!(actor.submission_projection().is_empty());
+    assert!(std::iter::from_fn(|| replies.try_recv().ok())
+        .any(|msg| matches!(*msg, ServerMessage::Reply { id: 8, error: None })));
+    timeout(Duration::from_secs(5), actor.stop_worker()).await?;
+    assert!(!actor.bindings.cleanup_unconfirmed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_cannot_outlive_a_retired_binding() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_steer(root.path()).await?;
+    actor.dispatch_queued().await?;
+    dispatched(&mut peer).await;
+    let old = actor.binding().unwrap();
+    let target = actor.scheduler.steer().unwrap();
+    let submission = actor.scheduler.head().unwrap().id;
+    let (tx, mut replies) = mpsc::channel(64);
+    actor.subscriptions.register(7, None, None, tx, None);
+    actor.subscriptions.take_control(7)?;
+    control(
+        &mut actor,
+        8,
+        Action::WithdrawAsap {
+            submission,
+            confirmation: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(dispatched(&mut peer).await, RuntimeCommand::CancelSteer { target: t } if t == target)
+    );
+    let attempt = actor.scheduler.withdrawal_attempt().unwrap();
+    actor
+        .native(run_batch(
+            old,
+            2,
+            vec![(
+                attempt,
+                Fact::ReviewRequired {
+                    target,
+                    group: true,
+                },
+            )],
+        ))
+        .await?;
+    let token = std::iter::from_fn(|| replies.try_recv().ok())
+        .find_map(|msg| match msg.as_ref() {
+            ServerMessage::WithdrawalRequired { id: 8, review } => Some(review.token),
+            _ => None,
+        })
+        .expect("private approval");
+    actor.retire("worker lost during approval").await;
+    assert!(matches!(
+        submit(&mut actor, 9, "replacement").await?,
+        Some(ServerMessage::RecoveryRequired { .. })
+    ));
+    actor
+        .confirm_recovery(9, true, (7, actor.subscriptions.generation()))
+        .await?;
+    let mut replacement = install(&mut actor, Ok(())).await?;
+    assert_ne!(actor.binding(), Some(old));
+    actor
+        .native(run_batch(
+            old,
+            3,
+            vec![(attempt, Fact::Withdrawn { target })],
+        ))
+        .await?;
+    control(
+        &mut actor,
+        10,
+        Action::WithdrawAsap {
+            submission,
+            confirmation: Some(token),
+        },
+    )
+    .await;
+    let answers: Vec<_> = std::iter::from_fn(|| replies.try_recv().ok())
+        .filter_map(|msg| match msg.as_ref() {
+            ServerMessage::Reply { id, error } => Some((*id, error.is_some())),
+            ServerMessage::WithdrawalRequired { .. } => panic!("leaked old review"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [(10, true)]);
+    assert_eq!(
+        actor
+            .submission_projection()
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        ["last", "replacement"]
+    );
+    actor.stop_worker().await;
+    assert!(replacement.commands.recv().await.is_none());
+    Ok(())
 }
 
 #[tokio::test]
@@ -559,7 +721,7 @@ async fn force_end_releases_only_verified_cleanup_and_does_not_settle_delivery(
         actor.message(1, force(12, binding), None).await;
         assert_eq!(reply(&mut updates, 12).await.is_none(), cleaned);
         assert!(
-            received.recv().await.is_none(),
+            received.commands.recv().await.is_none(),
             "force ends the owned worker; no queued input is dispatched"
         );
         assert!(actor.binding().is_none());
