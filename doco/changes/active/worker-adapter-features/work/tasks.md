@@ -23,31 +23,39 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
   - Acceptance: Required handlers, explicit optional fields and exhaustive routing enforce the intended build checks. Validate dependent slots before native startup. Prove the same table works with two independent contexts. Keep locks private to synchronous context transitions within a binding. No guard across waits, cross-binding mutable state, server `FeatureSet`, support RPC, context downcast or per-call table construction. Check construction and isolation under [S01, S02 and S18](specs/worker-dispatch.md#acceptance-scenarios); check asynchronous execution with the gate and pump in 1.4–1.5.
 
 - [x] 1.4 Implement the pure gate, binding ledger, per-domain hooks and supervised lease transfers.
+  - Verification after reopening: the staged adapter checks below exercise pre-admission rejection, foreground clocks, callback admission, reconciliation after stop and scoped local effects. The integrated SDK, Pi dispatch and operation gate suites passed 37 controlled tests after `96cd6639` (12 installed cases ignored on this rerun).
   - Dependencies: 1.3
   - Design: [gate and ownership](implement.md#35-operation-gate), [input reduction](implement.md#36-input-reduction-and-control-progress)
   - Acceptance: Show exclusive admission, dependency-aware refusal, ordered native evidence, exactly one owner, checked multi-step writes and recovery after lease loss. Exercise [S15–S20 and S22](specs/worker-dispatch.md#acceptance-scenarios), including static and dynamic route ambiguity. Use existing kernel clocks and settlement rules.
 
 - [x] 1.5 Implement independent stop admission, a serialized revocable writer, bounded publication and process supervision.
+  - Verification after reopening: [SDK handoff](sdk-transport.md) and [ACP integration](antigravity-dsh-migration.md) cover ordered EOF and Windows process ownership. Integrated DSH `--dispatch` passed again after the Pi recovery merge.
   - Dependencies: 1.4
   - Acceptance: Verify simultaneous saturation, early stop, stuck or partially written frames, receiver loss and panic. Test deadlines with a controlled clock, not sleeps. Verify [S09, S14, S16, S21 and S22](specs/worker-dispatch.md#acceptance-scenarios), including no idle polling and a cleanup result independent of the event sink.
 
 ## 2. Migrate native workers
 
-- [ ] 2.1 Migrate Pi, including its companion and consumption evidence.
+**Full access acceptance for 2.1–2.4 and 4.1:** Automatically approve every valid, correlated, one-time native tool request, including unfamiliar tools, arbitrary commands and paths outside the workspace. Check supported turn-scoped grants, ordinary child requests and pending reviews when switching to Full access. Verify the actual native reply, not just the absence of a dialog. Record which decisions remain native-only. Preserve [identity checks and native limits](../../../../specs/runtime-and-adapters.md#interactive-launch-permissions), explicit execution boundaries, authentication and persistent-policy restrictions. Verify that Automatic and Manual retain their own behavior after a downgrade.
+
+- [x] 2.1 Migrate Pi, including its companion and consumption evidence.
+  - Verification: [Pi adapter evidence](pi-migration.md). Shared steering and controls passed on rerun. Staged dispatch passed 27 tests including 12 installed loopback cases, detached approvals, scoped MCP continuations and nested recovery. External OAuth and browser behavior were not tested.
   - Dependencies: 1.5
   - Design: [P1–P3](specs/native-evidence.md#pi)
   - Acceptance: Immediate native steering still works. The context owns the pending ID, deadlines and withdrawal target. Preserve group scope confirmation, cancellation races, native deferral and independent interruption. Verify [S02, S07–S09 and S11](specs/worker-dispatch.md#acceptance-scenarios) without staging inserted messages until a tool boundary.
 
-- [ ] 2.2 Migrate Codex and exercise steering without withdrawal.
+- [x] 2.2 Migrate Codex and exercise steering without withdrawal.
+  - Verification: [Codex adapter evidence](codex-migration.md) covers controlled S04/S06/S09/S11 and restricted bindings. Reran `cargo test --locked -j4 -p e-adapter-codex --test dispatch_native` on integrated `6eaf9b12` after fixing linked retry and busy snapshot gating. Service wiring, installed steering and hosted approval checks remain for stages 3–4.
   - Dependencies: 1.5
   - Design: [C1–C2](specs/native-evidence.md#codex)
   - Acceptance: Preserve turn, thread and user-item correlation in both acknowledgement orders. Missing withdrawal produces an action error only, not a failed steer. Check restricted bindings separately. Verify [S04, S06, S09 and S11](specs/worker-dispatch.md#acceptance-scenarios).
 
-- [ ] 2.3 Migrate Claude Code and Cursor.
+- [x] 2.3 Migrate Claude Code and Cursor.
+  - Verification: [Claude and Cursor evidence](claude-cursor-migration.md). Reran Cursor `dispatch_native` and Claude `claude_native -- --dispatch` after integrating `9b7e550b`. Both controlled paths passed. Signed-in Cursor Auto in an untrusted workspace remains a stage 4 live case; no trust was pre-granted.
   - Dependencies: 1.5
   - Acceptance: Verify [L1–L3](specs/native-evidence.md#claude-code) and [U1–U2](specs/native-evidence.md#cursor), including version-qualified lifecycle, trust, route readback, interrupt before replay and unsupported requests under [S03, S13 and S19](specs/worker-dispatch.md#acceptance-scenarios).
 
-- [ ] 2.4 Migrate Antigravity and DSH.
+- [x] 2.4 Migrate Antigravity and DSH.
+  - Verification: [ACP evidence](antigravity-dsh-migration.md). The DSH duplicate refusal race reproduced 3/20 before the fix and 0/20 afterward; the installed loopback peer now routes approvals correctly. Integrated `dsh_acp -- --dispatch` and `antigravity_native -- dispatch` passed after merging `41d60b5c`. Hosted execution and Unix teardown remain unverified.
   - Dependencies: 1.5
   - Acceptance: Verify [A1–A2](specs/native-evidence.md#antigravity) and [D1–D2](specs/native-evidence.md#dsh). Distinguish tool liveness, cancellation receipts and platform cleanup. Verify the unavailable detached-only interrupt and DSH's teardown-dependent publication order under [protocol gates](implement.md#protocol-specific-gates-without-driver-branches). Include [S03, S10, S13 and S21](specs/worker-dispatch.md#acceptance-scenarios). No per-adapter missing-handler stubs.
 
@@ -64,6 +72,7 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
   - Acceptance: Exact target and review ownership survive pending events. Stale approvals cannot affect newly queued items, even at equal counts. Stop never depends on approval or a successful withdrawal. Verify [S05–S10, S14, S21 and S23](specs/worker-dispatch.md#acceptance-scenarios), including stop followed by a fresh send.
 
 - [ ] 3.3 Migrate service reducers for non-steering intents before deleting preflights.
+  - Supply an I/O-free live permission witness to managed worker launches. Verify revocation before commitment and reevaluation of pending parent and ordinary child requests on policy edits; never call the file-backed resolver under the ledger lock.
   - Dependencies: 3.2
   - Design: [service obligations by intent](implement.md#45-other-operation-families)
   - Acceptance: Exercise [S13, S15, S17, S19 and S24](specs/worker-dispatch.md#acceptance-scenarios). Include [model readback under one lease](implement.md#worked-example-a-model-change-immediately-followed-by-input), [native controls and private reply](implement.md#native-controls-and-the-private-reply) including detached refusal and local compaction failure, temporary Record restoration, [keyed decisions and early stop](implement.md#review-and-interrupt-routing), MCP continuations, metadata jobs and handoff failures. Keep private results private and account for every hold on refusal.
@@ -74,15 +83,23 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 ## 4. Verify and synchronize
 
+**Cursor live acceptance:** Use Auto and a newly created, never-trusted local workspace. Select the directory explicitly in a new Desktop conversation with Full access before the first send. Do not pre-trust the directory, pass a trust override from the test harness, or acknowledge a trust dialog. Verify the first launch encounters the native trust requirement, the service authorizes the matching directory automatically under the [Cursor trust contract](../../../../specs/runtime-and-adapters.md#cursor-native-binding), and the original prompt runs exactly once with no visible trust or approval prompt. Capture launch evidence and Desktop screenshots. A pre-trusted run cannot pass this case. Do not reuse the directory for a fresh trust test.
+
+**Live visual audit deliverable:** The independent S high reviewer must capture original, ordered Desktop screenshots for each agent (Pi, Codex, DSH, Antigravity, Claude Code, Cursor) and the actual browser screenshots obtained by that agent via Playwright MCP. Include the first send with Full access and route, tool progress, MCP invocation/result, playable scene and final rendered Markdown report. For Cursor include the fresh workspace and first successful response. Preserve any failure or visible approval prompt; mark missing evidence explicitly. Retain event and launch evidence for transient prompts that still images alone cannot rule out.
+
+The reviewer assembles a numbered contact sheet per agent. The parent assembles one full-resolution overview PNG from those sheets with clearly labeled rows, agent, selected model (Auto for Cursor), stage, result and source frame IDs. Keep the original captures, per-agent sheets, overview and a Markdown index of relative paths in a durable local audit folder outside the disposable workspaces. Exclude private data from shared views, disclose redactions and provide the user the overview and links to the audit bundle. Use actual captures only; do not synthesize missing screens.
+
 - [ ] 4.1 Run integrated validation and synchronize delivered contracts.
   - Dependencies: 3.4
   - Acceptance: Map actual evidence and explicit gaps to [S01–S25](specs/worker-dispatch.md#acceptance-scenarios). Use the scoped commands below, workspace formatting and Clippy, and isolated native checks where available. Recheck the affected [agent admission](../../../../specs/agent-admission.md) rows. Update architecture and runtime specs only for delivered behavior. Run `doco check worker-adapter-features`. Do not claim full acceptance from fixture-only coverage.
 
 ## Verification
 
-**Status:** stage 1 verified at the shared type, gate and controlled transport boundary. No native adapter has switched to the new driver. Service implementation preflights, client IPC and persistence remain unchanged. No stage 2–4 acceptance is implied.
+**Status:** the shared SDK and six staged adapter endpoints have passed their boundary checks. Production still uses ordered ingress. Stage 3 must switch all callers and reducers together. Integrated and hosted acceptance remain open.
 
 ### Stage 1 verification (Windows, 2026-12-23)
+
+- Shared follow-up through `96634da3`: scoped `cargo test --locked -j4` runs passed for dispatch (18), kernel (3), runtime (2), Pi (7), ACP live pipes (1) and the Codex dispatch harness. Shared-crate Clippy passed with existing runtime warnings. These are not installed-CLI or production cutover results.
 
 - 1.1: [caller inventory and controlled comparison](baseline.md), including the original six peer harnesses, the failing P2 regression injection, repeat counts, working sets and timing variation. No installed CLI or live provider claim. Adapter-specific injections not covered by the original peers remain in section 2; matched isolated full A20 and UI acceptance remain in 4.1.
 - 1.2: `cargo check --locked -p e-agent -p e-server --tests` built all six adapter dependencies and direct fixture callers. `cargo clippy --locked --workspace --all-targets --message-format short` passed with warnings. S06/S08/S11/S12: typed scope mismatch refused, duplicate and late response fenced, absent withdrawal answered on its own ID, approved revocation removed only the linked parent, the other binding retained its own consumption. The old actor also separates a withdrawal error from generic delivery rejection. `RuntimeEventKind::Operations` is not enabled at legacy receivers. Nonfatal handling here is within the driver; the operation-specific service reductions are section 3.
