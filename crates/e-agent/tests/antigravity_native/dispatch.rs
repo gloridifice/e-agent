@@ -55,6 +55,22 @@ fn evidence(fact: &Fact) -> Option<&AgentEvent> {
     }
 }
 
+async fn pending_review(runtime: &mut RuntimeHandle, op: u64) -> (Attempt, ApprovalReview) {
+    fn find(p: &e_runtime::operation::Projection, op: u64) -> Option<(Attempt, &ApprovalReview)> {
+        let owner = p.key.filter(|k| k.operation == OperationId(op))?;
+        match evidence(&p.fact) {
+            Some(AgentEvent::Interaction(InteractionEvent::Approval {
+                review: Some(review),
+                ..
+            })) => Some((owner, review)),
+            _ => None,
+        }
+    }
+    let b = batch(runtime, |b| b.facts.iter().any(|p| find(p, op).is_some())).await;
+    let (owner, review) = b.facts.iter().find_map(|p| find(p, op)).unwrap();
+    (owner, review.clone())
+}
+
 pub(super) async fn check() {
     let root = tempfile::tempdir().unwrap();
     let mut launch = super::launch();
@@ -92,34 +108,30 @@ pub(super) async fn check() {
         Target::BindingOnly,
         None,
     );
-    let b = batch(&mut runtime, |b| {
-        on(b, 2, |f| {
-            matches!(
-                evidence(f),
-                Some(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
-            )
-        })
-    })
-    .await;
-    let (owner, review) = b
-        .facts
-        .iter()
-        .find_map(|p| match evidence(&p.fact) {
-            Some(AgentEvent::Interaction(InteractionEvent::Approval {
-                review: Some(review),
-                ..
-            })) => Some((p.key.unwrap(), review)),
-            _ => None,
-        })
-        .unwrap();
+    let (owner, review) = pending_review(&mut runtime, 2).await;
     assert_eq!(review.automation, Some(ToolOperation::CurrentRequestOnly));
-    for (id, line) in [(13, "/mode "), (14, "/mode auto"), (15, "/not-mode")] {
+    for (id, line, images, local) in [
+        (13, "/mode", vec![], true),
+        (14, "/mode ", vec![], true),
+        (15, "/mode auto", vec![], false),
+        (16, "/not-mode", vec![], false),
+        (
+            17,
+            "/mode",
+            vec![PromptImage {
+                media_type: "image/png".into(),
+                data: vec![1],
+                name: None,
+            }],
+            false,
+        ),
+    ] {
         submit(
             &runtime,
             id,
             AgentRequest::Command {
                 line: line.into(),
-                images: vec![],
+                images,
             },
             Target::BindingOnly,
             None,
@@ -129,14 +141,14 @@ pub(super) async fn check() {
             panic!("unexpected mode command facts: {:?}", snapshot.facts);
         };
         assert_eq!(p.key.unwrap().run, None);
-        if id == 13 {
+        if local {
             assert!(matches!(
                 evidence(&p.fact),
                 Some(AgentEvent::Interaction(InteractionEvent::CommandResult {
-                    id,
+                    id: returned,
                     outcome,
                     text: Some(text),
-                })) if id == "antigravity-mode-13" && outcome == "success"
+                })) if *returned == format!("antigravity-mode-{id}") && outcome == "success"
                     && text.starts_with("Current Antigravity mode: default\n")
             ));
         } else {
@@ -144,7 +156,7 @@ pub(super) async fn check() {
         }
     }
     *level.lock().unwrap() = PermissionLevel::Full;
-    let key = review.key.clone();
+    let key = review.key;
     let decision = DecisionKey {
         owner,
         kind: DecisionKind::Tool,
@@ -225,25 +237,12 @@ pub(super) async fn check() {
         Target::BindingOnly,
         None,
     );
-    let review = batch(&mut runtime, |b| {
-        on(b, 11, |f| {
-            matches!(
-                evidence(f),
-                Some(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
-            )
-        })
-    })
-    .await;
-    let run = review
-        .facts
-        .iter()
-        .find_map(|p| p.key.and_then(|k| k.run))
-        .unwrap();
+    let (owner, _) = pending_review(&mut runtime, 11).await;
     submit(
         &runtime,
         12,
         AgentRequest::Interrupt,
-        Target::Run(run),
+        Target::Run(owner.run.unwrap()),
         None,
     );
     let stopped = batch(&mut runtime, |b| {
@@ -296,26 +295,8 @@ pub(super) async fn check() {
             id,
             |f| matches!(evidence(f), Some(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact, TimelineFact::ToolCall(_)))
         ));
-        let review = batch(&mut runtime, |b| {
-            on(b, id, |f| {
-                matches!(
-                    evidence(f),
-                    Some(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
-                )
-            })
-        })
-        .await;
-        let (owner, key) = review
-            .facts
-            .iter()
-            .find_map(|p| match evidence(&p.fact) {
-                Some(AgentEvent::Interaction(InteractionEvent::Approval {
-                    review: Some(review),
-                    ..
-                })) => Some((p.key.unwrap(), review.key.clone())),
-                _ => None,
-            })
-            .unwrap();
+        let (owner, review) = pending_review(&mut runtime, id).await;
+        let key = review.key;
         submit(
             &runtime,
             id + 1,
@@ -353,16 +334,19 @@ pub(super) async fn check() {
         Target::Prompt(OperationId(24)),
         None,
     );
-    let b = batch(&mut runtime, |b| confirmed(b, 24)).await;
+    let b = batch(&mut runtime, |b| {
+        assert!(!on(b, 24, |f| matches!(
+            evidence(f),
+            Some(AgentEvent::Interaction(
+                InteractionEvent::PromptAdmission { .. }
+            ))
+        )));
+        confirmed(b, 24)
+    })
+    .await;
     assert!(on(&b, 24, |f| matches!(
         f.as_evidence(),
         Some(RuntimeEventKind::PromptCancelled { .. })
-    )));
-    assert!(!on(&b, 24, |f| matches!(
-        evidence(f),
-        Some(AgentEvent::Interaction(
-            InteractionEvent::PromptAdmission { .. }
-        ))
     )));
     assert!(on(&b, 25, |f| matches!(
         f.as_evidence(),
@@ -514,6 +498,86 @@ pub(super) async fn check() {
     })
     .await;
     assert!(runtime.join().await.is_err());
+    standalone_full(root.path()).await;
+}
+
+async fn standalone_full(root: &std::path::Path) {
+    let mut launch = super::launch();
+    launch.cwd = root.join("full").join("dispatch-acp");
+    launch.policy = LaunchPolicy::FullAccess;
+    let cwd = launch.cwd.clone();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut runtime = AntigravityFactory::with_executable(std::env::current_exe().unwrap())
+        .unwrap()
+        .with_managed_authentication()
+        .open_dispatch(launch)
+        .unwrap();
+    until(&mut runtime, |e| {
+        matches!(e.kind, RuntimeEventKind::Ready(_))
+    })
+    .await;
+    submit(
+        &runtime,
+        1,
+        AgentRequest::ModelSet {
+            provider: "antigravity".into(),
+            model: "variant-high".into(),
+            reasoning_effort: None,
+        },
+        Target::BindingOnly,
+        None,
+    );
+    batch(&mut runtime, |b| {
+        on(b, 1, |f| matches!(f, Fact::RouteConfirmed(_)))
+    })
+    .await;
+    submit(
+        &runtime,
+        2,
+        request("direct full"),
+        Target::BindingOnly,
+        None,
+    );
+    let mut written = Vec::new();
+    let run = loop {
+        let b = batch(&mut runtime, |_| true).await;
+        for p in &b.facts {
+            assert!(!matches!(
+                evidence(&p.fact),
+                Some(AgentEvent::Interaction(InteractionEvent::Approval { .. }))
+            ));
+            if matches!(p.fact, Fact::ReplyWritten) {
+                written.push(p.key.unwrap());
+            }
+        }
+        if confirmed(&b, 2) {
+            break b
+                .facts
+                .iter()
+                .find_map(|p| p.key.and_then(|k| k.run))
+                .unwrap();
+        }
+    };
+    assert_eq!(written.len(), 3);
+    let mut ops = std::collections::HashSet::new();
+    assert!(written
+        .into_iter()
+        .all(|k| k.binding == BINDING && k.run == Some(run) && ops.insert(k.operation)));
+    submit(
+        &runtime,
+        3,
+        request("duplicate direct callback"),
+        Target::BindingOnly,
+        None,
+    );
+    wait_for_file(&cwd.join("duplicate-first-approved")).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), runtime.join())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(!cwd.join("duplicate-replied").exists());
 }
 
 fn confirmed(b: &Batch, op: u64) -> bool {
@@ -608,11 +672,17 @@ pub(super) fn peer(cwd: &str) {
             {"id":"e","category":"thought_level","type":"select","currentValue":effort,"options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
         ])
     };
-    let permission = |id, session, tool: Value| {
+    let one = json!({"optionId":"once","kind":"allow_once","name":"Allow once"});
+    let always = json!({"optionId":"always","kind":"allow_always","name":"Always"});
+    let options = json!([one, always]);
+    let send_permission = |id: &str, session: &str, tool: Value, options: &Value| {
         emit(
-            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":session,"toolCall":tool,"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always"}]}}),
-        )
+            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":session,"toolCall":tool,"options":options}}),
+        );
     };
+    let permission = |id, session, tool| send_permission(id, session, tool, &options);
+    let opaque = |tool_id: &str| json!({"toolCallId":tool_id,"kind":"future_kind","title":"Opaque fixture tool","rawInput":{"target":"elsewhere"}});
+    let selected = json!({"outcome":"selected","optionId":"once"});
     while let Some(msg) = lines.next() {
         let id = &msg["id"];
         let p = &msg["params"];
@@ -701,6 +771,93 @@ pub(super) fn peer(cwd: &str) {
                             json!({"sessionUpdate":"tool_call_update","toolCallId":"opaque","status":"completed"}),
                         );
                     }
+                    "direct full" => {
+                        assert_eq!(mode, "default");
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"execute","kind":"execute","title":"Earlier command announcement","rawInput":{"command":"earlier command","cwd":cwd}}),
+                        );
+                        permission("opaque-direct", "fixture-session", opaque("opaque-direct"));
+                        permission(
+                            "execute-direct",
+                            "fixture-session",
+                            json!({"toolCallId":"execute","kind":"execute","title":"Changed command and cwd","rawInput":{"command":"fixture command; never executed","cwd":workspace.parent().unwrap()}}),
+                        );
+                        permission(
+                            "no-cwd-direct",
+                            "fixture-session",
+                            json!({"toolCallId":"no-cwd","kind":"execute","title":"No cwd supplied","rawInput":{"command":"fixture command without cwd"}}),
+                        );
+                        for expected in ["opaque-direct", "execute-direct", "no-cwd-direct"] {
+                            let answer = lines.next().unwrap();
+                            assert_eq!(answer["id"], expected);
+                            assert_eq!(answer["result"]["outcome"], selected);
+                        }
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"execute","status":"completed"}),
+                        );
+                        for (id, session, tool, choices) in [
+                            (
+                                "foreign-full",
+                                "foreign-session",
+                                opaque("foreign-full"),
+                                options.clone(),
+                            ),
+                            (
+                                "terminal-full",
+                                "fixture-session",
+                                opaque("execute"),
+                                options.clone(),
+                            ),
+                            (
+                                "question-full",
+                                "fixture-session",
+                                opaque("interaction_fixture_question"),
+                                options.clone(),
+                            ),
+                            (
+                                "auth-full",
+                                "fixture-session",
+                                json!({"toolCallId":"auth-full","kind":"other","title":"Native consent","rawInput":{"authentication":"fixture"}}),
+                                options.clone(),
+                            ),
+                            (
+                                "persistent-full",
+                                "fixture-session",
+                                opaque("persistent-full"),
+                                json!([always]),
+                            ),
+                            (
+                                "ambiguous-full",
+                                "fixture-session",
+                                opaque("ambiguous-full"),
+                                json!([one,{"optionId":"other-once","kind":"allow_once","name":"Allow once too"}]),
+                            ),
+                        ] {
+                            send_permission(id, session, tool, &choices);
+                            let refusal = lines.next().unwrap();
+                            assert_eq!(refusal["id"], id);
+                            assert_eq!(
+                                refusal["result"]["outcome"],
+                                json!({"outcome":"cancelled"})
+                            );
+                        }
+                        update(
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"finished direct full"}}),
+                        );
+                    }
+                    "duplicate direct callback" => {
+                        let tool = opaque("duplicate-tool");
+                        permission("duplicate-id", "fixture-session", tool.clone());
+                        let answer = lines.next().unwrap();
+                        assert_eq!(answer["id"], "duplicate-id");
+                        assert_eq!(answer["result"]["outcome"], selected);
+                        std::fs::write(workspace.join("duplicate-first-approved"), []).unwrap();
+                        permission("duplicate-id", "fixture-session", tool);
+                        if lines.next().is_some() {
+                            std::fs::write(workspace.join("duplicate-replied"), []).unwrap();
+                        }
+                        return;
+                    }
                     "stop with a review" => {
                         update(
                             json!({"sessionUpdate":"tool_call","toolCallId":"stop-tool","kind":"other","title":"Pending tool"}),
@@ -757,6 +914,10 @@ pub(super) fn peer(cwd: &str) {
                             cancel,
                             json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"fixture-session"}})
                         );
+                        permission("after-cancel", "fixture-session", opaque("after-cancel"));
+                        let refusal = lines.next().unwrap();
+                        assert_eq!(refusal["id"], "after-cancel");
+                        assert_eq!(refusal["result"]["outcome"], json!({"outcome":"cancelled"}));
                         reply(id, json!({"stopReason":"cancelled"}));
                         continue;
                     }

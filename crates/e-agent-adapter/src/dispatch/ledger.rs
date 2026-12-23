@@ -707,7 +707,9 @@ impl<P: Protocol> Ledger<P> {
                         facts.push(binding_projection(*event)?);
                         continue;
                     }
-                    Maintain(_) | RefuseReverse { .. } => return Err(uncertain()),
+                    Maintain(_) | RefuseReverse { .. } | LocalToolDecision { .. } => {
+                        return Err(uncertain());
+                    }
                     Project(k, _)
                     | Admit(k)
                     | Ready(k, ..)
@@ -727,7 +729,9 @@ impl<P: Protocol> Ledger<P> {
                     return Err(uncertain());
                 }
                 match effect {
-                    Binding(_) | Maintain(_) | RefuseReverse { .. } => return Err(uncertain()),
+                    Binding(_) | Maintain(_) | RefuseReverse { .. } | LocalToolDecision { .. } => {
+                        return Err(uncertain());
+                    }
                     Project(_, fact) if Some(key) == candidate => {
                         let held = &mut self.entries.get_mut(&key.operation).unwrap().settlement;
                         if held.len() >= e_runtime::EVENT_CAPACITY
@@ -864,8 +868,8 @@ impl<P: Protocol> Ledger<P> {
         self.out.push::<P>(ready, &[])?;
         Ok(wake)
     }
-    fn native_id(&mut self) -> Result<OperationId> {
-        if self.seen.len() >= 65536 || !self.out.room::<P>(Lane::Ordinary) {
+    fn native_id(&mut self, lane: Lane) -> Result<OperationId> {
+        if self.seen.len() >= 65536 || !self.out.room::<P>(lane) {
             return Err(uncertain());
         }
         loop {
@@ -877,7 +881,7 @@ impl<P: Protocol> Ledger<P> {
         }
     }
     fn observe_run(&mut self, backend: BackendId) -> Result<()> {
-        let id = self.native_id()?;
+        let id = self.native_id(Lane::Ordinary)?;
         let owner = self.gate.observe_run(id).map_err(fault)?;
         let mut entry = Entry::new(Mode::Exchange, None);
         entry.prompt_limit =
@@ -902,7 +906,7 @@ impl<P: Protocol> Ledger<P> {
             .get(&Slot::Ping)
             .and_then(|h| h.maintenance)
             .ok_or_else(uncertain)?;
-        let id = self.native_id()?;
+        let id = self.native_id(Lane::Ordinary)?;
         let owner = self
             .gate
             .reserve(id, Target::BindingOnly, Class::Query)
@@ -928,14 +932,67 @@ impl<P: Protocol> Ledger<P> {
             local: None,
         })
     }
+    fn local_tool_decision(
+        &mut self,
+        table: &Features<P>,
+        source: Slot,
+        decision: DecisionKey,
+        deadline: Instant,
+    ) -> Result<Queued> {
+        let slot = Slot::ToolDecision;
+        let build = table
+            .routes
+            .hooks
+            .get(&slot)
+            .and_then(|h| h.local_tool_decision)
+            .ok_or_else(uncertain)?;
+        let target = Target::Run(decision.owner.run.ok_or_else(uncertain)?);
+        if self.retiring
+            || self.slots.get(&decision.owner.operation) != Some(&source)
+            || self.gate.foreground() != Some(decision.owner)
+            || decision.kind != DecisionKind::Tool
+            || deadline <= Instant::now()
+        {
+            return Err(uncertain());
+        }
+        let scope = Scope::Decision(decision.clone());
+        P::validate(&self.state, slot, target, Some(&scope)).map_err(|_| uncertain())?;
+        let id = self.native_id(Lane::Control)?;
+        let owner = self
+            .gate
+            .reserve(id, target, Class::Answer(decision.clone()))
+            .map_err(fault)?;
+        let bytes = build(P::domain(&mut self.state, slot), owner.key, &decision)?;
+        if bytes.is_empty() || bytes.len() > P::MAX_FRAME {
+            return Err(uncertain());
+        }
+        // The binding gate revokes this local authority on closure, stop or retirement.
+        let (_, auth) = Revoker::issue(owner.key.binding, id, scope);
+        let step = self.gate.queue(owner).map_err(fault)?;
+        self.out.reserve(id, Lane::Control)?;
+        self.slots.insert(id, slot);
+        self.entries.insert(
+            id,
+            Entry {
+                auth: Some(auth),
+                ..Entry::new(Mode::Answer, Some(deadline))
+            },
+        );
+        Ok(Queued {
+            write: Write::Operation(step, bytes),
+            deadline,
+            local: None,
+        })
+    }
     fn reduce(
         &mut self,
         shared: &Shared<P>,
         incoming: Incoming<P>,
-        frames: &mut Vec<Queued>,
+        frames: &mut Vec<(Lane, Queued)>,
     ) -> Result<Vec<oneshot::Sender<()>>> {
         let routes = &shared.table.routes;
         let notification = matches!(incoming, Incoming::Notification(..));
+        let reverse = matches!(incoming, Incoming::Reverse(..));
         let (slot, owner, cause, msg) = match incoming {
             Incoming::Response(id, msg) => {
                 let Some(&step) = self.pending.get(&id) else {
@@ -971,6 +1028,7 @@ impl<P: Protocol> Ledger<P> {
         let view = View::new(cause, &self.gate, &self.slots, &self.entries);
         let mut effects = vec![];
         let mut maintenance = None;
+        let mut local_decision = None;
         for effect in owner(P::domain(&mut self.state, slot), &view, Some(&msg))? {
             match effect {
                 Effect::Maintain(token) if notification && maintenance.is_none() => {
@@ -980,11 +1038,20 @@ impl<P: Protocol> Ledger<P> {
                     if frames.len() >= e_runtime::CONTROL_CAPACITY || deadline <= Instant::now() {
                         return Err(uncertain());
                     }
-                    frames.push(Queued {
-                        write: Write::Refusal { token, stop: None },
-                        deadline,
-                        local: None,
-                    });
+                    frames.push((
+                        Lane::Control,
+                        Queued {
+                            write: Write::Refusal { token, stop: None },
+                            deadline,
+                            local: None,
+                        },
+                    ));
+                }
+                Effect::LocalToolDecision { decision, deadline }
+                    if reverse && local_decision.is_none() =>
+                {
+                    effects.push(Effect::Open(decision.clone()));
+                    local_decision = Some((decision, deadline));
                 }
                 other => effects.push(other),
             }
@@ -1005,7 +1072,13 @@ impl<P: Protocol> Ledger<P> {
             if self.retiring {
                 return Err(uncertain());
             }
-            frames.push(self.maintenance(&shared.table, token)?);
+            frames.push((Lane::Ordinary, self.maintenance(&shared.table, token)?));
+        }
+        if let Some((decision, deadline)) = local_decision {
+            frames.push((
+                Lane::Control,
+                self.local_tool_decision(&shared.table, slot, decision, deadline)?,
+            ));
         }
         Ok(wake)
     }
@@ -1093,12 +1166,13 @@ impl<P: Protocol> Context<P> {
     pub(super) fn reduce(&self, incoming: Incoming<P>) -> Result<()> {
         let mut frames = vec![];
         let wakes = self.change(|l| l.reduce(&self.0, incoming, &mut frames))?;
-        for frame in frames {
-            let lane = match frame.write {
-                Write::Refusal { .. } => &self.0.control,
-                Write::Operation(..) => &self.0.ordinary,
+        for (lane, frame) in frames {
+            let tx = match lane {
+                Lane::Control => &self.0.control,
+                Lane::Ordinary => &self.0.ordinary,
+                Lane::Stop => return Err(uncertain()),
             };
-            lane.try_send(frame).map_err(|_| uncertain())?;
+            tx.try_send(frame).map_err(|_| uncertain())?;
         }
         for w in wakes {
             let _ = w.send(());
