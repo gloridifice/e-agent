@@ -9,6 +9,8 @@ pub(super) struct Runs {
     steer: Option<Steering>,
     stop: Option<Stop>,
     retired: VecDeque<String>,
+    rejected: Option<Attempt>,
+    pub(super) reviews: reverse::Reviews,
     pub compact: Option<controls::Compaction>,
 }
 
@@ -40,6 +42,7 @@ struct Stop {
     key: Attempt,
     native: String,
     ack: bool,
+    writer_check: Arc<tokio::sync::Notify>,
 }
 
 impl Runs {
@@ -60,12 +63,54 @@ impl Runs {
                         steer.key == key && run.native.as_deref() == Some(&steer.native)
                     })
             }
-            Slot::Interrupt => self
-                .stop
-                .as_ref()
-                .is_some_and(|stop| stop.key == key && run.native.as_deref() == Some(&stop.native)),
+            Slot::Interrupt => self.stop.as_ref().is_some_and(|stop| {
+                if stop.key != key || run.native.as_deref() != Some(&stop.native) {
+                    return false;
+                }
+                // Only a wake-up: refuse_reverse rechecks actual SDK commitment.
+                stop.writer_check.notify_one();
+                true
+            }),
             _ => false,
         }
+    }
+
+    pub(super) fn stopping(&self, owner: Attempt) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.key.run == owner.run)
+    }
+
+    pub(super) fn reverse_owner(
+        &self,
+        session: &Session,
+        view: &View<'_>,
+        params: &Value,
+    ) -> Option<(Attempt, bool)> {
+        self.current
+            .as_ref()
+            .filter(|run| {
+                view.committed(run.key)
+                    && run.result.is_none()
+                    && params["threadId"] == &*session.thread
+                    && run
+                        .native
+                        .as_deref()
+                        .is_some_and(|turn| params["turnId"] == turn)
+            })
+            .map(|run| {
+                (
+                    run.key,
+                    run.level == Some(e_runtime::PermissionLevel::Automatic),
+                )
+            })
+    }
+
+    pub(super) fn completed_item(&self, item: &str) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|run| run.items.get(item))
+            .is_some_and(|item| item.state == ItemState::Completed)
     }
 
     fn remember(&mut self, id: String) {
@@ -114,6 +159,7 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                     });
                     runs.steer = None;
                     runs.stop = None;
+                    runs.rejected = None;
                     Ok(frame)
                 })
                 .and_then(|r| r)
@@ -128,45 +174,89 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
     })
 }
 
-pub(super) fn interrupt(_: Context, lease: Lease<Interrupt>, _: Interrupt) -> sdk::Workflow {
+pub(super) fn interrupt(ctx: Context, mut lease: Lease<Interrupt>, _: Interrupt) -> sdk::Workflow {
     Box::pin(async move {
         let key = lease.key();
         let target = lease
             .wait_for(|state| {
+                if state.runs.rejected.is_some_and(|p| p.run == key.run) {
+                    return Some(None);
+                }
                 state
                     .runs
                     .current
                     .as_ref()
-                    .filter(|run| run.key.run == key.run && run.result.is_none())
-                    .and_then(|run| run.native.clone())
+                    .filter(|run| run.key.run == key.run)
+                    .and_then(|run| {
+                        if run.result.is_some() {
+                            Some(None)
+                        } else {
+                            run.native.clone().map(Some)
+                        }
+                    })
             })
             .await;
-        let result = target.and_then(|target| {
-            lease
-                .transition(|domain| {
-                    let Domain::Run(session, runs) = domain else {
-                        unreachable!()
-                    };
-                    let frame = native_frame(
-                        session.thread.clone(),
-                        key,
-                        1,
-                        "turn/interrupt",
-                        json!({"threadId": &*session.thread,"turnId":target}),
-                    )?;
-                    runs.stop = Some(Stop {
-                        key,
-                        native: target,
-                        ack: false,
-                    });
-                    Ok(frame)
-                })
-                .and_then(|r| r)
-        });
-        match result {
-            Ok(frame) => lease.stage_and_transfer(frame).await,
-            Err(error) => lease.fail(error),
+        let target = match target {
+            Ok(Some(target)) => target,
+            Ok(None) => {
+                return lease.finish(Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::NoForeground,
+                    observed_revision: 0,
+                }))
+            }
+            Err(error) => return lease.fail(error),
+        };
+        let writer_check = Arc::new(tokio::sync::Notify::new());
+        let result = lease
+            .transition(|domain| {
+                let Domain::Run(session, runs) = domain else {
+                    unreachable!()
+                };
+                let frame = native_frame(
+                    session.thread.clone(),
+                    key,
+                    1,
+                    "turn/interrupt",
+                    json!({"threadId": &*session.thread,"turnId":target}),
+                )?;
+                runs.stop = Some(Stop {
+                    key,
+                    native: target,
+                    ack: false,
+                    writer_check: writer_check.clone(),
+                });
+                Ok(frame)
+            })
+            .and_then(|r| r);
+        let frame = match result {
+            Ok(frame) => frame,
+            Err(error) => return lease.fail(error),
+        };
+        let deadline = frame.deadline;
+        // Keep the RPC association in the ledger while we queue exact denials.
+        // The native server can wait for a denial before replying to interrupt.
+        let queued = {
+            let exchange = lease.exchange(frame);
+            tokio::pin!(exchange);
+            tokio::select! {
+                biased;
+                result = &mut exchange => result,
+                _ = writer_check.notified() => Ok(()),
+            }
+        };
+        if let Err(error) = queued {
+            return lease.fail(error);
         }
+        let tokens = match ctx.read(|state| state.runs.reviews.stop_tokens(key)) {
+            Ok(tokens) => tokens,
+            Err(error) => return lease.fail(error),
+        };
+        for token in tokens {
+            if let Err(error) = lease.refuse_reverse(token, deadline).await {
+                return lease.fail(error);
+            }
+        }
+        lease.handoff()
     })
 }
 
@@ -202,7 +292,7 @@ pub(super) fn register_prompt(h: &mut Hooks) {
     transfer_hooks(h);
     h.handle(Selector::Turn, notice);
     h.handle(Selector::Closed, closed);
-    h.handle(Selector::Reverse, reverse);
+    h.handle(Selector::Reverse, reverse::receive);
     h.response(prompt_reply);
 }
 
@@ -226,14 +316,6 @@ fn closed(domain: Domain<'_>, _: &View<'_>, msg: Option<&Message>) -> Result<sdk
         return Err(fault("Codex closed the attached thread"));
     }
     Ok(vec![])
-}
-
-fn reverse(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
-    // SDK cannot send a correlated native refusal/automatic answer without host ingress.
-    // Retire rather than ignore the callback or write outside of the actual writer.
-    Err(uncertain(
-        "Codex reverse request cannot be serviced by the staged worker",
-    ))
 }
 
 fn client_id(key: Attempt) -> String {
@@ -519,6 +601,7 @@ fn prompt_reply(
         }
         Ok(_) => return Err(uncertain("Codex acknowledged input for a different thread")),
         Err(code @ -32602..=-32600) if run.native.is_none() => {
+            runs.rejected = Some(run.key);
             runs.current = None;
             return Ok(vec![Effect::RejectedBeforeAdmission(
                 step,
@@ -566,6 +649,9 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
     let (Domain::Run(session, runs), Some(Message::Notice(method, params))) = (domain, msg) else {
         unreachable!()
     };
+    if method == "serverRequest/resolved" {
+        return runs.reviews.resolved(session, params, view.stopping());
+    }
     if params["threadId"] != &*session.thread {
         return Ok(vec![]);
     }
@@ -643,27 +729,30 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
                     return Ok(vec![]);
                 }
                 run.result = Some(scoped.turn.status);
+                effects.extend(runs.reviews.turn_ended(key, view.stopping()));
                 run.finish_retry(step, &scoped.turn, &mut effects);
                 for item in &scoped.turn.items {
-                    run.item(session, item, true, &mut effects)?;
+                    run.item(session, step, item, true, &mut effects)?;
                 }
                 run.candidate(session, links, &mut effects)?;
                 runs.remember(native.into());
             }
         }
         _ if run.native.as_deref() != Some(native) || run.result.is_some() => {}
-        "item/started" | "item/completed" => run
-            .item(
-                session,
-                &params["item"],
-                method == "item/completed",
-                &mut effects,
-            )
-            .map(|resumed| {
-                if resumed {
-                    run.recover_retry(step, &mut effects);
-                }
-            })?,
+        "item/started" | "item/completed" => {
+            let item = &params["item"];
+            let id = item["id"]
+                .as_str()
+                .filter(|id| protocol::valid_id(id))
+                .ok_or_else(|| fault("Invalid Codex item identity"))?;
+            let completed = method == "item/completed";
+            if !run.items.get(id).is_some_and(|old| {
+                old.state == ItemState::Completed || !completed && old.state == ItemState::Started
+            }) {
+                effects.extend(runs.reviews.item(key, id, item, completed, view.stopping()));
+            }
+            run.item(session, step, item, completed, &mut effects)?;
+        }
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
             let delta: Delta = decode_value(params.clone())?;
             let item = item_entry(&mut run.items, &delta.item_id)?;
@@ -716,10 +805,11 @@ impl Foreground {
     fn item(
         &mut self,
         session: &Session,
+        prompt_step: sdk::Step,
         item: &Value,
         completed: bool,
         out: &mut sdk::Effects,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let id = item["id"]
             .as_str()
             .ok_or_else(|| fault("Invalid Codex item identity"))?;
@@ -730,7 +820,7 @@ impl Foreground {
         let display_id = format!("{turn}:{id}");
         let entry = item_entry(&mut self.items, id)?;
         if entry.state == ItemState::Completed || !completed && entry.state == ItemState::Started {
-            return Ok(false);
+            return Ok(());
         }
         let step = entry.step;
         entry.state = if completed {
@@ -756,14 +846,14 @@ impl Foreground {
                 }
                 self.steering_ready(session, out);
             }
-            return Ok(false);
+            return Ok(());
         }
         if item["type"] == "subAgentActivity" {
             out.push(Effect::Project(
                 key,
                 evidence(RuntimeEventKind::NativeCollaboration),
             ));
-            return Ok(false);
+            return Ok(());
         }
         if session.shared && compaction_item(item).is_some() {
             entry.compaction = true;
@@ -789,7 +879,7 @@ impl Foreground {
                     }),
                 ));
             }
-            return Ok(false);
+            return Ok(());
         }
         let tool = protocol::tool_call(item, display_id.clone(), entry.tool.as_ref());
         let changed = tool != entry.tool;
@@ -802,6 +892,9 @@ impl Foreground {
                     .or_else(|| protocol::tool_result(item, display_id, &tail, truncated))
             })
             .flatten();
+        if resumed {
+            self.recover_retry(prompt_step, out);
+        }
         for fact in [
             tool.filter(|_| changed).map(|invocation| invocation.fact()),
             final_fact,
@@ -814,7 +907,7 @@ impl Foreground {
                 evidence(project_fact(session.shared, item, fact)),
             ));
         }
-        Ok(resumed)
+        Ok(())
     }
 }
 

@@ -1,5 +1,6 @@
 //! Stage 2 endpoint. Do not feed operation batches to the ordered ingress actor.
 mod controls;
+mod reverse;
 mod turn;
 
 use std::{
@@ -43,14 +44,19 @@ struct Session {
     guidance: Vec<String>,
     permissions: Option<crate::CodexPermissions>,
     live_turn_policy: bool,
+    local_environment: bool,
+    command_approvals: bool,
 }
 
 impl Session {
-    fn turn_level(&self) -> Option<e_runtime::PermissionLevel> {
+    fn level(&self) -> Option<e_runtime::PermissionLevel> {
         self.permissions
             .as_ref()
-            .filter(|_| self.live_turn_policy)
             .map(crate::CodexPermissions::level)
+    }
+
+    fn turn_level(&self) -> Option<e_runtime::PermissionLevel> {
+        self.live_turn_policy.then(|| self.level()).flatten()
     }
 }
 
@@ -79,7 +85,11 @@ struct Rpc {
 enum Message {
     Reply(ValueOrError),
     Notice(String, Value),
-    Reverse,
+    Reverse {
+        id: Id,
+        method: String,
+        params: Value,
+    },
 }
 
 type ValueOrError = std::result::Result<Value, i64>;
@@ -96,7 +106,12 @@ impl Protocol for Codex {
 
     fn domain(s: &mut State, slot: Slot) -> Domain<'_> {
         match slot {
-            Slot::Prompt | Slot::Steer | Slot::Interrupt => Domain::Run(&s.session, &mut s.runs),
+            Slot::Prompt
+            | Slot::Steer
+            | Slot::Interrupt
+            | Slot::ToolDecision
+            | Slot::Answers
+            | Slot::CancelQuestions => Domain::Run(&s.session, &mut s.runs),
             Slot::ModelGet | Slot::ModelSet => Domain::Route(&s.session, &mut s.route),
             Slot::Compact => Domain::Compact(&s.session, &mut s.runs),
             Slot::ListSessions | Slot::McpGet | Slot::McpReload | Slot::ExportHistory => {
@@ -110,7 +125,7 @@ impl Protocol for Codex {
         s: &State,
         slot: Slot,
         target: Target,
-        _: Option<&Scope>,
+        scope: Option<&Scope>,
     ) -> std::result::Result<(), Refusal> {
         if slot == Slot::Interrupt
             && s.runs
@@ -130,6 +145,15 @@ impl Protocol for Codex {
                 "Operation is not available on this Codex binding",
             )));
         }
+        if matches!(
+            slot,
+            Slot::ToolDecision | Slot::Answers | Slot::CancelQuestions
+        ) && !s.runs.reviews.validate(target, scope)
+        {
+            return Err(Refusal::Failed(blocked(
+                "Codex decision is no longer pending for this binding",
+            )));
+        }
         Ok(())
     }
 
@@ -139,9 +163,27 @@ impl Protocol for Codex {
                 Slot::Prompt | Slot::Steer | Slot::Interrupt => {
                     s.runs.permitted(&s.session, key, slot)
                 }
+                Slot::ToolDecision | Slot::Answers | Slot::CancelQuestions => {
+                    s.runs.reviews.permitted(&s.session, key)
+                }
                 Slot::ModelSet => s.route.target.as_ref().is_some_and(|p| p.key == key),
                 _ => true,
             }
+    }
+
+    fn take_refusal(s: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
+        s.runs.reviews.take_refusal(token)
+    }
+
+    fn reply_written(
+        domain: Domain<'_>,
+        decision: &e_runtime::operation::DecisionKey,
+    ) -> Result<Vec<InteractionEvent>> {
+        let Domain::Run(_, runs) = domain else {
+            unreachable!()
+        };
+        let stopping = runs.stopping(decision.owner);
+        Ok(runs.reviews.reply_written(decision, stopping))
     }
 
     fn bytes(fact: &Fact) -> usize {
@@ -227,6 +269,8 @@ fn allowed(session: &Session, slot: Slot) -> bool {
     match slot {
         Slot::Steer | Slot::Compact => session.shared && session.sandbox.is_none(),
         Slot::ModelSet => session.shared,
+        Slot::ToolDecision => session.command_approvals && session.sandbox.is_none(),
+        Slot::Answers | Slot::CancelQuestions => session.sandbox.is_none(),
         Slot::ExportHistory | Slot::ListSessions | Slot::McpGet | Slot::McpReload => {
             session.sandbox.is_none()
         }
@@ -261,11 +305,10 @@ fn table() -> Result<Arc<Features<Codex>>> {
                 compact: Supported(handler(controls::compact, controls::register_compact)),
                 compaction_route: Unsupported,
                 reload: Unsupported,
-                // Reverse-call migration is blocked on worker-owned replies in the SDK.
-                decide_approval: Unsupported,
+                decide_approval: Supported(handler(reverse::decide, |_| {})),
                 approval_answer: Unsupported,
-                answer_questions: Unsupported,
-                cancel_questions: Unsupported,
+                answer_questions: Supported(handler(reverse::answer, |_| {})),
+                cancel_questions: Supported(handler(reverse::cancel, |_| {})),
                 mcp: McpSlots {
                     get: Supported(handler(controls::mcp_get, controls::register_read)),
                     save: Unsupported,
@@ -346,7 +389,7 @@ async fn run(
         _ = endpoint.shutdown.wait_for(|b| *b) => None,
         result = timeout_at(budget.deadline().into(), async {
             startup.start(&mut wire, &launch, factory.delegated_child).await?;
-            startup.output.send(None, RuntimeEventKind::Ready(staged_capabilities(&startup))).await
+            startup.output.send(None, RuntimeEventKind::Ready(startup.capabilities())).await
         }) => {
             Some(result.map_err(|_| uncertain("Codex startup deadline elapsed")).and_then(|r| r))
         },
@@ -369,6 +412,8 @@ async fn run(
                 .managed
                 .as_ref()
                 .is_some_and(|(_, eligible)| *eligible),
+            local_environment: startup.local_environment,
+            command_approvals: startup.command_approvals,
         },
         route: controls::Route {
             current: startup.current,
@@ -396,15 +441,35 @@ async fn run(
                             },
                             Message::Reply(result),
                         ),
-                        Frame::Request { .. } => {
-                            Incoming::Reverse(vec![Selector::Reverse], Message::Reverse)
-                        }
-                        Frame::Notification { method, params } => {
+                        Frame::Request { id, method, params } => Incoming::Reverse(
+                            vec![Selector::Reverse],
+                            Message::Reverse { id, method, params },
+                        ),
+                        Frame::Notification { method, mut params } => {
+                            match method.as_str() {
+                                "item/started" | "item/completed" => {
+                                    if let Some(item) = params.get_mut("item") {
+                                        protocol::discard_image_result(item);
+                                    }
+                                }
+                                "turn/started" | "turn/completed" => {
+                                    if let Some(items) = params
+                                        .pointer_mut("/turn/items")
+                                        .and_then(Value::as_array_mut)
+                                    {
+                                        for item in items {
+                                            protocol::discard_image_result(item);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
                             let selector = match method.as_str() {
                                 "thread/settings/updated" => Selector::Settings,
                                 "thread/closed" => Selector::Closed,
                                 "turn/started"
                                 | "turn/completed"
+                                | "serverRequest/resolved"
                                 | "item/started"
                                 | "item/completed"
                                 | "error"
@@ -438,13 +503,6 @@ async fn run(
         return Err(uncertain("Codex retired before orderly shutdown"));
     }
     Ok(())
-}
-
-fn staged_capabilities(startup: &Actor) -> Capabilities {
-    let mut caps = startup.capabilities();
-    caps.approvals = unqualified("Reverse decisions are not available on the staged Codex worker");
-    caps.questions = caps.approvals.clone();
-    caps
 }
 
 fn native_frame(

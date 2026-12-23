@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use e_adapter_codex::CodexFactory;
+use e_adapter_codex::{CodexFactory, CodexPermissions};
 use e_runtime::{
     agent::*,
     mcp::{McpEvent, McpRequest},
@@ -31,6 +31,8 @@ async fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("app-server") => peer(),
         Some("installed") => installed().await,
+        Some("loopback") => loopback().await,
+        Some("stop-reviews") => reverse_during_stop().await,
         None => {
             for echo_first in [true, false] {
                 steering(echo_first).await;
@@ -39,9 +41,13 @@ async fn main() {
             early_stop_and_restricted().await;
             linked_stop().await;
             conflicting_route().await;
-            retirement_without_replay("reverse-blocked").await;
             retirement_without_replay("peer-exit").await;
             legacy_reviews().await;
+            staged_reviews(false).await;
+            staged_reviews(true).await;
+            reverse_during_stop().await;
+            definitive_rejections().await;
+            retry_clock().await;
         }
         _ => panic!("unknown fixture mode"),
     }
@@ -168,7 +174,7 @@ async fn path_exists(dir: &Workspace, flag: &str) {
         }
     })
     .await
-    .expect("peer did not produce its synchronization flag");
+    .unwrap_or_else(|_| panic!("peer did not produce {flag}"));
 }
 
 async fn clean(mut handle: RuntimeHandle) {
@@ -528,6 +534,7 @@ async fn early_stop_and_restricted() {
     })
     .await;
     dir.flag("release-interrupt");
+    path_exists(&dir, "restricted-declined").await;
     until(&mut handle, |p| has(p, 2, is_idle)).await;
     submit(&handle, 5, input("next ordinary"), Target::BindingOnly);
     until(&mut handle, |p| has(p, 5, is_idle)).await;
@@ -737,6 +744,451 @@ async fn installed() {
     }
 }
 
+async fn loopback() {
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").expect("isolated loopback CODEX_HOME"));
+    let route = std::env::var("E_CODEX_LOOPBACK").expect("loopback endpoint required");
+    assert!(route
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|v| v.parse::<u16>().ok())
+        .is_some());
+    let config = fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(config.contains(&format!("base_url = \"{route}/v1\"")));
+    let exe = CodexFactory::locate_executable().expect("installed Codex executable");
+    let dir = Workspace::new("installed-loopback");
+    let mut request = launch(&dir);
+    request.initial_route = Some(ModelSelection {
+        provider: "offline".into(),
+        model: "gpt-5.5".into(),
+        reasoning_effort: None,
+    });
+    let mut handle = CodexFactory::new(exe)
+        .with_shared_steering()
+        .with_approval_review()
+        .open_dispatch_managed(request, CodexPermissions::new(PermissionLevel::Manual))
+        .unwrap();
+    ready(&mut handle).await;
+    for (id, prompt) in [
+        (1, "Staged loopback input one"),
+        (2, "Staged loopback input two"),
+    ] {
+        submit(&handle, id, input(prompt), Target::BindingOnly);
+        let mut admitted = false;
+        let mut answer = false;
+        until(&mut handle, |p| {
+            admitted |= has(p, id, |k| matches!(k, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission { expects_run: true, .. }))));
+            answer |= has(p, id, |k| matches!(k, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if matches!(&record.fact, timeline::TimelineFact::AssistantMessage { text, .. } if text.contains(&format!("staged-loopback-answer-{id}")))));
+            has(p, id, is_idle)
+        }).await;
+        assert!(admitted && answer);
+    }
+    let (_, witness) = Revoker::issue(BINDING, OperationId(3), Scope::Control);
+    handle
+        .command_sender()
+        .try_submit(
+            CommandEnvelope {
+                operation: OperationId(3),
+                command: RuntimeCommand::NativeControl(NativeControl::Compact {
+                    instructions: String::new(),
+                }),
+            },
+            Target::BindingOnly,
+            Some(witness),
+            None,
+        )
+        .unwrap();
+    let mut compacted = false;
+    until(&mut handle, |p| {
+        compacted |= has(p, 3, |k| matches!(k, RuntimeEventKind::NativeCompaction(_)));
+        has(p, 3, |k| {
+            matches!(k, RuntimeEventKind::NativeControlFinished)
+        })
+    })
+    .await;
+    assert!(
+        compacted,
+        "compact settlement must carry the completed native item"
+    );
+    clean(handle).await;
+    println!("Installed Codex managed dispatch: two owned turns and explicit native compaction over loopback");
+}
+
+fn review_command(key: ApprovalKey, decision: ApprovalDecision) -> RuntimeCommand {
+    agent(AgentRequest::DecideApproval { key, decision })
+}
+
+fn reviewed(batch: &Batch) -> (&Projection, &ApprovalReview) {
+    batch
+        .facts
+        .iter()
+        .find_map(|p| match p.fact.as_evidence() {
+            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                InteractionEvent::Approval {
+                    review: Some(review),
+                    ..
+                },
+            ))) => Some((p, review)),
+            _ => None,
+        })
+        .expect("visible approval")
+}
+
+async fn next_review(handle: &mut RuntimeHandle) -> (DecisionKey, ApprovalReview) {
+    let batch = until(handle, |p| {
+        matches!(
+            p.fact.as_evidence(),
+            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                InteractionEvent::Approval { .. }
+            )))
+        )
+    })
+    .await;
+    let (p, review) = reviewed(&batch);
+    (
+        DecisionKey {
+            owner: p.key.unwrap(),
+            kind: DecisionKind::Tool,
+            request: review.key.request_id.clone(),
+        },
+        review.clone(),
+    )
+}
+
+fn scoped(handle: &RuntimeHandle, id: u64, key: DecisionKey, cmd: RuntimeCommand, revoked: bool) {
+    let (revoker, witness) = Revoker::issue(BINDING, OperationId(id), Scope::Decision(key.clone()));
+    handle
+        .command_sender()
+        .try_submit(
+            CommandEnvelope {
+                operation: OperationId(id),
+                command: cmd,
+            },
+            Target::Run(key.owner.run.unwrap()),
+            Some(witness),
+            None,
+        )
+        .unwrap();
+    if revoked {
+        revoker.revoke();
+    }
+}
+
+async fn refused(handle: &mut RuntimeHandle, id: u64) {
+    until(handle, |p| {
+        p.key.is_some_and(|k| k.operation == OperationId(id))
+            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+    })
+    .await;
+}
+
+async fn written(handle: &mut RuntimeHandle, id: u64) {
+    until(handle, |p| {
+        p.key.is_some_and(|k| k.operation == OperationId(id))
+            && matches!(p.fact, Fact::ReplyWritten)
+    })
+    .await;
+}
+
+async fn staged_reviews(child: bool) {
+    let dir = Workspace::new(if child {
+        "child-reviews"
+    } else {
+        "staged-reviews"
+    });
+    let levels = CodexPermissions::new(PermissionLevel::Full);
+    let factory = if child {
+        CodexFactory::new(std::env::current_exe().unwrap())
+            .with_approval_review()
+            .for_delegated_child()
+    } else {
+        fixture()
+    };
+    let mut handle = factory
+        .open_dispatch_managed(launch(&dir), levels.clone())
+        .unwrap();
+    assert!(ready(&mut handle).await.full_access);
+    submit(&handle, 1, input("reviews"), Target::BindingOnly);
+    for (index, expected) in [
+        ToolOperation::CurrentRequestOnly,
+        ToolOperation::CurrentRequestOnly,
+        ToolOperation::Grant,
+        ToolOperation::CurrentRequestOnly,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (key, review) = next_review(&mut handle).await;
+        assert_eq!(review.automation, Some(expected));
+        let approve = review_command(review.key.clone(), ApprovalDecision::Approve);
+        let id = 10 + index as u64;
+        if index == 0 {
+            scoped(&handle, 20, key.clone(), approve.clone(), true);
+            refused(&mut handle, 20).await;
+            let mut wrong = review.key.clone();
+            wrong.binding.epoch += 1;
+            scoped(
+                &handle,
+                21,
+                key.clone(),
+                review_command(wrong, ApprovalDecision::Approve),
+                false,
+            );
+            refused(&mut handle, 21).await;
+            assert_eq!(dir.writes("reverse reply"), 0);
+        }
+        if index == 3 {
+            levels.set(PermissionLevel::Manual);
+            scoped(&handle, 22, key.clone(), approve, false);
+            refused(&mut handle, 22).await;
+            assert_eq!(dir.writes("reverse reply"), 3);
+            scoped(
+                &handle,
+                id,
+                key,
+                review_command(review.key, ApprovalDecision::Deny),
+                false,
+            );
+        } else {
+            scoped(&handle, id, key, approve, false);
+        }
+        // Do not wait past the next review if the native peer resolves before flush.
+        // The next_review loop intentionally ignores unrelated receipt batches.
+    }
+    let (key, review) = next_review(&mut handle).await;
+    assert!(matches!(
+        review.automation,
+        Some(ToolOperation::Command { .. })
+    ));
+    levels.set(PermissionLevel::Full);
+    scoped(
+        &handle,
+        14,
+        key,
+        review_command(review.key, ApprovalDecision::Approve),
+        false,
+    );
+    until(&mut handle, |p| has(p, 1, is_idle)).await;
+    assert_eq!(dir.writes("reverse reply"), 9);
+    levels.set(PermissionLevel::Automatic);
+    submit(&handle, 2, input("automatic profile"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 2, is_idle)).await;
+    levels.set(PermissionLevel::Manual);
+    submit(&handle, 3, input("manual profile"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 3, is_idle)).await;
+    assert_eq!(dir.writes("turn/start"), 3);
+    clean(handle).await;
+}
+
+async fn reverse_during_stop() {
+    let dir = Workspace::new("stop-reviews");
+    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    ready(&mut handle).await;
+    submit(&handle, 1, input("ask questions"), Target::BindingOnly);
+    for (attempt, expected) in [(2, "answer"), (3, "cancel")] {
+        let ask = until(&mut handle, |p| {
+            has(p, 1, |k| {
+                matches!(
+                    k,
+                    RuntimeEventKind::Agent(AgentEvent::Interaction(
+                        InteractionEvent::Question { .. }
+                    ))
+                )
+            })
+        })
+        .await;
+        let (owner, id) = ask
+            .facts
+            .iter()
+            .find_map(|p| match p.fact.as_evidence() {
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Question { request_id, .. },
+                ))) => Some((p.key.unwrap(), request_id.clone())),
+                _ => None,
+            })
+            .unwrap();
+        let key = DecisionKey {
+            owner,
+            request: id.clone(),
+            kind: DecisionKind::Questions,
+        };
+        let cmd = if expected == "answer" {
+            let bad = agent(AgentRequest::AnswerQuestions {
+                request_id: id.clone(),
+                answers: vec![QuestionAnswer {
+                    id: "q".into(),
+                    custom: Some("free text forbidden".into()),
+                    selected: vec![],
+                }],
+            });
+            scoped(&handle, 90, key.clone(), bad, false);
+            refused(&mut handle, 90).await;
+            assert_eq!(dir.writes("reverse reply"), 0);
+            agent(AgentRequest::AnswerQuestions {
+                request_id: id,
+                answers: vec![QuestionAnswer {
+                    id: "q".into(),
+                    custom: None,
+                    selected: vec!["Choice".into()],
+                }],
+            })
+        } else {
+            agent(AgentRequest::CancelQuestions { request_id: id })
+        };
+        scoped(&handle, attempt, key, cmd, false);
+        path_exists(&dir, expected).await;
+        written(&mut handle, attempt).await;
+        dir.flag(&format!("release-{expected}"));
+    }
+    let (key, approval) = next_review(&mut handle).await;
+    handle
+        .command_sender()
+        .try_interrupt(OperationId(4), Target::Run(key.owner.run.unwrap()))
+        .unwrap();
+    let done = until(&mut handle, |p| has(p, 1, is_idle)).await;
+    assert!(done.facts.iter().any(|p| has(p, 1, |k| matches!(k, RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })) if key == &approval.key))));
+    assert_eq!(dir.writes("turn/interrupt"), 1);
+    assert_eq!(dir.writes("reverse reply"), 4);
+    submit(&handle, 5, input("normal after stop"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 5, is_idle)).await;
+    clean(handle).await;
+}
+
+async fn definitive_rejections() {
+    let dir = Workspace::new("reject-foreground");
+    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    ready(&mut handle).await;
+    submit(&handle, 1, input("rejected prompt"), Target::BindingOnly);
+    path_exists(&dir, "awaiting-reject").await;
+    handle
+        .command_sender()
+        .try_interrupt(OperationId(2), Target::Prompt(OperationId(1)))
+        .unwrap();
+    dir.flag("release-reject");
+    let mut denied = [false; 2];
+    while denied.iter().any(|v| !v) {
+        for p in batch(&mut handle).await.facts {
+            assert!(
+                matches!(p.fact, Fact::Reserved | Fact::Refused(_)),
+                "rejection must not invent admission or settlement: {p:?}"
+            );
+            match (p.key.unwrap().operation.0, p.fact) {
+                (1, Fact::Refused(Refusal::Failed(_))) => denied[0] = true,
+                (
+                    2,
+                    Fact::Refused(Refusal::Unavailable {
+                        reason: HoldReason::NoForeground,
+                        ..
+                    }),
+                ) => denied[1] = true,
+                _ => {}
+            }
+        }
+    }
+    let (_, witness) = Revoker::issue(BINDING, OperationId(3), Scope::Control);
+    handle
+        .command_sender()
+        .try_submit(
+            CommandEnvelope {
+                operation: OperationId(3),
+                command: RuntimeCommand::NativeControl(NativeControl::Compact {
+                    instructions: String::new(),
+                }),
+            },
+            Target::BindingOnly,
+            Some(witness),
+            None,
+        )
+        .unwrap();
+    refused(&mut handle, 3).await;
+    submit(
+        &handle,
+        4,
+        input("ordinary after rejections"),
+        Target::BindingOnly,
+    );
+    until(&mut handle, |p| has(p, 4, is_idle)).await;
+    assert_eq!(dir.writes("thread/compact/start"), 1);
+    assert_eq!(dir.writes("turn/interrupt"), 0);
+    assert_eq!(dir.writes("turn/start"), 2);
+    clean(handle).await;
+}
+
+async fn retry_clock() {
+    let dir = Workspace::new("retry-clock");
+    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    ready(&mut handle).await;
+    submit(&handle, 1, input("quiet then retries"), Target::BindingOnly);
+    until(&mut handle, |p| {
+        has(p, 1, |k| {
+            matches!(
+                k,
+                RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptAdmission { .. }
+                ))
+            )
+        })
+    })
+    .await;
+
+    tokio::time::pause();
+    // The peer is a separate OS process; keep Tokio from auto-advancing when only
+    // its pipes and a test timer are pending. Every clock jump below is explicit.
+    let guard = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await
+        }
+    });
+    tokio::time::advance(Duration::from_secs(61 * 60)).await;
+    submit(
+        &handle,
+        2,
+        input("competing prompt must not be sent"),
+        Target::BindingOnly,
+    );
+    until(&mut handle, |p| {
+        p.key.is_some_and(|key| key.operation == OperationId(2))
+            && matches!(
+                p.fact,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::Busy,
+                    ..
+                })
+            )
+    })
+    .await;
+
+    dir.flag("begin-first-retry");
+    until(&mut handle, |p| {
+        has(p, 1, |k| matches!(k, RuntimeEventKind::Retrying(true)))
+    })
+    .await;
+    dir.flag("recover-first-retry");
+    until(&mut handle, |p| has(p, 1, |k| matches!(k, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if matches!(&record.fact, timeline::TimelineFact::RetryFinished { outcome: timeline::LifecycleOutcome::Success, .. })))).await;
+    tokio::time::advance(Duration::from_secs(301)).await;
+    dir.flag("begin-second-retry");
+    until(&mut handle, |p| {
+        has(p, 1, |k| matches!(k, RuntimeEventKind::Retrying(true)))
+    })
+    .await;
+    tokio::time::advance(Duration::from_secs(299)).await;
+    dir.flag("repeat-second-retry");
+    until(&mut handle, |p| {
+        has(p, 1, |k| matches!(k, RuntimeEventKind::Retrying(true)))
+    })
+    .await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    guard.abort();
+    assert_eq!(
+        tokio::time::timeout(WAIT, handle.join())
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind,
+        RuntimeErrorKind::Uncertain
+    );
+    assert_eq!(dir.writes("turn/start"), 1);
+}
+
 fn send(value: Value) {
     println!("{value}");
     io::stdout().flush().unwrap();
@@ -787,11 +1239,14 @@ fn log(method: &str) {
 fn peer() {
     let mode = fs::read_to_string("case").unwrap();
     let restricted = mode == "restricted";
+    let managed_reviews = matches!(mode.as_str(), "staged-reviews" | "child-reviews");
+    let stop_reviews = mode == "stop-reviews";
     let cwd = std::env::current_dir().unwrap();
     let thread = json!({"id":THREAD,"cwd":cwd,"preview":"fixture","status":{"type":"idle"},"createdAt":1,"environments":[{"environmentId":"local","cwd":cwd}]});
     let models: Vec<_> = [MODEL, OTHER].into_iter().map(|model| json!({"model":model,"displayName":model,"description":"","hidden":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":""}]})).collect();
     let mut review_id = 0;
     let mut steer_id = None;
+    let mut stop_id = None;
     let mut turns = 0;
     for line in io::stdin().lock().lines() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -809,6 +1264,10 @@ fn peer() {
                     assert_eq!(p["sandbox"], "read-only");
                     assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["ephemeral"], true);
+                }
+                if mode == "child-reviews" {
+                    assert_eq!(p["config"]["agents.enabled"], false);
+                    assert_eq!(p["config"]["features.multi_agent_v2"], false);
                 }
                 reply(
                     id,
@@ -839,12 +1298,17 @@ fn peer() {
                     json!({"threadId":THREAD,"threadSettings":{"model":model,"modelProvider":"fixture","effort":"high"}}),
                 );
                 if mode != "conflict" {
+                    send(json!({"id":id,"method":"account/chatgptAuthTokens/refresh"}));
                     fs::write("settings-only", "1").unwrap();
                     wait("release-settings");
                     reply(id, json!({}));
                 }
             }
             "thread/compact/start" => {
+                if mode == "reject-foreground" {
+                    send(json!({"id":id,"error":{"code":-32602,"message":"fixture refusal"}}));
+                    continue;
+                }
                 reply(id, json!({}));
                 fs::write("compact-ack", "1").unwrap();
                 wait("release-compact");
@@ -870,16 +1334,59 @@ fn peer() {
                         wait("release-id");
                         turn_notice("turn/started", &native, "inProgress", vec![]);
                         reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                        review(2, &cwd);
                         continue;
                     }
                 }
                 if mode == "peer-exit" {
                     return;
                 }
+                if mode == "reject-foreground" && turns == 1 {
+                    fs::write("awaiting-reject", "1").unwrap();
+                    wait("release-reject");
+                    send(json!({"id":id,"error":{"code":-32602,"message":"fixture refusal"}}));
+                    continue;
+                }
+                if managed_reviews {
+                    let reviewer = if turns == 2 { "auto_review" } else { "user" };
+                    assert_eq!(p["approvalsReviewer"], reviewer);
+                    assert_eq!(
+                        p["approvalPolicy"],
+                        if turns == 1 { "never" } else { "on-request" }
+                    );
+                    assert_eq!(
+                        p["sandboxPolicy"],
+                        if turns == 1 {
+                            json!({"type":"dangerFullAccess"})
+                        } else {
+                            json!({"type":"readOnly","networkAccess":false})
+                        }
+                    );
+                }
                 reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
-                if mode == "reverse-blocked" {
-                    send(json!({"id":777,"method":"account/chatgptAuthTokens/refresh"}));
-                } else if mode == "legacy-reviews" {
+                if mode == "retry-clock" {
+                    for flag in [
+                        "begin-first-retry",
+                        "recover-first-retry",
+                        "begin-second-retry",
+                        "repeat-second-retry",
+                    ] {
+                        wait(flag);
+                        if flag == "recover-first-retry" {
+                            notify(
+                                "item/agentMessage/delta",
+                                json!({"threadId":THREAD,"turnId":native,"itemId":"assistant","delta":"Resumed"}),
+                            );
+                        } else {
+                            notify(
+                                "error",
+                                json!({"threadId":THREAD,"turnId":native,"willRetry":true,"error":{"message":"Temporary native failure"}}),
+                            );
+                        }
+                    }
+                } else if stop_reviews && turns == 1 {
+                    question(1);
+                } else if mode == "legacy-reviews" || managed_reviews && turns == 1 {
                     review_id = 1;
                     review(review_id, &cwd);
                 } else {
@@ -924,6 +1431,10 @@ fn peer() {
             "turn/interrupt" => {
                 assert_eq!(p["threadId"], THREAD);
                 assert_eq!(p["turnId"], "turn-1");
+                if stop_reviews {
+                    stop_id = Some(id.clone());
+                    continue;
+                }
                 if mode == "linked-stop" {
                     turn_notice("turn/completed", "turn-1", "interrupted", vec![]);
                     reply(
@@ -940,7 +1451,50 @@ fn peer() {
                 wait("release-interrupt");
                 turn_notice("turn/completed", "turn-1", "interrupted", vec![]);
             }
-            "reverse reply" if mode == "legacy-reviews" => {
+            "reverse reply" if mode == "controls" => {
+                assert_eq!(id, &json!("e-op-2-1"));
+                assert_eq!(msg["error"]["code"], -32601);
+            }
+            "reverse reply" if restricted => {
+                assert_eq!(id, &json!(2));
+                assert_eq!(msg["result"], json!({"decision":"decline"}));
+                fs::write("restricted-declined", "1").unwrap();
+            }
+            "reverse reply" if stop_reviews => match id.as_u64().unwrap() {
+                1 => {
+                    assert_eq!(
+                        msg["result"],
+                        json!({"answers":{"q":{"answers":["Choice"]}}})
+                    );
+                    fs::write("answer", "1").unwrap();
+                    wait("release-answer");
+                    question(2);
+                }
+                2 => {
+                    assert_eq!(msg["result"], json!({"answers":{}}));
+                    fs::write("cancel", "1").unwrap();
+                    wait("release-cancel");
+                    review(5, &cwd);
+                    question(3);
+                }
+                5 => {
+                    assert!(
+                        stop_id.is_some(),
+                        "only refuse the owned review after stop was written"
+                    );
+                    assert_eq!(msg["result"], json!({"decision":"decline"}));
+                }
+                3 => {
+                    assert_eq!(msg["result"], json!({"answers":{}}));
+                    turn_notice("turn/completed", "turn-1", "interrupted", vec![]);
+                    reply(
+                        &stop_id.take().expect("interrupt must precede the denials"),
+                        json!({}),
+                    );
+                }
+                _ => unreachable!(),
+            },
+            "reverse reply" if mode == "legacy-reviews" || managed_reviews => {
                 assert_eq!(id, &json!(review_id));
                 match review_id {
                     1 | 2 | 5 => assert_eq!(msg["result"], json!({"decision":"accept"})),
@@ -968,6 +1522,15 @@ fn peer() {
     }
 }
 
+fn question(id: u32) {
+    send(
+        json!({"id":id,"method":"item/tool/requestUserInput","params":{
+            "threadId":THREAD,"turnId":"turn-1","itemId":format!("q-{id}"),
+            "questions":[{"id":"q","header":"Selection","question":"Choose one","options":[{"label":"Choice","description":"Fixture"}]}]
+        }}),
+    );
+}
+
 fn review(id: u32, cwd: &std::path::Path) {
     let mut p = json!({"threadId":THREAD,"turnId":"turn-1","itemId":format!("tool-{id}")});
     let mut method = "item/commandExecution/requestApproval";
@@ -983,6 +1546,10 @@ fn review(id: u32, cwd: &std::path::Path) {
             });
             if id == 9 {
                 p["environmentId"] = json!("external");
+            }
+            if id == 1 {
+                p["approvalId"] = json!("opaque-callback-identity");
+                p["additionalPermissions"] = json!({"network":{"enabled":true}});
             }
         }
         2 => method = "item/fileChange/requestApproval",

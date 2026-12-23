@@ -101,6 +101,7 @@ pub(crate) fn one_time_callback(
                     "approvalId",
                     "commandActions",
                     "availableDecisions",
+                    "additionalPermissions",
                     "proposedExecpolicyAmendment",
                     "proposedNetworkPolicyAmendments",
                 ],
@@ -142,6 +143,11 @@ pub(crate) fn one_time_callback(
             }
             fields.push(field(name, text));
         }
+    }
+    if supplied("additionalPermissions") {
+        // Accept the current command, never the proposed rule or a grant for
+        // later commands. Unknown permission overlays are not qualified.
+        permission_fields(&params["additionalPermissions"], &mut fields)?;
     }
     let mut review = ApprovalReview {
         automation: Some(e_runtime::ToolOperation::CurrentRequestOnly),
@@ -549,8 +555,8 @@ pub(crate) fn approval_response(grant: &Option<Value>, decision: ApprovalDecisio
     }
 }
 
-pub(crate) async fn decline(wire: &mut Wire, id: Id, method: &str) -> Result<(), RuntimeError> {
-    let result = match method {
+pub(crate) fn refusal_result(method: &str) -> Option<Value> {
+    Some(match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             json!({"decision":"decline"})
         }
@@ -559,9 +565,15 @@ pub(crate) async fn decline(wire: &mut Wire, id: Id, method: &str) -> Result<(),
         "item/tool/call" => {
             json!({"contentItems":[{"type":"inputText","text":"Host tool is not registered for this binding"}],"success":false})
         }
-        _ => return wire.refuse(id).await,
-    };
-    wire.reply(id, result).await
+        _ => return None,
+    })
+}
+
+pub(crate) async fn decline(wire: &mut Wire, id: Id, method: &str) -> Result<(), RuntimeError> {
+    match refusal_result(method) {
+        Some(result) => wire.reply(id, result).await,
+        None => wire.refuse(id).await,
+    }
 }
 
 pub(crate) fn answers(
