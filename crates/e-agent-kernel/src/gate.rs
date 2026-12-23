@@ -362,6 +362,33 @@ impl OperationGate {
         e.restoring = required;
         Ok(())
     }
+    /// A denied, unwritten continuation may leave a previously proven selection
+    /// step in effect. Only its still-restoring compaction can take over.
+    pub fn yield_selection_restoration(&mut self, owner: Owner) -> Result<bool> {
+        let e = self.check(owner)?;
+        let Class::Selection(parent) = e.class else {
+            return Ok(false);
+        };
+        if self.fenced
+            || !e.restoring
+            || !e.effect
+            || !matches!(e.phase, Phase::Queued | Phase::Proven)
+        {
+            return Ok(false);
+        }
+        let Some(parent) = self.entries.get_mut(&parent).filter(|p| {
+            p.class == Class::Compaction
+                && p.owner.key.run == owner.key.run
+                && p.restoring
+                && !p.candidate
+                && p.phase != Phase::Held
+        }) else {
+            return Ok(false);
+        };
+        parent.window = false;
+        self.retire(owner)?;
+        Ok(true)
+    }
     pub fn queue(&mut self, owner: Owner) -> Result<Step> {
         self.queue_step(owner, false)
     }

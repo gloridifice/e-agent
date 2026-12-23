@@ -32,17 +32,41 @@ pub(super) struct Pending {
     reply: Option<RpcRecord>,
     original: Option<ModelSelection>,
     restore: Option<ModelSelection>,
-    stop: Option<Attempt>,
-    stop_verified: bool,
+    stop: Option<Stop>,
+}
+struct Stop {
+    key: Attempt,
+    phase: StopPhase,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopPhase {
+    Waiting,
+    Aborting,
+    Verify,
+    Verified,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Capture,
     Override,
     Compact,
+    Finalize,
     RestoreModel,
     RestoreEffort,
     Verify,
+}
+impl Pending {
+    fn can_abort(&self) -> bool {
+        self.stage == Stage::Compact && self.start && self.end.is_none()
+    }
+
+    fn can_finalize(&self) -> bool {
+        self.end.is_some()
+            || matches!(
+                self.stage,
+                Stage::Finalize | Stage::RestoreModel | Stage::RestoreEffort | Stage::Verify
+            )
+    }
 }
 
 pub(super) struct Domain<'a> {
@@ -60,9 +84,7 @@ impl State {
             p.key.operation == owner
                 && p.key.run.map(Target::Run) == Some(target)
                 && p.original.is_some()
-                && p.stage == Stage::Compact
-                && p.start
-                && p.end.is_none()
+                && p.can_abort()
                 && p.stop.is_none()
         })
     }
@@ -91,7 +113,7 @@ impl State {
     pub fn permits_stop(&self, key: Attempt) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|p| p.stop == Some(key) && key.run == p.key.run)
+            .is_some_and(|p| p.stop.as_ref().is_some_and(|stop| stop.key == key))
     }
     pub fn permit_recovery(
         &self,
@@ -136,6 +158,12 @@ impl State {
                     == Some((session, method))
             })
     }
+}
+
+fn confirmed_idle(data: &Value) -> bool {
+    data["isStreaming"] == false
+        && data["isCompacting"] == false
+        && data["pendingMessageCount"].as_u64() == Some(0)
 }
 
 fn domain(d: super::Domain<'_>) -> Result<Domain<'_>> {
@@ -239,7 +267,6 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
             original: None,
             restore: None,
             stop: None,
-            stop_verified: false,
         });
         Ok(())
     })??;
@@ -252,7 +279,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
     )
     .await?;
     let snapshot = current_state(&snapshot, &session)
-        .filter(|data| route::native_idle(data))
+        .filter(|data| confirmed_idle(data))
         .ok_or_else(uncertain)?;
     let baseline = route::selection(snapshot).ok_or_else(uncertain)?;
     // Bare compaction still needs an owned state fence after an abort.
@@ -291,7 +318,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
                 )
                 .await?;
                 selected = current_state(&data, &session).is_some_and(|data| {
-                    route::native_idle(data)
+                    confirmed_idle(data)
                         && data["model"]["provider"] == want.provider
                         && data["model"]["id"] == want.model
                 });
@@ -320,6 +347,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
     let (location, end) = lease.transition(|d| {
         let d = domain(d)?;
         let p = d.state.active.as_mut().ok_or_else(uncertain)?;
+        p.stage = Stage::Finalize;
         Ok((d.projector.compaction_location(), p.end.take()))
     })??;
     let completion = if compacted {
@@ -332,6 +360,21 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
         None
     };
     lease.wait_for_recovery().await?;
+    lease
+        .wait_for(|state| {
+            state
+                .compact
+                .active
+                .as_ref()
+                .filter(|p| {
+                    p.key == key
+                        && p.stop
+                            .as_ref()
+                            .is_none_or(|stop| stop.phase != StopPhase::Aborting)
+                })
+                .map(|_| ())
+        })
+        .await?;
     if configured {
         let route = lease.transition(|d| {
             domain(d)?
@@ -376,7 +419,12 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
                 .compact
                 .active
                 .as_ref()
-                .filter(|p| p.key == key && (p.stop.is_none() || p.stop_verified))
+                .filter(|p| {
+                    p.key == key
+                        && p.stop
+                            .as_ref()
+                            .is_none_or(|stop| stop.phase == StopPhase::Verified)
+                })
                 .map(|_| ())
         })
         .await?;
@@ -492,14 +540,13 @@ fn response(
     }
     if p.stage == Stage::Verify {
         let data = current_state(record, &session)
-            .filter(|data| route::native_idle(data))
+            .filter(|data| confirmed_idle(data))
             .ok_or_else(uncertain)?;
-        if let Some(expected) = &p.restore {
-            if !route::same_selection(data, expected) || view.restoration(p.key).is_none() {
-                return Err(uncertain());
-            }
-            effects.push(Effect::Restored(p.key));
+        let expected = p.restore.as_ref().ok_or_else(uncertain)?;
+        if !route::same_selection(data, expected) || view.restoration(p.key).is_none() {
+            return Err(uncertain());
         }
+        effects.push(Effect::Restored(p.key));
         effects.push(Effect::Candidate(p.key, Settlement::LocalInput, vec![]));
         effects.extend(
             d.projector
@@ -508,8 +555,12 @@ fn response(
                 .map(|event| Effect::Project(p.key, agent(event))),
         );
         p.finished = true;
-        if view.stopping() {
-            p.stop = view.active(Slot::Interrupt).next();
+        if view.stopping() && p.stop.is_none() {
+            let key = view.active(Slot::Interrupt).next().ok_or_else(uncertain)?;
+            p.stop = Some(Stop {
+                key,
+                phase: StopPhase::Waiting,
+            });
         }
     }
     if p.reply.replace(record.clone()).is_some() {
@@ -529,32 +580,50 @@ pub(super) async fn interrupt(lease: &mut OpLease<Pi, Interrupt>) -> Result<()> 
             .as_mut()
             .filter(|p| p.key.run == key.run)
             .ok_or_else(uncertain)?;
-        p.stop = Some(key);
+        let stop = p.stop.get_or_insert(Stop {
+            key,
+            phase: StopPhase::Waiting,
+        });
+        if stop.key != key {
+            return Err(uncertain());
+        }
         Ok(())
     })??;
-    // A committed compact RPC can emit its start after the stop is accepted.
-    // Do not wait for finalization while the operation is still becoming abortable.
-    let abort = lease
+    // The committed compact RPC may report start after stop admission.
+    lease
         .wait_for(|state| {
-            let p = state
+            state
                 .compact
                 .active
                 .as_ref()
-                .filter(|p| p.stop == Some(key))?;
-            if p.finished || p.end.is_some() {
-                Some(false)
-            } else if p.stage == Stage::Compact && p.start {
-                Some(true)
-            } else {
-                None
-            }
+                .filter(|p| p.can_abort() || p.can_finalize())
+                .map(|_| ())
         })
         .await?;
-    if abort {
-        let frame = lease.transition(|d| {
-            d.wire
-                .frame(RpcCommand::Abort { id: None }, Duration::from_secs(12))
-        })??;
+    let abort = lease.transition(|d| {
+        let DomainState::Stop(_, state, _) = d.feature else {
+            return Err(uncertain());
+        };
+        let p = state.active.as_mut().ok_or_else(uncertain)?;
+        let abort = p.can_abort();
+        let stop = p
+            .stop
+            .as_mut()
+            .filter(|stop| stop.key == key)
+            .ok_or_else(uncertain)?;
+        stop.phase = if abort {
+            StopPhase::Aborting
+        } else {
+            StopPhase::Verify
+        };
+        abort
+            .then(|| {
+                d.wire
+                    .frame(RpcCommand::Abort { id: None }, Duration::from_secs(12))
+            })
+            .transpose()
+    })??;
+    if let Some(frame) = abort {
         lease.exchange(frame).await?;
     }
     lease
@@ -581,23 +650,26 @@ pub(super) fn stop_response(
     step: Step,
     reply: &RpcRecord,
 ) -> Result<Effects> {
-    let p = state
-        .active
+    let p = state.active.as_mut().ok_or_else(uncertain)?;
+    let stop = p
+        .stop
         .as_mut()
-        .filter(|p| p.stop == Some(step.key))
+        .filter(|stop| stop.key == step.key)
         .ok_or_else(uncertain)?;
-    match reply.string("command") {
-        Some("abort") if reply.bool("success") == Some(true) => {}
-        Some("get_state")
+    match (stop.phase, reply.string("command")) {
+        (StopPhase::Aborting, Some("abort")) if reply.bool("success") == Some(true) => {
+            stop.phase = StopPhase::Verify;
+        }
+        (StopPhase::Verify, Some("get_state"))
             if p.finished
                 && current_state(reply, session).is_some_and(|data| {
-                    route::native_idle(data)
+                    confirmed_idle(data)
                         && p.restore
                             .as_ref()
                             .is_some_and(|expected| route::same_selection(data, expected))
                 }) =>
         {
-            p.stop_verified = true;
+            stop.phase = StopPhase::Verified;
         }
         _ => return Err(uncertain()),
     }
