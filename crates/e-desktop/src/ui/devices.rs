@@ -4,9 +4,8 @@ use e_client::{
     directory::{ServerId, WorkspaceKey},
 };
 use e_native_ui::components::{
-    action::{Variant, button_with, sized_button},
+    action::{Variant, button_with},
     form::{self, Toggle},
-    surface::ControlSize,
     tooltip,
 };
 use e_runtime::{lan::discovery, remote::HostCommand as Host};
@@ -125,24 +124,6 @@ fn inline_details(name: &str, detail: impl Into<SharedString>, cx: &App) -> Div 
         .gap_y(px(2.))
         .child(div().max_w_full().child(name.to_owned()))
         .child(form::description(detail, cx).max_w_full())
-}
-
-fn device_card(
-    id: impl Into<ElementId>,
-    name: &str,
-    detail: String,
-    w: &mut Window,
-    cx: &Cx,
-) -> Stateful<Div> {
-    sized_button(w, cx, id, Variant::Default, ControlSize::Large)
-        .tab_index(0)
-        .w_full()
-        .justify_start()
-        .py(px(9.))
-        .gap(px(10.))
-        .child(glyph(Glyph::Monitor, 17.))
-        .tooltip(cards::detail_tip(format!("{name} · {detail}")))
-        .child(cards::identity(name, detail, cx))
 }
 
 fn action(
@@ -523,7 +504,7 @@ impl Desktop {
             .id(("devices-page", p.page as usize))
             .flex_1()
             .min_h_0()
-            .w_full()
+            .row_gutter()
             .overflow_y_scroll()
             .track_scroll(&p.scroll)
             .gap(px(8.))
@@ -537,7 +518,7 @@ impl Desktop {
         body = match p.page {
             Page::Connect => self.pairing_panel(body, p, w, cx),
             Page::Share => self.sharing_panel(body, p, w, cx),
-            Page::Manage => self.connected_panel(body, p, w, cx),
+            Page::Manage => self.connected_panel(body.gap(px(12.)), p, w, cx),
         };
         let mut panel = column()
             .flex_1()

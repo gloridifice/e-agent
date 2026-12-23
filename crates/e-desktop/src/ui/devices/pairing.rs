@@ -181,17 +181,17 @@ impl Desktop {
                     .text_color(rgb(c.text_secondary)).child(glyph(Glyph::Radar, 26.))
                     .child(if data.discovering { tr("正在查找附近的设备…", "Looking for devices…") } else { tr("未发现新的设备", "No new devices found") })
                     .child(form::description(tr("请确认对方已在同一局域网开启共享。", "Check that sharing is on and both devices are on the same network."), cx).text_center()));
+                return body;
             }
+            let mut devices = column().flex_none().gap(px(12.));
             for (peer, addr) in hosts {
                 let addr = *addr;
-                body = body.child(
-                    device_card(
-                        format!("device-use-{}", peer.fingerprint.to_ascii_lowercase()),
-                        &peer.name,
-                        addr.to_string(),
-                        w,
-                        cx,
-                    )
+                let id = format!("device-use-{}", peer.fingerprint.to_ascii_lowercase());
+                let contents = row()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(glyph(Glyph::Monitor, 16.))
+                    .child(cards::identity(&peer.name, addr.to_string(), cx))
                     .child(
                         row()
                             .flex_none()
@@ -200,11 +200,24 @@ impl Desktop {
                             .text_color(rgb(c.accent))
                             .child(tr("连接", "Connect"))
                             .child(glyph(Glyph::ChevronRight, 14.)),
-                    )
-                    .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
+                    );
+                devices = devices.child(
+                    button(w, cx, id)
+                        .tab_index(0)
+                        .w_full()
+                        .p_0()
+                        .rounded(px(crate::theme::radius(cx).lg.into()))
+                        .tooltip(cards::detail_tip(format!("{} · {addr}", peer.name)))
+                        .child(
+                            e_native_ui::components::surface::panel(cx)
+                                .bg(transparent_black())
+                                .shadow(vec![])
+                                .child(contents),
+                        )
+                        .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
                 );
             }
-            return body;
+            return body.child(devices);
         }
         let back = button(w, cx, "device-back")
             .tab_index(0)
@@ -312,8 +325,7 @@ impl Desktop {
                         }
                     }),
                 )
-                .tab_index(0)
-                .focus_visible(move |b| b.bg(rgb(c.hover))),
+                .tab_index(0),
             )
             .child(controls().child(action(
                 "device-connect",

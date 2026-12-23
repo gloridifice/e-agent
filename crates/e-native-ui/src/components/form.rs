@@ -94,17 +94,21 @@ impl Toggle {
         let base = property_row()
             .id(self.id.clone())
             .aria_label(self.label.clone())
-            .rounded(ControlSize::Default.radius(cx));
+            .interactive_row(cx);
         let (base, over) = if self.disabled {
             (base.opacity(0.55).cursor_default(), 0.)
         } else {
-            let (over, listen) = super::motion::hover(&self.id, w, cx);
+            let (hovered, listen) = hover_state(&self.id, w);
+            let over = w.with_element_namespace("toggle-hover", |w| {
+                fade(self.id.clone(), hovered, 150., w, cx)
+            });
             (
                 base.cursor_pointer()
                     .on_hover(listen)
                     .on_click(change)
-                    .bg(rgb(c.text).opacity(0.035 * over))
-                    .active(|s| s.bg(rgb(c.text).opacity(0.08))),
+                    .bg(rgb(c.text).opacity(0.06 * over))
+                    .focus_visible(|s| s.bg(rgb(c.hover)))
+                    .active(|s| s.bg(rgb(c.text).opacity(0.10))),
                 over,
             )
         };

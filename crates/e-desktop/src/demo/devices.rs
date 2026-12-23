@@ -212,7 +212,23 @@ impl Demo {
                 data.outgoing.retain(|v| v.server != id);
                 data.projects.retain(|p| p.key.server != id);
             }
+            DeviceCommand::Host(HostCommand::Decide { request, allow }) => {
+                let Some(index) = host.pending.iter().position(|c| c.request == request) else {
+                    return;
+                };
+                let consent = host.pending.remove(index);
+                if allow {
+                    if consent.remember {
+                        host.trusted.push(consent.peer.clone());
+                    }
+                    host.incoming.push(consent.peer);
+                }
+            }
+            DeviceCommand::Host(HostCommand::Disconnect { fingerprint }) => {
+                host.incoming.retain(|v| v.fingerprint != fingerprint);
+            }
             DeviceCommand::Host(HostCommand::Revoke { fingerprint }) => {
+                host.incoming.retain(|v| v.fingerprint != fingerprint);
                 host.trusted.retain(|v| v.fingerprint != fingerprint);
             }
             DeviceCommand::Disconnect(id) => {

@@ -52,11 +52,12 @@ pub fn control_fill(cx: &App, hover: f32) -> Rgba {
 }
 
 fn panel_surface<T: Styled>(frame: T, cx: &App) -> T {
+    let colors = theme::colors(cx);
     frame
         .min_w_0()
-        .bg(control_fill(cx, 0.))
-        .text_color(rgb(theme::colors(cx).text))
-        .rounded(ControlSize::Default.radius(cx))
+        .bg(rgb(colors.surface))
+        .text_color(rgb(colors.text))
+        .rounded(px(theme::radius(cx).lg.into()))
         .border_0()
         .inset_stroke(cx)
 }
@@ -80,6 +81,19 @@ pub(super) fn inset(ink: Rgba) -> BoxShadow {
 }
 
 pub trait Surface: Styled + Sized {
+    /// Extend the hit area without shifting content. Apply to auto-width rows
+    /// and their scrolling viewport so its clip includes the same gutter.
+    fn row_gutter(self) -> Self {
+        let gutter = px(8.);
+        self.mx(-gutter).px(gutter)
+    }
+
+    fn interactive_row(self, cx: &App) -> Self {
+        self.row_gutter()
+            .py(px(4.))
+            .rounded(ControlSize::Default.radius(cx))
+    }
+
     fn inset_stroke(mut self, cx: &App) -> Self {
         let ink = rgb(theme::colors(cx).text).opacity(0.04);
         self.style()

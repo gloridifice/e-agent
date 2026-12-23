@@ -82,7 +82,7 @@ Use the Windows package below to test local dictation. Packaging [builds both CP
 
 ## Native desktop (Windows)
 
-For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below. Run `cargo run --locked -p e-desktop --example components` to explore the [native gallery](../../crates/e-desktop/examples/components.rs). It uses the application's controls and bundled presets without starting the service or saving settings. Open **Control states** to exercise step limits, disabled switches and a draft-dependent action. Try the bundled presets, 75–200% zoom, both languages and reduced motion, then check the same controls in the desktop mock for focus and layout interactions.
+For UI changes, follow the [desktop style guide](desktop-style.md) and check the result with the fixtures below. Run `cargo run --locked -p e-native-ui --example components` to explore the [native gallery](../../crates/e-native-ui/examples/components.rs). It uses the application's controls and bundled presets without starting the service or saving settings. Open **Control states** to exercise step limits, disabled switches and a draft-dependent action. Try the bundled presets, 75–200% zoom, both languages and reduced motion, then check the same controls in the desktop mock for focus and layout interactions.
 
 Declare new GPUI icons in [`define_icons!`](../../crates/e-native-ui/src/icons.rs) and use `Glyph::Name` instead of `IconName::Name` so the desktop binary embeds the SVG.
 
@@ -251,6 +251,8 @@ Release binaries from a clean checkout. Workspace packages share a version and a
 
 Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks release versions and builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04).
 
+[Warm release caches](../../.github/workflows/warm-release-cache.yml) runs the non-publishing release matrix on `master` after dependency or workflow changes. Run it manually on `master` before tagging if caches have expired or the toolchain has changed. Only `master` saves these caches; release tags, Preview and pull requests can restore compatible entries. A cache miss does not skip any build or qualification step.
+
 Stable and Preview release notes start with direct links to the three `e-desktop-` downloads: Windows x64 Setup (recommended), Windows x64 portable ZIP and the Apple Silicon DMG. Use `TUIONLY_` archives for terminal-only installations. `UPDATER_` archives are not manual installers.
 
 Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The builder extracts the finished archive and runs both executables with `--help`. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the speech helpers, the service and app-local Visual C++ runtime. A client update ZIP includes the speech helpers but excludes the service and shared runtime; the full update ZIP includes all of them. The Windows x64 client checks its compiled channel against signed manifests by default (Stable via GitHub Latest, Preview via recent GitHub prereleases). It can replace Desktop in place only when every companion and service file is unchanged and IPC matches. Otherwise install the full package manually after a clean shutdown. The updater does not modify Setup registration, PATH, licenses or user data. macOS does not use the Windows updater.
@@ -270,6 +272,8 @@ Before the first stable desktop tag:
 3. Review the signed release inputs before approving the signing environment. The stable job compares each component's build inputs against the last stable signed `latest.json`. It preserves the revision and verified prior bytes of unchanged components. The client includes both `e` and `e-desktop`; both link the server library, so shared library edits can advance both revisions. The shared runtime DLL belongs to the service for replacement purposes. The package version identifies the release; `builtVersion` identifies the original component build.
 
 The publish job alone gets repository write permission. It verifies the signature and package digests, generates release notes and `SHA256SUMS`, uploads a draft, downloads and checks its contents, then publishes. On failure inspect the draft; do not make an unverified draft public. Rerun the publication job with the same signed artifacts after removing a failed draft.
+
+On a stable release page, select **View full changelog** below the version heading to expand the changelog.
 
 To publish a stable binary release, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag:
 

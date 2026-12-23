@@ -1,4 +1,4 @@
-//! Run with `cargo run -p e-desktop --example components`.
+//! Run with `cargo run --locked -p e-native-ui --example components`.
 use e_native_ui::Glyph as Icon;
 use e_native_ui::{
     NativeAssets,
@@ -961,6 +961,7 @@ impl Render for Gallery {
             .child(
                 column()
                     .id(("scroll", self.page))
+                    .row_gutter()
                     .flex_1()
                     .overflow_y_scroll()
                     .child(page.flex_none().pb(px(18.))),

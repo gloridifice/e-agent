@@ -193,6 +193,37 @@ fn click(
         cx.notify();
     })
 }
+fn disclosure(
+    id: impl Into<ElementId>,
+    title: impl IntoElement,
+    open: bool,
+    cx: &Cx,
+    change: impl Fn(&mut Desktop, bool) + Clone + 'static,
+) -> yummy_gpui::CollapsiblePanel {
+    let id = id.into();
+    let keyboard = change.clone();
+    let title = row()
+        .flex_1()
+        .min_w_0()
+        .id((id.clone(), "title"))
+        .tab_index(0)
+        .on_key_down(cx.listener(move |s, event: &KeyDownEvent, _, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard(s, !open);
+                cx.notify();
+            }
+        }))
+        .child(title);
+    e_native_ui::components::surface::collapsible_panel(id, title, cx)
+        .flex_none()
+        .open(open)
+        .on_open_change(cx.listener(move |s, next: &bool, _, cx| {
+            change(s, *next);
+            cx.notify();
+        }))
+}
+
 fn workspace_label() -> &'static str {
     tr("打开工作区文件夹", "Open workspace folder")
 }

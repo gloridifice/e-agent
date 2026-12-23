@@ -38,8 +38,11 @@ jobs:
           python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-desktop-x64
-      - uses: actions/cache@v4
+          shared-key: windows-desktop-x64
+          workspaces: . -> target/packages/cargo
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: actions/cache/restore@v4
+        id: voice
         with:
           path: ${{ runner.temp }}/ev-desktop
           key: windows-2022-voice-1.99.1-${{ hashFiles('tools/voice/**', 'tools/distribution/voice.py') }}
@@ -53,6 +56,11 @@ jobs:
           PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
           BOOTSTRAP_TAG: ${{ vars.UPDATE_BOOTSTRAP_TAG }}
         run: python -I tools/package.py --mode "$MODE"
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/master' && steps.voice.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/ev-desktop
+          key: ${{ steps.voice.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.release_tag && 'release-desktop-windows-x64' || 'test-desktop-windows-x64' }}

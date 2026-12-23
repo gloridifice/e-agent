@@ -61,7 +61,11 @@ def write_notes(notes, build):
             stream.write('\n**Upgrading:** Close e Desktop, e and e-server before replacing them together. '
                          'Back up your e state directory first; older versions may not read migrated history. '
                          'LAN workspaces are available in Preview only.\n\n')
-            stream.write(changelog)
+            heading, _, changes = changelog.strip('\n').partition('\n')
+            stream.write(heading)
+            if changes := changes.strip('\n'):
+                stream.write('\n\n<details>\n<summary>View full changelog</summary>\n\n'
+                             f'{changes}\n\n</details>')
         stream.write(f'\n\nSource: `{os.environ["GITHUB_SHA"]}`\n')
 
 

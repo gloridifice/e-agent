@@ -75,43 +75,45 @@ impl Desktop {
                 "只允许你认识且刚刚提供过密码的访客。允许后，访客可以阅读共享历史，并通过 Agent 在本机执行命令。共享项目不是沙箱。",
                 "Only allow the visitor you shared the secret with. They can read shared history and run commands through agents on this computer. Projects are not sandboxes.",
             );
-            body = body
-                .child(form::section(tr("连接请求", "Connection request"), cx))
-                .child(form::setting_row(inline_details(
-                    &consent.peer.name,
-                    persistence(consent.remember),
-                    cx,
-                )))
-                .child(form::description(warning, cx))
-                .child(
-                    controls()
-                        .child(command(
-                            format!("deny-{id}"),
-                            tr("拒绝", "Deny"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            move || {
-                                Device::Host(Host::Decide {
-                                    request: id,
-                                    allow: false,
-                                })
-                            },
-                        ))
-                        .child(command(
-                            format!("allow-{id}"),
-                            tr("允许访问", "Allow access"),
-                            Variant::Danger,
-                            w,
-                            cx,
-                            move || {
-                                Device::Host(Host::Decide {
-                                    request: id,
-                                    allow: true,
-                                })
-                            },
-                        )),
-                );
+            body = body.child(
+                cards::card(cx)
+                    .child(form::section(tr("连接请求", "Connection request"), cx))
+                    .child(form::setting_row(inline_details(
+                        &consent.peer.name,
+                        persistence(consent.remember),
+                        cx,
+                    )))
+                    .child(form::description(warning, cx))
+                    .child(
+                        controls()
+                            .child(command(
+                                format!("deny-{id}"),
+                                tr("拒绝", "Deny"),
+                                Variant::Default,
+                                w,
+                                cx,
+                                move || {
+                                    Device::Host(Host::Decide {
+                                        request: id,
+                                        allow: false,
+                                    })
+                                },
+                            ))
+                            .child(command(
+                                format!("allow-{id}"),
+                                tr("允许访问", "Allow access"),
+                                Variant::Danger,
+                                w,
+                                cx,
+                                move || {
+                                    Device::Host(Host::Decide {
+                                        request: id,
+                                        allow: true,
+                                    })
+                                },
+                            )),
+                    ),
+            );
         }
         if !data.outgoing.is_empty() {
             body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));

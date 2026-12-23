@@ -222,16 +222,22 @@ class ReleaseContract(unittest.TestCase):
                                  (Build('1.2.3', 'preview', 'preview', 'preview-20261219.2'), 'preview-20261219.2')]:
                 with self.subTest(tag=build.tag):
                     notes.unlink(missing_ok=True)
+                    version_heading = '## v1.2.3 - 2026-12-23'
+                    changes = '### Features\n- Add a feature ([abc1234](https://example.com/commit/abc1234))'
                     if not build.preview_tag:
-                        notes.write_text('## Changelog\n- Change')
+                        notes.write_text(f'{version_heading}\n\n{changes}\n', 'utf-8')
                     publish.write_notes(notes, build)
                     body = notes.read_text('utf-8')
-                    header = body.partition('## Changelog')[0]
+                    header = body.partition(version_heading)[0]
                     prefix = f'https://github.com/test/repository/releases/download/{build.tag}/e-desktop-{label}-'
                     suffixes = ('windows-x64-setup.exe', 'windows-x64-portable.zip', 'macos-arm64.dmg')
                     self.assertCountEqual(re.findall(r'\]\(([^)]+)\)', header), [prefix + s for s in suffixes])
-                    if not build.preview_tag:
-                        self.assertIn('## Changelog\n- Change', body)
+                    if build.preview_tag:
+                        self.assertNotIn('<details', body)
+                    else:
+                        self.assertTrue(body.endswith(
+                            f'{version_heading}\n\n<details>\n<summary>View full changelog</summary>\n\n'
+                            f'{changes}\n\n</details>\n\nSource: `abc`\n'))
 
     def test_preview_verifies_both_platforms_and_rejects_channel_mixups(self):
         key = Ed25519PrivateKey.generate()

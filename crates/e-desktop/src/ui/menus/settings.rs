@@ -704,6 +704,7 @@ impl Desktop {
             body = body.child(
                 column()
                     .id(("settings-content", page))
+                    .row_gutter()
                     .flex_1()
                     .overflow_y_scroll()
                     .child(contents),

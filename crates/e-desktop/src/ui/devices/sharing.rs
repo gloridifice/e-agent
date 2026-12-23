@@ -214,7 +214,6 @@ impl Desktop {
         cx: &Cx,
     ) -> Stateful<Div> {
         let host = &self.devices.data.host;
-        let c = crate::theme::colors(cx);
         let warning = tr(
             "开启后，下次启动将自动恢复共享。本地项目默认共享，非沙箱。访客可通过 Agent 在本机执行命令。",
             "Sharing resumes on startup. Local projects are shared by default, not sandboxed. Visitors can run commands on this PC through agents.",
@@ -227,8 +226,7 @@ impl Desktop {
                     host.listening.is_some(),
                 )
                 .on_toggle(w, cx, click(cx, Self::toggle_host))
-                .tab_index(0)
-                .focus_visible(move |b| b.bg(rgb(c.hover))),
+                .tab_index(0),
             )
             .child(form::description(warning, cx));
         if let Some(addr) = host.listening {
@@ -390,8 +388,7 @@ impl Desktop {
                         }))
                     }),
                 )
-                .tab_index(0)
-                .focus_visible(move |b| b.bg(rgb(c.hover))),
+                .tab_index(0),
             );
         }
         body
