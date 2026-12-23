@@ -108,6 +108,9 @@ impl State {
             .ok()
             .filter(|r| identity(&r.id))
         else {
+            if shared {
+                return Err(uncertain());
+            }
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };
@@ -156,6 +159,9 @@ impl State {
             }),
         };
         let Some(due) = due.filter(|_| valid) else {
+            if shared {
+                return Err(uncertain());
+            }
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };

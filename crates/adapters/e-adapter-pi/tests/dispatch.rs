@@ -964,6 +964,47 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
 
 #[tokio::test]
 #[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_keeps_read_only_above_review_authority() {
+    use e_runtime::{mcp::McpRequest, shared_session::NativeControl, ExecutionBoundary};
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = installed_launch(root.path());
+    launch.execution = ExecutionBoundary::ReadOnly;
+    let mut worker = Worker::launch(1, root, launch).await;
+    for (id, command) in [
+        (1, RuntimeCommand::NativeControl(NativeControl::Reload)),
+        (
+            2,
+            RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Get {
+                id: "readonly".into(),
+            })),
+        ),
+    ] {
+        worker.authorized(id, command, Target::BindingOnly, Scope::Control);
+        worker
+            .until(|p| {
+                p.key.is_some_and(|k| k.operation == OperationId(id))
+                    && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+            })
+            .await;
+    }
+    assert!(!worker.root.path().join("model-requests.jsonl").exists());
+    std::fs::write(worker.root.path().join("release-model"), "1").unwrap();
+    std::fs::write(worker.root.path().join("no-initial-tool"), "1").unwrap();
+    worker.send(
+        3,
+        AgentRequest::Input {
+            prompt: PromptInput::text("read-only normal prompt"),
+        },
+        Target::BindingOnly,
+    );
+    worker.until(settled).await;
+    assert!(!worker.root.path().join("sessions").exists());
+    assert!(!worker.root.path().join("approved-tool.json").exists());
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
 async fn dispatch_installed_pi_retries_natively_under_the_seeded_side_run() {
     let root = tempfile::tempdir().unwrap();
     let launch = installed_launch(root.path());

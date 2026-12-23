@@ -885,11 +885,12 @@ fn callback_message(
     if !domain.run.bridge || !callback.valid(&d.wire.session) {
         return Err(uncertain());
     }
-    if domain.run.callbacks.contains(&callback.receipt) || record.kind != "message_end" {
+    if domain.run.callbacks.contains(&callback.receipt) || record.kind != "message_start" {
         return Ok(vec![]);
     }
     let run = owned_run(domain.run, view)?;
-    if run.ended.is_some()
+    if !run.started
+        || run.ended.is_some()
         || run
             .native
             .as_ref()
@@ -1059,7 +1060,7 @@ fn project(projector: &mut PiAdapter, key: Attempt, record: &RpcRecord) -> Resul
         "tool_execution_end" => record.field("result"),
         _ => None,
     }
-    .filter(|value| !value.is_null())
+    .filter(|value| !value.is_null() && json_heap(value) < MAX_RECEIPT)
     .cloned();
     Ok(projection
         .events
@@ -1073,10 +1074,16 @@ fn project(projector: &mut PiAdapter, key: Attempt, record: &RpcRecord) -> Resul
                             TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }
                         ) =>
                 {
-                    Fact::evidence(RuntimeEventKind::CapturedTool {
-                        record,
-                        payload: payload.take().unwrap(),
-                    })
+                    let payload = payload.take().unwrap();
+                    if serialized_bound(&record)
+                        .saturating_add(json_heap(&payload))
+                        .saturating_add(size_of::<Projection>())
+                        >= MAX_RECEIPT
+                    {
+                        agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                    } else {
+                        Fact::evidence(RuntimeEventKind::CapturedTool { record, payload })
+                    }
                 }
                 other => agent(other),
             };
@@ -1116,18 +1123,26 @@ fn extension_request(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
+    let shared = domain.projector.shared_extension_ui;
+    let decline = |reverse: &mut reverse::State| {
+        if shared {
+            Err(uncertain())
+        } else {
+            reverse.refuse(record)
+        }
+    };
     let Ok(run) = owned_run(domain.run, view) else {
-        return domain.reverse.refuse(record);
+        return decline(domain.reverse);
     };
     if domain.review.tracks(record.string("id")) {
         return Err(uncertain());
     }
     if crate::side::is_chooser(record)
-        || (!run.started && !run.command)
+        || (!run.started && (shared || !run.command))
         || view.stopping()
         || run.ended.is_some()
     {
-        return domain.reverse.refuse(record);
+        return decline(domain.reverse);
     }
     let display_session = domain
         .projector

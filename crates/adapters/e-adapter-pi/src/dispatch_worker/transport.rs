@@ -10,7 +10,11 @@ use tokio::{
 };
 
 use super::*;
-use crate::{companion::Assets, framing::JsonlDecoder, process::launch_command};
+use crate::{
+    companion::Assets,
+    framing::{FrameError, JsonlDecoder},
+    process::launch_command,
+};
 
 pub(super) async fn run(
     mut endpoint: DispatchEndpoint,
@@ -75,14 +79,46 @@ pub(super) async fn run(
         }
     };
     let permission_tag = state.review.tag().map(str::to_owned);
-    Driver::new(BackendId::Pi, endpoint, table, state)
+    let (reader_failure, mut detail) = tokio::sync::oneshot::channel();
+    let result = Driver::new(BackendId::Pi, endpoint, table, state)
         .run(
             input,
-            |incoming| reader.pump(incoming, permission_tag),
+            |incoming| async move {
+                let result = reader.pump(incoming, permission_tag).await;
+                if let Err(error) = &result {
+                    let _ = reader_failure.send(error.clone());
+                }
+                result
+            },
             close,
             budget,
         )
-        .await
+        .await;
+    result.map_err(|mut error| {
+        if matches!(
+            error.kind,
+            RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain
+        ) {
+            match detail.try_recv() {
+                Ok(reader)
+                    if reader.kind == RuntimeErrorKind::Transport
+                        && reader.message != error.message =>
+                {
+                    error.message = format!("{}: {}", error.message, reader.message);
+                }
+                _ => {}
+            }
+        }
+        error
+    })
+}
+
+fn frame_error(error: FrameError) -> RuntimeError {
+    let message = match error {
+        FrameError::InvalidJson(_) => "Invalid Pi RPC JSON record".into(),
+        error => error.to_string(),
+    };
+    RuntimeError::new(RuntimeErrorKind::Transport, message)
 }
 
 fn cleanup() -> RuntimeError {
@@ -503,11 +539,15 @@ impl Reader {
                 .await
                 .map_err(|_| transport_error())?;
             if read == 0 {
-                return Err(transport_error());
+                return Err(self
+                    .decoder
+                    .finish()
+                    .and_then(|result| result.err())
+                    .map_or_else(transport_error, frame_error));
             }
             self.buffered
                 .extend(self.decoder.push(&chunk[..read]).into_iter().map(|record| {
-                    record.map_err(|_| transport_error()).and_then(|value| {
+                    record.map_err(frame_error).and_then(|value| {
                         RpcRecord::from_value(value).map_err(|_| transport_error())
                     })
                 }));
