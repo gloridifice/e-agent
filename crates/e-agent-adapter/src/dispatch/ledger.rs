@@ -30,17 +30,18 @@ pub(super) enum Mode {
     Exchange,
     Recovery,
     Local,
+    Maintenance,
     Prompt(BackendId, Option<Instant>),
     OneWay,
     Answer,
 }
 pub(super) struct Entry<P: Protocol> {
-    ticket: SubmissionTicket,
+    ticket: Option<SubmissionTicket>,
     auth: Option<Authorization>,
     deadline: Option<Instant>,
     prompt_limit: Option<Instant>,
     retry: Option<Instant>,
-    mode: Mode,
+    pub(super) mode: Mode,
     step_deadline: Option<Instant>,
     pub restoration: Option<Restoration<P::Baseline>>,
     waiter: Option<oneshot::Sender<()>>,
@@ -51,6 +52,24 @@ pub(super) struct Entry<P: Protocol> {
     settlement: Vec<Projection>,
 }
 impl<P: Protocol> Entry<P> {
+    fn new(mode: Mode, deadline: Option<Instant>) -> Self {
+        Self {
+            ticket: None,
+            auth: None,
+            deadline,
+            prompt_limit: None,
+            retry: None,
+            mode,
+            step_deadline: None,
+            restoration: None,
+            waiter: None,
+            teardown: false,
+            live_cancel: false,
+            response_sent: false,
+            pending: None,
+            settlement: Vec::new(),
+        }
+    }
     fn due(&self) -> Option<Instant> {
         [
             self.deadline,
@@ -78,6 +97,7 @@ pub(super) struct Ledger<P: Protocol> {
     pending: HashMap<P::Rpc, Step>,
     retired: HashSet<P::Rpc>,
     seen: HashSet<OperationId>,
+    next_native: u64,
     pub out: outbox::Outbox,
     stop: Option<Stop>,
     pub retiring: bool,
@@ -124,6 +144,7 @@ impl<P: Protocol> Ledger<P> {
             pending: HashMap::new(),
             retired: HashSet::new(),
             seen: HashSet::new(),
+            next_native: u64::MAX,
             out: outbox::Outbox::new(),
             stop: None,
             retiring: false,
@@ -195,11 +216,9 @@ impl<P: Protocol> Ledger<P> {
     fn retire(&mut self, owner: Owner) -> Result<()> {
         let id = owner.key.operation;
         self.slots.remove(&id);
-        self.entries
-            .remove(&id)
-            .ok_or_else(uncertain)?
-            .ticket
-            .retire();
+        if let Some(ticket) = self.entries.remove(&id).ok_or_else(uncertain)?.ticket {
+            ticket.retire();
+        }
         self.pending.retain(|rpc, s| {
             if s.key == owner.key {
                 self.retired.insert(rpc.clone());
@@ -281,11 +300,12 @@ impl<P: Protocol> Ledger<P> {
             );
         }
         if let Target::Prompt(prompt) = s.target {
-            if self
-                .entries
-                .get(&prompt)
-                .is_some_and(|entry| !entry.ticket.ordinary_prompt())
-            {
+            if self.entries.get(&prompt).is_some_and(|entry| {
+                !entry
+                    .ticket
+                    .as_ref()
+                    .is_some_and(SubmissionTicket::ordinary_prompt)
+            }) {
                 return refusal(self, key, denied);
             }
         }
@@ -356,20 +376,9 @@ impl<P: Protocol> Ledger<P> {
         self.entries.insert(
             id,
             Entry {
-                ticket: s.ticket,
+                ticket: Some(s.ticket),
                 auth: s.authorization,
-                deadline: Some(deadline),
-                prompt_limit: None,
-                retry: None,
-                mode: Mode::Exchange,
-                step_deadline: None,
-                restoration: None,
-                waiter: None,
-                teardown: false,
-                live_cancel: false,
-                response_sent: false,
-                pending: None,
-                settlement: Vec::new(),
+                ..Entry::new(Mode::Exchange, Some(deadline))
             },
         );
         if Some(key) == self.gate.foreground() {
@@ -388,7 +397,9 @@ impl<P: Protocol> Ledger<P> {
             return Ok(());
         }
         let key = owner.key;
-        if self.entries[&key.operation].teardown {
+        if self.entries[&key.operation].teardown
+            || self.entries[&key.operation].mode == Mode::Maintenance
+        {
             return Err(uncertain());
         }
         let slot = self.slots[&key.operation];
@@ -673,7 +684,7 @@ impl<P: Protocol> Ledger<P> {
                         facts.push(binding_projection(*event)?);
                         continue;
                     }
-                    RefuseReverse { .. } => return Err(uncertain()),
+                    Maintain(_) | RefuseReverse { .. } => return Err(uncertain()),
                     Project(k, _)
                     | Admit(k)
                     | Ready(k, ..)
@@ -693,7 +704,7 @@ impl<P: Protocol> Ledger<P> {
                     return Err(uncertain());
                 }
                 match effect {
-                    Binding(_) | RefuseReverse { .. } => return Err(uncertain()),
+                    Binding(_) | Maintain(_) | RefuseReverse { .. } => return Err(uncertain()),
                     Project(_, fact) if Some(key) == candidate => {
                         let held = &mut self.entries.get_mut(&key.operation).unwrap().settlement;
                         if held.len() >= e_runtime::EVENT_CAPACITY
@@ -830,13 +841,78 @@ impl<P: Protocol> Ledger<P> {
         self.out.push::<P>(ready, &[])?;
         Ok(wake)
     }
+    fn native_id(&mut self) -> Result<OperationId> {
+        if self.seen.len() >= 65536 || !self.out.room::<P>(Lane::Ordinary) {
+            return Err(uncertain());
+        }
+        loop {
+            let id = OperationId(self.next_native);
+            self.next_native = self.next_native.checked_sub(1).ok_or_else(uncertain)?;
+            if self.seen.insert(id) {
+                return Ok(id);
+            }
+        }
+    }
+    fn observe_run(&mut self, backend: BackendId) -> Result<()> {
+        let id = self.native_id()?;
+        let owner = self.gate.observe_run(id).map_err(fault)?;
+        let mut entry = Entry::new(Mode::Exchange, None);
+        entry.prompt_limit =
+            e_agent_kernel::timing::PromptClock::new(backend, Instant::now().into_std())
+                .deadline()
+                .map(Into::into);
+        self.entries.insert(id, entry);
+        self.slots.insert(id, Slot::Prompt);
+        self.out.reserve(id, Lane::Ordinary)?;
+        self.out.push::<P>(
+            vec![Projection {
+                key: Some(owner.key),
+                fact: Fact::NativeRun,
+            }],
+            &[],
+        )
+    }
+    fn maintenance(&mut self, table: &Features<P>, token: u64) -> Result<Queued> {
+        let build = table
+            .routes
+            .hooks
+            .get(&Slot::Ping)
+            .and_then(|h| h.maintenance)
+            .ok_or_else(uncertain)?;
+        let id = self.native_id()?;
+        let owner = self
+            .gate
+            .reserve(id, Target::BindingOnly, Class::Query)
+            .map_err(fault)?;
+        let frame = build(P::domain(&mut self.state, Slot::Ping), owner.key, token)?;
+        let rpc = frame.rpc.ok_or_else(uncertain)?;
+        let step = self.gate.queue(owner).map_err(fault)?;
+        if frame.bytes.is_empty()
+            || frame.bytes.len() > P::MAX_FRAME
+            || frame.deadline <= Instant::now()
+            || self.retired.len() >= 65536
+            || self.retired.contains(&rpc)
+            || self.pending.insert(rpc, step).is_some()
+        {
+            return Err(uncertain());
+        }
+        self.slots.insert(id, Slot::Ping);
+        self.entries
+            .insert(id, Entry::new(Mode::Maintenance, Some(frame.deadline)));
+        Ok(Queued {
+            write: Write::Operation(step, frame.bytes),
+            deadline: frame.deadline,
+            local: None,
+        })
+    }
     fn reduce(
         &mut self,
-        table: &Features<P>,
+        shared: &Shared<P>,
         incoming: Incoming<P>,
         refusals: &mut Vec<Queued>,
     ) -> Result<Vec<oneshot::Sender<()>>> {
-        let routes = &table.routes;
+        let routes = &shared.table.routes;
+        let notification = matches!(incoming, Incoming::Notification(..));
         let (slot, owner, cause, msg) = match incoming {
             Incoming::Response(id, msg) => {
                 let Some(&step) = self.pending.get(&id) else {
@@ -862,10 +938,21 @@ impl<P: Protocol> Ledger<P> {
                 (slot, f, Cause::Native, msg)
             }
         };
+        if notification
+            && routes.hooks[&slot]
+                .native_run
+                .is_some_and(|qualify| qualify(&self.state, &msg))
+        {
+            self.observe_run(shared.backend)?;
+        }
         let view = View::new(cause, &self.gate, &self.slots, &self.entries);
         let mut effects = vec![];
+        let mut maintenance = None;
         for effect in owner(P::domain(&mut self.state, slot), &view, Some(&msg))? {
             match effect {
+                Effect::Maintain(token) if notification && maintenance.is_none() => {
+                    maintenance = Some(token)
+                }
                 Effect::RefuseReverse { token, deadline } if matches!(cause, Cause::Native) => {
                     if refusals.len() >= e_runtime::CONTROL_CAPACITY || deadline <= Instant::now() {
                         return Err(uncertain());
@@ -883,7 +970,21 @@ impl<P: Protocol> Ledger<P> {
         for (s, observe) in &routes.observers {
             groups.push((*s, observe(&self.state, &view, &msg)?))
         }
-        self.apply(groups)
+        let read = match cause {
+            Cause::Response(step) if view.maintenance(step.key) => Some(self.owner(step.key)?),
+            _ => None,
+        };
+        let wake = self.apply(groups)?;
+        if let Some(owner) = read {
+            self.remove(owner, false)?;
+        }
+        if let Some(token) = maintenance {
+            if self.retiring {
+                return Err(uncertain());
+            }
+            refusals.push(self.maintenance(&shared.table, token)?);
+        }
+        Ok(wake)
     }
     pub fn lifecycle(
         &mut self,
@@ -967,10 +1068,14 @@ impl<P: Protocol> Context<P> {
         self.change(|l| l.admit(&self.0, s, deadline))
     }
     pub(super) fn reduce(&self, incoming: Incoming<P>) -> Result<()> {
-        let mut refusals = vec![];
-        let wakes = self.change(|l| l.reduce(&self.0.table, incoming, &mut refusals))?;
-        for frame in refusals {
-            self.0.control.try_send(frame).map_err(|_| uncertain())?;
+        let mut frames = vec![];
+        let wakes = self.change(|l| l.reduce(&self.0, incoming, &mut frames))?;
+        for frame in frames {
+            let lane = match frame.write {
+                Write::Refusal { .. } => &self.0.control,
+                Write::Operation(..) => &self.0.ordinary,
+            };
+            lane.try_send(frame).map_err(|_| uncertain())?;
         }
         for w in wakes {
             let _ = w.send(());

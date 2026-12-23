@@ -32,6 +32,10 @@ impl<P: Protocol> View<'_, P> {
             .owner(key)
             .is_some_and(|o| self.gate.possible_effect(o) == Ok(true))
     }
+    pub fn maintenance(&self, key: Attempt) -> bool {
+        self.gate.owner(key).is_some()
+            && self.entries[&key.operation].mode == ledger::Mode::Maintenance
+    }
     pub fn stopping(&self) -> bool {
         self.gate.stopping()
     }
@@ -64,6 +68,8 @@ impl<P: Protocol> View<'_, P> {
 pub enum Effect {
     Project(Attempt, Fact),
     Binding(Box<RuntimeEventKind>),
+    /// A binding-private token for one idle, read-only Ping-domain exchange.
+    Maintain(u64),
     /// A protocol-owned negative response, never an authorization.
     RefuseReverse {
         token: u64,
@@ -94,7 +100,11 @@ pub type Reducer<P> = for<'a> fn(
 ) -> Result<Effects>;
 pub type Observer<P> =
     fn(&<P as Protocol>::State, &View<'_, P>, &<P as Protocol>::Message) -> Result<Effects>;
+type QualifyRun<P> = fn(&<P as Protocol>::State, &<P as Protocol>::Message) -> bool;
+type Maintenance<P> = for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, u64) -> Result<Frame<P>>;
 pub struct Hooks<P: Protocol> {
+    pub(super) native_run: Option<QualifyRun<P>>,
+    pub(super) maintenance: Option<Maintenance<P>>,
     owners: Vec<(P::Selector, Reducer<P>)>,
     observers: Vec<Observer<P>>,
     pub(super) response: Option<Reducer<P>>,
@@ -105,6 +115,13 @@ pub struct Hooks<P: Protocol> {
     invalid: bool,
 }
 impl<P: Protocol> Hooks<P> {
+    /// Match only an independent, session-qualified start notification.
+    pub fn native_run(&mut self, qualify: QualifyRun<P>) {
+        self.invalid |= self.native_run.replace(qualify).is_some();
+    }
+    pub fn maintenance(&mut self, build: Maintenance<P>) {
+        self.invalid |= self.maintenance.replace(build).is_some();
+    }
     pub fn handle(&mut self, selector: P::Selector, owner: Reducer<P>) {
         self.owners.push((selector, owner))
     }
@@ -142,6 +159,8 @@ impl<P: Protocol> Routes<P> {
     }
     pub fn install(&mut self, slot: Slot, register: fn(&mut Hooks<P>)) -> Result<()> {
         let mut h = Hooks {
+            native_run: None,
+            maintenance: None,
             owners: vec![],
             observers: vec![],
             response: None,
@@ -152,7 +171,11 @@ impl<P: Protocol> Routes<P> {
             invalid: false,
         };
         register(&mut h);
-        if h.invalid || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none()) {
+        if h.invalid
+            || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none())
+            || h.native_run.is_some() && (slot != Slot::Prompt || h.transfer.is_none())
+            || h.maintenance.is_some() && (slot != Slot::Ping || h.response.is_none())
+        {
             return Err(invalid());
         }
         for (key, f) in h.owners.drain(..) {

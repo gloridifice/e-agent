@@ -323,6 +323,16 @@ impl OperationGate {
         );
         Ok(owner)
     }
+    /// The native peer already started this run. Step zero is an observation,
+    /// never a queued frame or an acknowledgement of a host submission.
+    pub fn observe_run(&mut self, id: OperationId) -> Result<Owner> {
+        let owner = self.reserve(id, Target::BindingOnly, Class::Foreground)?;
+        let entry = self.entry(owner)?;
+        entry.admitted = true;
+        entry.effect = true;
+        entry.phase = Phase::Proven;
+        Ok(owner)
+    }
     pub fn restoration(&mut self, owner: Owner, required: bool) -> Result<()> {
         if required && self.stopping.is_some() {
             return Err(Fault::Stale);

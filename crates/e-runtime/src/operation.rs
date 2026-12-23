@@ -182,6 +182,8 @@ impl BranchOffer {
 #[derive(Debug, Clone)]
 pub enum Fact {
     Reserved,
+    /// An observed native-origin run, not a response to a submitted prompt.
+    NativeRun,
     ReadinessChanged {
         condition: Condition,
         revision: u64,

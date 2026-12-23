@@ -850,6 +850,65 @@ async fn reader_evidence_survives_transfer_and_an_old_timer_cannot_release_anoth
     a.worker.shutdown().await.unwrap();
 }
 #[tokio::test(start_paused = true)]
+async fn unsolicited_run_owns_stop_and_idle_reads_have_no_host_reply() {
+    let mut manifest = slots();
+    manifest.prompt.register = |h| {
+        prompt_hooks(h);
+        h.native_run(|_, msg| *msg == 20);
+        h.handle(20, |state, v, _| {
+            state.native_id = true;
+            let key = v.foreground().unwrap();
+            Ok(vec![Effect::Project(
+                key,
+                Fact::evidence(Event::CallbackInput {
+                    task: "task".into(),
+                    receipt: "receipt".into(),
+                }),
+            )])
+        });
+        h.handle(21, |_, _, _| Ok(vec![Effect::Maintain(7)]));
+    };
+    manifest.ping = Feature::Supported(Handler {
+        register: |h| {
+            h.maintenance(|_, _, token| Ok(frame(b"stats", token as u8)));
+            h.response(receipt);
+        },
+        start: |_, lease, _| {
+            Box::pin(async move { lease.finish(Fact::evidence(Event::NativeControlFinished)) })
+        },
+    });
+    let mut s = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    s.event(20).await;
+    let start = s.batch().await;
+    let key = start.facts[0].key.unwrap();
+    assert!(matches!(start.facts[0].fact, Fact::NativeRun));
+    assert_eq!(start.facts[1].key, Some(key));
+    let tx = s.worker.command_sender();
+    tx.try_send(prompt("conflict")).unwrap();
+    assert!(matches!(
+        s.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable { .. })
+    ));
+    tx.try_interrupt(Id(2), Target::Run(key.run.unwrap()))
+        .unwrap();
+    s.bytes(b"stop").await;
+    s.reply(2).await;
+    assert_eq!(s.batch().await.facts[0].key.unwrap().operation, Id(2));
+    s.event(3).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(key));
+    s.event(21).await;
+    s.bytes(b"stats").await;
+    s.reply(7).await;
+    s.event(20).await;
+    let second = s.batch().await;
+    assert!(matches!(second.facts[0].fact, Fact::NativeRun));
+    assert_ne!(second.facts[0].key.unwrap().run, key.run);
+    s.event(3).await;
+    s.batch().await;
+    s.worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn local_artifacts_need_live_authority_and_an_exact_single_claim() {
     let mut manifest = slots();
     manifest.prepare_branch = Feature::Supported(Handler {
