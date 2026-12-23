@@ -100,7 +100,8 @@ def prepare_launchers(demo, tags):
     (demo / 'Reset.ps1').write_text(RESET.replace('@DIGEST@', digest(seed / 'e-desktop.exe')), 'ascii', newline='\r\n')
     (demo / 'Instructions.txt').write_text(
         f'Double-click Start.cmd. Look for Update rehearsal and {tags[0]} in the title bar.\n'
-        'Click the arrow beside Settings, wait for the green check, click it, then confirm Update and restart.\n'
+        'Click the circular download arrow after Help. When it turns green, click it again.\n'
+        'Choose Restart and update, or choose whether to reopen any open conversations.\n'
         f'The new Desktop should show {tags[1]}, with no update button.\n'
         'Close Desktop and run Reset.cmd to restore the original executable without changing data.\n'
         'For a separate test, copy this entire folder before the first launch, or omit app/data.\n'

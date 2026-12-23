@@ -1,5 +1,5 @@
 use super::{
-    Discovery, LOCAL_RECHECK, Offer, Plan, REMOTE_RECHECK,
+    Discovery, LOCAL_RECHECK, Offer, Plan, REMOTE_RECHECK, RestartMode,
     worker::{Prepared, Progress},
 };
 use crate::{
@@ -8,16 +8,9 @@ use crate::{
     notifications::{Kind, Level, Notification, Source},
     ui::Menu,
 };
-use e_native_ui::{
-    Glyph,
-    components::{
-        action::ghost_button,
-        feedback::{Indicator, indicator},
-        glyph, tooltip,
-    },
-};
-use std::time::Duration;
-use yummy_gpui::kit::{prelude::FluentBuilder, *};
+use e_native_ui::components::{action::ghost_button, tooltip};
+use std::{f32::consts::TAU, time::Duration};
+use yummy_gpui::kit::*;
 
 #[derive(Default)]
 enum State {
@@ -54,6 +47,92 @@ impl UpdateUi {
             .filter(|p| p.trust.label == "rehearsal")
             .map(|p| p.tag.as_str())
     }
+}
+
+pub(crate) struct Confirmation<'a> {
+    pub tag: &'a str,
+    pub choices: &'static [RestartMode],
+    pub notice: Option<&'static str>,
+}
+
+impl RestartMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Update => tr("重启并更新", "Restart and update"),
+            Self::RestoreTabs => tr("重启并自动恢复会话", "Restart and reopen conversations"),
+            Self::SkipTabs => tr(
+                "重启并不自动恢复会话",
+                "Restart without reopening conversations",
+            ),
+        }
+    }
+}
+
+fn progress_arc(path: &mut PathBuilder, center: Point<Pixels>, radius: f32, percent: u8) {
+    let radii = point(px(radius), px(radius));
+    let top = center - point(px(0.), px(radius));
+    path.move_to(top);
+    if percent == 100 {
+        path.arc_to(
+            radii,
+            px(0.),
+            false,
+            true,
+            center + point(px(0.), px(radius)),
+        );
+        path.arc_to(radii, px(0.), false, true, top);
+        path.close();
+    } else {
+        let (sin, cos) = (f32::from(percent) * TAU / 100.).sin_cos();
+        let end = center + point(px(radius * sin), px(-radius * cos));
+        path.arc_to(radii, px(0.), percent > 50, true, end);
+    }
+}
+
+fn download_mark(color: Rgba, progress: Option<u8>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let center = bounds.center();
+            let at = |x, y| center + point(px(x), px(y));
+            let mut disc = PathBuilder::fill();
+            progress_arc(&mut disc, center, 7.5, 100);
+            disc.add_polygon(
+                &[
+                    at(-1., -4.7),
+                    at(1., -4.7),
+                    at(1., 1.),
+                    at(3., -1.),
+                    at(4.3, 0.3),
+                    at(0., 4.6),
+                    at(-4.3, 0.3),
+                    at(-3., -1.),
+                    at(-1., 1.),
+                ],
+                true,
+            );
+            if let Ok(path) = disc.build() {
+                w.paint_path(path, color);
+            }
+            if let Some(percent) = progress {
+                if percent < 100 {
+                    let mut track = PathBuilder::stroke(px(1.5));
+                    progress_arc(&mut track, center, 10.5, 100);
+                    if let Ok(path) = track.build() {
+                        w.paint_path(path, color.opacity(0.24));
+                    }
+                }
+                if percent > 0 {
+                    let mut stroke = PathBuilder::stroke(px(1.5));
+                    progress_arc(&mut stroke, center, 10.5, percent);
+                    if let Ok(path) = stroke.build() {
+                        w.paint_path(path, color);
+                    }
+                }
+            }
+        },
+    )
+    .size(px(24.))
 }
 
 impl Desktop {
@@ -189,17 +268,10 @@ impl Desktop {
     ) -> Option<Stateful<Div>> {
         let colors = crate::theme::colors(cx);
         let local = self.update.plan.as_ref()?.source.local();
-        let working = || {
-            if cx.reduce_motion() {
-                div().child(glyph(Glyph::LoaderCircle, 13.).text_color(rgb(colors.warning)))
-            } else {
-                indicator(Indicator::Working, cx)
-            }
-        };
-        let (phase, icon, label) = match &self.update.state {
+        let (color, progress, label, actionable) = match &self.update.state {
             State::Available(offer) => (
-                "desktop-update-available",
-                div().child(glyph(Glyph::ArrowDown, 15.).text_color(rgb(colors.accent))),
+                colors.text_muted,
+                None,
                 format!(
                     "{} · {}",
                     if local {
@@ -209,10 +281,11 @@ impl Desktop {
                     },
                     offer.candidate.tag
                 ),
+                true,
             ),
             State::Transfer(n) => (
-                "desktop-update-transfer",
-                working(),
+                colors.accent,
+                Some(*n),
                 format!(
                     "{} {n}%",
                     if local {
@@ -221,61 +294,116 @@ impl Desktop {
                         tr("正在下载…", "Downloading…")
                     }
                 ),
+                false,
             ),
             State::Verify => (
-                "desktop-update-verify",
-                working(),
+                colors.accent,
+                Some(100),
                 tr("正在验证签名和文件…", "Verifying signature and files…").into(),
+                false,
             ),
             State::Ready(ready) => (
-                "desktop-update-ready",
-                indicator(Indicator::Complete, cx),
+                colors.success,
+                None,
                 format!(
                     "{} · {}",
                     tr("已验证，准备重启", "Verified and ready to restart"),
                     ready.tag
                 ),
+                true,
             ),
             State::Problem(reason) => (
-                "desktop-update-problem",
-                indicator(Indicator::Blocked, cx),
+                colors.error,
+                None,
                 format!(
                     "{}: {reason}",
                     tr("无法更新，点击重试", "Cannot update; click to retry")
                 ),
+                true,
             ),
             _ => return None,
         };
         let label: SharedString = label.into();
-        let actionable = matches!(
-            self.update.state,
-            State::Available(_) | State::Ready(_) | State::Problem(_)
-        );
-        Some(
-            ghost_button(w, cx, phase)
-                .px(px(5.))
-                .w(px(24.))
-                .justify_center()
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .tooltip(tooltip(label))
-                .child(icon)
-                .when(actionable, |el| {
-                    el.on_click(cx.listener(|s, _, w, cx| s.click_update(w, cx)))
-                }),
-        )
+        let button = ghost_button(w, cx, "desktop-update")
+            .px_0()
+            .w(px(28.))
+            .justify_center()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .tooltip(tooltip(label))
+            .child(download_mark(rgb(color), progress));
+        Some(if actionable {
+            button.on_click(cx.listener(|s, _, w, cx| s.click_update(w, cx)))
+        } else {
+            button.cursor_default()
+        })
     }
 
-    pub(crate) fn update_confirmation(&self, cx: &App) -> Option<(String, Option<&'static str>)> {
+    pub(crate) fn update_confirmation(&self, cx: &App) -> Option<Confirmation<'_>> {
+        use RestartMode::*;
         let State::Ready(ready) = &self.update.state else {
             return None;
         };
-        Some((ready.tag.clone(), self.update_restart_blocker(cx)))
+        let (choices, notice): (&[_], _) = if let Some(reason) = self.update_restart_blocker(cx) {
+            (&[], Some(reason))
+        } else {
+            let mut open = self
+                .chats
+                .iter()
+                .filter(|(key, chat)| chat.session.recoverable && self.is_open_chat(**key))
+                .peekable();
+            if open.peek().is_none() {
+                (&[Update], None)
+            } else if open.any(|(_, chat)| chat.remote.is_some()) {
+                (
+                    &[SkipTabs],
+                    Some(tr(
+                        "远程会话标签页不会自动恢复。",
+                        "Remote conversation tabs cannot reopen automatically.",
+                    )),
+                )
+            } else {
+                (&[RestoreTabs, SkipTabs], None)
+            }
+        };
+        Some(Confirmation {
+            tag: &ready.tag,
+            choices,
+            notice,
+        })
     }
 
-    pub(crate) fn restart_for_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(reason) = self.update_restart_blocker(cx) {
-            self.update_report(reason.to_owned());
+    pub(crate) fn restart_for_update(
+        &mut self,
+        mode: RestartMode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirmation) = self.update_confirmation(cx) else {
+            return;
+        };
+        if !confirmation.choices.contains(&mode) {
+            self.update_report(
+                confirmation
+                    .notice
+                    .unwrap_or_else(|| {
+                        tr(
+                            "重启选项已变化，请重新打开更新菜单。",
+                            "Restart options changed. Reopen the update menu.",
+                        )
+                    })
+                    .into(),
+            );
+            return;
+        }
+        if let Err(error) = self.checkpoint_update_restart(cx) {
+            self.update_report(format!(
+                "{}: {error:#}",
+                tr(
+                    "无法保存桌面状态，尚未重启。",
+                    "Could not save Desktop state; restart was not started.",
+                )
+            ));
             return;
         }
         let Some(plan) = self.update.plan.as_ref() else {
@@ -285,7 +413,7 @@ impl Desktop {
         else {
             return;
         };
-        match ready.start(plan) {
+        match ready.start(plan, mode) {
             Ok(()) => w.remove_window(),
             Err(err) => {
                 self.update.state = State::Problem(format!("{err:#}"));

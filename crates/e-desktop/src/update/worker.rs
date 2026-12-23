@@ -1,5 +1,5 @@
 use super::{
-    Offer, Plan, RESTART_ARG, WORKER_ARG, files,
+    Offer, Plan, RESTART_ARG, RestartMode, WORKER_ARG, files,
     manifest::{DESKTOP, METADATA_LIMIT, Manifest, Signed},
     running_tag, trust,
 };
@@ -19,6 +19,7 @@ const BACKUP: &str = "desktop.previous";
 const WORKER: &str = "update-worker.exe";
 const CRT: &str = "vcruntime140.dll";
 pub(super) const READY: &str = "desktop.ready";
+pub(super) const SKIP_OPEN_TABS: &str = "skip-open-tabs";
 pub(super) const OUTCOME: &str = "outcome.txt";
 const SUCCESS: &str = "Desktop started after update";
 
@@ -79,7 +80,10 @@ impl Prepared {
         Ok(Self { dir, tag: new.tag })
     }
 
-    pub(super) fn start(self, plan: &Plan) -> Result<()> {
+    pub(super) fn start(self, plan: &Plan, mode: RestartMode) -> Result<()> {
+        if mode == RestartMode::SkipTabs {
+            files::write_new(&self.dir.path().join(SKIP_OPEN_TABS), b"")?;
+        }
         // Keep the staged files only after Windows successfully starts the worker.
         Command::new(self.dir.path().join(WORKER))
             .arg(WORKER_ARG)
@@ -276,6 +280,7 @@ pub(crate) fn acknowledge(path: PathBuf, cx: &yummy_gpui::kit::App) {
             let Some(dir) = path.parent() else {
                 return;
             };
+            let _ = fs::remove_file(dir.join(SKIP_OPEN_TABS));
             for _ in 0..16 {
                 if files::read_small(&dir.join(OUTCOME), 4096)
                     .is_ok_and(|bytes| bytes == SUCCESS.as_bytes())

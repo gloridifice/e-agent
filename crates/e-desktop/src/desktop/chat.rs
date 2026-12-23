@@ -24,6 +24,8 @@ pub(crate) enum Takeover {
 
 pub struct SessionState {
     pub info: Session,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) recoverable: bool,
     pub status: Status,
     pub stopping: bool,
     pub recovery: e_runtime::shared_session::RecoveryState,
@@ -120,6 +122,8 @@ impl Chat {
             remote: None,
             media: None,
             session: SessionState {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                recoverable: !info.id.is_empty(),
                 info,
                 status,
                 stopping: false,
@@ -199,6 +203,10 @@ impl Chat {
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.remote = self.remote;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            next.session.recoverable = self.session.recoverable;
+        }
         next.session.settled = self.session.settled;
         next.session.hidden_at_ms = self.session.hidden_at_ms;
         next.session.connection_error = self.session.connection_error;

@@ -247,6 +247,14 @@ fn main() -> anyhow::Result<()> {
         (tx, rx, Default::default())
     };
     let initial = Saved::load(&path);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let initial = initial.map(|mut saved| {
+        if updates.skip_open_tabs() {
+            saved.layout = crate::layout::Layout::new(Vec::new());
+            saved.tabs.clear();
+        }
+        saved
+    });
     let preset = initial.as_ref().map(|s| s.theme).unwrap_or_default();
     let start = Startup {
         initial,

@@ -35,8 +35,7 @@ impl Draft {
             .iter()
             .filter_map(|(&id, file)| {
                 let file = file.as_ref()?;
-                (!file.image && file.lines.is_none() && local_file(&file.path))
-                    .then(|| (id, file.path.clone()))
+                checkpointable_file(file).then(|| (id, file.path.clone()))
             })
             .collect();
         let tokens = content
@@ -131,6 +130,10 @@ impl Draft {
             missing,
         })
     }
+}
+
+pub(crate) fn checkpointable_file(file: &attachments::File) -> bool {
+    !file.image && file.lines.is_none() && local_file(&file.path)
 }
 
 fn local_file(path: &Path) -> bool {

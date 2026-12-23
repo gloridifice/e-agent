@@ -305,7 +305,12 @@ impl Desktop {
                 .remote_visibility
                 .hidden(&workspace, &row.id, row.hidden);
             let key = if let Some(&key) = known.get(&row.id) {
-                self.chats.get_mut(&key).unwrap().session.info.title = row.title;
+                let session = &mut self.chats.get_mut(&key).unwrap().session;
+                session.info.title = row.title;
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    session.recoverable = true;
+                }
                 key
             } else {
                 let key = self.remote_chat(&workspace, row.id.clone(), row.title, route.clone());

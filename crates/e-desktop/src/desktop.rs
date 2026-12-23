@@ -192,21 +192,60 @@ impl Desktop {
             ));
         }
         if self.chats.iter().any(|(&key, chat)| {
-            self.voice.active(key)
-                || chat.composer.pending.is_some()
+            chat.busy()
+                || chat.session.recovery.blocks_send()
+                || chat.session.stopping
+                || chat.session.compacting
+                || matches!(chat.session.takeover, Takeover::Pending)
+                || chat.composer.queue_edit.is_some()
                 || chat.composer.pending_upload.is_some()
-                || (self.is_open_chat(key)
-                    && (!chat.session.info.id.is_empty()
-                        || chat.busy()
-                        || chat.composer.has_draft(cx)
-                        || self.composer_activity.is_active(key)))
+                || !chat.composer.attachments.imports.is_empty()
+                || self.voice.active(key)
+                || self.composer_activity.is_composing(key)
         }) {
             return Some(tr(
-                "请先保存工作并关闭会话标签页。",
-                "Save your work and close conversation tabs first.",
+                "请先等会话工作结束，并处理待确认项或正在编辑的输入。",
+                "Wait for conversation work to finish and resolve pending decisions or input edits.",
+            ));
+        }
+        if self.chats.values().any(|chat| {
+            chat.composer.has_draft(cx)
+                && (self.drafts.is_none()
+                    || chat.remote.is_some()
+                    || !chat.session.recoverable
+                    || chat.composer.attachments.files.values().any(|file| {
+                        !file
+                            .as_deref()
+                            .is_some_and(crate::drafts::checkpointable_file)
+                    }))
+        }) {
+            return Some(tr(
+                "部分草稿无法在重启后恢复，请先另行保存。",
+                "Some drafts cannot be recovered after restart. Save them elsewhere first.",
             ));
         }
         None
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn checkpoint_update_restart(&self, cx: &App) -> anyhow::Result<()> {
+        if let Some(drafts) = &self.drafts {
+            for (&key, chat) in &self.chats {
+                if chat.composer.has_draft(cx) {
+                    let id = &chat.session.info.id;
+                    chat.composer
+                        .checkpoint(drafts, id, self.voice_at_exit(key), cx);
+                    anyhow::ensure!(
+                        drafts
+                            .flush(id)
+                            .is_some_and(|reply| matches!(reply.blocking_recv(), Ok(true))),
+                        "{}",
+                        tr("无法保存会话草稿。", "Could not save conversation draft.")
+                    );
+                }
+            }
+        }
+        self.snapshot(cx).save(&self.settings_path)
     }
 
     pub fn set_compact_tool_calls(&mut self, compact: bool, w: &Window) {
@@ -822,11 +861,15 @@ impl Desktop {
             .collect();
         for info in rows {
             if let Some(key) = known.get(&info.id) {
-                if let Some(chat) = self.chats.get_mut(key)
-                    && !chat.session.connected
-                {
-                    chat.session.info.worktree_count = info.worktree_count;
-                    chat.session.info.title = info.title;
+                if let Some(chat) = self.chats.get_mut(key) {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    {
+                        chat.session.recoverable = true;
+                    }
+                    if !chat.session.connected {
+                        chat.session.info.worktree_count = info.worktree_count;
+                        chat.session.info.title = info.title;
+                    }
                 }
                 continue;
             }

@@ -15,6 +15,13 @@ pub(crate) use worker::acknowledge;
 pub(crate) const WORKER_ARG: &str = "--desktop-update-worker";
 pub(crate) const RESTART_ARG: &str = "--desktop-update-restart";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartMode {
+    Update,
+    RestoreTabs,
+    SkipTabs,
+}
+
 pub(crate) fn preview_tag() -> Option<&'static str> {
     #[cfg(feature = "update-rehearsal")]
     {
@@ -133,6 +140,7 @@ pub(crate) struct Launch {
     _guard: Option<File>,
     ui: UpdateUi,
     receipt: Option<PathBuf>,
+    skip_open_tabs: bool,
 }
 
 impl Launch {
@@ -200,7 +208,7 @@ impl Launch {
                 );
             }
         };
-        let (receipt, outcome) = if let Some(name) = restart {
+        let (receipt, outcome, skip_open_tabs) = if let Some(name) = restart {
             let name = name
                 .to_str()
                 .filter(|name| files::is_stage_name(name))
@@ -213,9 +221,10 @@ impl Launch {
             if outcome.is_none() {
                 worker::verify_restart(&dir, &trust, &tag)?;
             }
-            (Some(dir.join(worker::READY)), outcome)
+            let skip_open_tabs = files::open_regular(&dir.join(worker::SKIP_OPEN_TABS)).is_ok();
+            (Some(dir.join(worker::READY)), outcome, skip_open_tabs)
         } else {
-            (None, None)
+            (None, None, false)
         };
         Ok(Self {
             _guard: Some(guard),
@@ -230,7 +239,12 @@ impl Launch {
                 outcome,
             ),
             receipt,
+            skip_open_tabs,
         })
+    }
+
+    pub(crate) fn skip_open_tabs(&self) -> bool {
+        self.skip_open_tabs
     }
 
     fn disabled() -> Self {
@@ -238,6 +252,7 @@ impl Launch {
             _guard: None,
             ui: UpdateUi::default(),
             receipt: None,
+            skip_open_tabs: false,
         }
     }
 

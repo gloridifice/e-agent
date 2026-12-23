@@ -81,7 +81,7 @@ impl Menu {
 enum Op {
     Add,
     #[cfg(all(windows, target_arch = "x86_64"))]
-    RestartUpdate,
+    RestartUpdate(crate::update::RestartMode),
     UsageStatistics,
     New,
     Terminal(PanelPlace),
@@ -142,7 +142,7 @@ impl Op {
         } else {
             match self {
                 #[cfg(all(windows, target_arch = "x86_64"))]
-                Self::RestartUpdate => MenuMark::Icon(Glyph::RefreshCw),
+                Self::RestartUpdate(_) => MenuMark::Icon(Glyph::RefreshCw),
                 Self::Add => MenuMark::Icon(Glyph::Folder),
                 Self::UsageStatistics => MenuMark::Icon(Glyph::ChartNoAxesColumn),
                 Self::New => MenuMark::Icon(Glyph::Plus),
@@ -755,7 +755,7 @@ impl Desktop {
                 }
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
-            Op::RestartUpdate => self.restart_for_update(w, cx),
+            Op::RestartUpdate(mode) => self.restart_for_update(mode, w, cx),
             Op::Apply => unreachable!(),
         }
         if self.menu.is_none() {
@@ -984,12 +984,10 @@ impl Desktop {
             Menu::Help => {}
             #[cfg(all(windows, target_arch = "x86_64"))]
             Menu::DesktopUpdate => {
-                add(tr("稍后", "Not now"), Op::Cancel);
-                if self
-                    .update_confirmation(_cx)
-                    .is_some_and(|(_, reason)| reason.is_none())
-                {
-                    add(tr("更新并重启", "Update and restart"), Op::RestartUpdate);
+                if let Some(confirmation) = self.update_confirmation(_cx) {
+                    for &choice in confirmation.choices {
+                        add(choice.label(), Op::RestartUpdate(choice));
+                    }
                 }
             }
             Menu::ConfirmTerminal(k) => {
@@ -1282,14 +1280,29 @@ impl Desktop {
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         if m == Menu::DesktopUpdate
-            && let Some((tag, reason)) = self.update_confirmation(cx)
+            && let Some(confirmation) = self.update_confirmation(cx)
         {
-            return list.header(
-                column().p(px(10.)).gap(px(5.))
-                    .child(div().child(format!("{} · {tag}", tr("更新已验证", "Update verified"))))
-                    .child(div().text_color(rgb(if reason.is_some() { colors.warning } else { colors.text_secondary })).child(reason.unwrap_or_else(|| tr("只替换桌面程序，服务和数据不变。", "Only Desktop will restart. The service and your data stay in place.")))),
-                size(w.rem_size() * 23., w.rem_size() * 5.),
-            ).into_any_element();
+            return list
+                .header(
+                    column()
+                        .p(px(10.))
+                        .gap(px(5.))
+                        .child(div().child(format!(
+                            "{} · {}",
+                            tr("更新已验证", "Update verified"),
+                            confirmation.tag,
+                        )))
+                        .child(div().text_color(rgb(if confirmation.notice.is_some() {
+                            colors.warning
+                        } else {
+                            colors.text_secondary
+                        })).child(confirmation.notice.unwrap_or_else(|| tr(
+                            "只替换桌面程序，服务和数据不变。",
+                            "Only Desktop will restart. The service and your data stay in place.",
+                        )))),
+                    size(w.rem_size() * 23., w.rem_size() * 5.),
+                )
+                .into_any_element();
         }
         if let Menu::ConfirmTerminal(k) = m {
             list = list.header(

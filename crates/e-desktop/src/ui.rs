@@ -341,10 +341,6 @@ impl Desktop {
                     cx,
                 ),
             );
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        {
-            bar = bar.children(self.update_button(w, cx));
-        }
         for (i, (text, menu)) in [
             (tr("文件", "File"), Menu::File),
             (tr("编辑", "Edit"), Menu::Edit),
@@ -359,6 +355,10 @@ impl Desktop {
                 .aria_label(text)
                 .child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            bar = bar.children(self.update_button(w, cx));
         }
         if self.demo {
             bar = bar.child(
