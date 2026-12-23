@@ -16,15 +16,27 @@ pub struct Frame<P: Protocol> {
     pub rpc: Option<P::Rpc>,
     pub deadline: Instant,
 }
+pub(super) enum Write {
+    Operation(Step, Vec<u8>),
+    Refusal { token: u64, stop: Option<Attempt> },
+}
 pub(super) struct Queued {
-    pub step: Step,
-    pub bytes: Vec<u8>,
+    pub write: Write,
     pub deadline: Instant,
+    pub local: Option<oneshot::Sender<()>>,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Exchange,
+    Prompt(BackendId),
+    OneWay,
+    Answer,
 }
 pub(super) struct Entry<P: Protocol> {
     ticket: SubmissionTicket,
     auth: Option<Authorization>,
-    deadline: Instant,
+    deadline: Option<Instant>,
+    mode: Mode,
     step_deadline: Option<Instant>,
     pub restoration: Option<Restoration<P::Baseline>>,
     waiter: Option<oneshot::Sender<()>>,
@@ -112,7 +124,7 @@ impl<P: Protocol> Ledger<P> {
             .values()
             .flat_map(|e| {
                 [
-                    Some(e.deadline),
+                    e.deadline,
                     e.step_deadline,
                     e.restoration.as_ref().map(|r| r.deadline),
                 ]
@@ -130,26 +142,50 @@ impl<P: Protocol> Ledger<P> {
         self.entries
             .iter()
             .filter(|(_, e)| {
-                e.deadline <= now
+                e.deadline.is_some_and(|d| d <= now)
                     || e.step_deadline.is_some_and(|d| d <= now)
                     || e.restoration.as_ref().is_some_and(|r| r.deadline <= now)
             })
             .filter_map(|(id, _)| self.gate.owner(self.gate.lookup(*id)?))
             .collect()
     }
+    pub fn group_sufficient(&self) -> bool {
+        !cfg!(unix)
+            || !P::REQUIRE_SETTLED_GROUP
+            || !self.gate.foreground().is_some_and(|key| {
+                self.gate
+                    .owner(key)
+                    .is_some_and(|o| self.gate.possible_effect(o) == Ok(true))
+            })
+    }
     pub fn verified_end(&self) -> bool {
         self.entries.is_empty()
     }
-    pub fn teardown_keys(&self) -> Vec<Attempt> {
-        self.entries
+    pub fn finalize(&mut self, table: &Features<P>) -> Result<()> {
+        let mut keys: Vec<_> = self
+            .entries
             .iter()
             .filter(|(_, e)| e.teardown)
             .filter_map(|(id, _)| self.gate.lookup(*id))
-            .collect()
+            .collect();
+        keys.sort_by_key(|key| self.slots[&key.operation] != Slot::Prompt);
+        for key in keys {
+            let owner = self.owner(key)?;
+            self.out.cancellation = (self.slots[&key.operation] == Slot::Prompt).then_some(key);
+            self.lifecycle(table, owner, Cause::Cleanup(key, true))?;
+            self.out.cancellation = None;
+        }
+        if !self.verified_end() {
+            return Err(uncertain());
+        }
+        Ok(())
     }
     fn remove(&mut self, owner: Owner, non_write: bool) -> Result<()> {
-        let id = owner.key.operation;
         self.gate.release(owner, non_write).map_err(fault)?;
+        self.retire(owner)
+    }
+    fn retire(&mut self, owner: Owner) -> Result<()> {
+        let id = owner.key.operation;
         self.slots.remove(&id);
         self.entries
             .remove(&id)
@@ -183,7 +219,7 @@ impl<P: Protocol> Ledger<P> {
     fn refuse(&mut self, key: Attempt, reason: Refusal) -> Result<()> {
         self.out.push::<P>(
             vec![Projection {
-                key,
+                key: Some(key),
                 fact: Fact::Refused(reason),
             }],
             &[key.operation],
@@ -314,7 +350,8 @@ impl<P: Protocol> Ledger<P> {
             Entry {
                 ticket: s.ticket,
                 auth: s.authorization,
-                deadline,
+                deadline: Some(deadline),
+                mode: Mode::Exchange,
                 step_deadline: None,
                 restoration: None,
                 waiter: None,
@@ -327,7 +364,7 @@ impl<P: Protocol> Ledger<P> {
         if Some(key) == self.gate.foreground() {
             self.out.push::<P>(
                 vec![Projection {
-                    key,
+                    key: Some(key),
                     fact: Fact::Reserved,
                 }],
                 &[],
@@ -340,6 +377,9 @@ impl<P: Protocol> Ledger<P> {
             return Ok(());
         }
         let key = owner.key;
+        if self.entries[&key.operation].teardown {
+            return Err(uncertain());
+        }
         let slot = self.slots[&key.operation];
         let possible = self.gate.possible_effect(owner).map_err(fault)?;
         let refusal = matches!(fact, Fact::Refused(_));
@@ -364,6 +404,17 @@ impl<P: Protocol> Ledger<P> {
                     Slot::Withdraw,
                     Fact::Withdrawn { target } | Fact::ReviewRequired { target, .. },
                 ) if self.gate.class(owner) == Ok(&Class::Withdraw(*target)) => {}
+                (Slot::Prompt, Fact::Detached) => {
+                    self.gate.detach(owner).map_err(fault)?;
+                    self.retire(owner)?;
+                    return self.out.push::<P>(
+                        vec![Projection {
+                            key: Some(key),
+                            fact,
+                        }],
+                        &[key.operation],
+                    );
+                }
                 (Slot::ModelSet, Fact::RouteConfirmed(_)) => {}
                 (Slot::Steer | Slot::Withdraw | Slot::ModelSet, _) => return Err(uncertain()),
                 (_, Fact::Evidence(_)) => {}
@@ -382,7 +433,10 @@ impl<P: Protocol> Ledger<P> {
             self.remove(parent, false)?;
             self.remove(owner, false)?;
             return self.out.push::<P>(
-                vec![Projection { key, fact }],
+                vec![Projection {
+                    key: Some(key),
+                    fact,
+                }],
                 &[key.operation, parent.key.operation],
             );
         }
@@ -415,8 +469,13 @@ impl<P: Protocol> Ledger<P> {
             self.remove(owner, !possible && refusal)?;
         }
         if reply {
-            self.out
-                .push::<P>(vec![Projection { key, fact }], &[key.operation])?;
+            self.out.push::<P>(
+                vec![Projection {
+                    key: Some(key),
+                    fact,
+                }],
+                &[key.operation],
+            )?;
         }
         Ok(())
     }
@@ -445,7 +504,7 @@ impl<P: Protocol> Ledger<P> {
         let id = step.key.operation;
         let e = self.entries.get_mut(&id).ok_or_else(uncertain)?;
         if self.slots[&id] == Slot::Withdraw && e.auth.is_none()
-            || e.deadline <= now
+            || e.deadline.is_some_and(|d| d <= now)
             || e.step_deadline.is_some_and(|d| d <= now)
             || e.restoration.as_ref().is_some_and(|r| r.deadline <= now)
             || !P::permitted(&self.state, step.key, self.slots[&id], step.number)
@@ -455,6 +514,12 @@ impl<P: Protocol> Ledger<P> {
             return Ok(false);
         }
         self.gate.commit(step).map_err(fault)?;
+        if let Mode::Prompt(backend) = e.mode {
+            e.deadline = e_agent_kernel::timing::PromptClock::new(backend, now.into_std())
+                .deadline()
+                .map(Into::into);
+            e.step_deadline = None;
+        }
         if let Some(stop) = self
             .stop
             .as_mut()
@@ -463,6 +528,80 @@ impl<P: Protocol> Ledger<P> {
             stop.clock = StopClock::start(stop.backend, now.into_std())
         }
         Ok(true)
+    }
+    pub fn prepare(
+        &mut self,
+        write: Write,
+        deadline: Instant,
+    ) -> Result<Option<(Option<Step>, Vec<u8>)>> {
+        if self.gate.fenced() || self.retiring {
+            return Ok(None);
+        }
+        let now = Instant::now();
+        match write {
+            Write::Operation(step, bytes) => {
+                Ok(self.commit(step, now)?.then_some((Some(step), bytes)))
+            }
+            Write::Refusal { token, stop } => {
+                if stop.is_some_and(|key| {
+                    self.stop
+                        .as_ref()
+                        .is_none_or(|s| s.key != key || now >= s.limit)
+                }) {
+                    return Ok(None);
+                }
+                let Some(bytes) = P::take_refusal(&mut self.state, token)? else {
+                    return Ok(None);
+                };
+                if deadline <= now || bytes.is_empty() || bytes.len() > P::MAX_FRAME {
+                    return Err(uncertain());
+                }
+                Ok(Some((None, bytes)))
+            }
+        }
+    }
+    pub fn flushed(&mut self, step: Step) -> Result<Option<oneshot::Sender<()>>> {
+        let Some(owner) = self.gate.owner(step.key) else {
+            return Ok(None);
+        };
+        if self.gate.current_step(owner) != Ok(step)
+            || self.gate.phase(owner) != Ok(Phase::Committed)
+        {
+            return Ok(None);
+        }
+        let id = step.key.operation;
+        let entry = self.entries.get_mut(&id).ok_or_else(uncertain)?;
+        if !matches!(entry.mode, Mode::Answer | Mode::OneWay) {
+            return Ok(None);
+        }
+        entry.step_deadline = None;
+        let waiter = entry.waiter.take();
+        if entry.mode == Mode::Answer {
+            let Class::Answer(decision) = self.gate.class(owner).map_err(fault)? else {
+                return Err(uncertain());
+            };
+            let updates = P::reply_written(P::domain(&mut self.state, self.slots[&id]), decision)?;
+            let facts = updates
+                .into_iter()
+                .map(|event| Projection {
+                    key: Some(decision.owner),
+                    fact: Fact::evidence(RuntimeEventKind::Agent(
+                        e_runtime::AgentEvent::Interaction(event),
+                    )),
+                })
+                .collect();
+            self.out.push::<P>(facts, &[])?;
+            self.gate.reply_written(step).map_err(fault)?;
+            self.retire(owner)?;
+            self.out.push::<P>(
+                vec![Projection {
+                    key: Some(step.key),
+                    fact: Fact::ReplyWritten,
+                }],
+                &[id],
+            )?;
+        }
+        Ok(waiter)
     }
     fn apply(&mut self, groups: Vec<(Slot, Effects)>) -> Result<Vec<oneshot::Sender<()>>> {
         let mut wake = vec![];
@@ -487,7 +626,12 @@ impl<P: Protocol> Ledger<P> {
         for (slot, effects) in groups {
             for effect in effects {
                 use Effect::*;
-                let key = match &effect {
+                let key = match effect {
+                    Binding(event) => {
+                        facts.push(binding_projection(*event)?);
+                        continue;
+                    }
+                    RefuseReverse { .. } => return Err(uncertain()),
                     Project(k, _)
                     | Admit(k)
                     | Ready(k, ..)
@@ -495,8 +639,8 @@ impl<P: Protocol> Ledger<P> {
                     | Terminal(k, _)
                     | Hold(k)
                     | Restored(k)
-                    | RequireVerifiedTeardown(k) => *k,
-                    Open(d) | Close(d) => d.owner,
+                    | RequireVerifiedTeardown(k) => k,
+                    Open(ref d) | Close(ref d) => d.owner,
                     Prove(s) => s.key,
                 };
                 let owner = self.owner(key)?;
@@ -504,6 +648,7 @@ impl<P: Protocol> Ledger<P> {
                     return Err(uncertain());
                 }
                 match effect {
+                    Binding(_) | RefuseReverse { .. } => return Err(uncertain()),
                     Project(_, fact) if Some(key) == candidate => {
                         let held = &mut self.entries.get_mut(&key.operation).unwrap().settlement;
                         if held.len() >= e_runtime::EVENT_CAPACITY
@@ -511,16 +656,22 @@ impl<P: Protocol> Ledger<P> {
                         {
                             return Err(uncertain());
                         }
-                        held.push(Projection { key, fact });
+                        held.push(Projection {
+                            key: Some(key),
+                            fact,
+                        });
                     }
-                    Project(_, fact) => facts.push(Projection { key, fact }),
+                    Project(_, fact) => facts.push(Projection {
+                        key: Some(key),
+                        fact,
+                    }),
                     Admit(_) => self.gate.admit(key).map_err(fault)?,
                     Ready(_, condition, ready) => {
                         if let Some(revision) =
                             self.gate.readiness(key, condition, ready).map_err(fault)?
                         {
                             facts.push(Projection {
-                                key,
+                                key: Some(key),
                                 fact: Fact::ReadinessChanged {
                                     condition,
                                     revision,
@@ -532,7 +683,9 @@ impl<P: Protocol> Ledger<P> {
                     Open(k) => self.gate.open_decision(k).map_err(fault)?,
                     Close(k) => self.gate.close_decision(&k),
                     Prove(step) => {
-                        if self.pending.values().any(|s| *s == step) {
+                        if self.entries[&key.operation].mode == Mode::Answer
+                            || self.pending.values().any(|s| *s == step)
+                        {
                             return Err(uncertain());
                         }
                         self.gate.prove(step).map_err(fault)?;
@@ -548,6 +701,12 @@ impl<P: Protocol> Ledger<P> {
                     Candidate(..) => {}
                     Terminal(_, fact) => terminals.push((owner, fact)),
                     RequireVerifiedTeardown(_) => {
+                        if self.gate.phase(owner) != Ok(Phase::Proven)
+                            || self.entries[&key.operation].teardown
+                            || !matches!(slot, Slot::Prompt | Slot::Interrupt)
+                        {
+                            return Err(uncertain());
+                        }
                         self.retiring = true;
                         self.entries.get_mut(&key.operation).unwrap().teardown = true;
                     }
@@ -596,6 +755,7 @@ impl<P: Protocol> Ledger<P> {
         &mut self,
         table: &Features<P>,
         incoming: Incoming<P>,
+        refusals: &mut Vec<Queued>,
     ) -> Result<Vec<oneshot::Sender<()>>> {
         let routes = &table.routes;
         let (slot, owner, cause, msg) = match incoming {
@@ -624,10 +784,23 @@ impl<P: Protocol> Ledger<P> {
             }
         };
         let view = View::new(cause, &self.gate, &self.slots, &self.entries);
-        let mut groups = vec![(
-            slot,
-            owner(P::domain(&mut self.state, slot), &view, Some(&msg))?,
-        )];
+        let mut effects = vec![];
+        for effect in owner(P::domain(&mut self.state, slot), &view, Some(&msg))? {
+            match effect {
+                Effect::RefuseReverse { token, deadline } if matches!(cause, Cause::Native) => {
+                    if refusals.len() >= e_runtime::CONTROL_CAPACITY || deadline <= Instant::now() {
+                        return Err(uncertain());
+                    }
+                    refusals.push(Queued {
+                        write: Write::Refusal { token, stop: None },
+                        deadline,
+                        local: None,
+                    });
+                }
+                other => effects.push(other),
+            }
+        }
+        let mut groups = vec![(slot, effects)];
         for (s, observe) in &routes.observers {
             groups.push((*s, observe(&self.state, &view, &msg)?))
         }
@@ -662,6 +835,12 @@ impl<P: Protocol> Ledger<P> {
             }
             return Err(uncertain());
         };
+        if let Cause::Cleanup(key, true) = cause {
+            let entry = self.entries.get_mut(&key.operation).ok_or_else(uncertain)?;
+            if !std::mem::take(&mut entry.teardown) {
+                return Err(uncertain());
+            }
+        }
         let effects = f(
             P::domain(&mut self.state, slot),
             &View::new(cause, &self.gate, &self.slots, &self.entries),
@@ -708,7 +887,11 @@ impl<P: Protocol> Context<P> {
         self.change(|l| l.admit(&self.0, s, deadline))
     }
     pub(super) fn reduce(&self, incoming: Incoming<P>) -> Result<()> {
-        let wakes = self.change(|l| l.reduce(&self.0.table, incoming))?;
+        let mut refusals = vec![];
+        let wakes = self.change(|l| l.reduce(&self.0.table, incoming, &mut refusals))?;
+        for frame in refusals {
+            self.0.control.try_send(frame).map_err(|_| uncertain())?;
+        }
         for w in wakes {
             let _ = w.send(());
         }
@@ -722,6 +905,77 @@ impl<P: Protocol> Context<P> {
         Ok(())
     }
 }
+fn binding_projection(event: RuntimeEventKind) -> Result<Projection> {
+    use e_runtime::agent::{AgentEvent, SessionEvent, TimelineEvent, TimelineFact};
+    let allowed = match &event {
+        RuntimeEventKind::Agent(
+            AgentEvent::Catalog(_)
+            | AgentEvent::Session(
+                SessionEvent::Title(_)
+                | SessionEvent::ExtensionStatus { .. }
+                | SessionEvent::Status(_),
+            ),
+        )
+        | RuntimeEventKind::CapabilitiesChanged(_)
+        | RuntimeEventKind::NativeCollaboration => true,
+        RuntimeEventKind::CapturedTool { record, .. }
+        | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => matches!(
+            record.fact,
+            TimelineFact::ToolCall(_)
+                | TimelineFact::ToolResult { .. }
+                | TimelineFact::ToolPreparation { .. }
+        ),
+        _ => false,
+    };
+    if !allowed {
+        return Err(uncertain());
+    }
+    Ok(Projection {
+        key: None,
+        fact: Fact::evidence(event),
+    })
+}
+
+impl<P: Protocol> OpLease<P, Prompt> {
+    /// Transfer the actual prompt (not a setup step) to the kernel prompt clock.
+    /// The frame deadline still bounds writing, never the entire streamed run.
+    pub async fn stage_prompt(self, frame: Frame<P>) -> Finish {
+        match self
+            .stage(frame, true, Mode::Prompt(self.ctx.0.backend))
+            .await
+        {
+            Ok(_) => Finish(self.owner),
+            Err(e) => self.fail(e),
+        }
+    }
+}
+
+impl<P: Protocol> OpLease<P, Interrupt> {
+    /// Queue a pending call's denial after the stop frame, never a second interrupt.
+    pub async fn refuse_reverse(&self, token: u64, deadline: Instant) -> Result<()> {
+        let permit = tokio::time::timeout_at(deadline, self.ctx.0.control.reserve())
+            .await
+            .map_err(|_| uncertain())?
+            .map_err(|_| uncertain())?;
+        self.ctx.inspect(|l| {
+            l.check(self.owner)?;
+            if !l.gate.stopping() || !l.gate.possible_effect(self.owner).map_err(fault)? {
+                return Err(invalid());
+            }
+            Ok(())
+        })??;
+        permit.send(Queued {
+            write: Write::Refusal {
+                token,
+                stop: Some(self.key()),
+            },
+            deadline,
+            local: None,
+        });
+        Ok(())
+    }
+}
+
 impl<P: Protocol> OpLease<P, Withdraw> {
     /// Race only the original queued frame, under the same lock as writer commitment.
     pub fn revoke_unwritten(self) -> std::result::Result<Finish, Self> {
@@ -742,14 +996,16 @@ impl<P: Protocol> OpLease<P, Withdraw> {
                 return Ok(false);
             }
             let e = l.entries.get_mut(&key.operation).unwrap();
-            if e.deadline <= Instant::now() || !e.auth.as_mut().is_some_and(|a| a.commit(key)) {
+            if e.deadline.is_some_and(|d| d <= Instant::now())
+                || !e.auth.as_mut().is_some_and(|a| a.commit(key))
+            {
                 return Ok(false);
             }
             l.remove(parent, true)?;
             l.remove(self.owner, true)?;
             l.out.push::<P>(
                 vec![Projection {
-                    key,
+                    key: Some(key),
                     fact: Fact::Withdrawn { target },
                 }],
                 &[key.operation, target],
@@ -774,6 +1030,12 @@ impl<P: Protocol, Q> OpLease<P, Q> {
     }
     pub fn key(&self) -> Attempt {
         self.owner.key
+    }
+    pub fn decision(&self) -> Result<DecisionKey> {
+        self.ctx.inspect(|l| match l.gate.class(self.owner) {
+            Ok(Class::Answer(d)) => Ok(d.clone()),
+            _ => Err(invalid()),
+        })?
     }
     pub fn record(&self) -> Option<u64> {
         self.record
@@ -822,7 +1084,7 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             l.check(self.owner)?;
             l.out.push::<P>(
                 vec![Projection {
-                    key: self.key(),
+                    key: Some(self.key()),
                     fact,
                 }],
                 &[],
@@ -840,7 +1102,12 @@ impl<P: Protocol, Q> OpLease<P, Q> {
         let _ = self.ctx.lifecycle(self.owner, Cause::Transfer(self.key()));
         Finish(self.owner)
     }
-    async fn stage(&self, frame: Frame<P>, transfer: bool) -> Result<oneshot::Receiver<()>> {
+    async fn stage(
+        &self,
+        frame: Frame<P>,
+        transfer: bool,
+        mode: Mode,
+    ) -> Result<oneshot::Receiver<()>> {
         if frame.bytes.is_empty()
             || frame.bytes.len() > P::MAX_FRAME
             || frame.deadline <= Instant::now()
@@ -859,8 +1126,13 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             .map_err(|_| invalid())?
             .map_err(|_| uncertain())?;
         let (send, recv) = oneshot::channel();
+        let mut local = Some(send);
         let staged = self.ctx.change(|l| {
             if l.check(self.owner).is_err() {
+                return Ok(None);
+            }
+            let answer = matches!(l.gate.class(self.owner), Ok(Class::Answer(_)));
+            if matches!((mode, answer), (Mode::Answer, false) | (Mode::OneWay, true)) {
                 return Ok(None);
             }
             let step = match l.gate.queue(self.owner) {
@@ -878,7 +1150,10 @@ impl<P: Protocol, Q> OpLease<P, Q> {
                 }
             }
             let e = l.entries.get_mut(&id).unwrap();
-            e.waiter = Some(send);
+            e.mode = mode;
+            if mode != Mode::OneWay {
+                e.waiter = local.take();
+            }
             e.step_deadline = Some(frame.deadline);
             let wakes = if transfer {
                 l.lifecycle(&shared.table, self.owner, Cause::Transfer(self.key()))?
@@ -889,8 +1164,8 @@ impl<P: Protocol, Q> OpLease<P, Q> {
         })?;
         let (step, wakes) = staged.ok_or_else(invalid)?;
         permit.send(Queued {
-            step,
-            bytes: frame.bytes,
+            write: Write::Operation(step, frame.bytes),
+            local,
             deadline: frame.deadline,
         });
         for w in wakes {
@@ -898,15 +1173,51 @@ impl<P: Protocol, Q> OpLease<P, Q> {
         }
         Ok(recv)
     }
+    /// Wait only for this step's flush. The step remains committed until native proof.
+    pub async fn send_one_way(&mut self, bytes: Vec<u8>, deadline: Instant) -> Result<()> {
+        self.stage(
+            Frame {
+                bytes,
+                deadline,
+                rpc: None,
+            },
+            false,
+            Mode::OneWay,
+        )
+        .await?
+        .await
+        .map_err(|_| uncertain())
+    }
+    /// A keyed decision reply ends locally, not with a synthetic native receipt.
+    pub async fn reply_once(self, bytes: Vec<u8>, deadline: Instant) -> Finish {
+        match self
+            .stage(
+                Frame {
+                    bytes,
+                    deadline,
+                    rpc: None,
+                },
+                false,
+                Mode::Answer,
+            )
+            .await
+        {
+            Ok(flushed) => match flushed.await {
+                Ok(()) => Finish(self.owner),
+                Err(_) => self.fail(uncertain()),
+            },
+            Err(e) => self.fail(e),
+        }
+    }
     /// Resolves on qualified evidence, never on a local write receipt.
     pub async fn exchange(&mut self, frame: Frame<P>) -> Result<()> {
-        self.stage(frame, false)
+        self.stage(frame, false, Mode::Exchange)
             .await?
             .await
             .map_err(|_| uncertain())
     }
     pub async fn stage_and_transfer(self, frame: Frame<P>) -> Finish {
-        match self.stage(frame, true).await {
+        match self.stage(frame, true, Mode::Exchange).await {
             Ok(_) => Finish(self.owner),
             Err(e) => self.fail(e),
         }

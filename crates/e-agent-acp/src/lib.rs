@@ -107,9 +107,30 @@ pub struct Transport {
     process: OwnedProcess,
     stdin: Option<ChildStdin>,
     stdout: mpsc::Receiver<Result<Frame, RuntimeError>>,
+    pumps: Pumps,
+    next_id: u64,
+}
+
+struct Pumps {
     reader: JoinHandle<()>,
     stderr: JoinHandle<()>,
-    next_id: u64,
+}
+
+/// Consuming handoff after the last startup exchange. No second decoder or writer.
+pub struct LiveTransport {
+    pub stdin: ChildStdin,
+    pub stdout: mpsc::Receiver<Result<Frame, RuntimeError>>,
+    pub next_id: u64,
+    pub cleanup: e_agent_adapter::dispatch::Cleanup,
+}
+
+impl Pumps {
+    async fn stop(mut self) {
+        self.reader.abort();
+        self.stderr.abort();
+        let _ = (&mut self.reader).await;
+        let _ = (&mut self.stderr).await;
+    }
 }
 
 impl Transport {
@@ -144,8 +165,7 @@ impl Transport {
             process,
             stdin: Some(stdin),
             stdout: stdout_rx,
-            reader,
-            stderr,
+            pumps: Pumps { reader, stderr },
             next_id: 1,
         })
     }
@@ -216,17 +236,40 @@ impl Transport {
             .ok_or_else(|| error(RuntimeErrorKind::Transport, "ACP stdout closed"))?
     }
 
+    pub fn into_live(self) -> LiveTransport {
+        let Self {
+            mut process,
+            stdin,
+            stdout,
+            pumps,
+            next_id,
+        } = self;
+        LiveTransport {
+            stdin: stdin.expect("open transport"),
+            stdout,
+            next_id,
+            cleanup: Box::pin(async move {
+                pumps.stop().await;
+                process.close().await.map_err(|_| {
+                    error(
+                        RuntimeErrorKind::CleanupUnconfirmed,
+                        "ACP process-tree teardown unverified",
+                    )
+                })
+            }),
+        }
+    }
+
     pub async fn close(mut self) -> io::Result<()> {
         // Keep ACP stdin open until the Windows job guard has captured its members.
         #[cfg(not(windows))]
         drop(self.stdin.take());
-        self.reader.abort();
-        self.stderr.abort();
+        self.pumps.stop().await;
         self.process.close().await
     }
 }
 
-impl Drop for Transport {
+impl Drop for Pumps {
     fn drop(&mut self) {
         self.reader.abort();
         self.stderr.abort();

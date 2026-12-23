@@ -32,6 +32,9 @@ impl<P: Protocol> View<'_, P> {
             .owner(key)
             .is_some_and(|o| self.gate.possible_effect(o) == Ok(true))
     }
+    pub fn stopping(&self) -> bool {
+        self.gate.stopping()
+    }
     pub fn foreground(&self) -> Option<Attempt> {
         self.gate.foreground()
     }
@@ -60,6 +63,12 @@ impl<P: Protocol> View<'_, P> {
 /// Proposals are checked against the installed domain before application.
 pub enum Effect {
     Project(Attempt, Fact),
+    Binding(Box<RuntimeEventKind>),
+    /// A protocol-owned negative response, never an authorization.
+    RefuseReverse {
+        token: u64,
+        deadline: Instant,
+    },
     Admit(Attempt),
     Ready(Attempt, Condition, bool),
     Open(DecisionKey),

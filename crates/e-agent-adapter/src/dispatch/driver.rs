@@ -88,10 +88,26 @@ impl<P: Protocol> Driver<P> {
             mut shutdown,
         } = endpoint;
         let (tx, rx) = mpsc::channel(8);
-        let mut pumps = JoinSet::new();
         let mut publisher = JoinSet::new();
-        pumps.spawn(async move { reader(tx).await });
-        pumps.spawn(write(ctx.clone(), writer, output));
+        // Channel EOF follows every accepted frame. A task exit must not overtake it.
+        let mut readers = JoinSet::new();
+        readers.spawn(async move { reader(tx).await });
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let (failed, writer_failed) = tokio::sync::oneshot::channel();
+        let writer_ctx = ctx.clone();
+        let mut writers = JoinSet::new();
+        writers.spawn(async move {
+            let mut output = output;
+            let ok = tokio::select! {
+                biased;
+                _ = cancelled => true,
+                _ = write(writer_ctx, writer, &mut output) => {
+                    let _ = failed.send(());
+                    false
+                }
+            };
+            (ok, output)
+        });
         publisher.spawn(publish(ctx.clone(), events));
         let mut jobs = JoinSet::new();
         let mut owners = HashMap::new();
@@ -100,7 +116,7 @@ impl<P: Protocol> Driver<P> {
             ports,
             rx,
             &mut shutdown,
-            &mut pumps,
+            writer_failed,
             &mut publisher,
             &mut jobs,
             &mut owners,
@@ -111,13 +127,20 @@ impl<P: Protocol> Driver<P> {
             l.gate.fence();
             Ok(())
         });
-        pumps.abort_all();
+        let _ = cancel.send(());
+        readers.abort_all();
         jobs.abort_all();
-        while let Some(join) = pumps.join_next().await {
-            if !matches!(join,Err(ref e) if e.is_cancelled()) {
-                result = Err(uncertain())
-            }
+        if matches!(readers.join_next().await, Some(Err(e)) if e.is_panic()) {
+            result = Err(uncertain());
         }
+        let output = writers.join_next().await;
+        let pipe_preserved = !cfg!(windows) || matches!(output, Some(Ok(_)));
+        if !matches!(output, Some(Ok((true, _)))) {
+            result = Err(uncertain());
+        }
+        // The Windows cleanup owner must enumerate job members before stdin closes.
+        #[cfg(not(windows))]
+        drop(output);
         while let Some(join) = jobs.join_next().await {
             if join.is_err_and(|e| e.is_panic()) {
                 result = Err(uncertain())
@@ -133,17 +156,16 @@ impl<P: Protocol> Driver<P> {
             }
             _ => false,
         };
-        let finalizers = if verified && result.is_ok() && !*shutdown.borrow() {
-            ctx.inspect(Ledger::teardown_keys).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        for key in finalizers {
-            if let Ok(Some(owner)) = ctx.inspect(|l| l.gate.owner(key)) {
-                if ctx.lifecycle(owner, Cause::Cleanup(key, verified)).is_err() {
-                    result = Err(uncertain())
-                }
-            }
+        #[cfg(windows)]
+        drop(output);
+        let verified = verified
+            && pipe_preserved
+            && ctx
+                .inspect(Ledger::group_sufficient)
+                .unwrap_or(!cfg!(unix) || !P::REQUIRE_SETTLED_GROUP);
+        if verified && result.is_ok() && !*shutdown.borrow() {
+            // Publish all linked cleanup receipts together or none of them.
+            result = ctx.change(|l| l.finalize(&ctx.0.table));
         }
         if !ctx
             .change(|l| {
@@ -180,7 +202,7 @@ async fn drive<P: Protocol>(
     mut ports: e_runtime::Ports,
     mut rx: mpsc::Receiver<Incoming<P>>,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    pumps: &mut JoinSet<Result<()>>,
+    mut writer_failed: tokio::sync::oneshot::Receiver<()>,
     publisher: &mut JoinSet<Result<()>>,
     jobs: &mut JoinSet<Finish>,
     owners: &mut HashMap<Id, (Owner, tokio::task::AbortHandle)>,
@@ -229,7 +251,7 @@ async fn drive<P: Protocol>(
                 if ctx.inspect(|l| !l.expired(now).is_empty())? { return Err(uncertain()) }
                 continue;
             },
-            _ = pumps.join_next() => return Err(transport()),
+            _ = &mut writer_failed => return Err(transport()),
             _ = publisher.join_next() => return Err(uncertain()),
             item = async {
                 tokio::select! {
@@ -315,11 +337,11 @@ async fn write<P: Protocol, W: AsyncWrite + Unpin>(
             Some(f) = w.ordinary.recv() => f,
             else => return Err(transport()),
         };
-        if !ctx.change(|l| l.commit(frame.step, Instant::now()))? {
+        let Some((step, bytes)) = ctx.change(|l| l.prepare(frame.write, frame.deadline))? else {
             continue;
-        }
+        };
         let write = async {
-            output.write_all(&frame.bytes).await?;
+            output.write_all(&bytes).await?;
             output.flush().await
         };
         tokio::pin!(write);
@@ -334,6 +356,14 @@ async fn write<P: Protocol, W: AsyncWrite + Unpin>(
                 result = &mut write => { result.map_err(|_| transport())?; break },
                 _ = ctx.0.writer.notified() => {},
             }
+        }
+        if let Some(step) = step {
+            if let Some(waiter) = ctx.change(|l| l.flushed(step))? {
+                let _ = waiter.send(());
+            }
+        }
+        if let Some(local) = frame.local {
+            let _ = local.send(());
         }
     }
 }

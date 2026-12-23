@@ -76,6 +76,7 @@ pub struct OperationGate {
     closed: HashSet<DecisionKey>,
     readiness: HashMap<Condition, (bool, u64)>,
     fenced: bool,
+    detached: bool,
     stopping: Option<RunKey>,
 }
 impl OperationGate {
@@ -88,6 +89,7 @@ impl OperationGate {
             closed: HashSet::new(),
             readiness: HashMap::new(),
             fenced: false,
+            detached: false,
             stopping: None,
         }
     }
@@ -210,6 +212,10 @@ impl OperationGate {
         }
         if class != Stop && self.entries.len() >= 72 {
             return Err(Fault::Conflict(HoldReason::Overload));
+        }
+        if self.detached && !matches!(class, Stop | Query | Snapshot | IndependentRead | Answer(_))
+        {
+            return Err(Fault::Conflict(HoldReason::Recovery));
         }
         match &class {
             Stop => {
@@ -441,6 +447,30 @@ impl OperationGate {
                 |other| matches!(&other.class,Class::Selection(id) if *id==owner.key.operation),
             ))
     }
+    /// Retire the foreground identity without claiming run settlement. The hold lasts
+    /// for the binding lifetime, including after any late tool observations.
+    pub fn detach(&mut self, owner: Owner) -> Result<()> {
+        let e = self.check(owner)?;
+        if e.class != Class::Foreground
+            || e.phase != Phase::Proven
+            || e.candidate
+            || e.restoring
+            || !e.requires.is_empty()
+        {
+            return Err(Fault::Invalid);
+        }
+        self.detached = true;
+        self.retire(owner)
+    }
+    /// A response to a reverse call has no native ACK. Close just the decision.
+    pub fn reply_written(&mut self, step: Step) -> Result<()> {
+        let owner = self.owner(step.key).ok_or(Fault::Stale)?;
+        let e = self.check(owner)?;
+        if !matches!(e.class, Class::Answer(_)) || e.phase != Phase::Committed || step != e.step() {
+            return Err(Fault::Invalid);
+        }
+        self.retire(owner)
+    }
     pub fn release(&mut self, owner: Owner, non_write: bool) -> Result<()> {
         let e = self.check(owner)?;
         if non_write {
@@ -452,8 +482,12 @@ impl OperationGate {
         {
             return Err(Fault::Invalid);
         }
+        self.retire(owner)
+    }
+    fn retire(&mut self, owner: Owner) -> Result<()> {
+        let e = self.check(owner)?;
         if let Class::Answer(d) = &e.class {
-            if !non_write {
+            if e.effect {
                 self.close_decision(&d.clone());
             }
         }

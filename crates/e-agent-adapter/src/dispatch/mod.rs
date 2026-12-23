@@ -68,4 +68,19 @@ pub trait Protocol: Send + Sync + 'static {
     /// Upper bound including heap payloads. The adapter owns native payload bounds.
     fn bytes(fact: &Fact) -> usize;
     fn permitted(state: &Self::State, key: Attempt, slot: Slot, step: u64) -> bool;
+    /// Consume a binding-private, single-use refusal for an exact inbound call.
+    /// Recheck that the call still needs a negative response. Never return a grant.
+    fn take_refusal(_state: &mut Self::State, _token: u64) -> Result<Option<Vec<u8>>> {
+        Err(uncertain())
+    }
+    /// Update the private review queue and project any withdrawal before the local
+    /// write disposition. No native success or parent settlement is implied.
+    fn reply_written(
+        _domain: Self::Domain<'_>,
+        _decision: &DecisionKey,
+    ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
+        Ok(Vec::new())
+    }
+    /// A process group alone may not cover work launched by an unsettled turn.
+    const REQUIRE_SETTLED_GROUP: bool = false;
 }

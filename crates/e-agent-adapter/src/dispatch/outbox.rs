@@ -10,6 +10,7 @@ pub(super) struct Outbox {
     stop_credit: Option<OperationId>,
     stop_batch: Option<u64>,
     pub sealed: bool,
+    pub cancellation: Option<Attempt>,
 }
 impl Outbox {
     pub fn new() -> Self {
@@ -22,6 +23,7 @@ impl Outbox {
             stop_credit: None,
             stop_batch: None,
             sealed: false,
+            cancellation: None,
         }
     }
     pub fn room<P: Protocol>(&self, lane: Lane) -> bool {
@@ -61,11 +63,15 @@ impl Outbox {
         }
         let mut bytes = 0usize;
         for projection in &facts {
-            if matches!(
-                projection.fact.as_evidence(),
-                Some(RuntimeEventKind::Operations(_))
-            ) {
-                return Err(uncertain());
+            match projection.fact.as_evidence() {
+                Some(RuntimeEventKind::Operations(_)) => return Err(uncertain()),
+                Some(RuntimeEventKind::PromptCancelled { .. }) => {
+                    let key = self.cancellation.take().ok_or_else(uncertain)?;
+                    if projection.key != Some(key) {
+                        return Err(uncertain());
+                    }
+                }
+                _ => {}
             }
             let n = P::bytes(&projection.fact).max(size_of::<Projection>());
             if n > P::MAX_RECEIPT {

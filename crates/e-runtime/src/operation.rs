@@ -156,6 +156,10 @@ pub enum Fact {
         target: OperationId,
     },
     ControlAccepted,
+    /// A one-way decision was flushed locally. Not a native acknowledgement.
+    ReplyWritten,
+    /// The foreground ended without a native idle fence. Do not schedule a successor.
+    Detached,
     RouteConfirmed(ModelSelection),
     Refused(Refusal),
     /// Existing evidence, never another operation batch.
@@ -175,7 +179,8 @@ impl Fact {
 }
 #[derive(Debug, Clone)]
 pub struct Projection {
-    pub key: Attempt,
+    /// None only for unsolicited binding evidence, never for a request outcome.
+    pub key: Option<Attempt>,
     pub fact: Fact,
 }
 
