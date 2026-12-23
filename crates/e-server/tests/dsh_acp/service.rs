@@ -104,6 +104,26 @@ pub fn main() -> ExitCode {
     }
 }
 
+fn isolated_child(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env_clear().kill_on_drop(true);
+    for key in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "SystemDrive",
+        "PATHEXT",
+        "COMSPEC",
+        "TMP",
+        "TEMP",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
 fn run(future: impl std::future::Future<Output = ()>, seconds: u64) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -145,26 +165,10 @@ impl Client {
         .unwrap();
         let endpoint = Endpoint::new(root.join("state")).unwrap();
         let exe = std::env::current_exe().unwrap();
-        let mut cmd = Command::new(&exe);
-        cmd.env_clear()
-            .arg("--state-dir")
+        let mut cmd = isolated_child(&exe);
+        cmd.arg("--state-dir")
             .arg(endpoint.state_dir())
-            .env("EAGENT_CONFIG_DIR", root.join("config"))
-            .kill_on_drop(true);
-        for key in [
-            "PATH",
-            "SystemRoot",
-            "WINDIR",
-            "SystemDrive",
-            "PATHEXT",
-            "COMSPEC",
-            "TMP",
-            "TEMP",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
+            .env("EAGENT_CONFIG_DIR", root.join("config"));
         for key in [
             "HOME",
             "USERPROFILE",
@@ -1748,6 +1752,7 @@ fn peer() {
         .unwrap();
     writeln!(trace, "launch").unwrap();
     let mut session = None;
+    let hold_session = cwd.join("hold-session-new").exists();
     let routed = cwd.join("model-selection").exists();
     let cursor = cwd.join("cursor-fixture").exists();
     let mut model = "default";
@@ -1805,6 +1810,17 @@ fn peer() {
                 );
                 let servers = params["mcpServers"].as_array().unwrap();
                 assert!(matches!(servers.as_slice(), [] | [_]));
+                if hold_session {
+                    fs::write(cwd.join("session-new-held"), "ready").unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                    while !cwd.join("release-session-new").exists() {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "test did not release session/new"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 session = Some(format!("fixture-{}", std::process::id()));
                 reply(
                     id,
@@ -2055,6 +2071,9 @@ fn peer() {
                 reply(id, json!({"stopReason":"end_turn"}));
             }
             Some("session/cancel") => {
+                if hold_session {
+                    writeln!(trace, "session/cancel").unwrap();
+                }
                 assert_eq!(params["sessionId"], json!(session));
                 let (prompt, input): (Value, String) = cancelled.take().unwrap();
                 if input == "unowned-cancel" {

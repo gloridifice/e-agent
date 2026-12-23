@@ -1,5 +1,6 @@
 """Run an isolated DSH ACP lifecycle probe against a loopback Messages fixture."""
 import argparse
+from collections import deque
 import ctypes
 import http.server
 import json
@@ -50,6 +51,7 @@ job_command = None
 model_paths = []
 route_budgets = {}
 fixture_failed = threading.Event()
+model_progress = deque(maxlen=16)
 
 
 class Messages(http.server.BaseHTTPRequestHandler):
@@ -75,6 +77,8 @@ class Messages(http.server.BaseHTTPRequestHandler):
         if 'toolu_capture_read' in tool_results:
             assert 'synthetic replay sample' in json.dumps(prompt), 'the real read did not return fixture content'
             marker = 'probe-first'
+        elif 'toolu_probe_approval' in tool_results:
+            marker = 'probe-approval'
         elif 'toolu_probe_search' in tool_results or 'toolu_probe_read' in tool_results:
             marker = 'probe-history'
         elif 'toolu_probe_managed_retire' in tool_results:
@@ -100,6 +104,9 @@ class Messages(http.server.BaseHTTPRequestHandler):
                     and 'toolu_probe_subagent' not in history)
         if is_child:
             marker = 'probe-child'
+        spawn_child = marker == 'probe-parent' and 'toolu_probe_subagent' not in history
+        model_progress.append({'case': marker, 'approvalResult': 'toolu_probe_approval' in tool_results,
+                               'opensNativeChild': spawn_child, 'childInference': bool(is_child)})
         spawn_job = is_child and watch_child_job.is_set() and not has_job
         if is_child and not spawn_job:
             child_inference.set()
@@ -120,7 +127,6 @@ class Messages(http.server.BaseHTTPRequestHandler):
                     raise AssertionError('timed out observing the child request abort')
             else:
                 release_child.wait(12)
-        spawn_child = marker == 'probe-parent' and 'toolu_probe_subagent' not in history
         if spawn_child:
             assert 'subagent' in {tool['name'] for tool in req['tools']}
         if marker == 'probe-cancel':
@@ -269,7 +275,9 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
                           'mcp': {'name':'fixture','command':sys.executable,'args':[str(fixture)],'env':[]}}), flush=True)
         try:
             for line in sys.stdin:
-                if line.strip() == 'wait-slow':
+                if line.strip() == 'progress':
+                    print(json.dumps(list(model_progress)), flush=True)
+                elif line.strip() == 'wait-slow':
                     print(json.dumps(slow_inference.wait(8)), flush=True)
                 elif line.strip() == 'wait-retiring':
                     print(json.dumps(retiring_inference.wait(8)), flush=True)
