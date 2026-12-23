@@ -138,9 +138,12 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
             : ['chat', 'history', 'interrupt', 'queue', 'pause', 'approval'].includes(kind)
               ? [a, a]
               : [a];
+    const child = kind === 'late' ? a : b;
+    // DSH accepts only native-default children. Never rewrite a live selection.
+    const childRoute = mode === 'offline' && child?.backend === 'dsh' ? { backend: 'dsh', model: null } : child;
     const policy = {
       sends,
-      children: launch === 'child' ? (kind === 'parallel' ? [b, b] : [kind === 'late' ? a : b]) : [],
+      children: launch === 'child' ? Array(kind === 'parallel' ? 2 : 1).fill(childRoute) : [],
       sessions: launch === 'session' ? [b] : [],
       commands: launch === 'command' ? [commands[kind]] : [],
     };

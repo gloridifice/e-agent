@@ -112,15 +112,21 @@ test('mounted DSH providers must reach the picker and selected efforts must matc
 
 test('offline DSH matrix exercises routed sends, approval, managed launches and history', () => {
   const result = plan({ mode: 'offline', suite: 'full', build: 'a',
-    only: 'handoff-pi-dsh,handoff-dsh-pi,approval-dsh,delegate-dsh-dsh,history-dsh,spawn-dsh-pi,spawn-dsh-dsh' });
+    only: 'handoff-pi-dsh,handoff-dsh-pi,approval-dsh,delegate-dsh-dsh,cancel-dsh-dsh,parallel-dsh-dsh,delegate-pi-dsh,history-dsh,spawn-dsh-pi,spawn-dsh-dsh' });
   validate(result, 'a');
   const cases = Object.fromEntries(result.cases.map(c => [c.id, c.policy]));
   assert.deepEqual(cases['handoff-pi-dsh'].sends.map(r => r.backend), ['pi', 'dsh', 'pi']);
   assert.deepEqual(cases['handoff-dsh-pi'].sends.map(r => r.backend), ['dsh', 'pi', 'dsh']);
   assert.equal(cases['approval-dsh'].sends.length, 2);
-  assert.deepEqual(cases['delegate-dsh-dsh'].children, [{ backend: 'dsh', model: {
-    provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoning_effort: 'low',
-  } }]);
+  const child = { backend: 'dsh', model: null };
+  for (const kind of ['delegate', 'cancel', 'parallel']) {
+    const policy = cases[`${kind}-dsh-dsh`];
+    assert.deepEqual(policy.sends, [{ backend: 'dsh', model: {
+      provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoning_effort: 'low',
+    } }]);
+    assert.deepEqual(policy.children, kind === 'parallel' ? [child, child] : [child]);
+  }
+  assert.deepEqual(cases['delegate-pi-dsh'].children, [child]);
   assert.deepEqual(cases['history-dsh'].sends.map(r => r.backend), ['dsh', 'dsh']);
   assert.deepEqual(cases['spawn-dsh-pi'].sessions.map(r => r.backend), ['pi']);
   assert.ok(result.excluded.some(c => c.id === 'spawn-dsh-dsh' && c.status === 'unsupported'));
