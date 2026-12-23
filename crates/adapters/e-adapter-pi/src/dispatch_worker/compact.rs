@@ -160,6 +160,12 @@ impl State {
     }
 }
 
+fn confirmed_idle(data: &Value) -> bool {
+    data["isStreaming"] == false
+        && data["isCompacting"] == false
+        && data["pendingMessageCount"].as_u64() == Some(0)
+}
+
 fn domain(d: super::Domain<'_>) -> Result<Domain<'_>> {
     match d.feature {
         DomainState::Compact(domain) => Ok(domain),
@@ -273,7 +279,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
     )
     .await?;
     let snapshot = current_state(&snapshot, &session)
-        .filter(|data| route::native_idle(data))
+        .filter(|data| confirmed_idle(data))
         .ok_or_else(uncertain)?;
     let baseline = route::selection(snapshot).ok_or_else(uncertain)?;
     // Bare compaction still needs an owned state fence after an abort.
@@ -312,7 +318,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
                 )
                 .await?;
                 selected = current_state(&data, &session).is_some_and(|data| {
-                    route::native_idle(data)
+                    confirmed_idle(data)
                         && data["model"]["provider"] == want.provider
                         && data["model"]["id"] == want.model
                 });
@@ -534,14 +540,13 @@ fn response(
     }
     if p.stage == Stage::Verify {
         let data = current_state(record, &session)
-            .filter(|data| route::native_idle(data))
+            .filter(|data| confirmed_idle(data))
             .ok_or_else(uncertain)?;
-        if let Some(expected) = &p.restore {
-            if !route::same_selection(data, expected) || view.restoration(p.key).is_none() {
-                return Err(uncertain());
-            }
-            effects.push(Effect::Restored(p.key));
+        let expected = p.restore.as_ref().ok_or_else(uncertain)?;
+        if !route::same_selection(data, expected) || view.restoration(p.key).is_none() {
+            return Err(uncertain());
         }
+        effects.push(Effect::Restored(p.key));
         effects.push(Effect::Candidate(p.key, Settlement::LocalInput, vec![]));
         effects.extend(
             d.projector
@@ -658,7 +663,7 @@ pub(super) fn stop_response(
         (StopPhase::Verify, Some("get_state"))
             if p.finished
                 && current_state(reply, session).is_some_and(|data| {
-                    route::native_idle(data)
+                    confirmed_idle(data)
                         && p.restore
                             .as_ref()
                             .is_some_and(|expected| route::same_selection(data, expected))

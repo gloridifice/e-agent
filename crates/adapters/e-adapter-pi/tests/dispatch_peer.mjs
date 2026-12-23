@@ -62,7 +62,8 @@ for await (const line of input) {
       if (stateAfterAbort && ++stateAfterAbort === 3) {
         void (async () => {
           await waitFor('release-stop-fence');
-          response(command, existsSync('bad-stop-fence') ? {...snapshot, pendingMessageCount: 1} : snapshot);
+          if (existsSync('bad-stop-fence')) delete snapshot.pendingMessageCount;
+          response(command, snapshot);
         })();
       } else response(command, snapshot);
       break;

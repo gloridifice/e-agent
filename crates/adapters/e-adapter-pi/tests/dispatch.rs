@@ -1198,22 +1198,26 @@ async fn dispatch_compaction_stop_fences_a_partially_applied_selection() {
         }
         std::fs::write(worker.root.path().join("release-stop-fence"), []).unwrap();
         if bad_fence {
-            let mut released = false;
             while let Some(event) =
                 tokio::time::timeout(Duration::from_secs(8), worker.runtime.recv())
                     .await
                     .unwrap()
             {
                 if let RuntimeEventKind::Operations(batch) = event.kind {
-                    released |= batch.facts.iter().any(|p| {
-                        (operation(p, 5)
-                            && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished)))
-                            || (operation(p, 2)
-                                && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
-                    });
+                    assert!(
+                        !batch.facts.iter().any(|p| {
+                            (operation(p, 5)
+                                && matches!(
+                                    evidence(p),
+                                    Some(RuntimeEventKind::NativeControlFinished)
+                                ))
+                                || (operation(p, 2)
+                                    && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+                        }),
+                        "incomplete idle reply released compaction or stop"
+                    );
                 }
             }
-            assert!(!released);
             assert_eq!(
                 worker.runtime.join().await.unwrap_err().kind,
                 e_runtime::RuntimeErrorKind::Uncertain
