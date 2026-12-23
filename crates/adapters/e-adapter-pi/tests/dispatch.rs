@@ -315,8 +315,8 @@ async fn dispatch_callback_failure_after_pre_start_compaction_retires_without_re
 #[tokio::test]
 async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
     use e_runtime::mcp::{McpEvent, McpRequest};
-    let mut worker = Worker::scripted(65, true, &["simulate-oauth"]).await;
-    let (owner, url, redirect) = mcp_login(&mut worker).await;
+    let mut worker = Worker::scripted(65, true, &["simulate-oauth", "hold-oauth-prompt"]).await;
+    let (owner, url) = mcp_start_login(&mut worker).await;
     let key = |kind, request: &str| {
         Scope::Decision(DecisionKey {
             owner,
@@ -324,15 +324,37 @@ async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
             request: request.into(),
         })
     };
-    let open = || {
+    let open = |url: &str| {
         RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::OpenUrl {
             id: "login".into(),
-            url: url.clone(),
+            url: url.into(),
         }))
     };
+    let cancel =
+        || RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Cancel { id: "login".into() }));
+    worker.authorized(
+        7,
+        cancel(),
+        Target::BindingOnly,
+        key(DecisionKind::Mcp, "oauth-redirect"),
+    );
+    worker
+        .until(|p| operation(p, 7) && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+        .await;
+    std::fs::write(worker.root.path().join("release-oauth-prompt"), []).unwrap();
+    let redirect = mcp_redirect(&mut worker, owner).await;
+    worker.authorized(
+        8,
+        open("http://127.0.0.1:1/late-url"),
+        Target::BindingOnly,
+        key(DecisionKind::McpOpenUrl, "login"),
+    );
+    worker
+        .until(|p| operation(p, 8) && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+        .await;
     worker.authorized(
         2,
-        open(),
+        open(&url),
         Target::BindingOnly,
         key(DecisionKind::Mcp, &redirect),
     );
@@ -344,13 +366,11 @@ async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
         .await;
     worker.authorized(
         3,
-        open(),
+        open(&url),
         Target::BindingOnly,
         key(DecisionKind::McpOpenUrl, "login"),
     );
     worker.saw_prompt_write("/__pie_mcp_open_v1 ").await;
-    let cancel =
-        || RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Cancel { id: "login".into() }));
     worker.authorized(
         4,
         cancel(),
@@ -377,14 +397,6 @@ async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
     if !worker.seen.iter().any(assertion) {
         worker.until(assertion).await;
     }
-    assert_eq!(
-        worker
-            .writes()
-            .iter()
-            .filter(|frame| frame["type"] == "extension_ui_response")
-            .count(),
-        1
-    );
     worker.authorized(
         6,
         cancel(),
@@ -397,13 +409,97 @@ async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
                 && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
         })
         .await;
+    let frames = worker.writes();
+    let replies: Vec<_> = frames
+        .iter()
+        .filter(|f| f["type"] == "extension_ui_response")
+        .collect();
+    assert_eq!(
+        replies,
+        [&serde_json::json!({"type":"extension_ui_response", "id":redirect, "cancelled":true})]
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f["message"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("/__pie_mcp_open_v1 ")))
+            .count(),
+        1
+    );
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_mcp_redirect_reply_is_not_native_settlement() {
+    use e_runtime::mcp::{McpEvent, McpRequest};
+    let mut worker = Worker::scripted(67, true, &["simulate-oauth", "simulate-oauth-reply"]).await;
+    let (owner, _) = mcp_start_login(&mut worker).await;
+    let prompt = mcp_redirect(&mut worker, owner).await;
+    let reply = |worker: &Worker, operation, id: &str, value: &str| {
+        worker.authorized(
+            operation,
+            RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Reply {
+                id: id.into(),
+                prompt_id: prompt.clone(),
+                value: value.into(),
+            })),
+            Target::BindingOnly,
+            Scope::Decision(DecisionKey {
+                owner,
+                kind: DecisionKind::Mcp,
+                request: prompt.clone(),
+            }),
+        );
+    };
+    let redirect = "http://127.0.0.1:1/callback?code=synthetic";
+    for (operation_id, id, value) in [(2, "wrong-action", redirect), (3, "login", "/not-a-url")] {
+        reply(&worker, operation_id, id, value);
+        worker
+            .until(|p| {
+                operation(p, operation_id) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+            })
+            .await;
+    }
+    reply(&worker, 4, "login", redirect);
+    worker
+        .until(|p| operation(p, 4) && matches!(p.fact, Fact::ReplyWritten))
+        .await;
+    reply(&worker, 5, "login", redirect);
+    worker
+        .until(|p| operation(p, 5) && matches!(p.fact, Fact::Refused(Refusal::Failed(_))))
+        .await;
+    let finished = |p: &Projection| {
+        p.key == Some(owner)
+            && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Finished { id, .. }))) if id == "login")
+    };
+    assert!(!worker.seen.iter().any(finished));
+    std::fs::write(worker.root.path().join("finish-oauth-reply"), []).unwrap();
+    let settled = worker.until(finished).await;
+    assert!(matches!(
+        evidence(&settled),
+        Some(RuntimeEventKind::Agent(AgentEvent::Mcp(
+            McpEvent::Finished { error: None, .. }
+        )))
+    ));
+    let frames = worker.writes();
+    let replies: Vec<_> = frames
+        .iter()
+        .filter(|f| f["type"] == "extension_ui_response")
+        .collect();
+    assert_eq!(
+        replies,
+        [&serde_json::json!({"type":"extension_ui_response", "id":prompt, "value":redirect})]
+    );
+    assert_eq!(frames.last().unwrap()["type"], "get_state");
     worker.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn dispatch_mcp_expiry_does_not_fake_native_cancellation() {
     let mut worker = Worker::scripted(66, true, &["simulate-oauth"]).await;
-    let (owner, _, _) = mcp_login(&mut worker).await;
+    let (owner, _) = mcp_start_login(&mut worker).await;
+    mcp_redirect(&mut worker, owner).await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(301)).await;
     tokio::time::resume();
@@ -420,7 +516,7 @@ async fn dispatch_mcp_expiry_does_not_fake_native_cancellation() {
         .all(|frame| frame["type"] != "extension_ui_response"));
 }
 
-async fn mcp_login(worker: &mut Worker) -> (Attempt, String, String) {
+async fn mcp_start_login(worker: &mut Worker) -> (Attempt, String) {
     use e_runtime::mcp::{McpEvent, McpOperation, McpRequest};
     worker.authorized(
         1,
@@ -432,7 +528,19 @@ async fn mcp_login(worker: &mut Worker) -> (Attempt, String, String) {
         Target::BindingOnly,
         Scope::Control,
     );
-    let prompt = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Prompt { id, .. }))) if id == "login")).await;
+    let auth = worker.until(|p| operation(p, 1) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Authorization { id, .. }))) if id == "login")).await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Authorization { url, .. }))) =
+        evidence(&auth)
+    else {
+        unreachable!()
+    };
+    assert_eq!(url, "http://127.0.0.1:1/no-browser-is-launched");
+    (auth.key.unwrap(), url.clone())
+}
+
+async fn mcp_redirect(worker: &mut Worker, owner: Attempt) -> String {
+    use e_runtime::mcp::McpEvent;
+    let prompt = worker.until(|p| p.key == Some(owner) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Prompt { id, .. }))) if id == "login")).await;
     let Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Prompt { prompt_id, .. }))) =
         evidence(&prompt)
     else {
@@ -451,7 +559,7 @@ async fn mcp_login(worker: &mut Worker) -> (Attempt, String, String) {
         })
         .collect();
     assert_eq!(urls, ["http://127.0.0.1:1/no-browser-is-launched"]);
-    (prompt.key.unwrap(), urls[0].clone(), prompt_id.clone())
+    prompt_id.clone()
 }
 
 #[tokio::test]

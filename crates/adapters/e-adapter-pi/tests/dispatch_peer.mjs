@@ -15,7 +15,7 @@ let effort = 'low';
 let title;
 let sessionId = 'native-session';
 let sessionFile;
-let login, browser, extensionAbort;
+let login, browser, extensionAbort, signedIn = false;
 let compactAbort, stateAfterAbort = 0;
 const waitFor = async marker => { while (!existsSync(marker)) await delay(5); };
 const mcp = existsSync('simulate-oauth');
@@ -41,6 +41,8 @@ if (existsSync('simulate-callback-failure')) {
 const response = (command, data, success = true) => out({ type: 'response', id: command.id, command: command.type, success, data });
 const notify = message => out({ type:'extension_ui_request', id: 'notice', method:'notify', message });
 const oauthUrl = 'http://127.0.0.1:1/no-browser-is-launched';
+const oauthRedirect = 'http://127.0.0.1:1/callback?code=synthetic';
+const oauthReply = existsSync('simulate-oauth-reply');
 const mcpControl = (id, kind, snapshot) => out({ type:'extension_ui_request', id:'mcp-control', method:'setStatus', statusKey:'pie-mcp-v1', statusText:JSON.stringify({protocol:1, sessionId, id, kind, success:true, snapshot}) });
 const status = (nonce, value) => out({ type: 'extension_ui_request', id: 'notice', method: 'setStatus', statusKey: '__pie_shared_steer_v4', statusText: nonce + ' ' + value });
 const custom = (type, nonce, text, withdrawn = false) => out({ type, message: { role: 'custom', customType: 'pie-shared-steer', content: text, details: { id: nonce, withdrawn } } });
@@ -106,9 +108,12 @@ for await (const line of input) {
       }
       if (mcp && command.message === '/mcp login mock') {
         login = command;
-        notify('Sign in to MCP server "different" in your browser:\n' + oauthUrl);
+        notify('Sign in to MCP server "different" in your browser:\nhttp://127.0.0.1:1/foreign');
         notify('Sign in to MCP server "mock" in your browser:\n' + oauthUrl);
-        out({type:'extension_ui_request', method:'input', id:'oauth-redirect', title:'Waiting for sign-in to "mock". If the browser cannot reach this machine, paste the URL it was redirected to.'});
+        notify('Sign in to MCP server "mock" in your browser:\nhttp://127.0.0.1:1/late-url');
+        const prompt = () => out({type:'extension_ui_request', method:'input', id:'oauth-redirect', title:'Waiting for sign-in to "mock". If the browser cannot reach this machine, paste the URL it was redirected to.'});
+        if (existsSync('hold-oauth-prompt')) void waitFor('release-oauth-prompt').then(prompt);
+        else prompt();
         break;
       }
       if (mcp && command.message.startsWith('/__pie_mcp_open_v1 ')) {
@@ -118,7 +123,7 @@ for await (const line of input) {
         break;
       }
       if (mcp && command.message === '/mcp') {
-        notify('mock: disconnected (direct)');
+        notify(`mock: ${signedIn ? 'connected' : 'disconnected'} (direct)`);
         response(command, {disposition:'handled'});
         break;
       }
@@ -198,7 +203,19 @@ for await (const line of input) {
     }
     case 'extension_ui_response':
       if (command.id === 'oauth-redirect') {
-        if (!login || !browser || command.cancelled !== true) process.exit(1);
+        if (oauthReply) {
+          if (!login || browser || command.value !== oauthRedirect || command.cancelled !== undefined) process.exit(1);
+          const action = login;
+          login = undefined;
+          void (async () => {
+            await waitFor('finish-oauth-reply');
+            signedIn = true;
+            notify('Signed in to MCP server "mock" (0 tools).');
+            response(action, {disposition:'handled'});
+          })();
+          break;
+        }
+        if (!login || !browser || command.cancelled !== true || command.value !== undefined) process.exit(1);
         notify('Sign-in cancelled.');
         response(login, {disposition:'handled'});
         mcpControl(browser.id, 'open');
