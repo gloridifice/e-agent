@@ -92,6 +92,9 @@ impl Revoker {
     pub fn revoke(&self) {
         self.0.store(u64::MAX, Ordering::Release);
     }
+    pub fn revoked(&self) -> bool {
+        self.0.load(Ordering::Acquire) == u64::MAX
+    }
 }
 impl Authorization {
     pub fn scope(&self) -> &Scope {
@@ -210,6 +213,8 @@ pub enum Fact {
         target: OperationId,
         group: bool,
     },
+    /// A live steer cannot be recalled. This does not prove consumption.
+    SteerNonRecallable,
     WithdrawalAccepted {
         target: OperationId,
     },
@@ -217,6 +222,8 @@ pub enum Fact {
         target: OperationId,
     },
     ControlAccepted,
+    /// A correlated negative readback leaves the accepted control under its recovery lease.
+    ControlUnconfirmed,
     /// A one-way decision was flushed locally. Not a native acknowledgement.
     ReplyWritten,
     /// The foreground ended without a native idle fence. Do not schedule a successor.
@@ -260,6 +267,11 @@ impl Batch {
         binding: Binding,
         previous: &mut u64,
     ) -> Result<Vec<Projection>, RuntimeError> {
+        self.validate(binding, *previous)?;
+        *previous = self.sequence;
+        Ok(self.facts)
+    }
+    pub fn validate(&self, binding: Binding, previous: u64) -> Result<(), RuntimeError> {
         if previous.checked_add(1) != Some(self.sequence)
             || self.facts.iter().any(|p| {
                 p.key.is_some_and(|key| key.binding != binding)
@@ -272,7 +284,6 @@ impl Batch {
                 "Invalid or incomplete worker transition",
             ));
         }
-        *previous = self.sequence;
-        Ok(self.facts)
+        Ok(())
     }
 }

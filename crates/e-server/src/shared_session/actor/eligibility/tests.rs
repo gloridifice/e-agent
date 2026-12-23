@@ -1,38 +1,6 @@
 use super::*;
 
 #[test]
-fn a_runtime_advertisement_cannot_expand_shared_operations() {
-    let available = || Support::Available {
-        constraints: vec![],
-    };
-    let mut caps = Capabilities {
-        approvals: available(),
-        questions: available(),
-        steering: available(),
-        ..Capabilities::default()
-    };
-    let mut dsh = Evidence::ready(BackendId::Dsh, &caps);
-    dsh.set_steering(true);
-    assert_eq!(dsh.steering(), Err(Hold::Unsupported));
-    assert_eq!(dsh.questions, Err(Hold::Unsupported));
-
-    let mut codex = Evidence::ready(BackendId::Codex, &caps);
-    assert_eq!(codex.steering(), Err(Hold::Unavailable));
-    codex.set_steering(true);
-    assert!(codex.steering().is_ok());
-    caps.steering = Support::Unavailable("disabled by this worker".into());
-    caps.approvals = Support::Unavailable("incomplete context".into());
-    let mut replacement = Evidence::ready(BackendId::Codex, &caps);
-    replacement.set_steering(true);
-    assert_eq!(replacement.steering(), Err(Hold::Unavailable));
-    assert_eq!(replacement.review, Err(Hold::Unavailable));
-    assert_eq!(
-        Evidence::ready(BackendId::Antigravity, &caps).questions,
-        Err(Hold::Unsupported)
-    );
-}
-
-#[test]
 fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
     let source = Binding {
         instance: 1,

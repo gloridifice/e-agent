@@ -199,13 +199,18 @@ impl Actor {
     }
 
     async fn record_select(&mut self, model: ModelSelection, phase: Phase) -> anyhow::Result<()> {
-        self.dispatch(AgentRequest::ModelSet {
-            provider: model.provider,
-            model: model.model,
-            reasoning_effort: model.reasoning_effort,
-        })
-        .await?;
-        self.record_fence(phase).await
+        let operation = self
+            .dispatch(AgentRequest::ModelSet {
+                provider: model.provider,
+                model: model.model,
+                reasoning_effort: model.reasoning_effort,
+            })
+            .await?;
+        let owner = self.operations.record_mut().context("Missing Record")?;
+        owner.fence = operation;
+        owner.phase = phase;
+        owner.deadline = Some(Instant::now() + STARTUP_TIMEOUT);
+        Ok(())
     }
 
     async fn record_body(&mut self) -> anyhow::Result<()> {
@@ -448,6 +453,9 @@ impl Actor {
     }
 
     pub(super) async fn advance_record(&mut self) -> anyhow::Result<()> {
+        if self.operations.record().is_none() || !self.record_native_idle() {
+            return Ok(());
+        }
         if let Some((phase, result)) = self
             .operations
             .record_mut()
@@ -561,16 +569,23 @@ impl Actor {
     }
 
     pub(super) async fn cancel_record(&mut self) -> anyhow::Result<()> {
-        self.dispatch(AgentRequest::Interrupt).await?;
+        let running = self.scheduler.foreground.is_some();
+        if running {
+            self.dispatch(AgentRequest::Interrupt).await?;
+        }
         let owner = self.operations.record_mut().unwrap();
         owner.cancelled = true;
         owner
             .error
             .get_or_insert_with(|| "Record cancelled; its body was not replayed".into());
-        if owner.baseline.is_some() {
-            self.record_fence(Phase::Settling).await
-        } else {
-            self.record_fence(Phase::Baseline).await
+        if owner.phase == Phase::Held && !running {
+            let phase = if owner.baseline.is_some() {
+                Phase::Settling
+            } else {
+                Phase::Baseline
+            };
+            self.record_fence(phase).await?;
         }
+        Ok(())
     }
 }

@@ -34,9 +34,8 @@ async fn capture(
             None => RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
         },
     };
-    if tool_preview::needs_write(&event) {
-        let mut pending = tool_preview::start(actor, event);
-        event = tool_preview::receive(&mut pending)
+    if tool_preview::needs_write(&event.kind) {
+        event = tool_preview::start(actor, event)
             .await
             .context("publication failed")?;
     }

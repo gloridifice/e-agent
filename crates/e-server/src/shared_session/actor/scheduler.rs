@@ -23,7 +23,7 @@ pub(super) struct Scheduler {
     pub foreground: Option<Attempt>,
     readiness: std::collections::HashMap<Condition, (u64, bool)>,
     retry: Option<(Condition, u64)>,
-    observed: u64,
+    observed: std::collections::HashMap<Condition, (u64, bool)>,
     interrupt: Option<Interrupt>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
@@ -584,16 +584,14 @@ impl Scheduler {
             observed_revision,
         } = reason
         {
-            self.retry = Some((*condition, self.observed.max(*observed_revision)));
+            let initial = self.observed.get(condition).map_or(0, |(rev, _)| *rev);
+            self.retry = Some((*condition, initial.max(*observed_revision)));
         }
         Ok(())
     }
 
     pub fn steering(&mut self, operation: OperationId) {
-        self.observed = self
-            .readiness
-            .get(&Condition::Steering)
-            .map_or(0, |(rev, _)| *rev);
+        self.observed.clone_from(&self.readiness);
         self.retry = None;
         self.flight = Some(Flight::Steer(operation));
         self.expect_admission();

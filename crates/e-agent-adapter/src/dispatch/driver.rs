@@ -91,7 +91,12 @@ impl<P: Protocol> Driver<P> {
         let mut publisher = JoinSet::new();
         // Channel EOF follows every accepted frame. A task exit must not overtake it.
         let mut readers = JoinSet::new();
-        readers.spawn(async move { reader(tx).await });
+        let (done, mut reader_result) = tokio::sync::oneshot::channel();
+        readers.spawn(async move {
+            let result = reader(tx.clone()).await;
+            let _ = done.send(result);
+            drop(tx);
+        });
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let (failed, writer_failed) = tokio::sync::oneshot::channel();
         let writer_ctx = ctx.clone();
@@ -114,7 +119,7 @@ impl<P: Protocol> Driver<P> {
         let mut result = drive(
             &ctx,
             ports,
-            rx,
+            (rx, &mut reader_result),
             &mut shutdown,
             writer_failed,
             &mut publisher,
@@ -174,7 +179,10 @@ impl<P: Protocol> Driver<P> {
             })
             .unwrap_or(false)
         {
-            result = Err(uncertain())
+            result = Err(match result {
+                Err(error) => RuntimeError::new(RuntimeErrorKind::Uncertain, error.message),
+                Ok(()) => uncertain(),
+            })
         }
         if !matches!(
             timeout(DRAIN_LIMIT, publisher.join_next()).await,
@@ -200,7 +208,10 @@ async fn until(deadline: Option<Instant>) {
 async fn drive<P: Protocol>(
     ctx: &Context<P>,
     mut ports: e_runtime::Ports,
-    mut rx: mpsc::Receiver<Incoming<P>>,
+    (mut rx, reader_result): (
+        mpsc::Receiver<Incoming<P>>,
+        &mut tokio::sync::oneshot::Receiver<Result<()>>,
+    ),
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     mut writer_failed: tokio::sync::oneshot::Receiver<()>,
     publisher: &mut JoinSet<Result<()>>,
@@ -256,7 +267,7 @@ async fn drive<P: Protocol>(
             item = async {
                 tokio::select! {
                     msg = rx.recv() => {
-                        ctx.reduce(msg.ok_or_else(transport)?)?;
+                        ctx.reduce(msg.ok_or_else(|| reader_result.try_recv().ok().and_then(Result::err).unwrap_or_else(transport))?)?;
                         Ok(None)
                     },
                     Some(job) = jobs.join_next_with_id(), if !jobs.is_empty() => {
@@ -307,10 +318,11 @@ async fn drive<P: Protocol>(
 }
 async fn publish<P: Protocol>(ctx: Context<P>, events: RuntimeEventSender) -> Result<()> {
     loop {
-        let (batch, sealed) = {
+        let (batch, sealed, idle) = {
             let mut l = ctx.0.ledger.lock().map_err(|_| uncertain())?;
-            (l.out.pop(), l.out.sealed)
+            (l.out.pop(), l.out.sealed, l.idle())
         };
+        events.report_idle(idle && batch.is_none() && !sealed);
         if let Some(batch) = batch {
             ctx.0.changed.notify_one();
             events.publish_batch(batch).await?;

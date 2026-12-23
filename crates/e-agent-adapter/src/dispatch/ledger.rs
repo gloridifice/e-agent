@@ -136,6 +136,9 @@ pub(super) struct Start<P: Protocol> {
 }
 
 impl<P: Protocol> Ledger<P> {
+    pub fn idle(&self) -> bool {
+        self.entries.is_empty() && !self.retiring && !self.gate.fenced()
+    }
     pub fn new(binding: Binding, state: P::State) -> Self {
         Self {
             gate: OperationGate::new(binding),
@@ -431,6 +434,8 @@ impl<P: Protocol> Ledger<P> {
                     Slot::Withdraw,
                     Fact::Withdrawn { target } | Fact::ReviewRequired { target, .. },
                 ) if self.gate.class(owner) == Ok(&Class::Withdraw(*target)) => {}
+                (Slot::Withdraw, Fact::Evidence(event)) if matches!(event.as_ref(), RuntimeEventKind::SteerWithdrawalUnconfirmed { target } if self.gate.stopping() && self.gate.class(owner)==Ok(&Class::Withdraw(*target))) =>
+                    {}
                 (Slot::Prompt, Fact::Detached) => {
                     self.gate.detach(owner).map_err(fault)?;
                     self.retire(owner)?;
@@ -658,6 +663,22 @@ impl<P: Protocol> Ledger<P> {
         }
         let id = step.key.operation;
         let entry = self.entries.get_mut(&id).ok_or_else(uncertain)?;
+        if matches!(entry.mode, Mode::Prompt(..)) && self.slots[&id] == Slot::Prompt {
+            let updates = P::prompt_written(P::domain(&mut self.state, Slot::Prompt), step.key)?;
+            if !updates.is_empty() {
+                self.out.push::<P>(
+                    updates
+                        .into_iter()
+                        .map(|event| Projection {
+                            key: Some(step.key),
+                            fact: Fact::evidence(RuntimeEventKind::Agent(event)),
+                        })
+                        .collect(),
+                    &[],
+                )?;
+            }
+            return Ok(None);
+        }
         if !matches!(entry.mode, Mode::Answer | Mode::OneWay) {
             return Ok(None);
         }
@@ -1435,7 +1456,10 @@ impl<P: Protocol, Q> OpLease<P, Q> {
         let mut l = self.ctx.0.ledger.lock().map_err(|_| uncertain())?;
         l.check(self.owner)?;
         let slot = l.slots[&self.key().operation];
-        Ok(f(P::domain(&mut l.state, slot)))
+        let value = f(P::domain(&mut l.state, slot));
+        drop(l);
+        self.ctx.0.evidence.notify_waiters();
+        Ok(value)
     }
     pub fn restore_before_write(&self, obligation: Restoration<P::Baseline>) -> Result<()> {
         self.ctx.change(|l| {

@@ -145,6 +145,7 @@ enum Selector {
     BackgroundCommand,
     BackgroundApproval,
     ExtensionRequest,
+    ExtensionDeadline,
     PermissionReady,
     BridgeReady,
     CallbackStart,
@@ -410,6 +411,7 @@ impl Protocol for Pi {
                     })
                 }
                 RuntimeEventKind::SteerDeferred
+                | RuntimeEventKind::SteerWithdrawalUnconfirmed { .. }
                 | RuntimeEventKind::SteerUnresolved
                 | RuntimeEventKind::NativeControlFinished
                 | RuntimeEventKind::PiRunAborted

@@ -119,8 +119,9 @@ impl Plan {
             .map(|(_, native, _)| native.resume_ref.clone());
         launch.initial_route = route.clone();
         let compaction_path = crate::model_aliases::config_dir().join("compaction-model.json");
-        let (worker, idle) =
-            PiFactory::open_with_idle(binding, launch, Some(compaction_path), false);
+        let worker =
+            PiFactory::open_dispatch_with_compaction(binding, launch, Some(compaction_path))?;
+        let idle = worker.idle();
         Ok((
             Self {
                 cwd,

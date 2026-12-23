@@ -11,7 +11,7 @@ use e_runtime::{
     },
     shared_session::Route,
     AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, OperationId, RuntimeCommand,
-    RuntimeErrorKind, RuntimeEventKind, RuntimeFactory, RuntimeHandle,
+    RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
 };
 use std::{path::Path, time::Duration};
 
@@ -35,7 +35,6 @@ fn open(cwd: &Path, route: Route) -> anyhow::Result<RuntimeHandle> {
             Launch::Pi {
                 options: Box::new(options),
                 compaction_path: cwd.join("compact.json"),
-                retry: false,
             }
         }
         BackendId::Codex => {
@@ -45,7 +44,7 @@ fn open(cwd: &Path, route: Route) -> anyhow::Result<RuntimeHandle> {
                 .unwrap_or_default()
                 .with_approval_review()
                 .with_shared_steering();
-            return Ok(factory.open(e_runtime::LaunchRequest {
+            return Ok(factory.open_dispatch(e_runtime::LaunchRequest {
                 binding,
                 cwd: cwd.into(),
                 initial_route: route.model,
@@ -100,7 +99,8 @@ async fn observe(
 ) -> Result<Observation, &'static str> {
     let mut directory = None;
     let mut session = None;
-    let mut switching = false;
+    let mut sequence = 0;
+    let mut waiting = None;
     while let Some(event) = worker.recv().await {
         if event.binding != worker.binding() {
             continue;
@@ -109,7 +109,7 @@ async fn observe(
             RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
                 providers,
                 current,
-            })) if !switching => {
+            })) if waiting.is_none() => {
                 directory = Some(Observation {
                     providers,
                     current,
@@ -117,12 +117,53 @@ async fn observe(
                 });
                 continue;
             }
-            RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
-                current, ..
-            })) if !pi && event.operation == Some(OperationId(3)) => {
-                let mut observed = directory.ok_or("missing catalog")?;
-                observed.switched = current;
-                return Ok(observed);
+            RuntimeEventKind::Operations(batch) => {
+                use e_runtime::operation::Fact;
+                let mut complete = false;
+                for p in batch
+                    .checked(event.binding, &mut sequence)
+                    .map_err(|_| "invalid worker batch")?
+                {
+                    let id = p.key.map(|k| k.operation);
+                    if matches!(
+                        p.fact.as_evidence(),
+                        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Approval { .. } | InteractionEvent::Question { .. }
+                        )))
+                    ) {
+                        return Err("interactive model control");
+                    }
+                    if id != waiting || id.is_none() {
+                        continue;
+                    }
+                    match p.fact {
+                        Fact::Refused(_) => return Err("model control refused"),
+                        Fact::RouteConfirmed(model) if id == Some(OperationId(3)) => {
+                            directory.as_mut().ok_or("missing catalog")?.switched = Some(model);
+                            complete = true;
+                        }
+                        Fact::Evidence(kind) if id == Some(OperationId(1)) => {
+                            if let RuntimeEventKind::Agent(AgentEvent::Catalog(
+                                CatalogEvent::Models { providers, current },
+                            )) = *kind
+                            {
+                                directory = Some(Observation {
+                                    providers,
+                                    current,
+                                    switched: None,
+                                });
+                                complete = true;
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                if !complete {
+                    continue;
+                }
+                if waiting == Some(OperationId(3)) {
+                    return directory.ok_or("missing catalog");
+                }
             }
             RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached))) => {
                 if attached.status != AgentStatus::Idle {
@@ -136,35 +177,16 @@ async fn observe(
                     return Err("not attached");
                 }
                 if pi {
-                    // Pi may publish only its current model before Ready. Fence the refresh like a shared send.
                     control(worker, 1, AgentRequest::ModelGet)?;
-                    control(worker, 2, AgentRequest::CapturePromptState { record_id: 1 })?;
+                    waiting = Some(OperationId(1));
                     continue;
                 }
-            }
-            RuntimeEventKind::Agent(AgentEvent::Interaction(
-                InteractionEvent::PromptStateCaptured {
-                    record_id,
-                    session_id,
-                    result,
-                },
-            )) if pi
-                && session.as_ref() == Some(&session_id)
-                && record_id == if switching { 3 } else { 1 } =>
-            {
-                let selected = result.map_err(|_| "Pi selection not confirmed")?;
-                if switching {
-                    let mut observed = directory.ok_or("missing catalog")?;
-                    observed.switched = Some(selected);
-                    return Ok(observed);
-                }
-                directory.as_mut().ok_or("missing catalog")?.current = Some(selected);
             }
             RuntimeEventKind::WorkspaceTrustRequired => return Err("workspace trust required"),
             RuntimeEventKind::Agent(AgentEvent::Interaction(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
             )) => return Err("interactive startup"),
-            RuntimeEventKind::Error(_) if switching => return Err("model switch rejected"),
+            RuntimeEventKind::Error(_) if waiting.is_some() => return Err("model switch rejected"),
             RuntimeEventKind::Error(_) => return Err("adapter startup rejected"),
             _ => continue,
         }
@@ -180,10 +202,7 @@ async fn observe(
                 reasoning_effort: target.reasoning_effort,
             },
         )?;
-        if pi {
-            control(worker, 4, AgentRequest::CapturePromptState { record_id: 3 })?;
-        }
-        switching = true;
+        waiting = Some(OperationId(3));
     }
     Err("closed before ready")
 }

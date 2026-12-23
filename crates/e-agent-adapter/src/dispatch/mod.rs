@@ -68,6 +68,13 @@ pub trait Protocol: Send + Sync + 'static {
     /// Upper bound including heap payloads. The adapter owns native payload bounds.
     fn bytes(fact: &Fact) -> usize;
     fn permitted(state: &Self::State, key: Attempt, slot: Slot, step: u64) -> bool;
+    /// Optional dispatch feedback for protocols silent until admission. Never proves admission.
+    fn prompt_written(
+        _domain: Self::Domain<'_>,
+        _key: Attempt,
+    ) -> Result<Vec<e_runtime::AgentEvent>> {
+        Ok(Vec::new())
+    }
     /// Independent restoration authority. Validate the exact encoded recovery action
     /// against the saved obligation and current private route. Never a user mutation.
     fn permit_recovery(

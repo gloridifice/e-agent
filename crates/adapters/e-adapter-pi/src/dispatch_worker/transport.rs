@@ -69,7 +69,7 @@ pub(super) async fn run(
         closed.map_err(|_| cleanup())?;
         locals.map_err(|_| cleanup())
     });
-    let state = match initialized {
+    let mut state = match initialized {
         Ok(Some(state)) => state,
         other => {
             drop(input);
@@ -79,38 +79,40 @@ pub(super) async fn run(
         }
     };
     let permission_tag = state.review.tag().map(str::to_owned);
-    let (reader_failure, mut detail) = tokio::sync::oneshot::channel();
-    let result = Driver::new(BackendId::Pi, endpoint, table, state)
+    let deadlines = state.reverse.deadlines();
+    Driver::new(BackendId::Pi, endpoint, table, state)
         .run(
             input,
             |incoming| async move {
-                let result = reader.pump(incoming, permission_tag).await;
-                if let Err(error) = &result {
-                    let _ = reader_failure.send(error.clone());
+                tokio::select! {
+                    result = reader.pump(incoming.clone(), permission_tag) => result,
+                    result = extension_deadlines(incoming.clone(), deadlines) => result,
                 }
-                result
             },
             close,
             budget,
         )
-        .await;
-    result.map_err(|mut error| {
-        if matches!(
-            error.kind,
-            RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain
-        ) {
-            match detail.try_recv() {
-                Ok(reader)
-                    if reader.kind == RuntimeErrorKind::Transport
-                        && reader.message != error.message =>
-                {
-                    error.message = format!("{}: {}", error.message, reader.message);
-                }
-                _ => {}
+        .await
+}
+
+async fn extension_deadlines(
+    incoming: mpsc::Sender<Incoming<Pi>>,
+    mut deadlines: tokio::sync::watch::Receiver<Option<Instant>>,
+) -> Result<()> {
+    let mut due = None;
+    loop {
+        tokio::select! {
+            changed = deadlines.changed() => {
+                if changed.is_err() { return Ok(()); }
+                due = *deadlines.borrow_and_update();
+            },
+            _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
+                due = None;
+                let tick=RpcRecord{kind:String::new(),fields:Default::default()};
+                incoming.send(Incoming::Notification(vec![Selector::ExtensionDeadline], tick)).await.map_err(|_|transport_error())?;
             }
         }
-        error
-    })
+    }
 }
 
 fn frame_error(error: FrameError) -> RuntimeError {

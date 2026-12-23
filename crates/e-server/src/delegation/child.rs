@@ -1,4 +1,5 @@
-use std::{collections::HashSet, time::Instant};
+use e_runtime::operation::{DecisionKey, DecisionKind, Fact, Refusal, Revoker, Scope, Target};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use crate::{
     backends::pi::{process::PiLaunchOptions, session_worker::PiFactory},
@@ -15,7 +16,7 @@ use e_runtime::{
     },
     delegation_guidance::format_child_task_prompt,
     AgentEvent, AgentRequest, BackendId, Binding, CommandEnvelope, ExecutionBoundary, OperationId,
-    PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind, RuntimeHandle,
+    PromptInput, RuntimeCommand, RuntimeEventKind, RuntimeHandle,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -25,7 +26,6 @@ pub enum Launch {
     Pi {
         options: Box<PiLaunchOptions>,
         compaction_path: std::path::PathBuf,
-        retry: bool,
     },
     Native(NativeLaunch, Option<ModelSelection>),
 }
@@ -68,7 +68,6 @@ impl Launch {
             Self::Pi {
                 mut options,
                 compaction_path,
-                retry,
             } => {
                 if options.delegated_child {
                     let executable = options
@@ -80,17 +79,24 @@ impl Launch {
                         .ok()
                         .context("Pi executable path must be UTF-8")?;
                 }
-                Ok(PiFactory::open_session(
+                Ok(PiFactory::open_dispatch_with_compaction(
                     binding,
                     *options,
                     Some(compaction_path),
-                    retry,
-                ))
+                )?)
             }
-            Self::Native(launch, route) => {
-                let policy = conversation.map_or(e_runtime::LaunchPolicy::NativeDefault, |id| {
-                    crate::permissions::registry::launch(launch.backend, id)
-                });
+            Self::Native(mut launch, route) => {
+                if launch.backend == BackendId::Codex
+                    && launch.execution == ExecutionBoundary::Native
+                {
+                    launch.codex_policy =
+                        conversation.map(|id| crate::permissions::Policy::session(id).snapshot());
+                }
+                let policy = conversation
+                    .filter(|_| launch.codex_policy.is_none())
+                    .map_or(e_runtime::LaunchPolicy::NativeDefault, |id| {
+                        crate::permissions::registry::launch(launch.backend, id)
+                    });
                 launch.open(binding, None, route, policy, None, Vec::new())
             }
         }
@@ -99,7 +105,7 @@ impl Launch {
 
 pub(super) struct Ports {
     pub cancel: watch::Receiver<bool>,
-    pub replies: mpsc::Receiver<AgentRequest>,
+    pub replies: mpsc::Receiver<(AgentRequest, bool)>,
     pub events: mpsc::Sender<Box<ChildEvent>>,
     pub activity: std::sync::Arc<ChildActivity>,
 }
@@ -489,125 +495,412 @@ async fn execute(
     let mut pi_decision_ids = HashSet::new();
     let mut pi_retries = HashSet::new();
     let mut observed = crate::storage::tracking::Commands::default();
+    let binding = child.binding();
+    let policy = crate::permissions::Policy::session(lease.id().as_str());
+    let mut pending: Option<(DecisionKey, InteractionEvent)> = None;
+    let mut answer_grant: Option<(OperationId, Arc<Revoker>, bool)> = None;
+    enum InputEvent {
+        Native(Option<e_runtime::RuntimeEvent>),
+        Reply(AgentRequest, bool),
+        Cancel,
+    }
     loop {
-        tokio::select! {
-            event = child.recv() => {
-                let Some(event) = event else { return Ok(Outcome::uncertain("Worker closed without confirming child settlement")); };
-                if event.binding != child.binding() { continue; }
-                let pi_dispatch = pi && matches!(&event.kind,
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
-                        if request_id.starts_with("pie-prompt-"));
-                let first_dispatch = !turn.dispatched();
-                match turn.observe(&event, pi_dispatch) {
-                    Settlement::Run | Settlement::CancelledBeforeAdmission => return Ok(finish(outcome.as_deref(), answer, *phase)),
-                    Settlement::LocalInput => return Ok(Outcome::failed("Pi handled the delegated prompt locally without starting a model turn")),
-                    Settlement::Held => return Ok(Outcome::uncertain("The native runtime did not confirm child settlement")),
-                    Settlement::Pending => {}
-                }
-                if first_dispatch && turn.dispatched() {
-                    if let Some(text) = brief.take() {
-                        let _ = transcript.append(RecordContent::User { text }).await;
-                    }
-                }
-                match event.kind {
-                    RuntimeEventKind::Error(error) if matches!(error.kind, RuntimeErrorKind::Transport | RuntimeErrorKind::Uncertain | RuntimeErrorKind::Cancelled | RuntimeErrorKind::CleanupUnconfirmed) => return Ok(Outcome::uncertain(error.message)),
-                    RuntimeEventKind::Error(error) if event.operation == Some(PROMPT) && (error.kind == RuntimeErrorKind::Rejected || !turn.dispatched()) => return Ok(Outcome::failed(error.message)),
-                    RuntimeEventKind::Retrying(active) if event.operation == Some(PROMPT) && *phase == State::Running => activity.set_retry(active),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptRejected { .. })) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message }))
-                        if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
-                        id, label, reason, capability, review: None,
-                    })) if shared_pi => {
-                        if pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(id.clone()) {
-                            return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
-                        }
-                        let key = e_runtime::ApprovalKey { binding: event.binding, request_id: id.clone() };
-                        let Some(review) = crate::backends::pi::child_review(key, &label, &reason) else {
-                            return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
-                        };
-                        let interaction = InteractionEvent::Approval { id, label, reason, capability, review: Some(review) };
-                        events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.context("Cannot relay Pi confirmation")?;
-                    }
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, .. }))
-                        if shared_pi && code == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION => {
-                        return Ok(Outcome::uncertain("Pi requested an unsupported child interaction; no answer was sent"));
-                    }
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { review: None, .. })) if !pi => {
-                        return Ok(Outcome::uncertain("The native runtime sent an approval without a review"));
-                    }
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(interaction @ InteractionEvent::Error { .. }))
-                        if !pi && matches!(&interaction, InteractionEvent::Error { code, .. } if code == crate::backends::REVIEW_DECLINED) => {
-                        events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.context("Cannot report child refusal")?;
-                    }
-                    RuntimeEventKind::Agent(AgentEvent::Interaction(interaction @ (
-                        InteractionEvent::Approval { .. } | InteractionEvent::ApprovalWithdrawn { .. } |
-                        InteractionEvent::Question { .. } | InteractionEvent::QuestionResolved { .. }
-                    ))) => {
-                        if let InteractionEvent::Question { request_id, .. } = &interaction {
-                            if shared_pi && (pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(request_id.clone())) {
-                                return Ok(Outcome::uncertain("Pi sent a repeated or excessive child decision; no answer was sent"));
-                            }
-                        }
-                        if events.send(Box::new(ChildEvent { binding: event.binding, interaction })).await.is_err() {
-                            return Ok(Outcome::uncertain("Could not relay the child interaction"));
-                        }
-                    }
-                    RuntimeEventKind::CapturedTool { record, .. } | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) if (pi && turn.dispatched() && event.operation.is_none()) || event.operation == Some(PROMPT) => {
-                        observed.observe(&record.fact, &workspace, lease.store(), lease.id(), Some(task));
-                        if let Some(content) = history_content(&record.fact) {
-                            let _ = transcript.append(content).await;
-                        }
-                        match record.fact {
-                        TimelineFact::RunStarted if pi => { outcome = None; answer.clear(); }
-                        TimelineFact::RetryScheduled { id, .. } | TimelineFact::RetryStarted { id, .. }
-                        | TimelineFact::RetryProgress { id, state: ActivityState::Waiting | ActivityState::Running, .. } if pi && *phase == State::Running => {
-                            pi_retries.insert(id);
-                            activity.set_retry(true);
-                        }
-                        TimelineFact::RetryFinished { id, .. } | TimelineFact::RetryPaused { id, .. }
-                        | TimelineFact::RetryProgress { id, state: ActivityState::Success | ActivityState::Failure | ActivityState::Cancelled, .. } if pi && *phase == State::Running => {
-                            pi_retries.remove(&id);
-                            activity.set_retry(!pi_retries.is_empty());
-                        }
-                        TimelineFact::AssistantChunk { text, reasoning, .. } if !pi && (!text.is_empty() || !reasoning.is_empty()) => activity.set_retry(false),
-                        TimelineFact::ToolCall(_) if !pi => {
-                            if backend == BackendId::Dsh { answer.clear(); }
-                            activity.set_retry(false);
-                        }
-                        TimelineFact::AssistantMessage { text, .. } => {
-                            if !pi { activity.set_retry(false); }
-                            if backend == BackendId::Dsh {
-                                answer.push_str(truncate(&text, MAX_SUMMARY_BYTES - answer.len()));
-                            } else if !text.trim().is_empty() {
-                                answer = truncate(&text, MAX_SUMMARY_BYTES).into();
-                            }
-                        },
-                        TimelineFact::TurnEnd { reason, .. } => outcome = reason,
-                        _ => {}
-                        }
-                    },
-                    _ => {}
-                }
-                continue;
-            }
-            Some(reply) = replies.recv() => {
-                let reply = match reply {
-                    AgentRequest::DecideApproval { key, decision } if shared_pi => {
-                        crate::permissions::registry::registered(e_runtime::BackendId::Pi).answer(key, decision)
-                    }
-                    other => other,
-                };
-                reply_op += 1;
-                if send.try_send(CommandEnvelope { operation: OperationId(reply_op), command: RuntimeCommand::Agent(reply) }).is_err() {
-                    return Ok(Outcome::uncertain("Could not answer the child interaction"));
-                }
-                continue;
-            }
-            _ = async { let _ = cancel.wait_for(|value| *value).await; }, if *phase == State::Running => {}
+        let event = tokio::select! {
+            event = child.recv() => InputEvent::Native(event),
+            Some((reply,automatic)) = replies.recv(), if *phase==State::Running => InputEvent::Reply(reply,automatic),
+            _ = async { let _ = cancel.wait_for(|value| *value).await; }, if *phase == State::Running => InputEvent::Cancel,
             _ = e_runtime::wait_for_deadline(cancellation_deadline) => {
                 return Ok(Outcome::uncertain("Worker did not confirm child settlement after interruption"));
             }
+        };
+        match event {
+            InputEvent::Native(event) => {
+                let Some(event) = event else {
+                    return Ok(Outcome::uncertain(
+                        "Worker closed without confirming child settlement",
+                    ));
+                };
+                if event.binding != child.binding() {
+                    continue;
+                }
+                let facts = match turn.batch(event) {
+                    Ok(f) => f,
+                    Err(e) => return Ok(Outcome::uncertain(e.message)),
+                };
+                let mut complete = false;
+                for p in facts {
+                    let Some(key) = p.key else {
+                        continue;
+                    };
+                    let kind = match p.fact {
+                        Fact::Refused(Refusal::Uncertain(e)) => {
+                            return Ok(Outcome::uncertain(e.message))
+                        }
+                        Fact::Refused(_) if key.operation == PROMPT && !turn.dispatched() => {
+                            return Ok(if *phase == State::Cancelling {
+                                Outcome(State::Cancelled, None, None)
+                            } else {
+                                Outcome::failed("Child prompt refused")
+                            })
+                        }
+                        Fact::Refused(_)
+                            if answer_grant
+                                .as_ref()
+                                .is_some_and(|(id, _, _)| *id == key.operation) =>
+                        {
+                            let (_, grant, automatic) = answer_grant.take().unwrap();
+                            if let Some((_, interaction)) = &pending {
+                                if automatic
+                                    && !grant.revoked()
+                                    && matches!(interaction,InteractionEvent::Approval{review:Some(r),..} if policy.broker().decide(r.automation.as_ref()).is_ok())
+                                {
+                                    return Ok(Outcome::uncertain("Child grant was not confirmed"));
+                                }
+                                events
+                                    .send(Box::new(ChildEvent {
+                                        binding,
+                                        interaction: interaction.clone(),
+                                    }))
+                                    .await
+                                    .context("Cannot restore pending decision")?;
+                            }
+                            continue;
+                        }
+                        Fact::Refused(_) | Fact::Detached => {
+                            return Ok(Outcome::uncertain("Child operation not confirmed"))
+                        }
+                        Fact::Evidence(kind) => *kind,
+                        _ => continue,
+                    };
+                    let operation = Some(key.operation);
+                    let first_dispatch = !turn.dispatched();
+                    match turn.observe_owned(key, &kind) {
+                        Settlement::Run | Settlement::CancelledBeforeAdmission => complete = true,
+                        Settlement::LocalInput => return Ok(Outcome::failed(
+                            "Pi handled the delegated prompt locally without starting a model turn",
+                        )),
+                        Settlement::Held => {
+                            return Ok(Outcome::uncertain(
+                                "The native runtime did not confirm child settlement",
+                            ))
+                        }
+                        Settlement::Pending => {}
+                    }
+                    if first_dispatch && turn.dispatched() {
+                        if let Some(text) = brief.take() {
+                            let _ = transcript.append(RecordContent::User { text }).await;
+                        }
+                    }
+                    if let RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) = &kind {
+                        let decision = match interaction {
+                            InteractionEvent::Approval { id, review, .. } => Some((
+                                if review.is_some() {
+                                    DecisionKind::Tool
+                                } else {
+                                    DecisionKind::Confirmation
+                                },
+                                id,
+                            )),
+                            InteractionEvent::Question { request_id, .. } => {
+                                Some((DecisionKind::Questions, request_id))
+                            }
+                            InteractionEvent::ApprovalWithdrawn { key: retired }
+                                if pending.as_ref().is_some_and(|(d, _)| {
+                                    d.owner == key
+                                        && d.kind != DecisionKind::Questions
+                                        && retired.binding == binding
+                                        && retired.request_id == d.request
+                                }) =>
+                            {
+                                pending = None;
+                                answer_grant = None;
+                                None
+                            }
+                            InteractionEvent::QuestionResolved { request_id, .. }
+                                if pending.as_ref().is_some_and(|(d, _)| {
+                                    d.owner == key
+                                        && d.kind == DecisionKind::Questions
+                                        && *request_id == d.request
+                                }) =>
+                            {
+                                pending = None;
+                                answer_grant = None;
+                                None
+                            }
+                            InteractionEvent::ApprovalWithdrawn { .. }
+                            | InteractionEvent::QuestionResolved { .. } => continue,
+                            _ => None,
+                        };
+                        if let Some((kind, id)) = decision {
+                            if turn.owner() != Some(key) || pending.is_some() {
+                                return Ok(Outcome::uncertain("Unowned child decision"));
+                            }
+                            pending = Some((
+                                DecisionKey {
+                                    owner: key,
+                                    kind,
+                                    request: id.clone(),
+                                },
+                                interaction.clone(),
+                            ));
+                        }
+                    }
+                    match kind {
+                        RuntimeEventKind::Error(error) => {
+                            return Ok(Outcome::uncertain(error.message))
+                        }
+                        RuntimeEventKind::Retrying(active)
+                            if operation == Some(PROMPT) && *phase == State::Running =>
+                        {
+                            activity.set_retry(active)
+                        }
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::PromptRejected { .. },
+                        )) if pi => return Ok(Outcome::failed("Pi rejected the delegated prompt")),
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Error { code, message },
+                        )) if pi && code == "input-failed" => return Ok(Outcome::failed(message)),
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Approval {
+                                id,
+                                label,
+                                reason,
+                                capability,
+                                review: None,
+                            },
+                        )) if shared_pi => {
+                            if pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(id.clone())
+                            {
+                                return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
+                            }
+                            let key = e_runtime::ApprovalKey {
+                                binding,
+                                request_id: id.clone(),
+                            };
+                            let Some(review) =
+                                crate::backends::pi::child_review(key, &label, &reason)
+                            else {
+                                return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
+                            };
+                            let interaction = InteractionEvent::Approval {
+                                id,
+                                label,
+                                reason,
+                                capability,
+                                review: Some(review),
+                            };
+                            events
+                                .send(Box::new(ChildEvent {
+                                    binding,
+                                    interaction,
+                                }))
+                                .await
+                                .context("Cannot relay Pi confirmation")?;
+                        }
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Error { code, .. },
+                        )) if shared_pi
+                            && code
+                                == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION =>
+                        {
+                            return Ok(Outcome::uncertain(
+                                "Pi requested an unsupported child interaction; no answer was sent",
+                            ));
+                        }
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Approval { review: None, .. },
+                        )) if !pi => {
+                            return Ok(Outcome::uncertain(
+                                "The native runtime sent an approval without a review",
+                            ));
+                        }
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            interaction @ InteractionEvent::Error { .. },
+                        )) if !pi
+                            && matches!(&interaction, InteractionEvent::Error { code, .. } if code == crate::backends::REVIEW_DECLINED) =>
+                        {
+                            events
+                                .send(Box::new(ChildEvent {
+                                    binding,
+                                    interaction,
+                                }))
+                                .await
+                                .context("Cannot report child refusal")?;
+                        }
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            interaction @ (InteractionEvent::Approval { .. }
+                            | InteractionEvent::ApprovalWithdrawn { .. }
+                            | InteractionEvent::Question { .. }
+                            | InteractionEvent::QuestionResolved { .. }),
+                        )) => {
+                            if let InteractionEvent::Question { request_id, .. } = &interaction {
+                                if shared_pi
+                                    && (pi_decision_ids.len() >= 4096
+                                        || !pi_decision_ids.insert(request_id.clone()))
+                                {
+                                    return Ok(Outcome::uncertain("Pi sent a repeated or excessive child decision; no answer was sent"));
+                                }
+                            }
+                            if events
+                                .send(Box::new(ChildEvent {
+                                    binding,
+                                    interaction,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                return Ok(Outcome::uncertain(
+                                    "Could not relay the child interaction",
+                                ));
+                            }
+                        }
+                        RuntimeEventKind::CapturedTool { record, .. }
+                        | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
+                            record,
+                        ))) if operation == Some(PROMPT) => {
+                            observed.observe(
+                                &record.fact,
+                                &workspace,
+                                lease.store(),
+                                lease.id(),
+                                Some(task),
+                            );
+                            if let Some(content) = history_content(&record.fact) {
+                                let _ = transcript.append(content).await;
+                            }
+                            match record.fact {
+                                TimelineFact::RunStarted if pi => {
+                                    outcome = None;
+                                    answer.clear();
+                                }
+                                TimelineFact::RetryScheduled { id, .. }
+                                | TimelineFact::RetryStarted { id, .. }
+                                | TimelineFact::RetryProgress {
+                                    id,
+                                    state: ActivityState::Waiting | ActivityState::Running,
+                                    ..
+                                } if pi && *phase == State::Running => {
+                                    pi_retries.insert(id);
+                                    activity.set_retry(true);
+                                }
+                                TimelineFact::RetryFinished { id, .. }
+                                | TimelineFact::RetryPaused { id, .. }
+                                | TimelineFact::RetryProgress {
+                                    id,
+                                    state:
+                                        ActivityState::Success
+                                        | ActivityState::Failure
+                                        | ActivityState::Cancelled,
+                                    ..
+                                } if pi && *phase == State::Running => {
+                                    pi_retries.remove(&id);
+                                    activity.set_retry(!pi_retries.is_empty());
+                                }
+                                TimelineFact::AssistantChunk {
+                                    text, reasoning, ..
+                                } if !pi && (!text.is_empty() || !reasoning.is_empty()) => {
+                                    activity.set_retry(false)
+                                }
+                                TimelineFact::ToolCall(_) if !pi => {
+                                    if backend == BackendId::Dsh {
+                                        answer.clear();
+                                    }
+                                    activity.set_retry(false);
+                                }
+                                TimelineFact::AssistantMessage { text, .. } => {
+                                    if !pi {
+                                        activity.set_retry(false);
+                                    }
+                                    if backend == BackendId::Dsh {
+                                        answer.push_str(truncate(
+                                            &text,
+                                            MAX_SUMMARY_BYTES - answer.len(),
+                                        ));
+                                    } else if !text.trim().is_empty() {
+                                        answer = truncate(&text, MAX_SUMMARY_BYTES).into();
+                                    }
+                                }
+                                TimelineFact::TurnEnd { reason, .. } => outcome = reason,
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if complete {
+                    return Ok(finish(outcome.as_deref(), answer, *phase));
+                }
+                continue;
+            }
+            InputEvent::Reply(reply, automatic) => {
+                let Some((key, interaction)) = pending.as_ref() else {
+                    continue;
+                };
+                if *cancel.borrow() || answer_grant.is_some() {
+                    continue;
+                }
+                reply_op += 1;
+                let operation = OperationId(reply_op);
+                let (revoke, auth) =
+                    Revoker::issue(binding, operation, Scope::Decision(key.clone()));
+                let revoke = Arc::new(revoke);
+                if automatic {
+                    let (
+                        InteractionEvent::Approval {
+                            review: Some(review),
+                            ..
+                        },
+                        AgentRequest::DecideApproval { decision, .. },
+                    ) = (interaction, &reply)
+                    else {
+                        return Ok(Outcome::uncertain("Invalid automatic approval"));
+                    };
+                    if !policy.authorize(&revoke, review.automation.as_ref(), *decision) {
+                        events
+                            .send(Box::new(ChildEvent {
+                                binding,
+                                interaction: interaction.clone(),
+                            }))
+                            .await
+                            .context("Cannot restore pending decision")?;
+                        continue;
+                    }
+                }
+                let reply = match reply {
+                    AgentRequest::DecideApproval { key: k, decision }
+                        if key.kind == DecisionKind::Confirmation
+                            && !automatic
+                            && k.binding == binding
+                            && k.request_id == key.request =>
+                    {
+                        AgentRequest::ApprovalAnswer {
+                            id: k.request_id,
+                            allow: decision == e_runtime::ApprovalDecision::Approve,
+                        }
+                    }
+                    other => other,
+                };
+                if send
+                    .try_submit(
+                        CommandEnvelope {
+                            operation,
+                            command: RuntimeCommand::Agent(reply),
+                        },
+                        Target::Run(key.owner.run.context("Missing child run")?),
+                        Some(auth),
+                        None,
+                    )
+                    .is_err()
+                {
+                    return Ok(Outcome::uncertain("Could not answer the child interaction"));
+                }
+                answer_grant = Some((operation, revoke, automatic));
+                continue;
+            }
+            InputEvent::Cancel => {}
+        }
+        if let Some((_, revoke, _)) = answer_grant.take() {
+            revoke.revoke();
         }
         activity.set_retry(false);
         lease
@@ -617,10 +910,7 @@ async fn execute(
         cancellation_deadline =
             Some(timing::stop_observation_budget(backend, Instant::now()).deadline());
         if send
-            .try_send(CommandEnvelope {
-                operation: INTERRUPT,
-                command: RuntimeCommand::Agent(AgentRequest::Interrupt),
-            })
+            .try_interrupt(INTERRUPT, e_runtime::operation::Target::Prompt(PROMPT))
             .is_err()
         {
             return Ok(Outcome::uncertain("Could not send the child interrupt"));

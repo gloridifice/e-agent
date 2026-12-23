@@ -11,35 +11,65 @@ impl Actor {
         self.scheduler.set_foreground(None);
     }
 
+    // Validate before even preparing tool artifacts. Recheck after asynchronous publication.
+    pub(super) fn scope_batch(&self, binding: Binding, batch: &mut Batch) -> anyhow::Result<()> {
+        batch.validate(binding, self.batch_sequence)?;
+        let mut foreground = self.scheduler.foreground;
+        let mut keep = 0;
+        for i in 0..batch.facts.len() {
+            let Projection { key, fact } = &batch.facts[i];
+            if matches!(fact, Fact::Reserved | Fact::NativeRun) {
+                let key = key.context("Missing run identity")?;
+                ensure!(
+                    key.run.is_some() && foreground.is_none(),
+                    "Overlapping native run"
+                );
+                let owned = if matches!(fact, Fact::NativeRun) {
+                    self.tasks.delivering()
+                } else {
+                    self.log
+                        .as_ref()
+                        .is_some_and(|log| log.owns(Some(key.operation)))
+                        || self
+                            .operations
+                            .control()
+                            .is_some_and(|c| c.operation == key.operation)
+                };
+                ensure!(owned, "Unowned foreground operation");
+                foreground = Some(key);
+            } else if let Some(attempt) = *key {
+                if let Some(owner) = foreground {
+                    if (attempt.run.is_some() || attempt.operation == owner.operation)
+                        && attempt.run != owner.run
+                    {
+                        continue;
+                    }
+                } else if attempt.run.is_some()
+                    && !matches!(fact, Fact::Refused(_))
+                    && Some(attempt.operation) != self.stop_attempt
+                {
+                    continue;
+                }
+            }
+            batch.facts.swap(i, keep);
+            keep += 1;
+        }
+        batch.facts.truncate(keep);
+        Ok(())
+    }
+
     pub(super) async fn reduce_batch(
         &mut self,
         binding: Binding,
-        batch: Batch,
+        mut batch: Batch,
     ) -> anyhow::Result<()> {
-        let facts = batch.checked(binding, &mut self.batch_sequence)?;
+        self.scope_batch(binding, &mut batch)?;
+        self.batch_sequence = batch.sequence;
         let mut end = None;
-        for Projection { key, fact } in facts {
+        let mut failure = None;
+        for Projection { key, fact } in batch.facts {
             match fact {
-                Fact::Reserved | Fact::NativeRun => {
-                    let key = key.context("Missing run identity")?;
-                    ensure!(
-                        key.run.is_some() && self.scheduler.foreground.is_none(),
-                        "Overlapping native run"
-                    );
-                    ensure!(
-                        matches!(fact, Fact::NativeRun) && self.tasks.delivering()
-                            || self
-                                .log
-                                .as_ref()
-                                .is_some_and(|log| log.owns(Some(key.operation)))
-                            || self
-                                .operations
-                                .control()
-                                .is_some_and(|c| c.operation == key.operation),
-                        "Unowned foreground operation"
-                    );
-                    self.scheduler.set_foreground(Some(key));
-                }
+                Fact::Reserved | Fact::NativeRun => self.scheduler.set_foreground(key),
                 Fact::ReadinessChanged {
                     condition,
                     revision,
@@ -47,6 +77,15 @@ impl Actor {
                 } => self
                     .scheduler
                     .readiness(key.unwrap(), condition, revision, ready),
+                Fact::SteerNonRecallable => {
+                    let key = key.unwrap();
+                    if self.scheduler.steer() == Some(key.operation)
+                        && key.run == self.scheduler.foreground.and_then(|k| k.run)
+                        && self.scheduler.withdrawal_attempt().is_none()
+                    {
+                        self.phase(SubmissionPhase::Dispatched)?;
+                    }
+                }
                 Fact::ReviewRequired { .. }
                 | Fact::WithdrawalAccepted { .. }
                 | Fact::Withdrawn { .. } => self.withdrawal_result(key.unwrap(), fact).await?,
@@ -59,7 +98,24 @@ impl Actor {
                     if key == self.scheduler.foreground {
                         end = key;
                     }
-                    self.refused(key.unwrap(), reason).await?;
+                    let key = key.unwrap();
+                    if let Refusal::Uncertain(error) = reason {
+                        if self.scheduler.steer() == Some(key.operation)
+                            && self.scheduler.foreground.and_then(|k| k.run) == key.run
+                        {
+                            self.log
+                                .as_mut()
+                                .context("Missing steering transcript")?
+                                .leave_steer_uncertain(key.operation)?;
+                        }
+                        failure = Some(if self.owns_route_control(Some(key.operation)) {
+                            anyhow::anyhow!("{} did not confirm the requested model and reasoning effort: {error}",self.backend.name())
+                        } else {
+                            error.into()
+                        });
+                    } else {
+                        self.refused(key, reason).await?;
+                    }
                 }
                 Fact::RouteConfirmed(model) => {
                     let operation = key.unwrap().operation;
@@ -68,11 +124,31 @@ impl Actor {
                     }
                 }
                 Fact::ControlAccepted => self.accept_control(key.unwrap().operation, false),
+                Fact::ControlUnconfirmed => {
+                    if self
+                        .operations
+                        .control()
+                        .is_some_and(|c| c.operation == key.unwrap().operation)
+                    {
+                        self.control_unconfirmed("Native control state is unconfirmed")?;
+                    }
+                }
                 Fact::ReplyWritten => {
                     self.finish_continuation(key.unwrap().operation, None)?;
                 }
                 Fact::Evidence(kind) => {
                     let operation = key.map(|k| k.operation);
+                    if let RuntimeEventKind::SteerWithdrawalUnconfirmed { target } = *kind {
+                        if self.scheduler.withdrawal_attempt() == operation
+                            && self.scheduler.steer() == Some(target)
+                        {
+                            self.lost_withdrawal();
+                            self.broadcast(Update::Notice(
+                                "The run stopped without confirming withdrawal.".into(),
+                            ))?;
+                        }
+                        continue;
+                    }
                     if let Some(owner) = key {
                         if let RuntimeEventKind::Agent(AgentEvent::Interaction(event)) =
                             kind.as_ref()
@@ -119,7 +195,13 @@ impl Actor {
                     }
                     if operation.is_some()
                         && operation == self.stop_attempt
-                        && matches!(*kind, RuntimeEventKind::NativeControlFinished)
+                        && matches!(
+                            *kind,
+                            RuntimeEventKind::NativeControlFinished
+                                | RuntimeEventKind::Agent(AgentEvent::Interaction(
+                                    InteractionEvent::CommandResult { .. }
+                                ))
+                        )
                     {
                         self.stop_attempt = None;
                         continue;
@@ -144,6 +226,9 @@ impl Actor {
         if end.is_some() && end == self.scheduler.foreground {
             self.scheduler.set_foreground(None);
         }
+        if let Some(error) = failure {
+            return Err(error);
+        }
         self.reconsider()
     }
 
@@ -152,10 +237,7 @@ impl Actor {
         if self.stop_attempt == op || self.scheduler.interrupt_operation() == op {
             self.stop_attempt = None;
             if self.scheduler.interrupt_operation() == op {
-                self.fail_handoff(&message(&reason), matches!(reason, Refusal::Uncertain(_)));
-            }
-            if let Refusal::Uncertain(error) = reason {
-                return Err(error.into());
+                self.fail_handoff(&message(&reason), false);
             }
             self.operations.retire_cancellation();
             return self.broadcast(Update::Failure(message(&reason)));
@@ -163,9 +245,6 @@ impl Actor {
         if self.scheduler.steer() == op {
             if self.scheduler.foreground.and_then(|k| k.run) != key.run {
                 return Ok(());
-            }
-            if let Refusal::Uncertain(error) = reason {
-                return Err(error.into());
             }
             self.lost_withdrawal();
             self.log
@@ -183,9 +262,6 @@ impl Actor {
             return self.publish_queue();
         }
         if self.owns_prompt(op) && self.operations.record().is_none() {
-            if let Refusal::Uncertain(error) = reason {
-                return Err(error.into());
-            }
             self.log
                 .as_mut()
                 .context("Missing native transcript")?
@@ -200,9 +276,6 @@ impl Actor {
         let detail = message(&reason);
         if self.refuse_control(key.operation, &reason).await? {
             return Ok(());
-        }
-        if let Refusal::Uncertain(error) = reason {
-            return Err(error.into());
         }
         if self.answer_refused(key.operation, &detail)?
             || self.finish_continuation(key.operation, Some(detail.clone()))?

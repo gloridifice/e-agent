@@ -18,7 +18,6 @@ pub(super) struct RouteControl {
     pub submission: Option<u64>,
     pub requested: ModelSelection,
     pub operation: OperationId,
-    pub fence: Option<OperationId>,
     pub deadline: Option<Instant>,
 }
 

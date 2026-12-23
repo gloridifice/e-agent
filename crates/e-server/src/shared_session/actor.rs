@@ -252,6 +252,7 @@ pub(super) async fn run(
             break;
         }
         actor.update_subscriptions(SubscriptionSet::expire);
+        let published = matches!(event, Event::Published(_));
         match event {
             Event::ReservationEnd => (),
             Event::Btw(result) => actor.finish_btw(result).await,
@@ -415,33 +416,33 @@ pub(super) async fn run(
                     let _ = actor.broadcast(Update::WorktreeCount(count));
                 }
             }
-            Event::Native(Some(event))
-                if actor.binding() == Some(event.binding)
-                    && actor
-                        .log
-                        .as_mut()
-                        .is_some_and(|log| log.is_history_tool_event(&event.kind)) => {}
-            Event::Native(Some(event))
-                if tool_preview::needs_write(&event)
-                    && actor.binding() == Some(event.binding)
-                    && actor.log.is_some() =>
-            {
-                if observed_binding != Some(event.binding) {
-                    observed = Default::default();
-                    observed_binding = Some(event.binding);
-                }
-                if let RuntimeEventKind::CapturedTool { record, .. }
-                | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
-                    record,
-                ))) = &event.kind
-                {
-                    observed.observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
-                }
-                pending = tool_preview::start(&actor, event);
-                continue;
-            }
             Event::Native(Some(event)) | Event::Published(Some(event)) => {
-                if let Err(error) = actor.native(event).await {
+                let result = async {
+                    let event = if !published
+                        && actor.binding() == Some(event.binding)
+                        && actor.log.is_some()
+                    {
+                        if observed_binding != Some(event.binding) {
+                            observed = Default::default();
+                            observed_binding = Some(event.binding);
+                        }
+                        match tool_preview::prepare(&mut actor, event, &mut observed)? {
+                            Ok(event) => event,
+                            Err(job) => {
+                                pending = job;
+                                return Ok(());
+                            }
+                        }
+                    } else {
+                        event
+                    };
+                    actor.native(event).await
+                }
+                .await;
+                if pending.is_some() {
+                    continue;
+                }
+                if let Err(error) = result {
                     if actor.bindings.starting() && actor.workspace_trust.is_some() {
                         actor.fail_workspace_trust(&error.to_string()).await;
                     } else {
@@ -1105,33 +1106,13 @@ impl Actor {
                             submission,
                             confirmation,
                         } => {
-                            let target = self.scheduler.target(submission, PromptDelivery::Asap)?;
+                            self.scheduler.target(submission, PromptDelivery::Asap)?;
                             if self.scheduler.foreground.is_some()
                                 && self.scheduler.steer().is_some()
                                 && self.scheduler.head().is_some_and(|h| h.id == submission)
                             {
                                 self.withdraw((client, generation), id, submission, confirmation)?;
                                 pending = true;
-                                Ok(())
-                            } else if target.phase == SubmissionPhase::Steering
-                                && self.evidence.clear_only
-                            {
-                                let owner = (client, generation);
-                                if let Some(token) = confirmation {
-                                    let ids = self
-                                        .scheduler
-                                        .confirm_withdrawal(owner, submission, token)?;
-                                    self.cancel_submission(submission).await?;
-                                    self.scheduler.clearing(ids);
-                                } else {
-                                    let review = self.scheduler.review_withdrawal(
-                                        owner,
-                                        submission,
-                                        self.backend,
-                                    )?;
-                                    private_reply =
-                                        Some(ServerMessage::WithdrawalRequired { id, review });
-                                }
                                 Ok(())
                             } else {
                                 ensure!(
@@ -1148,7 +1129,7 @@ impl Actor {
                                     .head()
                                     .is_some_and(|head| head.id == submission
                                         && self.scheduler.steer().is_some()),
-                                "Native withdrawal requires confirmation"
+                                "No matching cancellable submission"
                             );
                             self.cancel_submission(submission).await
                         }
@@ -1169,6 +1150,12 @@ impl Actor {
                                 self.set_callbacks_paused(true)?;
                             }
                             cleanup
+                        }
+                        Action::NativeControl { control } => {
+                            self.native_control((client, generation), id, control)
+                                .await?;
+                            pending = true;
+                            Ok(())
                         }
                         Action::Mcp { request } => self.mcp_request(client, request).await,
                         Action::AcquireLocalShell => {
@@ -1339,10 +1326,7 @@ impl Actor {
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
-        ensure!(
-            eligibility::implements(self.backend, &Action::StopAll),
-            "This backend does not support interruption"
-        );
+        self.invalidate_private("Stopped all work");
         self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
             self.publish_queue()?;
@@ -1395,11 +1379,6 @@ impl Actor {
     }
 
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
-        ensure!(
-            eligibility::implements(self.backend, &action),
-            "This action is unsupported in shared {} sessions",
-            self.backend.name()
-        );
         let request = match action {
             Action::StopAll
             | Action::ForceEnd
@@ -1424,15 +1403,20 @@ impl Actor {
             | Action::SwitchWorkspace { .. } => {
                 unreachable!("handled by the session owner")
             }
-            Action::NativeControl { control } => {
-                self.native_control(control).await?;
-                return Ok(None);
-            }
+            Action::NativeControl { .. } => unreachable!("private control owner"),
             Action::DelegateCodex { brief } => {
+                ensure!(
+                    self.backend == BackendId::Codex,
+                    "This action is unsupported without a Codex parent"
+                );
                 self.start_child("codex", brief).await?;
                 return Ok(None);
             }
             Action::Delegate { agent, brief } => {
+                ensure!(
+                    matches!(self.backend, BackendId::Pi | BackendId::Codex),
+                    "Controller delegation is unsupported for this parent"
+                );
                 self.start_child(&agent, brief).await?;
                 return Ok(None);
             }
@@ -1532,46 +1516,16 @@ impl Actor {
                     before_echo || self.status != AgentStatus::Idle,
                     "No active native work to interrupt"
                 );
-                if stopping && self.scheduler.foreground.is_none() {
-                    if let Some(prompt) = self.log.as_ref().and_then(|log| log.admitted_prompt()) {
-                        ensure!(
-                            !self.bindings.cleanup_unconfirmed(),
-                            "Native process cleanup could not be verified"
-                        );
-                        self.operation = self
-                            .operation
-                            .checked_add(1)
-                            .context("Native operation IDs exhausted")?;
-                        let operation = OperationId(self.operation);
-                        self.bindings
-                            .worker()
-                            .context("No active worker")?
-                            .try_stop_admitted(operation, prompt)?;
-                        return Ok(Some(operation));
-                    }
-                }
                 AgentRequest::Interrupt
             }
             Action::DecideApproval { key, decision } => {
-                self.evidence.review?;
                 ensure!(
                     self.operations.cancellation().is_none()
                         && self.approval.as_ref() == Some(&key)
                         && self.binding() == Some(key.binding),
                     "Approval is no longer pending on this binding"
                 );
-                if self.review.is_some() {
-                    self.reply_decision(AgentRequest::DecideApproval { key, decision }, false)?;
-                    return Ok(None);
-                }
-                let request =
-                    crate::permissions::registry::registered(self.backend).answer(key, decision);
-                self.dispatch(request).await?;
-                if self.backend == BackendId::Pi {
-                    self.withdraw_approval()?;
-                } else {
-                    self.approval = None;
-                }
+                self.reply_decision(AgentRequest::DecideApproval { key, decision }, false)?;
                 return Ok(None);
             }
             Action::AnswerConfirmation {
@@ -1580,8 +1534,7 @@ impl Actor {
                 allow,
             } => {
                 ensure!(
-                    self.backend == BackendId::Pi
-                        && self.matches_session(&session_id)
+                    self.matches_session(&session_id)
                         && self
                             .approval
                             .as_ref()
@@ -1589,22 +1542,13 @@ impl Actor {
                                 && self.binding() == Some(key.binding)),
                     "Confirmation is no longer pending on this binding and session"
                 );
-                if self.review.is_some() {
-                    self.reply_decision(
-                        AgentRequest::ApprovalAnswer {
-                            id: request_id,
-                            allow,
-                        },
-                        false,
-                    )?;
-                    return Ok(None);
-                }
-                self.dispatch(AgentRequest::ApprovalAnswer {
-                    id: request_id,
-                    allow,
-                })
-                .await?;
-                self.withdraw_approval()?;
+                self.reply_decision(
+                    AgentRequest::ApprovalAnswer {
+                        id: request_id,
+                        allow,
+                    },
+                    false,
+                )?;
                 return Ok(None);
             }
             Action::AnswerQuestions {
@@ -1622,22 +1566,27 @@ impl Actor {
                         "Choose one of the options from the pending Pi question"
                     );
                 }
-                if self.review.is_some() {
-                    self.reply_decision(
-                        AgentRequest::AnswerQuestions {
-                            request_id,
-                            answers,
-                        },
-                        false,
-                    )?;
-                    return Ok(None);
-                }
-                self.dispatch(AgentRequest::AnswerQuestions {
-                    request_id,
-                    answers,
-                })
-                .await?;
-                self.withdraw_question("answered")?;
+                ensure!(
+                    questions.len() == answers.len()
+                        && questions.iter().all(|q| answers
+                            .iter()
+                            .filter(|a| a.id == q.id
+                                && a.selected.iter().all(|s| q
+                                    .options
+                                    .iter()
+                                    .flatten()
+                                    .any(|o| o.label == *s)))
+                            .count()
+                            == 1),
+                    "Answer the exact pending questions and options"
+                );
+                self.reply_decision(
+                    AgentRequest::AnswerQuestions {
+                        request_id,
+                        answers,
+                    },
+                    false,
+                )?;
                 return Ok(None);
             }
             Action::CancelQuestions {
@@ -1645,45 +1594,11 @@ impl Actor {
                 request_id,
             } => {
                 self.pending_questions(&session_id, &request_id)?;
-                if self.review.is_some() {
-                    self.reply_decision(AgentRequest::CancelQuestions { request_id }, false)?;
-                    return Ok(None);
-                }
-                self.dispatch(AgentRequest::CancelQuestions { request_id })
-                    .await?;
-                self.withdraw_question("cancelled")?;
+                self.reply_decision(AgentRequest::CancelQuestions { request_id }, false)?;
                 return Ok(None);
             }
         };
         self.dispatch(request).await.map(Some)
-    }
-
-    fn evaluate_approval(
-        &self,
-        review: &mut e_runtime::ApprovalReview,
-    ) -> Option<e_runtime::ApprovalDecision> {
-        if self.operations.cancellation().is_some() {
-            return None;
-        }
-        match crate::permissions::Broker::for_session(self.id.as_str())
-            .decide(review.automation.as_ref())
-        {
-            Ok(decision) => Some(decision),
-            Err(reason) => {
-                review.policy_reason = Some(reason);
-                None
-            }
-        }
-    }
-
-    async fn answer_operation(
-        &mut self,
-        key: ApprovalKey,
-        decision: e_runtime::ApprovalDecision,
-    ) -> anyhow::Result<()> {
-        let request = crate::permissions::registry::registered(self.backend).answer(key, decision);
-        self.dispatch(request).await?;
-        Ok(())
     }
 
     async fn refresh_permissions(&mut self) -> anyhow::Result<()> {
@@ -1692,42 +1607,7 @@ impl Actor {
         )))?;
         self.refresh_history_access().await?;
         self.sync_child_decisions()?;
-        if self.review.is_some() {
-            return self.reconsider();
-        }
-        let Some(key) = self
-            .approval
-            .as_ref()
-            .filter(|key| Some(key.binding) == self.binding())
-        else {
-            return Ok(());
-        };
-        let Some(mut event) = self.live.pending_approval().cloned() else {
-            return Ok(());
-        };
-        let AgentEvent::Interaction(InteractionEvent::Approval {
-            id,
-            review: Some(review),
-            ..
-        }) = &mut event
-        else {
-            return Ok(());
-        };
-        if *id != key.request_id || review.key != *key {
-            return Ok(());
-        }
-        let previous = review.policy_reason;
-        if let Some(decision) = self.evaluate_approval(review) {
-            self.answer_operation(review.key.clone(), decision).await?;
-            if self.backend == BackendId::Pi {
-                self.withdraw_approval()?;
-            } else {
-                self.approval = None;
-            }
-        } else if review.policy_reason != previous {
-            self.broadcast(Update::Agent(event))?;
-        }
-        Ok(())
+        self.reconsider()
     }
 
     fn matches_session(&self, session_id: &str) -> bool {
@@ -1741,7 +1621,6 @@ impl Actor {
         session_id: &str,
         request_id: &str,
     ) -> anyhow::Result<&[e_runtime::agent::Question]> {
-        self.evidence.questions?;
         self.question
             .as_ref()
             .filter(|(id, _)| id == request_id && self.matches_session(session_id))
@@ -1884,12 +1763,19 @@ impl Actor {
         );
         let stopping = matches!(request, AgentRequest::Interrupt);
         let target = match &request {
-            AgentRequest::Interrupt | AgentRequest::Steer { .. } => self
-                .scheduler
-                .foreground
-                .and_then(|k| k.run)
-                .map(e_runtime::operation::Target::Run)
-                .unwrap_or_default(),
+            AgentRequest::Interrupt
+                if self.scheduler.prompt().is_some() && self.operations.record().is_none() =>
+            {
+                e_runtime::operation::Target::Prompt(self.scheduler.prompt().unwrap())
+            }
+            AgentRequest::Interrupt | AgentRequest::Steer { .. } => {
+                e_runtime::operation::Target::Run(
+                    self.scheduler
+                        .foreground
+                        .and_then(|k| k.run)
+                        .context("No owned native run")?,
+                )
+            }
             _ => Default::default(),
         };
         let is_input = matches!(request, AgentRequest::Input { .. });
@@ -1953,7 +1839,7 @@ impl Actor {
                 .await?;
             return Err(error);
         }
-        if stopping && self.scheduler.foreground.is_some() {
+        if stopping {
             self.stop_attempt = Some(operation);
         }
         if trust_send {
@@ -1975,7 +1861,10 @@ impl Actor {
                 !self.bindings.starting() && event.operation.is_none(),
                 "Unexpected operation batch before readiness"
             );
-            return self.reduce_batch(event.binding, batch).await;
+            self.subscriptions.begin_transition();
+            let result = self.reduce_batch(event.binding, batch).await;
+            self.update_subscriptions(SubscriptionSet::flush_transition);
+            return result;
         }
         self.evidence_event(event.binding, event.operation, event.kind)
             .await
@@ -2067,9 +1956,7 @@ impl Actor {
             RuntimeEventKind::NativeCompaction(evidence) => {
                 self.native_compaction = Some(evidence);
             }
-            RuntimeEventKind::NativeControlFinished => {
-                self.finish_codex_control(operation);
-            }
+            RuntimeEventKind::NativeControlFinished => {}
             RuntimeEventKind::PromptCancelled {
                 request_id,
                 session_id,
@@ -2079,7 +1966,18 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|log| log.matches(operation, &request_id, &session_id))
                 {
-                    self.operations.match_cancellation()?;
+                    if self.backend == BackendId::Dsh {
+                        self.operations.match_cancellation()?;
+                    } else if self
+                        .log
+                        .as_mut()
+                        .unwrap()
+                        .settle_unobserved_cancellation(operation, &request_id, &session_id)
+                        .await?
+                        && self.owns_prompt(operation)
+                    {
+                        self.cancel_unadmitted()?;
+                    }
                 }
             }
             RuntimeEventKind::NativeInputAnchor(anchor) => {
@@ -2092,15 +1990,6 @@ impl Actor {
             }
             RuntimeEventKind::PiRunAborted if self.backend == BackendId::Pi => {
                 self.fail_callback_display();
-            }
-            RuntimeEventKind::SteeringAvailable { clear_only } => {
-                self.evidence.clear_only = clear_only;
-                ensure!(
-                    (self.backend == BackendId::Pi && operation.is_none())
-                        || self.log.as_ref().is_some_and(|log| log.owns(operation)),
-                    "Unexpected native steering capability"
-                );
-                self.evidence.set_steering(true);
             }
             RuntimeEventKind::SteerUnresolved => {
                 let steer = self
@@ -2125,29 +2014,7 @@ impl Actor {
                     "Steering consumption is unknown. The message was not resent.".into(),
                 ))?;
             }
-            RuntimeEventKind::SteerWithdrawalUnconfirmed { target } => {
-                if operation.is_some()
-                    && self.scheduler.withdrawal_attempt() == operation
-                    && self.scheduler.steer() == Some(target)
-                    && self
-                        .scheduler
-                        .head()
-                        .is_some_and(|head| Some(head.id) != self.scheduler.discarded)
-                {
-                    self.broadcast(Update::Notice(
-                        "Steering withdrawal was not confirmed. The message may still be consumed."
-                            .into(),
-                    ))?;
-                }
-            }
-            RuntimeEventKind::SteerDeferred | RuntimeEventKind::SteerWithdrawn { .. } => {
-                let withdrawn = match kind {
-                    RuntimeEventKind::SteerWithdrawn { attempt } => attempt,
-                    _ => None,
-                };
-                if withdrawn.is_some() && withdrawn != self.scheduler.withdrawal_attempt() {
-                    return Ok(());
-                }
+            RuntimeEventKind::SteerDeferred => {
                 let steer = self
                     .scheduler
                     .steer()
@@ -2162,7 +2029,7 @@ impl Actor {
                         .is_some(),
                     "No matching deferred steering delivery"
                 );
-                self.scheduler.defer_steer(withdrawn)?;
+                self.scheduler.defer_steer(None)?;
                 self.publish_queue()?;
             }
             RuntimeEventKind::SteerConsumed(mut record) => {
@@ -2227,21 +2094,12 @@ impl Actor {
             RuntimeEventKind::Agent(mut event) => {
                 let is_pi = self.backend == BackendId::Pi;
                 self.observe_record(&event).await?;
-                self.observe_control(&event)?;
-                self.confirm_live_model(operation, &event).await?;
                 if matches!(
                     event,
                     AgentEvent::Interaction(InteractionEvent::PromptStateCaptured { .. })
                 ) {
                     return Ok(());
                 }
-                let automatic = match &mut event {
-                    AgentEvent::Interaction(InteractionEvent::Approval {
-                        review: Some(review),
-                        ..
-                    }) => self.evaluate_approval(review),
-                    _ => None,
-                };
                 match &event {
                     AgentEvent::Interaction(InteractionEvent::Error { code, message })
                         if is_pi
@@ -2250,27 +2108,12 @@ impl Actor {
                     {
                         anyhow::bail!("{message}")
                     }
-                    AgentEvent::Interaction(InteractionEvent::Approval {
-                        id,
-                        review: None,
-                        ..
-                    }) if is_pi => {
-                        self.register_pi_decision(id)?;
-                        let key = ApprovalKey {
-                            binding: self.binding().context("Missing Pi decision binding")?,
-                            request_id: id.clone(),
-                        };
-                        self.approval = Some(key);
-                    }
                     AgentEvent::Session(SessionEvent::Attached(_) | SessionEvent::List { .. })
                     | AgentEvent::Timeline(
                         TimelineEvent::Snapshot { .. } | TimelineEvent::History { .. },
                     ) => anyhow::bail!("Unexpected native attachment or history replacement"),
                     AgentEvent::Session(SessionEvent::Status(status)) => {
                         self.status = status.clone();
-                        if *status == AgentStatus::Idle {
-                            self.evidence.set_steering(false);
-                        }
                     }
                     AgentEvent::Catalog(CatalogEvent::Models { current, providers }) => {
                         self.live_model.clone_from(current);
@@ -2278,59 +2121,6 @@ impl Actor {
                             self.models.clone_from(providers);
                             self.cache_live_models().await;
                         }
-                    }
-                    AgentEvent::Interaction(InteractionEvent::Approval {
-                        review: Some(review),
-                        label,
-                        id,
-                        ..
-                    }) => {
-                        ensure!(
-                            review.key.request_id == *id
-                                && Some(review.key.binding) == self.binding()
-                                && self.evidence.review.is_ok()
-                                && review.is_reviewable(label),
-                            "Native approval review did not match the active binding"
-                        );
-                        if is_pi {
-                            self.register_pi_decision(id)?;
-                        }
-                        if let Some(decision) = automatic {
-                            return self.answer_operation(review.key.clone(), decision).await;
-                        }
-                        self.approval = Some(review.key.clone());
-                    }
-                    AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { key })
-                        if self.approval.as_ref() == Some(key) =>
-                    {
-                        self.approval = None
-                    }
-                    AgentEvent::Interaction(InteractionEvent::Question {
-                        request_id,
-                        session_id,
-                        questions,
-                    }) if self.matches_session(session_id) => {
-                        ensure!(
-                            self.evidence.questions.is_ok(),
-                            "Native questions are not available on this binding"
-                        );
-                        if is_pi {
-                            self.register_pi_decision(request_id)?;
-                        }
-                        self.question = Some((request_id.clone(), questions.clone()));
-                    }
-                    AgentEvent::Interaction(InteractionEvent::Question { .. }) if is_pi => {
-                        anyhow::bail!("Pi sent an extension decision for another native session");
-                    }
-                    AgentEvent::Interaction(InteractionEvent::QuestionResolved {
-                        request_id,
-                        ..
-                    }) if self
-                        .question
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == request_id) =>
-                    {
-                        self.question = None;
                     }
                     // Unowned decisions and local/private controls are not shared.
                     AgentEvent::Interaction(
@@ -2362,9 +2152,7 @@ impl Actor {
                                 .log
                                 .as_mut()
                                 .context("Missing DSH ACP transcript")?
-                                .settle_unobserved_dsh_cancellation(
-                                    operation, request_id, session_id,
-                                )
+                                .settle_unobserved_cancellation(operation, request_id, session_id)
                                 .await?;
                         }
                         AgentEvent::Timeline(TimelineEvent::Append(record))
@@ -2509,7 +2297,7 @@ impl Actor {
                     && self.operations.cancellation() == Some(DshCancellation::Matched)
                 {
                     if cancelled_without_admission && self.owns_prompt(operation) {
-                        self.cancel_unadmitted_dsh()?;
+                        self.cancel_unadmitted()?;
                     }
                     self.retire_cancelled_acp().await?;
                 }
@@ -2543,78 +2331,8 @@ impl Actor {
                 anyhow::bail!("Nested operation batch")
             }
             RuntimeEventKind::Error(error) => {
-                if operation.is_some() && self.scheduler.withdrawal_attempt() == operation {
-                    self.broadcast(Update::Notice(error.message))?;
-                    return Ok(());
-                }
-                if self.backend == BackendId::Pi && operation.is_none() {
-                    self.fail_callback_display();
-                }
-                if matches!(
-                    error.kind,
-                    RuntimeErrorKind::Rejected | RuntimeErrorKind::Unsupported
-                ) && self.finish_codex_control(operation)
-                {
-                    return self.broadcast(Update::Failure(error.to_string()));
-                }
-                if self.record_rejected(operation, &error).await? {
-                    return Ok(());
-                }
-                if self.owns_route_control(operation) {
-                    self.fail_route_control(
-                        &error.to_string(),
-                        matches!(
-                            error.kind,
-                            RuntimeErrorKind::Uncertain | RuntimeErrorKind::Transport
-                        ),
-                    );
-                    return Ok(());
-                }
-                if operation.is_some() && self.scheduler.interrupt_operation() == operation {
-                    self.fail_handoff(&error.to_string(), error.kind != RuntimeErrorKind::Rejected);
-                    return Ok(());
-                }
-                if operation.is_some() && self.scheduler.steer() == operation {
-                    if self
-                        .log
-                        .as_mut()
-                        .context("No steering transcript")?
-                        .rejection(operation, error.kind)
-                        .await?
-                        .is_some()
-                    {
-                        self.evidence.set_steering(false);
-                        self.scheduler.finish_flight();
-                        self.fail_submission(
-                            &format!("Native backend rejected steering: {error}"),
-                            false,
-                        );
-                        return Ok(());
-                    }
-                    return Err(error.into());
-                }
-                if let Some(log) = &mut self.log {
-                    if log.rejection(operation, error.kind).await?.is_some()
-                        && self.owns_prompt(operation)
-                    {
-                        self.scheduler.finish_flight();
-                        self.fail_submission(
-                            &format!("Native backend rejected the prompt: {error}"),
-                            false,
-                        );
-                        return Ok(());
-                    }
-                }
-                if self.tasks.owns_delivery(operation) {
-                    self.finish_task_delivery(false).await?;
-                }
-                if operation.is_none()
-                    || error.kind == RuntimeErrorKind::Transport
-                    || (error.kind == RuntimeErrorKind::Uncertain && self.owns_prompt(operation))
-                {
-                    return Err(error.into());
-                }
-                self.broadcast(Update::Failure(error.to_string()))?;
+                self.fail_callback_display();
+                return Err(error.into());
             }
             _ => (),
         }

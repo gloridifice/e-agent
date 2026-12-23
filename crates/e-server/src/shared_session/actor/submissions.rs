@@ -263,7 +263,9 @@ impl Actor {
             return Ok(());
         }
         let owned = match self.backend {
-            BackendId::Pi => owned_echo,
+            BackendId::Pi => {
+                owned_echo || (operation.is_some() && operation == self.scheduler.echo_operation())
+            }
             _ => operation.is_some() && self.scheduler.echo_operation() == operation,
         };
         if owned {
@@ -284,11 +286,13 @@ impl Actor {
         Ok(())
     }
 
-    pub(super) fn cancel_unadmitted_dsh(&mut self) -> anyhow::Result<()> {
+    pub(super) fn cancel_unadmitted(&mut self) -> anyhow::Result<()> {
+        self.scheduler.finish_flight();
+        self.scheduler.clear_echo();
         let id = self
             .scheduler
             .head()
-            .context("Missing cancelled DSH submission")?
+            .context("Missing cancelled submission")?
             .id;
         self.scheduler.remove(id);
         self.publish_queue()
@@ -397,27 +401,8 @@ impl Actor {
             return Ok(());
         }
         let cleanup = match self.scheduler.cancellation(id)? {
-            Cancellation::Withdraw(target) => {
-                self.operation = self
-                    .operation
-                    .checked_add(1)
-                    .context("Native operation IDs exhausted")?;
-                let operation = OperationId(self.operation);
-                ensure!(
-                    !self.bindings.cleanup_unconfirmed(),
-                    "Native process cleanup could not be verified"
-                );
-                self.bindings
-                    .worker()
-                    .context("No active worker")?
-                    .command_sender()
-                    .try_send(CommandEnvelope {
-                        operation,
-                        command: RuntimeCommand::CancelSteer { target },
-                    })
-                    .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
-                self.scheduler.begin_withdrawal(operation);
-                return self.phase(SubmissionPhase::CancellingSteer);
+            Cancellation::Withdraw(_) => {
+                anyhow::bail!("Use the explicit steering withdrawal action")
             }
             Cancellation::Head => {
                 ensure!(
@@ -549,7 +534,7 @@ impl Actor {
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
             can_steer: !refresh
-                && (self.scheduler.foreground.is_some() || self.evidence.steering().is_ok())
+                && self.scheduler.foreground.is_some()
                 && self.log.as_ref().is_some_and(LiveTranscript::can_steer),
             collaboration_unconfirmed: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
@@ -641,13 +626,7 @@ impl Actor {
         let operation = self.dispatch_submission(head.id, request).await?;
         if steer {
             self.scheduler.steering(operation);
-            return self.phase(
-                if self.scheduler.foreground.is_some() || self.evidence.clear_only {
-                    SubmissionPhase::Steering
-                } else {
-                    SubmissionPhase::Dispatched
-                },
-            );
+            return self.phase(SubmissionPhase::Steering);
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);
@@ -679,7 +658,6 @@ impl Actor {
                 submission: Some(head.id),
                 requested: target.clone(),
                 operation,
-                fence: None,
                 deadline: Some(
                     e_agent_kernel::timing::route_confirmation_budget(
                         self.backend,
@@ -689,22 +667,6 @@ impl Actor {
                     .into(),
                 ),
             }))?;
-        if self.backend == BackendId::Pi {
-            match self
-                .dispatch(AgentRequest::CapturePromptState {
-                    record_id: operation.0,
-                })
-                .await
-            {
-                Ok(fence) => {
-                    self.operations
-                        .route_mut()
-                        .expect("owned model control")
-                        .fence = Some(fence)
-                }
-                Err(error) => self.fail_route_control(&error.to_string(), true),
-            }
-        }
         Ok(())
     }
 
@@ -730,35 +692,6 @@ impl Actor {
             }
             let _ = self.broadcast(Update::Failure(error.to_owned()));
         }
-    }
-
-    pub(super) async fn confirm_live_model(
-        &mut self,
-        operation: Option<OperationId>,
-        event: &AgentEvent,
-    ) -> anyhow::Result<()> {
-        let Some(control) = self.operations.route() else {
-            return Ok(());
-        };
-        let confirmed = match event {
-            AgentEvent::Interaction(InteractionEvent::PromptStateCaptured {
-                record_id,
-                session_id,
-                result,
-            }) if self.backend == BackendId::Pi
-                && *record_id == control.operation.0
-                && self.matches_session(session_id) =>
-            {
-                result.as_ref().ok()
-            }
-            AgentEvent::Catalog(CatalogEvent::Models { current, .. })
-                if self.backend != BackendId::Pi && operation == Some(control.operation) =>
-            {
-                current.as_ref()
-            }
-            _ => return Ok(()),
-        };
-        self.confirm_route(control.operation, confirmed).await
     }
 
     pub(super) async fn confirm_route(
@@ -798,9 +731,10 @@ impl Actor {
 
     pub(super) fn owns_route_control(&self, operation: Option<OperationId>) -> bool {
         operation.is_some()
-            && self.operations.route().is_some_and(|control| {
-                Some(control.operation) == operation || control.fence == operation
-            })
+            && self
+                .operations
+                .route()
+                .is_some_and(|control| Some(control.operation) == operation)
     }
 }
 

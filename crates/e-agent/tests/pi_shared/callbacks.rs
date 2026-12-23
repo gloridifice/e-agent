@@ -240,7 +240,7 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
         finish_pi_turn("Queued all callback fixture commands");
         for (i, &size) in sizes.iter().enumerate() {
             let delivery = bridge.ok(json!({"action":"receive"}));
-            emit(json!({"type":"agent_start"}));
+            callback_start(&delivery);
             TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
             emit(json!({"type":"turn_start"}));
             let content = delivery["content"].as_str().unwrap();

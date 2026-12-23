@@ -13,26 +13,93 @@ use crate::tool_privacy as privacy;
 
 pub(super) type Pending = Option<futures_util::future::BoxFuture<'static, Option<RuntimeEvent>>>;
 
-pub(super) fn start(actor: &super::Actor, event: RuntimeEvent) -> Pending {
+pub(super) fn prepare(
+    actor: &mut super::Actor,
+    mut event: RuntimeEvent,
+    observed: &mut crate::storage::tracking::Commands,
+) -> anyhow::Result<Result<RuntimeEvent, Pending>> {
+    use e_runtime::operation::{Fact, Projection};
+    let RuntimeEventKind::Operations(batch) = &mut event.kind else {
+        return Ok(Ok(event));
+    };
+    let binding = event.binding;
+    anyhow::ensure!(
+        event.operation.is_none() && !actor.bindings.starting(),
+        "Unexpected operation batch before readiness"
+    );
+    actor.scope_batch(binding, batch)?;
+    let mut writes = Vec::new();
+    batch.facts.retain(|p| {
+        !p.fact.as_evidence().is_some_and(|kind| {
+            actor
+                .log
+                .as_mut()
+                .is_some_and(|l| l.is_history_tool_event(kind))
+        })
+    });
+    for (i, Projection { key, fact }) in batch.facts.iter_mut().enumerate() {
+        if !fact.as_evidence().is_some_and(needs_write) {
+            continue;
+        }
+        let Fact::Evidence(kind) = std::mem::replace(fact, Fact::Reserved) else {
+            unreachable!()
+        };
+        if let RuntimeEventKind::CapturedTool { record, .. }
+        | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
+            kind.as_ref()
+        {
+            observed.observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
+        }
+        writes.push((
+            i,
+            start(
+                actor,
+                RuntimeEvent {
+                    binding,
+                    operation: key.map(|k| k.operation),
+                    kind: *kind,
+                },
+            ),
+        ));
+    }
+    if writes.is_empty() {
+        return Ok(Ok(event));
+    }
+    Ok(Err(Some(Box::pin(async move {
+        let RuntimeEventKind::Operations(batch) = &mut event.kind else {
+            unreachable!()
+        };
+        for (i, job) in writes {
+            batch.facts[i].fact = Fact::evidence(job.await?.kind);
+        }
+        Some(event)
+    }))))
+}
+
+fn start(
+    actor: &super::Actor,
+    event: RuntimeEvent,
+) -> futures_util::future::BoxFuture<'static, Option<RuntimeEvent>> {
     let root = actor.store.root.clone();
     let conversation = actor.id.as_str().to_owned();
     #[cfg(feature = "lan")]
     let image = actor.image_capture(&event);
-    let job = tokio::task::spawn_blocking(move || publish(root, conversation, event));
-    Some(Box::pin(async move {
-        let event = job.await.ok()?;
+    Box::pin(async move {
+        let event = tokio::task::spawn_blocking(move || publish(root, conversation, event))
+            .await
+            .ok()?;
         #[cfg(feature = "lan")]
         if let Some(image) = image {
             // Keep native events ordered without holding up the actor's command queue.
             let _ = image.publish(&event).await;
         }
         Some(event)
-    }))
+    })
 }
 
-pub(super) fn needs_write(event: &RuntimeEvent) -> bool {
-    matches!(&event.kind, RuntimeEventKind::CapturedTool { .. })
-        || matches!(&event.kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+fn needs_write(kind: &RuntimeEventKind) -> bool {
+    matches!(kind, RuntimeEventKind::CapturedTool { .. })
+        || matches!(kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
             if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. } | TimelineFact::SubagentStarted{..} | TimelineFact::SubagentFinished{..}))
 }
 

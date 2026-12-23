@@ -63,8 +63,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|(controller, workspace)| {
                 *controller == owner
-                    && crate::permissions::current(self.id.as_str()).effective()
-                        == e_runtime::PermissionLevel::Full
+                    && self.policy.snapshot().level() == e_runtime::PermissionLevel::Full
                     && workspace.matches(&self.cwd)
             })
     }

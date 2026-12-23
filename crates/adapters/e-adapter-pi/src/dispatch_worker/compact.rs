@@ -406,13 +406,33 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
             }
         }
     }
-    call(
+    let verify = call(
         lease,
         Stage::Verify,
         RpcCommand::GetState { id: None },
         true,
     )
     .await?;
+    if verify.bool("success") == Some(false) {
+        lease.project(Fact::ControlUnconfirmed)?;
+        lease
+            .wait_for(|state| {
+                state
+                    .compact
+                    .active
+                    .as_ref()
+                    .filter(|p| p.key == key && p.stop.is_some())
+                    .map(|_| ())
+            })
+            .await?;
+        call(
+            lease,
+            Stage::Verify,
+            RpcCommand::GetState { id: None },
+            true,
+        )
+        .await?;
+    }
     lease
         .wait_for(|state| {
             state
@@ -538,7 +558,7 @@ fn response(
             d.projector.dispatch_state(data);
         }
     }
-    if p.stage == Stage::Verify {
+    if p.stage == Stage::Verify && !(record.bool("success") == Some(false) && !view.stopping()) {
         let data = current_state(record, &session)
             .filter(|data| confirmed_idle(data))
             .ok_or_else(uncertain)?;

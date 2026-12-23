@@ -32,7 +32,7 @@ impl Plan {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
         let (parent, bridge) = super::parent_mcp(BackendId::Claude, guidance);
-        let worker = ClaudeFactory { executable }.open_with_parent(
+        let worker = ClaudeFactory { executable }.open_dispatch_with_parent(
             LaunchRequest {
                 binding,
                 cwd: cwd.clone(),

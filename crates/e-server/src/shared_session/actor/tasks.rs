@@ -397,7 +397,6 @@ impl Actor {
             return Ok(Launch::Pi {
                 options: Box::new(options),
                 compaction_path: crate::model_aliases::config_dir().join("compaction-model.json"),
-                retry: false,
             });
         }
         let mut native = NativeLaunch::defaults(backend, cwd);
@@ -969,18 +968,16 @@ impl Actor {
                 AgentRequest::CancelQuestions { request_id }
             }
         };
-        self.tasks.coordinator.answer_child(&task, &request)?;
+        self.tasks
+            .coordinator
+            .answer_child(&task, &request, false)?;
         self.sync_child_decisions()
     }
 
     pub(super) fn sync_child_decisions(&mut self) -> anyhow::Result<()> {
         let active = self.operations.cancellation().is_none();
-        let broker = std::cell::OnceCell::new();
-        let decide = |operation: Option<&e_runtime::ToolOperation>| {
-            broker
-                .get_or_init(|| crate::permissions::Broker::for_session(self.id.as_str()))
-                .decide(operation)
-        };
+        let broker = self.policy.broker();
+        let decide = |operation: Option<&e_runtime::ToolOperation>| broker.decide(operation);
         if active {
             let answers: Vec<_> = self
                 .tasks
@@ -1000,9 +997,11 @@ impl Actor {
                 })
                 .collect();
             for (task, key, decision) in answers {
-                self.tasks
-                    .coordinator
-                    .answer_child(&task, &AgentRequest::DecideApproval { key, decision })?;
+                self.tasks.coordinator.answer_child(
+                    &task,
+                    &AgentRequest::DecideApproval { key, decision },
+                    true,
+                )?;
             }
         }
         let decisions: Vec<_> = self

@@ -6,9 +6,12 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
-static SESSIONS: LazyLock<Mutex<HashMap<String, Weak<Policy>>>> = LazyLock::new(Default::default);
-// Serialize registration with preference edits, never with writer commitment.
-static EDIT: Mutex<()> = Mutex::new(());
+#[derive(Default)]
+struct Sessions {
+    revision: u64,
+    policies: HashMap<String, Weak<Policy>>,
+}
+static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Default::default);
 
 pub(crate) struct Policy {
     level: CodexPermissions,
@@ -17,22 +20,32 @@ pub(crate) struct Policy {
 
 impl Policy {
     pub(crate) fn session(id: &str) -> Arc<Self> {
-        let _edit = EDIT.lock().expect("permission edit");
-        let mut sessions = SESSIONS.lock().expect("permission owners");
-        sessions.retain(|_, s| s.strong_count() != 0);
-        if let Some(active) = sessions.get(id).and_then(Weak::upgrade) {
-            return active;
+        loop {
+            let revision = {
+                let sessions = SESSIONS.lock().expect("permission owners");
+                if let Some(active) = sessions.policies.get(id).and_then(Weak::upgrade) {
+                    return active;
+                }
+                sessions.revision
+            };
+            let level = current(id).effective();
+            let mut sessions = SESSIONS.lock().expect("permission owners");
+            if sessions.revision != revision {
+                continue;
+            }
+            sessions.policies.retain(|_, s| s.strong_count() != 0);
+            if let Some(active) = sessions.policies.get(id).and_then(Weak::upgrade) {
+                return active;
+            }
+            let policy = Arc::new(Self {
+                level: CodexPermissions::new(level),
+                automatic: Mutex::default(),
+            });
+            sessions
+                .policies
+                .insert(id.to_owned(), Arc::downgrade(&policy));
+            return policy;
         }
-        drop(sessions);
-        let policy = Arc::new(Self {
-            level: CodexPermissions::new(current(id).effective()),
-            automatic: Mutex::default(),
-        });
-        SESSIONS
-            .lock()
-            .expect("permission owners")
-            .insert(id.to_owned(), Arc::downgrade(&policy));
-        policy
     }
 
     pub(crate) fn snapshot(&self) -> CodexPermissions {
@@ -69,18 +82,31 @@ impl Policy {
 }
 
 pub(super) fn edit(session: Option<&str>, level: Option<Level>) -> Result<()> {
-    let _edit = EDIT.lock().expect("permission edit");
-    save_at(&path()?, session, level)?;
-    let active: Vec<_> = SESSIONS
-        .lock()
-        .expect("permission owners")
-        .iter()
-        .filter_map(|(id, s)| Some((id.clone(), s.upgrade()?)))
-        .collect();
-    for (id, policy) in active {
-        policy.publish(current(&id).effective());
+    let path = path()?;
+    save_at(&path, session, level)?;
+    loop {
+        let revision = SESSIONS.lock().expect("permission owners").revision;
+        let settings = read(&path, "").ok();
+        let mut sessions = SESSIONS.lock().expect("permission owners");
+        if sessions.revision != revision {
+            continue;
+        }
+        sessions.revision += 1;
+        for (id, policy) in &sessions.policies {
+            let Some(policy) = policy.upgrade() else {
+                continue;
+            };
+            let next = settings.as_ref().map_or(Level::Manual, |(doc, defaults)| {
+                doc.get("permissions")
+                    .and_then(|p| p.get("sessions"))
+                    .and_then(|s| s.get(id))
+                    .and_then(|v| super::level(v).ok())
+                    .unwrap_or(defaults.global)
+            });
+            policy.publish(next);
+        }
+        return Ok(());
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -89,6 +89,7 @@ pub(super) struct SubscriptionSet {
     sequence: u64,
     replay: VecDeque<(Replay, usize)>,
     replay_bytes: usize,
+    transition: Option<Vec<(Option<u64>, Wire)>>,
     initial_history: Wire,
     initial_before: Option<Watermark>,
 }
@@ -109,6 +110,7 @@ impl SubscriptionSet {
             sequence: 0,
             replay: VecDeque::new(),
             replay_bytes: 0,
+            transition: None,
             initial_history,
             initial_before,
         }
@@ -531,12 +533,35 @@ impl SubscriptionSet {
             pending.unwrap_or_else(|| Replay::Shared(wire.clone())),
             size,
         );
-        self.retain(|_, peer| peer.out.try_send(wire.clone()).is_ok());
-        self.clear_abandoned_control();
+        self.deliver(None, wire.clone());
         Ok((wire, size))
     }
 
+    pub(super) fn begin_transition(&mut self) {
+        debug_assert!(self.transition.is_none());
+        self.transition = Some(Vec::new());
+    }
+
+    pub(super) fn flush_transition(&mut self) {
+        for (client, message) in self.transition.take().expect("active transition") {
+            self.deliver(client, message);
+        }
+    }
+
     pub(super) fn direct(&mut self, client: u64, message: Wire) {
+        self.deliver(Some(client), message);
+    }
+
+    fn deliver(&mut self, client: Option<u64>, message: Wire) {
+        if let Some(queue) = &mut self.transition {
+            queue.push((client, message));
+            return;
+        }
+        let Some(client) = client else {
+            self.retain(|_, peer| peer.out.try_send(message.clone()).is_ok());
+            self.clear_abandoned_control();
+            return;
+        };
         if self
             .peers
             .get(&client)

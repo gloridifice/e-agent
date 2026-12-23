@@ -65,8 +65,7 @@ impl Actor {
         if crate::acceptance::active() {
             return None;
         }
-        if self.backend != BackendId::Pi
-            || self.live_model.is_none()
+        if self.live_model.is_none()
             || self.bindings.starting()
             || self.bindings.cleanup_unconfirmed()
             || text.trim().is_empty()

@@ -610,9 +610,12 @@ async fn check_mcp(
                 saw_snapshot = true;
             }
             ServerMessage::Mcp {
-                event: McpEvent::Finished { error: None, .. },
+                event: McpEvent::Finished { error, .. },
                 ..
-            } => break,
+            } => {
+                assert_eq!(error, None, "MCP inspection failed");
+                break;
+            }
             _ => (),
         }
     }
@@ -864,6 +867,7 @@ async fn check_records(
                     } if matches!(&record.fact, TimelineFact::UserMessage { source_kind, text, .. } if source_kind.as_deref() == Some("skill-invocation") && text.contains("expanded native skill")) =>
                     {
                         assert!(skill_owner.replace(submission).is_none());
+                        fs::write(cwd.join("skill-echo-observed"), []).unwrap();
                     }
                     ServerMessage::Update {
                         update: Update::SubmissionEcho { submission, record },
@@ -1176,17 +1180,11 @@ pub(super) fn native(session: &Path) {
                     !busy.load(Ordering::SeqCst),
                     "state fence overtook compact response"
                 );
-                if request["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("pie-handled-state-"))
-                {
+                if cwd.join("handled-fence").exists() {
+                    fs::remove_file(cwd.join("handled-fence")).unwrap();
                     wait_for_file("release-handled-state");
                 }
-                if request["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("pie-prompt-state-"))
-                    && cwd.join("fail-fence").exists()
-                {
+                if cwd.join("compact-fence").exists() && cwd.join("fail-fence").exists() {
                     fs::remove_file(cwd.join("fail-fence")).unwrap();
                     emit(
                         json!({"id":request["id"],"type":"response","command":command,"success":false,"error":"state unavailable"}),
@@ -1194,13 +1192,13 @@ pub(super) fn native(session: &Path) {
                     continue;
                 }
                 reply(
-                    json!({"sessionId":"fixture-id","sessionFile":session,"isStreaming":skill_streaming.load(Ordering::SeqCst),"model":current,"thinkingLevel":thinking}),
+                    json!({"sessionId":"fixture-id","sessionFile":session,"isStreaming":skill_streaming.load(Ordering::SeqCst),"isCompacting":false,"pendingMessageCount":0,"model":current,"thinkingLevel":thinking}),
                 );
-                if skill_streaming.load(Ordering::SeqCst) {
-                    fs::write(cwd.join("skill-state-read"), []).unwrap();
-                }
             }
             "get_commands" => {
+                if cwd.join("remove-command").exists() {
+                    wait_for_file("release-reload");
+                }
                 let mut commands = json!([
                     {"name":"__pie_reload_v1","source":"extension"},
                     {"name":"__pie_btw_v1","source":"extension"},
@@ -1208,8 +1206,10 @@ pub(super) fn native(session: &Path) {
                     {"name":"skill:review","source":"skill"},
                     {"name":"login","source":"extension"},
                     {"name":"logout","source":"extension"},
-                    {"name":"mcp","sourceInfo":{"path":"builtin:mcp"}},
-                    {"name":"__pie_mcp_get_v1"},{"name":"__pie_mcp_save_v1"}
+                    {"name":"mcp","source":"extension","sourceInfo":{"path":"builtin:mcp"}},
+                    {"name":"__pie_mcp_get_v1","source":"extension"},
+                    {"name":"__pie_mcp_save_v1","source":"extension"},
+                    {"name":"__pie_mcp_open_v1","source":"extension"}
                 ]);
                 if !cwd.join("remove-command").exists() {
                     commands
@@ -1254,17 +1254,20 @@ pub(super) fn native(session: &Path) {
                     request["customInstructions"].as_str().unwrap()
                 )
                 .unwrap();
+                if cwd.join("fail-fence").exists() {
+                    fs::write(cwd.join("compact-fence"), []).unwrap();
+                }
                 busy.store(true, Ordering::SeqCst);
                 let busy = busy.clone();
                 std::thread::spawn(move || {
                     emit(json!({"type":"compaction_start","reason":"manual"}));
                     wait_for_file("release-compact");
                     emit(
-                        json!({"type":"compaction_end","reason":"manual","result":{"summary":"decisions"}}),
+                        json!({"type":"compaction_end","reason":"manual","aborted":false,"result":{"summary":"decisions"}}),
                     );
                     busy.store(false, Ordering::SeqCst);
                     emit(
-                        json!({"id":request["id"],"type":"response","command":"compact","success":true,"data":{}}),
+                        json!({"id":request["id"],"type":"response","command":"compact","success":true,"data":{"summary":"decisions"}}),
                     );
                 });
             }
@@ -1318,7 +1321,7 @@ pub(super) fn native(session: &Path) {
             "prompt" if request["message"] == "/mcp login fixture" => {
                 pending_mcp = Some(request["id"].clone());
                 emit(
-                    json!({"type":"extension_ui_request","method":"input","id":"mcp-credential-input","title":"Paste callback URL"}),
+                    json!({"type":"extension_ui_request","method":"input","id":"mcp-credential-input","title":"Waiting for sign-in to \"fixture\". If the browser cannot reach this machine, paste the URL it was redirected to."}),
                 );
             }
             "extension_ui_response" => {
@@ -1331,9 +1334,7 @@ pub(super) fn native(session: &Path) {
             }
             "prompt" if request["message"] == "/__pie_reload_v1" => {
                 writeln!(wire, "reload").unwrap();
-                if cwd.join("remove-command").exists() {
-                    wait_for_file("release-reload");
-                }
+                announce_hooks("fixture-id");
                 reply(json!({"disposition":"handled"}));
             }
             "prompt"
@@ -1352,6 +1353,7 @@ pub(super) fn native(session: &Path) {
                 reply(json!({"disposition":"handled"}));
             }
             "prompt" if request["message"] == "handled locally" => {
+                fs::write(cwd.join("handled-fence"), []).unwrap();
                 writeln!(wire, "prompt handled locally").unwrap();
                 reply(json!({"disposition":"handled"}));
             }
@@ -1400,14 +1402,7 @@ pub(super) fn native(session: &Path) {
                     ),
                 )
                 .unwrap();
-                if request["message"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("/skill:"))
-                {
-                    reply(Value::Null);
-                } else {
-                    reply(json!({"disposition":"started"}));
-                }
+                reply(json!({"disposition":"started"}));
                 emit(json!({"type":"agent_start"}));
                 emit(
                     json!({"type":"message_end","message":{"role":"user","content":if request["message"].as_str().is_some_and(|text| text.starts_with("/skill:")) { json!("<skill name=\"review\" location=\"/fixture/SKILL.md\">\nexpanded native skill\n</skill>\n\ninspect together\nsecond line") } else { request["message"].clone() }}}),
@@ -1423,7 +1418,7 @@ pub(super) fn native(session: &Path) {
                     skill_streaming.store(true, Ordering::SeqCst);
                     let streaming = skill_streaming.clone();
                     std::thread::spawn(move || {
-                        wait_for_file("skill-state-read");
+                        wait_for_file("skill-echo-observed");
                         streaming.store(false, Ordering::SeqCst);
                         finish_pi_turn("skill with early state finished");
                     });

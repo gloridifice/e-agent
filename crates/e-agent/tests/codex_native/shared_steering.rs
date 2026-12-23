@@ -120,6 +120,18 @@ pub(super) async fn controller_steering(echo_first: bool) {
     )
     .await;
     wait_reply(&mut b, 5, None).await;
+    act(
+        &mut b,
+        generation + 1,
+        6,
+        Some(binding),
+        Action::WithdrawAsap {
+            submission: 3,
+            confirmation: None,
+        },
+    )
+    .await;
+    wait_reply(&mut b, 6, Some("does not support")).await;
     drop((a, b));
     wait_for_detach(&endpoint, &conversation).await;
 

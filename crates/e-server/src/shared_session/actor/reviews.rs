@@ -72,7 +72,8 @@ impl Actor {
             }
             InteractionEvent::ApprovalWithdrawn { key } => {
                 if self.review.as_ref().is_some_and(|r| {
-                    r.key.kind != DecisionKind::Questions
+                    r.key.owner == owner
+                        && r.key.kind != DecisionKind::Questions
                         && r.key.request == key.request_id
                         && r.key.owner.binding == key.binding
                 }) {
@@ -83,7 +84,9 @@ impl Actor {
             }
             InteractionEvent::QuestionResolved { request_id, .. } => {
                 if self.review.as_ref().is_some_and(|r| {
-                    r.key.kind == DecisionKind::Questions && r.key.request == *request_id
+                    r.key.owner == owner
+                        && r.key.kind == DecisionKind::Questions
+                        && r.key.request == *request_id
                 }) {
                     self.review = None;
                     self.question = None;
@@ -99,6 +102,9 @@ impl Actor {
                 && (background || self.scheduler.foreground == Some(owner)),
             "Unowned or overlapping decision"
         );
+        if self.backend == BackendId::Pi {
+            self.register_pi_decision(request)?;
+        }
         self.withdraw_history_access("superseded");
         self.review = Some(Review {
             key: DecisionKey {
@@ -250,7 +256,8 @@ impl Actor {
         let answer = r.answer.take().unwrap();
         if !answer.automatic {
             self.broadcast(Update::Failure(reason.into()))?;
-        } else if matches!(&r.event,InteractionEvent::Approval{review:Some(details),..} if self.policy.broker().decide(details.automation.as_ref()).is_ok())
+        } else if !answer.revoke.revoked()
+            && matches!(&r.event,InteractionEvent::Approval{review:Some(details),..} if self.policy.broker().decide(details.automation.as_ref()).is_ok())
         {
             anyhow::bail!("Automatic decision could not be reconciled: {reason}");
         }

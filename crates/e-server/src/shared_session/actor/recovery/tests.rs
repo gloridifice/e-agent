@@ -358,15 +358,7 @@ async fn stop_all_discards_unsent_input_during_native_model_confirmation() -> an
     let operation = actor.operations.route().expect("model operation").operation;
     actor.stop_all().await?;
     assert!(actor.submission_projection().is_empty());
-    actor
-        .confirm_live_model(
-            Some(operation),
-            &AgentEvent::Catalog(CatalogEvent::Models {
-                providers: vec![],
-                current: Some(model.clone()),
-            }),
-        )
-        .await?;
+    actor.confirm_route(operation, Some(&model)).await?;
     actor.dispatch_queued().await?;
     assert!(actor
         .lease

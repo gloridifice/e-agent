@@ -74,7 +74,7 @@ impl State {
                 })
         })
     }
-    pub fn linked_ready(&self, view: &View<'_, Pi>, run: Attempt) -> bool {
+    pub fn linked_ready(&self, view: &View<'_, Pi>, run: Attempt, stopped: bool) -> bool {
         let steer = view
             .active(Slot::Steer)
             .find(|key| key.run == run.run && view.committed(*key));
@@ -88,7 +88,7 @@ impl State {
         }) && withdraw.is_none_or(|key| {
             self.withdrawal
                 .as_ref()
-                .is_some_and(|w| w.key == key && w.ack && w.result.is_some())
+                .is_some_and(|w| w.key == key && w.ack && (w.result.is_some() || stopped))
         })
     }
 }
@@ -361,7 +361,9 @@ fn steer_settlement(state: &super::State, view: &View<'_, Pi>, _: &RpcRecord) ->
     let has_withdrawal = state.steering.withdrawal.as_ref().is_some_and(|w| {
         w.nonce == p.nonce
             && view.committed(w.key)
-            && !(w.ack && w.result == Some(Disposition::TooLate))
+            && !(w.ack
+                && (w.result == Some(Disposition::TooLate)
+                    || (w.result.is_none() && state.run.stopped(w.key))))
     });
     let event = match p.admission {
         Some(Admission::Deferred) => RuntimeEventKind::SteerDeferred,
@@ -394,11 +396,12 @@ fn withdraw_result(state: &super::State, view: &View<'_, Pi>, _: &RpcRecord) -> 
     else {
         return Ok(vec![]);
     };
-    let Some(result) = w.result else {
-        return Ok(vec![]);
-    };
-    let fact = match result {
-        Disposition::Withdrawn
+    let fact = match w.result {
+        None if state.run.stopped(w.key) => {
+            Fact::evidence(RuntimeEventKind::SteerWithdrawalUnconfirmed { target: w.target })
+        }
+        None => return Ok(vec![]),
+        Some(Disposition::Withdrawn)
             if state.steering.pending.as_ref().is_some_and(|p| {
                 p.nonce == w.nonce
                     && p.proven
@@ -409,8 +412,8 @@ fn withdraw_result(state: &super::State, view: &View<'_, Pi>, _: &RpcRecord) -> 
         {
             Fact::Withdrawn { target: w.target }
         }
-        Disposition::Withdrawn => return Ok(vec![]),
-        Disposition::TooLate => Fact::Refused(Refusal::Failed(rejected(
+        Some(Disposition::Withdrawn) => return Ok(vec![]),
+        Some(Disposition::TooLate) => Fact::Refused(Refusal::Failed(rejected(
             "Pi could not withdraw the selected steer",
         ))),
     };

@@ -703,6 +703,23 @@ pub(super) fn native_pi(args: &[String]) {
         .find(|pair| pair[0] == "--session-dir")
         .unwrap();
     let session = std::path::Path::new(&dir[1]).join("routed-fixture.jsonl");
+    let hook = args
+        .iter()
+        .find(|arg| arg.ends_with("pie-permission.mjs"))
+        .unwrap();
+    let source = fs::read_to_string(hook).unwrap();
+    let tag = source
+        .split_once("const title = \"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    for suffix in ["ready", "bridge"] {
+        emit(
+            json!({"type":"extension_ui_request","id":"notice","method":"setStatus","statusKey":format!("{tag}-{suffix}"),"statusText":"routed-fixture"}),
+        );
+    }
     let cwd = std::env::current_dir().unwrap();
     let model =
         json!({"id":"pi-fixture","name":"Pi fixture","provider":"test","contextWindow":65536});
@@ -767,6 +784,12 @@ pub(super) fn native_pi(args: &[String]) {
 pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
     let text = params["input"][0]["text"].as_str().unwrap();
     mark("routed-prompt");
+    let turn_id = if text == FIRST || text.contains(CHILD) {
+        "turn".to_owned()
+    } else {
+        format!("turn-{id}")
+    };
+    let turn = |status: &str| json!({"id":turn_id,"status":status,"items":[]});
     reply(id, json!({"turn":turn("inProgress")}));
     if text.contains(CHILD) {
         fs::write("child-started", []).unwrap();
@@ -780,8 +803,8 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
     }
     notify(
         "item/completed",
-        json!({"threadId":thread,"turnId":"turn","item":{
-            "id":"route-user","type":"userMessage","clientId":params["clientUserMessageId"],
+        json!({"threadId":thread,"turnId":turn_id,"item":{
+            "id":format!("route-user-{id}"),"type":"userMessage","clientId":params["clientUserMessageId"],
             "content":[{"type":"text","text":text}]
         }}),
     );
@@ -812,7 +835,10 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
         if text == MODEL_CHANGE {
             assert!(std::path::Path::new("live-settings").exists());
         }
-        notify("turn/completed", scoped(thread, "completed"));
+        notify(
+            "turn/completed",
+            json!({"threadId":thread,"turn":turn("completed")}),
+        );
     }
 }
 

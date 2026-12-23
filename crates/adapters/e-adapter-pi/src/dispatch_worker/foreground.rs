@@ -164,6 +164,13 @@ impl State {
             .as_ref()
             .is_some_and(|run| run.key.run == key.run && run.echo && run.stop.is_none())
     }
+    pub fn stopped(&self, key: Attempt) -> bool {
+        self.current.as_ref().is_some_and(|run| {
+            run.key.run == key.run
+                && run.ended.is_some()
+                && run.stop.as_ref().is_some_and(|s| s.verified)
+        })
+    }
     pub fn ended(&self, key: Attempt) -> bool {
         self.current
             .as_ref()
@@ -207,6 +214,12 @@ fn register_prompt(hooks: &mut Hooks<Pi>) {
     });
     hooks.handle(Selector::ExtensionRequest, |d, view, msg| {
         routed(d, view, msg, extension_request)
+    });
+    hooks.handle(Selector::ExtensionDeadline, |d, _, _| {
+        let DomainState::Foreground(domain) = d.feature else {
+            return Err(uncertain());
+        };
+        Ok(domain.reverse.expire())
     });
     hooks.handle(Selector::Ignored, ignore);
     hooks.response(response);
@@ -715,7 +728,6 @@ fn run_notice(
                 view.step(run.key).ok_or_else(uncertain)?,
                 None,
             ));
-            effects.push(Effect::Project(run.key, run.admission(true)));
             if let Some(timestamp) = message["timestamp"].as_u64() {
                 effects.push(Effect::Project(
                     run.key,
@@ -725,6 +737,7 @@ fn run_notice(
                 ));
             }
             effects.extend(project(domain.projector, run.key, record)?);
+            effects.push(Effect::Project(run.key, run.admission(true)));
             if run.started && !run.burst_ended && domain.steering.available() {
                 effects.push(Effect::Ready(run.key, Condition::Steering, true));
             }
@@ -1367,7 +1380,7 @@ impl Run {
         if view.stopping() && !stopped
             || self.response.is_none()
             || self.ended.is_some() && !self.qualified_end && !self.stopping_at_end
-            || !steering.linked_ready(view, self.key)
+            || !steering.linked_ready(view, self.key, stopped && self.ended.is_some())
         {
             return Ok(());
         }

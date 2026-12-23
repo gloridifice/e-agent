@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::{AgentStatus, AttachedSession, ModelSelection, TimelineFact, TimelineRecord},
-    BackendId, Binding, HostMcpServer, LaunchRequest, NativeContinuation, RuntimeFactory,
-    RuntimeHandle,
+    BackendId, Binding, HostMcpServer, LaunchRequest, NativeContinuation, RuntimeHandle,
 };
 use sha2::{Digest, Sha256};
 
@@ -87,17 +86,20 @@ impl Plan {
             .unwrap_or_default()
             .with_approval_review()
             .with_shared_steering();
-        let worker = factory.open(LaunchRequest {
-            binding,
-            cwd: cwd.clone(),
-            continuation: None,
-            initial_route: route.clone(),
-            execution: e_runtime::ExecutionBoundary::Native,
-            policy: crate::permissions::registry::launch(BackendId::Codex, lease.id().as_str()),
-            host_tools: Vec::new(),
-            host_mcp: Some(host_mcp),
-            system_guidance,
-        })?;
+        let worker = factory.open_dispatch_managed(
+            LaunchRequest {
+                binding,
+                cwd: cwd.clone(),
+                continuation: None,
+                initial_route: route.clone(),
+                execution: e_runtime::ExecutionBoundary::Native,
+                policy: e_runtime::LaunchPolicy::NativeDefault,
+                host_tools: Vec::new(),
+                host_mcp: Some(host_mcp),
+                system_guidance,
+            },
+            crate::permissions::Policy::session(lease.id().as_str()).snapshot(),
+        )?;
         Ok((
             Self {
                 cwd,

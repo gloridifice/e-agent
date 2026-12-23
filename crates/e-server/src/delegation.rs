@@ -138,7 +138,7 @@ struct Child {
     binding: Binding,
     backend: BackendId,
     cancel: watch::Sender<bool>,
-    replies: mpsc::Sender<AgentRequest>,
+    replies: mpsc::Sender<(AgentRequest, bool)>,
     activity: Arc<ChildActivity>,
 }
 
@@ -560,7 +560,12 @@ impl Delegation {
         })
     }
 
-    pub fn answer_child(&mut self, task: &TaskId, request: &AgentRequest) -> anyhow::Result<()> {
+    pub(crate) fn answer_child(
+        &mut self,
+        task: &TaskId,
+        request: &AgentRequest,
+        automatic: bool,
+    ) -> anyhow::Result<()> {
         let child = self
             .children
             .get(task)
@@ -578,7 +583,7 @@ impl Delegation {
             .take_answer(Some(task), request, child.backend == BackendId::Pi)
             .filter(|(binding, _)| *binding == child.binding)
             .context("Decision is no longer pending for this child")?;
-        permit.send(response);
+        permit.send((response, automatic));
         Ok(())
     }
 
@@ -592,7 +597,7 @@ impl Delegation {
                 .and_then(|child| {
                     child
                         .replies
-                        .try_send(response)
+                        .try_send((response, false))
                         .context("The child could not receive the answer")
                 }),
         )

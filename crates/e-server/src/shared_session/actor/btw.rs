@@ -230,7 +230,7 @@ async fn collect_answer(
     operation: OperationId,
 ) -> anyhow::Result<String> {
     use e_agent_kernel::turn::{DetachedTurn, Settlement};
-    let pi = backend == BackendId::Pi;
+    use e_runtime::operation::Fact;
     let mut turn = DetachedTurn::new(worker.binding(), operation, backend);
     let mut answer = String::new();
     let mut outcome = None;
@@ -242,68 +242,82 @@ async fn collect_answer(
         if event.binding != worker.binding() {
             continue;
         }
-        let pi_dispatch = pi
-            && matches!(&event.kind,
-            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptDispatched { request_id, .. }))
-                if request_id.starts_with("pie-prompt-"));
-        match turn.observe(&event, pi_dispatch) {
-            Settlement::Run => break,
-            Settlement::LocalInput => {
-                anyhow::bail!("The agent handled the side question without a model turn")
+        let mut settled = false;
+        for projection in turn.batch(event)? {
+            let Some(key) = projection.key else {
+                continue;
+            };
+            if key.operation != operation {
+                continue;
             }
-            Settlement::CancelledBeforeAdmission => {
-                anyhow::bail!("Side question was cancelled before admission")
+            let kind = match projection.fact {
+                Fact::Refused(_) | Fact::Detached => {
+                    anyhow::bail!("Side question refused or unconfirmed")
+                }
+                Fact::Evidence(kind) => *kind,
+                _ => continue,
+            };
+            match turn.observe_owned(key, &kind) {
+                Settlement::Run => settled = true,
+                Settlement::LocalInput => {
+                    anyhow::bail!("The agent handled the side question without a model turn")
+                }
+                Settlement::CancelledBeforeAdmission => {
+                    anyhow::bail!("Side question was cancelled before admission")
+                }
+                Settlement::Held => anyhow::bail!("Side question settlement unconfirmed"),
+                Settlement::Pending => {}
             }
-            Settlement::Held => anyhow::bail!("Side question settlement unconfirmed"),
-            Settlement::Pending => {}
-        }
-        match event.kind {
-            RuntimeEventKind::Error(error) => anyhow::bail!("{}", error.message),
-            RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) => match interaction {
-                InteractionEvent::Approval { .. } | InteractionEvent::Question { .. } => {
-                    anyhow::bail!("Side questions cannot request permission or input")
-                }
-                InteractionEvent::PromptRejected { .. } => {
-                    anyhow::bail!("The agent rejected this side question")
-                }
-                InteractionEvent::Error { message, .. } => anyhow::bail!("{message}"),
-                _ => {}
-            },
-            RuntimeEventKind::CapturedTool { record, .. }
-            | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-                if (pi && turn.dispatched() && event.operation.is_none())
-                    || event.operation == Some(operation) =>
-            {
-                match record.fact {
-                    TimelineFact::RunStarted
-                    | TimelineFact::TurnStart
-                    | TimelineFact::ToolCall(_)
-                    | TimelineFact::ToolResult { .. }
-                    | TimelineFact::ToolSnapshot { .. } => {
-                        answer.clear();
-                        outcome = None;
-                    }
-                    TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
-                        if backend != BackendId::Dsh {
-                            answer.clear();
+            match kind {
+                RuntimeEventKind::Error(error) => anyhow::bail!("{}", error.message),
+                RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) => {
+                    match interaction {
+                        InteractionEvent::Approval { .. } | InteractionEvent::Question { .. } => {
+                            anyhow::bail!("Side questions cannot request permission or input")
                         }
-                        ensure!(
-                            answer.len() + text.len() <= MAX_TEXT_BYTES,
-                            "Side answer exceeds 128 KiB"
-                        );
-                        answer.push_str(&text);
+                        InteractionEvent::PromptRejected { .. } => {
+                            anyhow::bail!("The agent rejected this side question")
+                        }
+                        InteractionEvent::Error { message, .. } => anyhow::bail!("{message}"),
+                        _ => {}
                     }
-                    TimelineFact::TurnEnd {
-                        reason,
-                        error_message,
-                        error_code,
-                    } => {
-                        outcome = Some((reason, error_message, error_code));
-                    }
-                    _ => {}
                 }
+                RuntimeEventKind::CapturedTool { record, .. }
+                | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                    match record.fact {
+                        TimelineFact::RunStarted
+                        | TimelineFact::TurnStart
+                        | TimelineFact::ToolCall(_)
+                        | TimelineFact::ToolResult { .. }
+                        | TimelineFact::ToolSnapshot { .. } => {
+                            answer.clear();
+                            outcome = None;
+                        }
+                        TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                            if backend != BackendId::Dsh {
+                                answer.clear();
+                            }
+                            ensure!(
+                                answer.len() + text.len() <= MAX_TEXT_BYTES,
+                                "Side answer exceeds 128 KiB"
+                            );
+                            answer.push_str(&text);
+                        }
+                        TimelineFact::TurnEnd {
+                            reason,
+                            error_message,
+                            error_code,
+                        } => {
+                            outcome = Some((reason, error_message, error_code));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if settled {
+            break;
         }
     }
     const NO_ANSWER: &str = "Side question ended without a final answer";

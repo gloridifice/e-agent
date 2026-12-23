@@ -36,7 +36,7 @@ impl Plan {
         let cwd = cwd.canonicalize()?;
         let watermark = lease.watermark().await?;
         let (parent, bridge) = super::parent_mcp(BackendId::Cursor, guidance);
-        let (worker, review) = cursor::open_with_parent(
+        let (worker, review) = cursor::open_dispatch_with_parent(
             executable,
             LaunchRequest {
                 binding,

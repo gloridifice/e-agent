@@ -170,6 +170,17 @@ impl Protocol for Dsh {
         refusal.encode().map(Some)
     }
 
+    fn prompt_written(domain: Domain<'_>, key: Attempt) -> sdk::Result<Vec<AgentEvent>> {
+        let Domain::Session(s) = domain else {
+            return Err(unconfirmed());
+        };
+        let p = s
+            .foreground
+            .as_mut()
+            .filter(|p| p.key == key)
+            .ok_or_else(unconfirmed)?;
+        Ok(dispatch_events(&s.session, p))
+    }
     fn reply_written(
         domain: Domain<'_>,
         decision: &DecisionKey,
@@ -605,20 +616,24 @@ fn stop_transfer(domain: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sd
 }
 
 fn dispatched(s: &str, p: &mut Foreground, out: &mut Effects) {
-    if !std::mem::replace(&mut p.dispatched, true) {
-        out.push(interact(
-            p.key,
-            InteractionEvent::PromptDispatched {
-                record_id: None,
-                request_id: p.prompt.id.to_string(),
-                session_id: s.into(),
-            },
-        ));
-        out.push(Effect::Project(
-            p.key,
-            evidence(status_event(AgentStatus::Running)),
-        ));
+    out.extend(
+        dispatch_events(s, p)
+            .into_iter()
+            .map(|e| Effect::Project(p.key, evidence(e))),
+    );
+}
+fn dispatch_events(s: &str, p: &mut Foreground) -> Vec<AgentEvent> {
+    if std::mem::replace(&mut p.dispatched, true) {
+        return Vec::new();
     }
+    vec![
+        AgentEvent::Interaction(InteractionEvent::PromptDispatched {
+            record_id: None,
+            request_id: p.prompt.id.to_string(),
+            session_id: s.into(),
+        }),
+        status_event(AgentStatus::Running),
+    ]
 }
 
 fn admit(s: &str, instructed: &mut bool, p: &mut Foreground, out: &mut Effects) {

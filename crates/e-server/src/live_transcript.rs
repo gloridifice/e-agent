@@ -613,7 +613,7 @@ impl LiveTranscript {
             .await
     }
 
-    pub(crate) async fn settle_unobserved_dsh_cancellation(
+    pub(crate) async fn settle_unobserved_cancellation(
         &mut self,
         op: Option<OperationId>,
         request_id: &str,
@@ -746,10 +746,10 @@ impl LiveTranscript {
                 if self.backend == BackendId::Pi {
                     let owned = match (input.record, record_id) {
                         (true, Some(id)) => *id == input.op.0,
-                        (false, None) => request_id.starts_with("pie-prompt-"),
+                        (false, None) => !request_id.is_empty(),
                         _ => false,
                     };
-                    if !owned || op.is_some_and(|op| op != input.op) {
+                    if !owned || op != Some(input.op) {
                         return Ok(());
                     }
                 }
@@ -982,9 +982,7 @@ impl LiveTranscript {
         request_id: &str,
         session_id: &str,
     ) -> bool {
-        (self.owns(op)
-            || (self.backend == BackendId::Pi
-                && self.native_input.as_ref().is_some_and(|input| input.record)))
+        self.owns(op)
             && self.session == session_id
             && self
                 .native_input

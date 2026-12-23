@@ -1,15 +1,12 @@
 use std::fmt;
 
-use e_runtime::{
-    agent::AgentStatus, shared_session::Action, BackendId, Binding, Capabilities, Support,
-};
+use e_runtime::{agent::AgentStatus, BackendId, Binding, Capabilities};
 
 use super::{Actor, LiveTranscript};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Hold {
     Unsupported,
-    Unavailable,
     Stale,
     Shell,
     Startup,
@@ -34,7 +31,6 @@ impl fmt::Display for Hold {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "This binding does not support the operation",
-            Self::Unavailable => "This operation is unavailable on the active binding",
             Self::Stale => "The source binding is no longer active",
             Self::Shell => "Wait for the controller's local shell to finish",
             Self::Startup => "Wait for native startup",
@@ -65,85 +61,17 @@ impl std::error::Error for Hold {}
 
 type Eligible = Result<(), Hold>;
 
-fn qualify(implemented: bool, support: &Support) -> Eligible {
-    match (implemented, support) {
-        (false, _) | (_, Support::Unsupported) => Err(Hold::Unsupported),
-        (_, Support::Unavailable(_)) => Err(Hold::Unavailable),
-        (_, Support::Available { .. }) => Ok(()),
-    }
-}
-
+#[derive(Default)]
 pub(super) struct Evidence {
     pub full_access: bool,
-    pub review: Eligible,
-    pub questions: Eligible,
     pub pi_mcp: bool,
-    steering: Eligible,
-    steering_ready: bool,
-    pub clear_only: bool,
 }
-
-impl Default for Evidence {
-    fn default() -> Self {
-        Self {
-            full_access: false,
-            review: Err(Hold::Unavailable),
-            questions: Err(Hold::Unavailable),
-            pi_mcp: false,
-            steering: Err(Hold::Unavailable),
-            steering_ready: false,
-            clear_only: false,
-        }
-    }
-}
-
 impl Evidence {
     pub(super) fn ready(backend: BackendId, caps: &Capabilities) -> Self {
-        let interactive = matches!(backend, BackendId::Pi | BackendId::Codex);
         Self {
             full_access: backend == BackendId::Codex && caps.full_access,
-            review: qualify(true, &caps.approvals),
-            questions: qualify(interactive, &caps.questions),
-            steering: qualify(interactive, &caps.steering),
-            ..Self::default()
+            pi_mcp: false,
         }
-    }
-
-    pub(super) fn steering(&self) -> Eligible {
-        self.steering?;
-        self.steering_ready.then_some(()).ok_or(Hold::Unavailable)
-    }
-
-    pub(super) fn set_steering(&mut self, ready: bool) {
-        self.steering_ready = ready;
-    }
-}
-
-pub(super) fn implements(backend: BackendId, action: &Action) -> bool {
-    match action {
-        Action::DelegateCodex { .. } => backend == BackendId::Codex,
-        Action::Delegate { .. } => matches!(backend, BackendId::Pi | BackendId::Codex),
-        Action::DecideApproval { .. }
-        | Action::CancelChild { .. }
-        | Action::RespondToChild { .. } => true,
-        Action::AnswerQuestions { .. } | Action::CancelQuestions { .. } => {
-            matches!(backend, BackendId::Pi | BackendId::Codex)
-        }
-        Action::AnswerConfirmation { .. } => backend == BackendId::Pi,
-        Action::NativeControl { control } => {
-            backend.compaction() == e_runtime::CompactionKind::NativeWithOptions
-                || matches!(
-                    control,
-                    e_runtime::shared_session::NativeControl::Compact { .. }
-                )
-        }
-        Action::Interrupt
-        | Action::StopMain
-        | Action::StopAll
-        | Action::ResumeCallbacks
-        | Action::DiscardCallback { .. }
-        | Action::DismissTask { .. } => true,
-        _ => false,
     }
 }
 
@@ -206,11 +134,14 @@ impl Actor {
             record: self.operations.record().is_some(),
             mcp: self.operations.mcp().is_some(),
             compacting: self.live.compacting(),
-            decision: self.approval.is_some()
+            decision: self.review.is_some()
+                || self.approval.is_some()
                 || self.question.is_some()
                 || self.history_access.reviewing(),
             idle: self.status == AgentStatus::Idle,
-            confirmed: self.operations.cancellation().is_none()
+            confirmed: self.scheduler.foreground.is_none()
+                && self.stop_attempt.is_none()
+                && self.operations.cancellation().is_none()
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::switch_ready),
             worker_fence: self.backend != BackendId::Pi || self.bindings.idle_confirmed(),
@@ -331,9 +262,6 @@ impl Facts {
                 Ok(())
             }
             Control | LocalCompact | Reload { .. } => {
-                if self.backend == BackendId::Dsh && !matches!(operation, LocalCompact) {
-                    return Err(Hold::Unsupported);
-                }
                 if self.starting {
                     return Err(Hold::Startup);
                 }

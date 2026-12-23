@@ -110,6 +110,8 @@ pub struct DetachedTurn {
     dispatch: Option<(String, String)>,
     admitted: bool,
     cancelled: bool,
+    owner: Option<e_runtime::operation::Attempt>,
+    sequence: u64,
 }
 
 impl DetachedTurn {
@@ -127,6 +129,8 @@ impl DetachedTurn {
             dispatch: None,
             admitted: false,
             cancelled: false,
+            owner: None,
+            sequence: 0,
         }
     }
 
@@ -140,6 +144,64 @@ impl DetachedTurn {
         {
             return Settlement::Pending;
         }
+        self.reduce(
+            &event.kind,
+            event.operation.is_some() || allow_untagged_dispatch,
+        )
+    }
+
+    pub fn batch(
+        &mut self,
+        event: RuntimeEvent,
+    ) -> Result<Vec<e_runtime::operation::Projection>, e_runtime::RuntimeError> {
+        use e_runtime::operation::Fact;
+        let invalid = || {
+            e_runtime::RuntimeError::new(
+                e_runtime::RuntimeErrorKind::Uncertain,
+                "Unowned detached worker transition",
+            )
+        };
+        if event.binding != self.binding || event.operation.is_some() {
+            return Err(invalid());
+        }
+        let batch = match event.kind {
+            RuntimeEventKind::Operations(batch) => batch,
+            RuntimeEventKind::Error(error) => return Err(error),
+            _ => return Err(invalid()),
+        };
+        let facts = batch.checked(self.binding, &mut self.sequence)?;
+        for p in &facts {
+            if matches!(p.fact, Fact::Reserved) {
+                let key = p.key.ok_or_else(invalid)?;
+                if self.owner.is_some() || key.operation != self.operation || key.run.is_none() {
+                    return Err(invalid());
+                }
+                self.owner = Some(key);
+            }
+            if p.key.is_some_and(|k| k.operation == self.operation)
+                && p.key != self.owner
+                && !(self.owner.is_none() && matches!(p.fact, Fact::Refused(_)))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(facts)
+    }
+    pub fn owner(&self) -> Option<e_runtime::operation::Attempt> {
+        self.owner
+    }
+    pub fn observe_owned(
+        &mut self,
+        key: e_runtime::operation::Attempt,
+        kind: &RuntimeEventKind,
+    ) -> Settlement {
+        if self.owner != Some(key) {
+            return Settlement::Pending;
+        }
+        self.reduce(kind, true)
+    }
+
+    fn reduce(&mut self, kind: &RuntimeEventKind, dispatch: bool) -> Settlement {
         let matches = |request: &str, session: &str| {
             self.dispatch
                 .as_ref()
@@ -147,15 +209,13 @@ impl DetachedTurn {
         };
         use InteractionEvent as I;
         use TimelineFact as F;
-        let evidence = match &event.kind {
+        let evidence = match kind {
             RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) => match interaction {
                 I::PromptDispatched {
                     request_id,
                     session_id,
                     ..
-                } if self.dispatch.is_none()
-                    && (event.operation.is_some() || allow_untagged_dispatch) =>
-                {
+                } if self.dispatch.is_none() && dispatch => {
                     self.dispatch = Some((request_id.clone(), session_id.clone()));
                     return Settlement::Pending;
                 }

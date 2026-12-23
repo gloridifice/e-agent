@@ -303,7 +303,14 @@ pub(super) fn register_interrupt(h: &mut Hooks) {
 }
 
 pub(super) fn register_steer(h: &mut Hooks) {
-    transfer_hooks(h);
+    h.transferable(|_, view, _| {
+        let sdk::Cause::Transfer(key) = view.cause else {
+            return Err(fault("Missing Codex steer transfer"));
+        };
+        Ok(vec![Effect::Project(key, Fact::SteerNonRecallable)])
+    });
+    h.on_timeout(lifecycle_timeout);
+    h.on_cleanup(lifecycle_cleanup);
     h.response(steer_reply);
     h.observe(steer_observer);
 }

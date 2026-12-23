@@ -29,14 +29,14 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let watermark = lease.watermark().await?;
         ensure!(cwd.to_str().is_some(), "DSH ACP requires a UTF-8 workspace");
-        let worker = dsh::open(
+        let worker = dsh::open_dispatch(
             binding,
             cwd.to_owned(),
             executable.or_else(dsh::configured_executable),
             route,
             Some(host_mcp),
             Some(prompts.for_backend(BackendId::Dsh)),
-        );
+        )?;
         Ok((
             Self {
                 cwd: cwd.into(),

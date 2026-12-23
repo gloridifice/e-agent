@@ -22,6 +22,7 @@ pub(super) const CANCEL: Handler<Pi, CancelQuestions> = Handler {
 #[derive(Default)]
 pub(super) struct State {
     pending: Option<Pending>,
+    deadlines: Option<tokio::sync::watch::Sender<Option<Instant>>>,
     retired: std::collections::VecDeque<DecisionKey>,
     serial: u64,
     refusals: std::collections::HashMap<u64, RefusalFrame>,
@@ -54,6 +55,17 @@ pub(super) fn encode(id: String, response: ExtensionUiResponse) -> Result<Vec<u8
 }
 
 impl State {
+    pub fn deadlines(&mut self) -> tokio::sync::watch::Receiver<Option<Instant>> {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        self.deadlines = Some(tx);
+        rx
+    }
+    pub fn expire(&mut self) -> Effects {
+        match self.pending.as_ref() {
+            Some(p) if p.due.is_some_and(|due| due <= Instant::now()) => self.retire(p.key.owner),
+            _ => vec![],
+        }
+    }
     pub fn tracks(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| {
             self.pending.as_ref().is_some_and(|p| p.key.request == id)
@@ -136,14 +148,7 @@ impl State {
         record: &RpcRecord,
         shared: bool,
     ) -> Result<Effects> {
-        let mut effects = vec![];
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.due.is_some_and(|d| d <= Instant::now()))
-        {
-            effects.extend(self.retire(owner));
-        }
+        let mut effects = self.expire();
         let Some(request) = extension_ui_request(record)
             .ok()
             .filter(|r| identity(&r.id))
@@ -249,6 +254,9 @@ impl State {
                 }],
             }
         };
+        if let Some(tx) = &self.deadlines {
+            tx.send_replace(due);
+        }
         self.pending = Some(Pending {
             key: key.clone(),
             session: session.to_owned(),

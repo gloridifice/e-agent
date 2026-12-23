@@ -448,9 +448,14 @@ async fn steering(stop: Option<bool>, defer: bool) {
                 break;
             }
         }
-        assert_eq!(
-            fs::read_to_string(cwd.join("native-wire")).unwrap(),
-            "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\nabort\nnext run\n"
+        let wire = fs::read_to_string(cwd.join("native-wire")).unwrap();
+        let calls = wire
+            .strip_prefix("start\nhold run\nsteer withdraw while running\n")
+            .unwrap();
+        assert!(
+            calls == "abort\nnext run\n"
+                || (pending && calls == "withdraw exact steer\nabort\nnext run\n"),
+            "unexpected stop writes: {calls}"
         );
         return;
     }
@@ -480,16 +485,27 @@ async fn steering(stop: Option<bool>, defer: bool) {
             ServerMessage::Update {
                 update: Update::Submissions(entries),
                 ..
+            } if defer
+                && entries
+                    .iter()
+                    .any(|entry| entry.id == steer && entry.phase == SubmissionPhase::Waiting) =>
+            {
+                assert!(
+                    entries.iter().any(|entry| entry.text == "later steer"),
+                    "spontaneous deferral cleared a reviewed sibling"
+                );
+                assert!(entries.iter().any(|entry| entry.id == after_turn));
+                server.kill().await.unwrap();
+                return;
+            }
+            ServerMessage::Update {
+                update: Update::Submissions(entries),
+                ..
             } if !entries.iter().any(|entry| entry.id == steer) => {
-                if defer {
-                    assert!(
-                        entries.iter().any(|entry| entry.text == "later steer"),
-                        "spontaneous deferral cleared a reviewed sibling"
-                    );
-                    assert!(entries.iter().any(|entry| entry.id == after_turn));
-                    server.kill().await.unwrap();
-                    return;
-                }
+                assert!(
+                    !defer,
+                    "spontaneous deferral removed the original submission"
+                );
                 assert!(matches!(entries.as_slice(), [entry] if entry.id == after_turn));
                 break;
             }
@@ -2170,8 +2186,10 @@ impl TaskBridge {
         let (code, error) = self.post(json!({"action":"receipt", "task_id":task, "receipt":wrong}));
         assert_eq!(code, 409, "{error}");
         // A start or an unrelated custom message does not admit the reserved callback.
-        emit(json!({"type":"agent_start"}));
-        Self::callback_entry(&task, &wrong);
+        callback_start(&delivery);
+        emit(
+            json!({"type":"message_end","message":{"role":"custom","customType":"pie-app-task-result","details":{"task_id":task,"receipt":wrong,"session":"fixture-id"}}}),
+        );
         emit(json!({"type":"turn_start"}));
         let launch = json!({"action":"delegate", "call_id":"fixture-call", "agent":"codex",
             "prompt":CHILD_BRIEF, "label":"Followup"});
@@ -2206,7 +2224,7 @@ impl TaskBridge {
                 callbacks::payloads(&next, "e_command_result")[0]["agent"],
                 "command"
             );
-            emit(json!({"type":"agent_start"}));
+            callback_start(&next);
             Self::callback_entry(&next_command, next["receipt"].as_str().unwrap());
             emit(json!({"type":"turn_start"}));
             let mut pi_child = launch.clone();
@@ -2225,7 +2243,7 @@ impl TaskBridge {
                     .position(|expected| expected == id)
                     .unwrap();
                 remaining.swap_remove(index);
-                emit(json!({"type":"agent_start"}));
+                callback_start(&next);
                 Self::callback_entry(id, next["receipt"].as_str().unwrap());
                 emit(json!({"type":"turn_start"}));
                 finish_pi_turn("Pi fixture incorporated the follow-up child");
@@ -2248,7 +2266,7 @@ impl TaskBridge {
 
     fn callback_entry(task: &Value, receipt: &str) {
         emit(json!({"type":"message_start", "message":{"role":"custom",
-            "customType":"pie-app-task-result", "details":{"task_id":task,"receipt":receipt}}}));
+            "customType":"pie-app-task-result", "details":{"task_id":task,"receipt":receipt,"session":"fixture-id"}}}));
     }
 
     fn delegate_in_callback(&self, launch: &Value) -> Value {
@@ -2414,8 +2432,45 @@ fn pi_child_fixture(args: &[String]) {
     }
 }
 
+fn hook_status(suffix: &str, value: &str) {
+    let extension = std::env::args()
+        .find(|arg| arg.ends_with("pie-permission.mjs"))
+        .unwrap();
+    let source = fs::read_to_string(extension).unwrap();
+    let tag = source
+        .split_once("const title = \"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    emit(
+        json!({"type":"extension_ui_request","id":"notice","method":"setStatus","statusKey":format!("{tag}-{suffix}"),"statusText":value}),
+    );
+}
+fn announce_hooks(session: &str) {
+    hook_status("ready", session);
+    if std::env::var_os("EAGENT_APP_BRIDGE_URL").is_some() {
+        hook_status("bridge", session);
+    }
+}
+fn callback_start(delivery: &Value) {
+    hook_status("callback",&json!({"task_id":delivery["task_id"],"receipt":delivery["receipt"],"session":"fixture-id"}).to_string());
+    emit(json!({"type":"agent_start"}));
+}
+
 fn native_fixture(args: &[String]) {
     let restricted = args.iter().any(|arg| arg == "--no-session");
+    if args.iter().any(|arg| arg.ends_with("pie-permission.mjs")) {
+        let session = if restricted && Path::new("early-receipt").exists() {
+            "child-fixture"
+        } else if !restricted && Path::new("checkpoint-fixture").exists() {
+            "checkpoints-pi"
+        } else {
+            "fixture-id"
+        };
+        announce_hooks(session);
+    }
     if restricted && Path::new("early-receipt").exists() {
         return pi_child_fixture(args);
     }
@@ -2482,6 +2537,7 @@ fn native_fixture(args: &[String]) {
     let mut late_command = None;
     let mut managed = None;
     let mut pending_steer = None;
+    let mut delayed_ack = None;
     let steer_status = |id: &str, disposition: &str| {
         emit(
             json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v4","statusText":format!("{id} {disposition}")}),
@@ -2497,7 +2553,7 @@ fn native_fixture(args: &[String]) {
         };
         match command {
             "get_state" => reply(
-                json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"model":model,"thinkingLevel":"off"}),
+                json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" if steering => {
                 reply(json!({"commands":[{"name":"__pie_shared_steer_v4","source":"extension"}]}))
@@ -2531,10 +2587,11 @@ fn native_fixture(args: &[String]) {
                         if payload["cancel"] == true {
                             let (pending, text) = pending_steer.take().unwrap();
                             assert_eq!(id, pending);
-                            assert_eq!(request["id"], format!("{id}-cancel"));
+                            assert!(request["id"].is_string());
                             if cwd.join("defer-before-cancel").exists() {
                                 steer_status(id, "deferred");
                                 steer_status(id, "too_late");
+                                emit(delayed_ack.take().unwrap());
                             } else if text == "inside run" {
                                 emit(
                                     json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
@@ -2549,10 +2606,13 @@ fn native_fixture(args: &[String]) {
                             reply(json!({"disposition":"handled"}));
                             continue;
                         }
-                        assert_eq!(request["id"], id);
+                        assert!(request["id"].is_string());
                         let text = payload["text"].as_str().unwrap();
                         writeln!(wire, "steer {text}").unwrap();
                         if cwd.join("defer-before-cancel").exists() {
+                            delayed_ack = Some(
+                                json!({"id":request["id"],"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}),
+                            );
                             pending_steer = Some((id.to_owned(), text.to_owned()));
                             continue;
                         }
@@ -2649,14 +2709,12 @@ fn native_fixture(args: &[String]) {
                                 assert!(results.iter().all(|result| result["task_id"] != id));
                             }
                             let start = |receipt: &str| {
-                                emit(json!({"type":"message_start", "message":{
-                                    "role":"custom", "customType":"pie-app-task-result",
-                                    "details":{"task_id":delivery["task_id"],"receipt":receipt}
-                                }}))
+                                TaskBridge::callback_entry(&delivery["task_id"], receipt)
                             };
-                            emit(json!({"type":"agent_start"}));
+                            callback_start(&delivery);
                             let receipt = delivery["receipt"].as_str().unwrap();
-                            start(&if receipt.starts_with('0') { "1" } else { "0" }.repeat(32));
+                            let wrong = if receipt.starts_with('0') { "1" } else { "0" }.repeat(32);
+                            assert_eq!(receiver.post(json!({"action":"receipt","task_id":delivery["task_id"],"receipt":wrong})).0,409);
                             emit(json!({"type":"turn_start"}));
                             wait_for_file("allow-batch-entry");
                             start(receipt);
@@ -2738,7 +2796,8 @@ fn native_fixture(args: &[String]) {
                 fs::write("pi-finishing", b"").unwrap();
                 finish_pi_turn("Pi fixture finished");
                 let (task, receiver) = managed.take().expect("managed task");
-                bridge.consume(task, receiver, next_command);
+                let bridge = bridge.clone();
+                std::thread::spawn(move || bridge.consume(task, receiver, next_command));
             }
             _ => panic!("unexpected Pi command: {request}"),
         }

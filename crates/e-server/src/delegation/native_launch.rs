@@ -11,6 +11,7 @@ pub struct NativeLaunch {
     pub cwd: PathBuf,
     pub(crate) execution: e_runtime::ExecutionBoundary,
     pub(crate) delegated_child: bool,
+    pub(crate) codex_policy: Option<crate::backends::codex::CodexPermissions>,
     executable: Option<PathBuf>,
     pub(crate) prompts: Option<crate::prompts::Inputs>,
 }
@@ -22,6 +23,7 @@ impl NativeLaunch {
             cwd,
             execution: e_runtime::ExecutionBoundary::Native,
             delegated_child: false,
+            codex_policy: None,
             prompts: None,
             executable: match backend {
                 BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE").map(PathBuf::from),
@@ -115,17 +117,17 @@ impl NativeLaunch {
                 continuation.is_none() && self.execution == e_runtime::ExecutionBoundary::Native,
                 "DSH requires a fresh ACP session with its native execution boundary"
             );
-            return Ok(dsh::open(
+            return Ok(dsh::open_dispatch(
                 binding,
                 self.cwd,
                 self.executable,
                 initial_route,
                 host_mcp,
                 None,
-            ));
+            )?);
         }
         if self.backend == BackendId::Cursor {
-            let (worker, _) = crate::backends::cursor::open(
+            let (worker, _) = crate::backends::cursor::open_dispatch(
                 self.executable,
                 LaunchRequest {
                     binding,
@@ -141,20 +143,35 @@ impl NativeLaunch {
             )?;
             return Ok(worker);
         }
-        let factory: Box<dyn e_runtime::RuntimeFactory> = match (self.backend, self.executable) {
+        let launch = LaunchRequest {
+            binding,
+            cwd: self.cwd,
+            continuation,
+            initial_route,
+            policy,
+            execution: self.execution,
+            host_tools: Vec::new(),
+            host_mcp,
+            system_guidance,
+        };
+        Ok(match (self.backend, self.executable) {
             (BackendId::Claude, executable) => {
-                Box::new(crate::backends::claude::ClaudeFactory { executable })
+                crate::backends::claude::ClaudeFactory { executable }.open_dispatch(launch)?
             }
             (BackendId::Codex, executable) => {
                 let factory = executable
                     .map(CodexFactory::new)
                     .unwrap_or_default()
                     .with_approval_review();
-                Box::new(if self.delegated_child {
+                let factory = if self.delegated_child {
                     factory.for_delegated_child()
                 } else {
                     factory
-                })
+                };
+                match self.codex_policy {
+                    Some(policy) => factory.open_dispatch_managed(launch, policy)?,
+                    None => factory.open_dispatch(launch)?,
+                }
             }
             (BackendId::Antigravity, executable) => {
                 let mut factory = match executable {
@@ -166,26 +183,15 @@ impl NativeLaunch {
                     self.prompts
                         .map(|inputs| inputs.for_backend(BackendId::Antigravity)),
                 );
-                if let Some(mcp) = &host_mcp {
+                if let Some(mcp) = &launch.host_mcp {
                     factory =
                         factory.with_managed_mcp_stdio(&mcp.name, super::mcp_stdio::helper(mcp)?);
                 } else {
                     factory = factory.with_managed_authentication();
                 }
-                Box::new(factory)
+                factory.open_dispatch(launch)?
             }
             _ => bail!("use the backend's native application runner"),
-        };
-        Ok(factory.open(LaunchRequest {
-            binding,
-            cwd: self.cwd,
-            continuation,
-            initial_route,
-            policy,
-            execution: self.execution,
-            host_tools: Vec::new(),
-            host_mcp,
-            system_guidance,
-        })?)
+        })
     }
 }

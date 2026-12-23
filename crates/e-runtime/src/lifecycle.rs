@@ -412,6 +412,7 @@ pub const EVENT_CAPACITY: usize = 256;
 pub struct RuntimeHandle {
     binding: Binding,
     commands: crate::CommandSender,
+    idle: watch::Receiver<bool>,
     main_stop: Option<mpsc::Sender<MainStop>>,
     events: mpsc::Receiver<RuntimeEvent>,
     stop: watch::Sender<bool>,
@@ -423,6 +424,10 @@ pub struct RuntimeHandle {
 impl RuntimeHandle {
     pub fn binding(&self) -> Binding {
         self.binding
+    }
+
+    pub fn idle(&self) -> watch::Receiver<bool> {
+        self.idle.clone()
     }
 
     pub fn command_sender(&self) -> crate::CommandSender {
@@ -502,12 +507,18 @@ pub struct RuntimeEndpoint {
 #[derive(Clone)]
 pub struct RuntimeEventSender {
     binding: Binding,
+    idle: watch::Sender<bool>,
     events: mpsc::Sender<RuntimeEvent>,
     shutdown: watch::Receiver<bool>,
 }
 
 #[cfg(feature = "local")]
 impl RuntimeEventSender {
+    pub fn report_idle(&self, idle: bool) {
+        self.idle
+            .send_if_modified(|value| std::mem::replace(value, idle) != idle);
+    }
+
     pub async fn publish_batch(&self, batch: crate::operation::Batch) -> Result<(), RuntimeError> {
         self.events
             .send(RuntimeEvent {
@@ -634,8 +645,10 @@ where
         .try_reserve_owned()
         .expect("fresh event channel");
     let (stop, shutdown) = watch::channel(false);
+    let (idle_tx, idle) = watch::channel(false);
     let event_sender = RuntimeEventSender {
         binding,
+        idle: idle_tx,
         events: event_tx,
         shutdown: shutdown.clone(),
     };
@@ -659,6 +672,7 @@ where
     RuntimeHandle {
         binding,
         commands,
+        idle,
         main_stop: None,
         events,
         stop,

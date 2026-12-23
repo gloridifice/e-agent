@@ -83,6 +83,8 @@ pub fn main() -> ExitCode {
                     dispatch::fixture().await;
                     println!("Detached model discovery and confirmed ACP selection");
                     model_selection().await;
+                    println!("Unsupported steering, progress and ordinary FIFO delivery");
+                    queued_after_refusal().await;
                     println!("Routed handoff");
                     desktop_handoff().await;
                     println!("Cold reopen, cancellation and fresh activation");
@@ -588,6 +590,140 @@ async fn model_selection() {
     stop_server(&mut server).await;
 }
 
+fn compact(instructions: &str) -> Action {
+    Action::NativeControl {
+        control: e_runtime::shared_session::NativeControl::Compact {
+            instructions: instructions.into(),
+        },
+    }
+}
+
+async fn queued_after_refusal() {
+    use e_runtime::prompt_queue::SubmissionPhase;
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let (mut client, mut server) = Client::start(cwd, cwd, None).await;
+    let detached = client.act(compact("")).await;
+    assert!(client.reply(detached).await.is_some());
+    assert!(!cwd.join("acp-fixture.log").exists());
+    let id = client.submit("queue-source").await;
+    assert_eq!(client.reply(id).await, None);
+    client
+        .receive_until(|msg| {
+            matches!(
+                msg,
+                ServerMessage::Update {
+                    update: Update::SubmissionEcho { .. },
+                    ..
+                }
+            )
+        })
+        .await;
+    for text in ["queue-removed", "queue-asap"] {
+        let id = client.submit(text).await;
+        assert_eq!(client.reply(id).await, None);
+        let mut submission = None;
+        for phase in [SubmissionPhase::Steering, SubmissionPhase::Waiting] {
+            let message = client
+                .receive_until(|msg| {
+                    matches!(msg, ServerMessage::Update { update: Update::Submissions(entries), .. }
+                    if entries.first().is_some_and(|s| s.text == text && s.phase == phase))
+                })
+                .await;
+            let ServerMessage::Update {
+                update: Update::Submissions(entries),
+                ..
+            } = message
+            else {
+                unreachable!()
+            };
+            if let Some(previous) = submission.replace(entries[0].id) {
+                assert_eq!(previous, entries[0].id);
+            }
+        }
+        if text == "queue-removed" {
+            let remove = client
+                .act(Action::WithdrawAsap {
+                    submission: submission.unwrap(),
+                    confirmation: None,
+                })
+                .await;
+            assert_eq!(client.reply(remove).await, None);
+        }
+    }
+    let b = client
+        .act(Action::Submit {
+            text: "queue-after".into(),
+            route: Route {
+                backend: BackendId::Dsh,
+                model: None,
+            },
+            delivery: PromptDelivery::AfterTurn,
+        })
+        .await;
+    assert_eq!(client.reply(b).await, None);
+    fs::write(cwd.join("release-queue"), []).unwrap();
+    for expected in ["progress", "answer-queue-asap", "answer-queue-after"] {
+        client.answer(expected).await;
+        client.finish("end_turn").await;
+    }
+    for msg in &client.inbox {
+        if let ServerMessage::Update { update, .. } = msg {
+            match update {
+                Update::Failure(message) => panic!("unexpected queue failure: {message}"),
+                Update::Submissions(entries) => assert!(
+                    !entries.iter().any(|s| s.phase == SubmissionPhase::Steering),
+                    "retried unsupported steering"
+                ),
+                _ => (),
+            }
+        }
+    }
+    let options = client.act(compact("retain decisions")).await;
+    assert!(client
+        .reply(options)
+        .await
+        .unwrap()
+        .contains("does not support"));
+    let bare = client.act(compact("")).await;
+    assert_eq!(client.reply(bare).await, None);
+    client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Notice(text), .. } if text == e_runtime::shared_session::LOCAL_COMPACT_NOTICE)).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nqueue-source\nqueue-asap\nqueue-after\n"
+    );
+    let target = AttachTarget::Existing {
+        conversation: client.conversation.clone(),
+        cursor: None,
+    };
+    stop_server(&mut server).await;
+    let (mut reopened, mut server) = Client::connect(cwd, cwd, None, Some(target)).await;
+    let mut inputs = Vec::new();
+    loop {
+        let history = reopened
+            .receive_until(|msg| matches!(msg, ServerMessage::History { .. }))
+            .await;
+        let ServerMessage::History { entries, before } = history else {
+            unreachable!()
+        };
+        inputs.splice(
+            ..0,
+            entries.into_iter().filter_map(|entry| match entry.fact {
+                HistoryFact::User(text) => Some(text),
+                _ => None,
+            }),
+        );
+        let Some(before) = before else { break };
+        reopened
+            .connection
+            .send(&ClientMessage::Older { before })
+            .await
+            .unwrap();
+    }
+    assert_eq!(inputs, ["queue-source", "queue-asap", "queue-after"]);
+    stop_server(&mut server).await;
+}
+
 async fn desktop_resume() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path();
@@ -595,6 +731,12 @@ async fn desktop_resume() {
     let first = client.submit("first").await;
     assert_eq!(client.reply(first).await, None);
     client.finish("end_turn").await;
+    let compact = client.act(compact("")).await;
+    assert!(client
+        .reply(compact)
+        .await
+        .unwrap()
+        .contains("No older complete turn"));
     let target = AttachTarget::Existing {
         conversation: client.conversation.clone(),
         cursor: None,
@@ -1937,9 +2079,17 @@ fn peer() {
                     continue;
                 }
                 match input {
-                    "first" | "replacement" | "refreshed" | "to-dsh" | "follow-up" | "back" => {
-                        message(&format!("answer-{input}"))
+                    "queue-source" => {
+                        message("working");
+                        let until = std::time::Instant::now() + Duration::from_secs(10);
+                        while !cwd.join("release-queue").exists() {
+                            assert!(std::time::Instant::now() < until, "queue was not released");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        message("progress");
                     }
+                    "queue-asap" | "queue-after" | "first" | "replacement" | "refreshed"
+                    | "to-dsh" | "follow-up" | "back" => message(&format!("answer-{input}")),
                     "recovery" => {
                         let raw = json!({"command":"pwd","cwd":cwd});
                         let mut ask = |tool: Value, expected: Value| {
