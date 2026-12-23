@@ -228,8 +228,9 @@ impl<P: Protocol> Ledger<P> {
             }
         });
         if self.gate.foreground().is_none() {
-            if let Some(stop) = self.stop.take().and_then(|s| self.gate.owner(s.key)) {
+            if let Some(stop) = self.stop.as_ref().and_then(|s| self.gate.owner(s.key)) {
                 if !self.gate.possible_effect(stop).map_err(fault)? {
+                    self.stop = None;
                     self.remove(stop, true)?;
                     self.refuse(
                         stop.key,
@@ -239,6 +240,8 @@ impl<P: Protocol> Ledger<P> {
                         },
                     )?;
                 }
+            } else {
+                self.stop = None;
             }
         }
         Ok(())
@@ -542,9 +545,13 @@ impl<P: Protocol> Ledger<P> {
             }
             return Ok(false);
         };
+        if self.stop_deadline().is_some_and(|limit| limit <= now) {
+            return Err(uncertain());
+        }
         let id = step.key.operation;
         let e = self.entries.get_mut(&id).ok_or_else(uncertain)?;
-        if self.slots[&id] == Slot::Withdraw && e.auth.is_none()
+        if matches!(e.mode, Mode::Prompt(_, Some(limit)) if limit <= now)
+            || self.slots[&id] == Slot::Withdraw && e.auth.is_none()
             || e.due().is_some_and(|d| d <= now)
             || if e.mode == Mode::Recovery {
                 !e.restoration
@@ -909,7 +916,7 @@ impl<P: Protocol> Ledger<P> {
         &mut self,
         shared: &Shared<P>,
         incoming: Incoming<P>,
-        refusals: &mut Vec<Queued>,
+        frames: &mut Vec<Queued>,
     ) -> Result<Vec<oneshot::Sender<()>>> {
         let routes = &shared.table.routes;
         let notification = matches!(incoming, Incoming::Notification(..));
@@ -954,10 +961,10 @@ impl<P: Protocol> Ledger<P> {
                     maintenance = Some(token)
                 }
                 Effect::RefuseReverse { token, deadline } if matches!(cause, Cause::Native) => {
-                    if refusals.len() >= e_runtime::CONTROL_CAPACITY || deadline <= Instant::now() {
+                    if frames.len() >= e_runtime::CONTROL_CAPACITY || deadline <= Instant::now() {
                         return Err(uncertain());
                     }
-                    refusals.push(Queued {
+                    frames.push(Queued {
                         write: Write::Refusal { token, stop: None },
                         deadline,
                         local: None,
@@ -982,7 +989,7 @@ impl<P: Protocol> Ledger<P> {
             if self.retiring {
                 return Err(uncertain());
             }
-            refusals.push(self.maintenance(&shared.table, token)?);
+            frames.push(self.maintenance(&shared.table, token)?);
         }
         Ok(wake)
     }

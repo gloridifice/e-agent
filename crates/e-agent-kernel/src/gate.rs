@@ -370,6 +370,7 @@ impl OperationGate {
         if recovery
             && (!e.restoring
                 || !e.effect
+                || !e.requires.is_empty()
                 || e.window
                 || !matches!(e.class, Class::Compaction | Class::Mutation)
                 || self.stopping.is_some_and(|r| Some(r) != owner.key.run)
@@ -483,7 +484,11 @@ impl OperationGate {
     }
     pub fn recovery_ready(&self, owner: Owner) -> Result<bool> {
         let e = self.check(owner)?;
-        Ok(e.restoring && !e.window && !self.has_selection(owner) && e.phase == Phase::Proven)
+        Ok(e.restoring
+            && e.requires.is_empty()
+            && !e.window
+            && !self.has_selection(owner)
+            && e.phase == Phase::Proven)
     }
     pub fn ready(&self, owner: Owner) -> Result<bool> {
         let e = self.check(owner)?;

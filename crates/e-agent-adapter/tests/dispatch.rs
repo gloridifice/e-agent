@@ -54,6 +54,9 @@ impl Protocol for Peer {
             .take_if(|id| *id == token)
             .map(|id| vec![b'!', id as u8]))
     }
+    fn permit_recovery(_: &State, step: Step, baseline: &String, bytes: &[u8]) -> bool {
+        step.number == 2 && bytes == baseline.as_bytes()
+    }
     fn permitted(_: &State, _: Attempt, _: Slot, _: u64) -> bool {
         true
     }
@@ -347,6 +350,103 @@ async fn a_full_publication_sink_cannot_delay_stop_or_hide_unverified_cleanup() 
     assert!(start.elapsed() <= Duration::from_secs(5));
     assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
 }
+#[tokio::test(start_paused = true)]
+async fn stopped_compaction_wakes_on_selection_release_and_restores_under_its_own_authority() {
+    let mut manifest = slots();
+    manifest.compact = Feature::Supported(Handler {
+        register: |h| {
+            h.response(|_, v, _| {
+                let Cause::Response(step) = v.cause else {
+                    unreachable!()
+                };
+                let mut effects = vec![Effect::Prove(step)];
+                if step.number == 2 {
+                    effects.push(Effect::Restored(step.key));
+                }
+                Ok(effects)
+            });
+            h.handle(18, |state, v, _| {
+                state.observed += 1;
+                Ok(vec![Effect::Candidate(
+                    v.foreground().unwrap(),
+                    Settlement::Run,
+                    vec![],
+                )])
+            });
+        },
+        start: |_, mut lease, _| {
+            Box::pin(async move {
+                lease
+                    .restore_before_write(Restoration {
+                        baseline: "saved".into(),
+                        deadline: Instant::now() + Duration::from_secs(60),
+                    })
+                    .unwrap();
+                lease.exchange(frame(b"override", 1)).await.unwrap();
+                lease.selection_window(true).unwrap();
+                lease.transition(|state| state.native_id = true).unwrap();
+                lease.project(Fact::ControlAccepted).unwrap();
+                lease
+                    .wait_for(|state| (state.observed > 0).then_some(()))
+                    .await
+                    .unwrap();
+                lease.wait_for_recovery().await.unwrap();
+                lease.recover(frame(b"saved", 4)).await.unwrap();
+                lease.finish(Fact::evidence(Event::NativeControlFinished))
+            })
+        },
+    });
+    manifest.model_get = Feature::Supported(Handler {
+        register: |h| h.response(receipt),
+        start: |_, mut lease, _| {
+            Box::pin(async move {
+                lease.exchange(frame(b"selection", 3)).await.unwrap();
+                lease.finish(Fact::evidence(Event::NativeControlFinished))
+            })
+        },
+    });
+    let mut s = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    let tx = s.worker.command_sender();
+    let binding = s.worker.binding();
+    let (revoker, auth) = Revoker::issue(binding, Id(1), Scope::Control);
+    tx.try_submit(
+        CommandEnvelope {
+            operation: Id(1),
+            command: R::NativeControl(e_runtime::shared_session::NativeControl::Compact {
+                instructions: String::new(),
+            }),
+        },
+        Target::BindingOnly,
+        Some(auth),
+        None,
+    )
+    .unwrap();
+    let parent = s.batch().await.facts[0].key.unwrap();
+    let target = Target::Run(parent.run.unwrap());
+    s.bytes(b"override").await;
+    s.reply(1).await;
+    assert!(matches!(
+        s.batch().await.facts[0].fact,
+        Fact::ControlAccepted
+    ));
+    let (_, child) = Revoker::issue(binding, Id(3), Scope::Reconcile { owner: Id(1) });
+    tx.try_submit(agent(3, A::ModelGet), target, Some(child), None)
+        .unwrap();
+    s.bytes(b"selection").await;
+    tx.try_interrupt(Id(2), target).unwrap();
+    s.bytes(b"stop").await;
+    revoker.revoke();
+    s.event(18).await;
+    s.reply(2).await;
+    assert_eq!(s.batch().await.facts[0].key.unwrap().operation, Id(2));
+    s.reply(3).await;
+    assert_eq!(s.batch().await.facts[0].key.unwrap().operation, Id(3));
+    s.bytes(b"saved").await;
+    s.reply(4).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(parent));
+    s.worker.shutdown().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_revoked_scope_cannot_write_the_second_step_or_release_a_partial_route() {
     let mut manifest = slots();
