@@ -60,7 +60,8 @@ export default function registerSideControls(pi) {
     description: "Internal pie side session preparation",
     handler: async (args, ctx) => {
       let id;
-      const publish = (value) => ctx.ui.setStatus(STATUS, JSON.stringify({ protocol: 1, id, ...value }));
+      const sourceId = ctx.sessionManager.getSessionId();
+      const publish = (value) => ctx.ui.setStatus(STATUS, JSON.stringify({ protocol: 1, id, sourceId, ...value }));
       try {
         const request = JSON.parse(args);
         id = request.id;
@@ -82,7 +83,6 @@ export default function registerSideControls(pi) {
         try {
           await Promise.all([...artifacts.keys()].map(discard));
           const manager = ctx.sessionManager;
-          const sourceId = manager.getSessionId();
           const source = manager.getSessionFile();
           const cwd = ctx.cwd;
           const directory = manager.getSessionDir();

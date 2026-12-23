@@ -3,7 +3,7 @@
 use e_runtime::agent::timeline::{ContentBlock, MessageSource, TimelineFact, TokenUsage};
 use serde_json::Value;
 
-fn pi_skill_parts(text: &str) -> Option<(&str, &str, &str)> {
+pub(super) fn pi_skill_parts(text: &str) -> Option<(&str, &str, &str)> {
     let rest = text.strip_prefix("<skill name=\"")?;
     let (name, rest) = rest.split_once("\" location=\"")?;
     let (location, rest) = rest.split_once("\">\n")?;

@@ -30,7 +30,7 @@ pub(super) const ATTACH: Handler<Pi, Attach> = Handler {
 
 #[derive(Default)]
 pub(super) struct State {
-    reply: Option<(Attempt, RpcRecord)>,
+    replies: std::collections::HashMap<Attempt, RpcRecord>,
     verifying: Option<(Attempt, ModelSelection)>,
     attachment_root: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
@@ -54,13 +54,18 @@ impl State {
 pub(super) struct Domain<'a> {
     pub state: &'a mut State,
     pub projector: &'a mut PiAdapter,
+    pub compact: &'a mut compact::State,
+    pub run: &'a mut foreground::State,
+    pub refresh: &'a mut refresh::State,
+    pub mcp: &'a mut mcp::State,
+    pub reverse: &'a mut reverse::State,
 }
 
 fn register(hooks: &mut Hooks<Pi>) {
     hooks.response(response);
 }
 
-fn response(
+pub(super) fn response(
     domain: super::Domain<'_>,
     view: &View<'_, Pi>,
     record: Option<&RpcRecord>,
@@ -72,18 +77,24 @@ fn response(
     let record = record.ok_or_else(uncertain)?;
     if route
         .state
-        .reply
-        .replace((step.key, record.clone()))
+        .replies
+        .insert(step.key, record.clone())
         .is_some()
     {
         return Err(uncertain());
     }
     let mut effects = vec![Effect::Prove(step)];
+    effects.extend(route.mcp.closing(step.key, record));
     if let Some((key, expected)) = &route.state.verifying {
         if *key == step.key
             && view.restoration(step.key).is_some()
-            && current_state(record, &domain.wire.session)
-                .is_some_and(|data| native_idle(data) && same_selection(data, expected))
+            && current_state(record, &domain.wire.session).is_some_and(|data| {
+                (native_idle(data)
+                    || route.compact.owns_selection(step.key)
+                        && data["isStreaming"] == false
+                        && data["isCompacting"] == true)
+                    && same_selection(data, expected)
+            })
         {
             effects.push(Effect::Restored(step.key));
         }
@@ -91,33 +102,45 @@ fn response(
     Ok(effects)
 }
 
-fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
+pub(super) fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
     match domain.feature {
         DomainState::Route(route) => Ok(route),
         _ => Err(uncertain()),
     }
 }
 
-async fn call<Q>(lease: &mut OpLease<Pi, Q>, command: RpcCommand) -> Result<RpcRecord> {
-    let frame = lease.transition(|d| d.wire.frame(command, Duration::from_secs(12)))??;
+pub(super) async fn call<Q>(lease: &mut OpLease<Pi, Q>, command: RpcCommand) -> Result<RpcRecord> {
+    call_until(lease, command, Duration::from_secs(12)).await
+}
+
+pub(super) async fn call_until<Q>(
+    lease: &mut OpLease<Pi, Q>,
+    command: RpcCommand,
+    deadline: Duration,
+) -> Result<RpcRecord> {
+    let frame = lease.transition(|d| d.wire.frame(command, deadline))??;
     lease.exchange(frame).await?;
     let key = lease.key();
     lease.transition(|d| {
         route_domain(d)?
             .state
-            .reply
-            .take()
-            .filter(|(owner, _)| *owner == key)
-            .map(|(_, record)| record)
+            .replies
+            .remove(&key)
             .ok_or_else(uncertain)
     })?
 }
 
-async fn state<Q>(lease: &mut OpLease<Pi, Q>) -> Result<Value> {
-    let session = lease.transition(|d| d.wire.session.clone())?;
+pub(super) async fn state<Q>(lease: &mut OpLease<Pi, Q>) -> Result<Value> {
+    let (session, nested) = lease.transition(|d| {
+        let session = d.wire.session.clone();
+        route_domain(d).map(|route| (session, route.compact.owns_selection(lease.key())))
+    })??;
     let reply = call(lease, RpcCommand::GetState { id: None }).await?;
     current_state(&reply, &session)
-        .filter(|data| native_idle(data))
+        .filter(|data| {
+            native_idle(data)
+                || nested && data["isStreaming"] == false && data["isCompacting"] == true
+        })
         .cloned()
         .ok_or_else(uncertain)
 }
@@ -130,7 +153,7 @@ pub(super) fn native_idle(data: &Value) -> bool {
             .is_none_or(|value| value.as_u64() == Some(0))
 }
 
-fn selection(data: &Value) -> Option<ModelSelection> {
+pub(super) fn selection(data: &Value) -> Option<ModelSelection> {
     Some(ModelSelection {
         provider: data["model"]["provider"]
             .as_str()
@@ -166,7 +189,7 @@ fn publish_state<Q>(lease: &OpLease<Pi, Q>, data: &Value) -> Result<()> {
     Ok(())
 }
 
-fn terminal<Q>(lease: OpLease<Pi, Q>, result: Result<Fact>) -> Finish {
+pub(super) fn terminal<Q>(lease: OpLease<Pi, Q>, result: Result<Fact>) -> Finish {
     match result {
         Ok(fact) => lease.finish(fact),
         Err(error) if error.kind == RuntimeErrorKind::Uncertain => {
@@ -271,6 +294,7 @@ async fn select(lease: &mut OpLease<Pi, ModelSet>, want: ModelSelection) -> Resu
     let baseline_data = state(lease).await?;
     let baseline = selection(&baseline_data).ok_or_else(uncertain)?;
     if same_selection(&baseline_data, &want) {
+        confirm_nested(lease, &baseline)?;
         return Ok(Fact::RouteConfirmed(baseline));
     }
     let now = std::time::Instant::now();
@@ -284,10 +308,10 @@ async fn select(lease: &mut OpLease<Pi, ModelSet>, want: ModelSelection) -> Resu
     if changed {
         let data = verify(lease, &want).await?;
         if same_selection(&data, &want) {
+            let confirmed = selection(&data).ok_or_else(uncertain)?;
+            confirm_nested(lease, &confirmed)?;
             publish_state(lease, &data)?;
-            return Ok(Fact::RouteConfirmed(
-                selection(&data).ok_or_else(uncertain)?,
-            ));
+            return Ok(Fact::RouteConfirmed(confirmed));
         }
     }
     // Never let a successful first setter plus a failed second setter release a prompt.
@@ -306,6 +330,15 @@ async fn select(lease: &mut OpLease<Pi, ModelSet>, want: ModelSelection) -> Resu
     Err(rejected(
         "Pi did not apply the requested route; prior route restored",
     ))
+}
+
+fn confirm_nested(lease: &OpLease<Pi, ModelSet>, confirmed: &ModelSelection) -> Result<()> {
+    lease.transition(|d| {
+        route_domain(d)?
+            .compact
+            .confirm_selection(lease.key(), confirmed);
+        Ok(())
+    })?
 }
 
 async fn apply(

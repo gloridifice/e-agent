@@ -36,6 +36,11 @@ impl State {
     pub fn tag(&self) -> Option<&str> {
         self.tag.as_deref()
     }
+    pub fn tracks(&self, id: Option<&str>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| !p.resolved && id == Some(p.key.request.as_str()))
+    }
     pub fn matches(&self, key: &DecisionKey) -> bool {
         self.pending
             .as_ref()
