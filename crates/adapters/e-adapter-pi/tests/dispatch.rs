@@ -815,6 +815,14 @@ async fn installed_worker_with_bridge(
     delegated_child: bool,
     bridge: Option<e_adapter_pi::process::PiAppBridge>,
 ) -> Worker {
+    installed_worker_profile(delegated_child, true, bridge).await
+}
+
+async fn installed_worker_profile(
+    delegated_child: bool,
+    shared: bool,
+    bridge: Option<e_adapter_pi::process::PiAppBridge>,
+) -> Worker {
     let package = std::env::var("EAGENT_PI_PACKAGE")
         .expect("Set EAGENT_PI_PACKAGE to Pi's installed npm package directory");
     let root = tempfile::tempdir().unwrap();
@@ -828,7 +836,7 @@ async fn installed_worker_with_bridge(
         package,
     ];
     launch.trust = e_adapter_pi::process::ProjectTrust::Reject;
-    launch.shared_extension_ui = true;
+    launch.shared_extension_ui = shared;
     launch.delegated_child = delegated_child;
     launch.app_bridge = bridge;
     launch.session_dir = Some(root.path().join("sessions"));
@@ -933,6 +941,205 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     let session = std::fs::read_to_string(&sessions[0]).unwrap();
     assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
     assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_direct_new_record_admits_one_expanded_skill() {
+    let mut worker = installed_worker_profile(false, false, None).await;
+    let root = worker.root.path().to_owned();
+    std::fs::write(root.join("release-model"), "release").unwrap();
+    worker.send(
+        1,
+        AgentRequest::Record {
+            record_id: 42,
+            request: Box::new(AgentRequest::NewInput {
+                mode: "fixture".into(),
+                prompt: PromptInput::text("/skill dispatch-fixture LOCAL_SKILL_ARGUMENT"),
+            }),
+        },
+        Target::BindingOnly,
+    );
+    worker.until(settled).await;
+    assert!(worker.seen.iter().any(|p| matches!(
+        evidence(p),
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+            InteractionEvent::PromptDispatched {
+                record_id: Some(42),
+                ..
+            }
+        )))
+    )));
+    assert_eq!(
+        worker
+            .seen
+            .iter()
+            .filter(|p| matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptAdmission {
+                        expects_run: true,
+                        ..
+                    }
+                )))
+            ))
+            .count(),
+        1
+    );
+    let requests = std::fs::read_to_string(root.join("model-requests.jsonl")).unwrap();
+    assert_eq!(
+        requests
+            .lines()
+            .next()
+            .unwrap()
+            .matches("LOCAL_SKILL_ARGUMENT")
+            .count(),
+        1
+    );
+    assert!(requests.contains("OWNED_SKILL_BODY"));
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_separates_extension_confirm_and_question_from_tool_review() {
+    let mut worker = installed_worker(false).await;
+    let root = worker.root.path().to_owned();
+    std::fs::write(root.join("release-model"), "release").unwrap();
+    std::fs::write(root.join("extension-ui"), "1").unwrap();
+    let run = worker.prompt(1, "native separate reviews").await;
+    approve_installed_tool(&mut worker, 2).await;
+    let extension = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Approval { review: None, .. }
+                )))
+            )
+        })
+        .await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+        id,
+        ..
+    }))) = evidence(&extension)
+    else {
+        unreachable!()
+    };
+    let key = DecisionKey {
+        owner: extension.key.unwrap(),
+        kind: DecisionKind::Confirmation,
+        request: id.clone(),
+    };
+    let confirm = RuntimeCommand::Agent(AgentRequest::ApprovalAnswer {
+        id: id.clone(),
+        allow: true,
+    });
+    worker.authorized(
+        3,
+        confirm.clone(),
+        Target::Run(run),
+        Scope::Decision(DecisionKey {
+            kind: DecisionKind::Tool,
+            ..key.clone()
+        }),
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(3))
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    assert!(!root.join("extension-choice").exists());
+    worker.authorized(4, confirm, Target::Run(run), Scope::Decision(key));
+    let question = worker
+        .until(|p| {
+            matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Question { .. }
+                )))
+            )
+        })
+        .await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+        request_id,
+        ..
+    }))) = evidence(&question)
+    else {
+        unreachable!()
+    };
+    worker.authorized(
+        5,
+        RuntimeCommand::Agent(AgentRequest::AnswerQuestions {
+            request_id: request_id.clone(),
+            answers: vec![e_runtime::QuestionAnswer {
+                id: "value".into(),
+                selected: vec!["Beta".into()],
+                custom: None,
+            }],
+        }),
+        Target::Run(run),
+        Scope::Decision(DecisionKey {
+            owner: question.key.unwrap(),
+            kind: DecisionKind::Questions,
+            request: request_id.clone(),
+        }),
+    );
+    worker.until(settled).await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("extension-choice")).unwrap(),
+        "Beta"
+    );
+    for operation in [4, 5] {
+        assert!(worker.seen.iter().any(|p| p
+            .key
+            .is_some_and(|k| k.operation == OperationId(operation))
+            && matches!(p.fact, Fact::ReplyWritten)));
+    }
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_saves_mcp_then_requalifies_the_same_binding() {
+    use e_runtime::mcp::{McpEvent, McpPatch, McpRequest};
+    let mut worker = installed_worker(false).await;
+    worker.send(
+        1,
+        AgentRequest::Mcp(McpRequest::Get { id: "open".into() }),
+        Target::BindingOnly,
+    );
+    let catalog = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Snapshot { id, .. }))) if id == "open")).await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Snapshot { snapshot, .. }))) =
+        evidence(&catalog)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        snapshot.servers[0].runtime_status.as_deref(),
+        Some("disabled")
+    );
+    let revision = snapshot.revision.clone();
+    worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Finished {id, error:None}))) if id == "open")).await;
+    worker.authorized(
+        2,
+        RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Save {
+            id: "save".into(),
+            server: "offline_probe".into(),
+            revision,
+            patch: McpPatch::Exposure("hidden".into()),
+        })),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Finished {id, error:None}))) if id == "save")).await;
+    assert!(worker.seen.iter().any(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Snapshot {id,snapshot}))) if id == "save" && snapshot.servers[0].exposure == "hidden")));
+    let path = worker.root.path().join("profile/mcp.json");
+    let config: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(config["mcpServers"]["offline_probe"]["exposure"], "hidden");
+    assert!(!worker.root.path().join("model-requests.jsonl").exists());
+    worker.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

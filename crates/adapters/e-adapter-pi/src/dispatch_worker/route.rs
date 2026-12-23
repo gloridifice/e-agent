@@ -30,7 +30,7 @@ pub(super) const ATTACH: Handler<Pi, Attach> = Handler {
 
 #[derive(Default)]
 pub(super) struct State {
-    reply: Option<(Attempt, RpcRecord)>,
+    replies: std::collections::HashMap<Attempt, RpcRecord>,
     verifying: Option<(Attempt, ModelSelection)>,
     attachment_root: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
@@ -55,13 +55,17 @@ pub(super) struct Domain<'a> {
     pub state: &'a mut State,
     pub projector: &'a mut PiAdapter,
     pub compact: &'a mut compact::State,
+    pub run: &'a mut foreground::State,
+    pub refresh: &'a mut refresh::State,
+    pub mcp: &'a mut mcp::State,
+    pub reverse: &'a mut reverse::State,
 }
 
 fn register(hooks: &mut Hooks<Pi>) {
     hooks.response(response);
 }
 
-fn response(
+pub(super) fn response(
     domain: super::Domain<'_>,
     view: &View<'_, Pi>,
     record: Option<&RpcRecord>,
@@ -73,13 +77,14 @@ fn response(
     let record = record.ok_or_else(uncertain)?;
     if route
         .state
-        .reply
-        .replace((step.key, record.clone()))
+        .replies
+        .insert(step.key, record.clone())
         .is_some()
     {
         return Err(uncertain());
     }
     let mut effects = vec![Effect::Prove(step)];
+    effects.extend(route.mcp.closing(step.key, record));
     if let Some((key, expected)) = &route.state.verifying {
         if *key == step.key
             && view.restoration(step.key).is_some()
@@ -97,7 +102,7 @@ fn response(
     Ok(effects)
 }
 
-fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
+pub(super) fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
     match domain.feature {
         DomainState::Route(route) => Ok(route),
         _ => Err(uncertain()),
@@ -105,21 +110,27 @@ fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
 }
 
 pub(super) async fn call<Q>(lease: &mut OpLease<Pi, Q>, command: RpcCommand) -> Result<RpcRecord> {
-    let frame = lease.transition(|d| d.wire.frame(command, Duration::from_secs(12)))??;
+    call_until(lease, command, Duration::from_secs(12)).await
+}
+
+pub(super) async fn call_until<Q>(
+    lease: &mut OpLease<Pi, Q>,
+    command: RpcCommand,
+    deadline: Duration,
+) -> Result<RpcRecord> {
+    let frame = lease.transition(|d| d.wire.frame(command, deadline))??;
     lease.exchange(frame).await?;
     let key = lease.key();
     lease.transition(|d| {
         route_domain(d)?
             .state
-            .reply
-            .take()
-            .filter(|(owner, _)| *owner == key)
-            .map(|(_, record)| record)
+            .replies
+            .remove(&key)
             .ok_or_else(uncertain)
     })?
 }
 
-async fn state<Q>(lease: &mut OpLease<Pi, Q>) -> Result<Value> {
+pub(super) async fn state<Q>(lease: &mut OpLease<Pi, Q>) -> Result<Value> {
     let (session, nested) = lease.transition(|d| {
         let session = d.wire.session.clone();
         route_domain(d).map(|route| (session, route.compact.owns_selection(lease.key())))

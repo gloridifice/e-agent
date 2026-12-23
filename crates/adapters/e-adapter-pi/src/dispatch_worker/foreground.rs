@@ -13,6 +13,14 @@ pub(super) const COMMAND: Handler<Pi, Command> = Handler {
     start: command,
     register: register_command,
 };
+pub(super) const NEW: Handler<Pi, NewInput> = Handler {
+    start: new_input,
+    register: |h| {
+        h.response(response);
+        h.observe(observe_new);
+        transfer_hooks(h);
+    },
+};
 pub(super) const INTERRUPT: Handler<Pi, Interrupt> = Handler {
     start: interrupt,
     register: |hooks| {
@@ -23,6 +31,9 @@ pub(super) const INTERRUPT: Handler<Pi, Interrupt> = Handler {
 pub(super) struct State {
     current: Option<Run>,
     allowed_commands: HashSet<String>,
+    skills: HashSet<String>,
+    routed: Option<(Slot, Effects)>,
+    setup: Option<Setup>,
     bridge: bool,
     callbacks: HashSet<String>,
 }
@@ -32,17 +43,26 @@ pub(super) struct Domain<'a> {
     pub projector: &'a mut PiAdapter,
     pub review: &'a mut review::State,
     pub reverse: &'a mut reverse::State,
+    pub mcp: &'a mut mcp::State,
+    pub execution: ExecutionBoundary,
     pub steering: &'a steering::State,
+}
+
+struct Setup {
+    key: Attempt,
+    reply: Option<RpcRecord>,
 }
 
 struct Run {
     key: Attempt,
+    slot: Slot,
     session: String,
     display_session: String,
     request: String,
     record: Option<u64>,
     text: String,
     command: bool,
+    skill: Option<(String, String)>,
     command_failed: bool,
     dispatched: bool,
     response: Option<Admission>,
@@ -70,18 +90,36 @@ enum Admission {
 }
 
 impl State {
-    pub fn new(allowed_commands: HashSet<String>, bridge: bool) -> Self {
-        Self {
+    pub fn new(catalog: &[Value], bridge: bool) -> Self {
+        let mut state = Self {
             current: None,
-            allowed_commands,
+            allowed_commands: HashSet::new(),
+            skills: HashSet::new(),
+            routed: None,
+            setup: None,
             bridge,
             callbacks: HashSet::new(),
-        }
+        };
+        state.refresh_commands(catalog);
+        state
+    }
+    pub fn refresh_commands(&mut self, catalog: &[Value]) {
+        self.allowed_commands = commands(catalog);
+        self.skills = catalog
+            .iter()
+            .filter(|entry| entry["source"] == "skill")
+            .filter_map(|entry| entry["name"].as_str())
+            .map(|name| name.strip_prefix("skill:").unwrap_or(name))
+            .take(1024)
+            .map(str::to_owned)
+            .collect();
     }
     pub fn permits(&self, key: Attempt, session: &str) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|run| run.key == key && run.session == session && run.stop.is_none())
+        self.setup.as_ref().is_some_and(|setup| setup.key == key)
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|run| run.key == key && run.session == session && run.stop.is_none())
     }
     pub fn permits_stop(&self, key: Attempt, session: &str, step: u64) -> bool {
         self.current.as_ref().is_some_and(|run| {
@@ -133,11 +171,21 @@ pub(super) fn commands(commands: &[Value]) -> HashSet<String> {
 fn register_prompt(hooks: &mut Hooks<Pi>) {
     hooks.native_run(qualify_callback);
     hooks.handle(Selector::CallbackStart, callback_start);
-    hooks.handle(Selector::CallbackMessage, callback_message);
-    hooks.handle(Selector::Run, run_notice);
-    hooks.handle(Selector::Stream, stream);
-    hooks.handle(Selector::ToolRequest, tool_request);
-    hooks.handle(Selector::ExtensionRequest, extension_request);
+    hooks.handle(Selector::CallbackMessage, |d, view, msg| {
+        routed(d, view, msg, callback_message)
+    });
+    hooks.handle(Selector::Run, |d, view, msg| {
+        routed(d, view, msg, run_notice)
+    });
+    hooks.handle(Selector::Stream, |d, view, msg| {
+        routed(d, view, msg, stream)
+    });
+    hooks.handle(Selector::ToolRequest, |d, view, msg| {
+        routed(d, view, msg, tool_request)
+    });
+    hooks.handle(Selector::ExtensionRequest, |d, view, msg| {
+        routed(d, view, msg, extension_request)
+    });
     hooks.handle(Selector::Ignored, ignore);
     hooks.response(response);
     hooks.observe(settlement_observer);
@@ -146,6 +194,8 @@ fn register_prompt(hooks: &mut Hooks<Pi>) {
 
 fn register_command(hooks: &mut Hooks<Pi>) {
     hooks.response(response);
+    hooks.observe(observe_command);
+    transfer_hooks(hooks);
 }
 
 fn ignore(_: super::Domain<'_>, _: &View<'_, Pi>, _: Option<&RpcRecord>) -> Result<Effects> {
@@ -154,15 +204,11 @@ fn ignore(_: super::Domain<'_>, _: &View<'_, Pi>, _: Option<&RpcRecord>) -> Resu
 
 fn prompt(_: Context<Pi>, lease: OpLease<Pi, Prompt>, Prompt(input): Prompt) -> Workflow {
     Box::pin(async move {
-        let Some(text) = input
-            .plain_text()
-            .filter(|text| !text.trim().is_empty() && !text.trim_start().starts_with(['/', '!']))
-        else {
-            return lease.fail(rejected(
-                "Pi dispatch requires ordinary text; use the qualified command path for controls",
-            ));
+        let (text, skill) = match input_body(&lease, input) {
+            Ok(body) => body,
+            Err(error) => return lease.fail(error),
         };
-        start(lease, text.to_owned(), false).await
+        start(lease, text, false, skill, Slot::Prompt).await
     })
 }
 
@@ -172,11 +218,159 @@ fn command(
     Command { line, images }: Command,
 ) -> Workflow {
     Box::pin(async move {
-        if !images.is_empty() || command_name(&line).is_none() {
+        if !images.is_empty() {
             return lease.fail(stale());
         }
-        start(lease, line, true).await
+        let prompt = e_runtime::PromptInput::text(line);
+        if prompt.skill_invocation().is_some() {
+            let (text, skill) = match input_body(&lease, prompt) {
+                Ok(body) => body,
+                Err(error) => return lease.fail(error),
+            };
+            start(lease, text, false, skill, Slot::Command).await
+        } else if let Some(line) = prompt
+            .plain_text()
+            .filter(|line| command_name(line).is_some())
+        {
+            start(lease, line.to_owned(), true, None, Slot::Command).await
+        } else {
+            lease.fail(stale())
+        }
     })
+}
+
+type Skill = (String, String);
+
+fn input_body<Q>(
+    lease: &OpLease<Pi, Q>,
+    input: e_runtime::PromptInput,
+) -> Result<(String, Option<Skill>)> {
+    if let Some((name, body)) = input.skill_invocation() {
+        let advertised = lease.transition(|d| matches!(d.feature, DomainState::Foreground(domain) if domain.run.skills.contains(name) && domain.execution == ExecutionBoundary::Native))?;
+        if !advertised {
+            return Err(rejected("Pi did not advertise this skill"));
+        }
+        let message = if body.is_empty() {
+            format!("/skill:{name}")
+        } else {
+            format!("/skill:{name} {body}")
+        };
+        return Ok((message, Some((name.to_owned(), body.to_owned()))));
+    }
+    input
+        .plain_text()
+        .filter(|text| !text.trim().is_empty() && !text.trim_start().starts_with(['/', '!']))
+        .map(|text| (text.to_owned(), None))
+        .ok_or_else(|| rejected("Pi dispatch requires ordinary text or a qualified skill"))
+}
+
+fn new_input(
+    _: Context<Pi>,
+    mut lease: OpLease<Pi, NewInput>,
+    NewInput(_, prompt): NewInput,
+) -> Workflow {
+    Box::pin(async move {
+        let (text, skill) = match input_body(&lease, prompt) {
+            Ok(body) => body,
+            Err(error) => return lease.fail(error),
+        };
+        if let Err(error) = create_session(&mut lease).await {
+            return route::terminal(lease, Err(error));
+        }
+        start(lease, text, false, skill, Slot::NewInput).await
+    })
+}
+
+async fn create_session(lease: &mut OpLease<Pi, NewInput>) -> Result<()> {
+    let old = lease.transition(|d| {
+        let DomainState::Foreground(domain) = d.feature else {
+            return Err(uncertain());
+        };
+        domain.run.setup = Some(Setup {
+            key: lease.key(),
+            reply: None,
+        });
+        Ok(d.wire.session.clone())
+    })??;
+    let state = setup_call(lease, RpcCommand::GetState { id: None }).await?;
+    let baseline = current_state(&state, &old)
+        .filter(|data| route::native_idle(data))
+        .and_then(route::selection)
+        .ok_or_else(uncertain)?;
+    let reply = setup_call(lease, RpcCommand::NewSession { id: None }).await?;
+    if reply.bool("success") != Some(true)
+        || reply
+            .field("data")
+            .is_none_or(|data| data["cancelled"] != false)
+    {
+        return Err(uncertain());
+    }
+    let reply = setup_call(lease, RpcCommand::GetState { id: None }).await?;
+    let data = reply
+        .field("data")
+        .filter(|_| reply.bool("success") == Some(true))
+        .ok_or_else(uncertain)?;
+    let session = data["sessionId"]
+        .as_str()
+        .filter(|id| *id != old && reverse::identity(id))
+        .ok_or_else(uncertain)?
+        .to_owned();
+    if !route::native_idle(data) || data["messageCount"].as_u64() != Some(0) {
+        return Err(uncertain());
+    }
+    lease.transition(|d| d.wire.session = session.clone())?;
+    if !route::same_selection(data, &baseline) {
+        for command in [
+            RpcCommand::SetModel {
+                id: None,
+                provider: baseline.provider.clone(),
+                model_id: baseline.model.clone(),
+            },
+            RpcCommand::SetThinkingLevel {
+                id: None,
+                level: baseline.reasoning_effort.clone().ok_or_else(uncertain)?,
+            },
+        ] {
+            if setup_call(lease, command).await?.bool("success") != Some(true) {
+                return Err(uncertain());
+            }
+        }
+    }
+    let reply = setup_call(lease, RpcCommand::GetState { id: None }).await?;
+    let data = current_state(&reply, &session)
+        .filter(|data| {
+            route::native_idle(data)
+                && route::same_selection(data, &baseline)
+                && data["messageCount"].as_u64() == Some(0)
+        })
+        .ok_or_else(uncertain)?;
+    let events = lease.transition(|d| {
+        let DomainState::Foreground(domain) = d.feature else {
+            return Err(uncertain());
+        };
+        domain.run.setup = None;
+        Ok(domain.projector.dispatch_attachment(data))
+    })??;
+    for event in events {
+        lease.project(agent(event))?;
+    }
+    Ok(())
+}
+
+async fn setup_call(lease: &mut OpLease<Pi, NewInput>, command: RpcCommand) -> Result<RpcRecord> {
+    let frame = lease.transition(|d| d.wire.frame(command, Duration::from_secs(12)))??;
+    lease.exchange(frame).await?;
+    lease.transition(|d| {
+        let DomainState::Foreground(domain) = d.feature else {
+            return Err(uncertain());
+        };
+        domain
+            .run
+            .setup
+            .as_mut()
+            .and_then(|setup| setup.reply.take())
+            .ok_or_else(uncertain)
+    })?
 }
 
 fn command_name(line: &str) -> Option<&str> {
@@ -185,7 +379,13 @@ fn command_name(line: &str) -> Option<&str> {
     })
 }
 
-async fn start<Q>(mut lease: OpLease<Pi, Q>, text: String, command: bool) -> Finish {
+async fn start<Q>(
+    mut lease: OpLease<Pi, Q>,
+    text: String,
+    command: bool,
+    skill: Option<(String, String)>,
+    slot: Slot,
+) -> Finish {
     let key = lease.key();
     let record = lease.record();
     let frame = lease.transition(|d| {
@@ -214,12 +414,14 @@ async fn start<Q>(mut lease: OpLease<Pi, Q>, text: String, command: bool) -> Fin
             .ok_or_else(stale)?;
         domain.run.current = Some(Run {
             key,
+            slot,
             session: d.wire.session.clone(),
             display_session,
             request: frame.rpc.as_ref().ok_or_else(stale)?.wire_id.clone(),
             record,
             text,
             command,
+            skill,
             command_failed: false,
             dispatched: false,
             response: None,
@@ -285,6 +487,30 @@ fn response(
     };
     let step = response_step(view)?;
     let record = record.ok_or_else(uncertain)?;
+    if let Some(setup) = domain
+        .run
+        .setup
+        .as_mut()
+        .filter(|setup| setup.key == step.key)
+    {
+        if record.string("command") == Some("new_session")
+            && record.bool("success") == Some(true)
+            && record
+                .field("data")
+                .is_some_and(|data| data["cancelled"] == true)
+            && !view.stopping()
+        {
+            domain.run.setup = None;
+            return Ok(vec![Effect::RejectedBeforeAdmission(
+                step,
+                rejected("Pi cancelled the new session"),
+            )]);
+        }
+        if setup.reply.replace(record.clone()).is_some() {
+            return Err(uncertain());
+        }
+        return Ok(vec![Effect::Prove(step)]);
+    }
     let run = domain
         .run
         .current
@@ -368,7 +594,7 @@ fn run_notice(
         }
         "message_end" if run.native.is_none() && !run.echo && run.ended.is_none() => {
             let message = record.field("message").ok_or_else(uncertain)?;
-            if !matches_echo(message, &run.text) {
+            if !run.matches_echo(message) {
                 return Err(uncertain());
             }
             run.echo = true;
@@ -431,7 +657,7 @@ fn run_notice(
         "message_end"
             if record
                 .field("message")
-                .is_some_and(|message| matches_echo(message, &run.text)) =>
+                .is_some_and(|message| run.matches_echo(message)) =>
         {
             // A repeated initial echo is not another delivery.
         }
@@ -506,12 +732,14 @@ fn callback_start(
     }
     domain.run.current = Some(Run {
         key,
+        slot: Slot::Prompt,
         session: d.wire.session.clone(),
         display_session: String::new(),
         request: String::new(),
         record: None,
         text: String::new(),
         command: false,
+        skill: None,
         command_failed: false,
         dispatched: true,
         response: Some(Admission::Started),
@@ -581,15 +809,17 @@ fn callback_message(
     Ok(effects)
 }
 
-fn matches_echo(message: &Value, expected: &str) -> bool {
+fn echo_text(message: &Value) -> Option<&str> {
     if message["role"] != "user" {
-        return false;
+        return None;
     }
     if let Some(text) = message["content"].as_str() {
-        return text == expected;
+        return Some(text);
     }
-    matches!(message["content"].as_array().map(Vec::as_slice), Some([part])
-        if part["type"] == "text" && part["text"] == expected)
+    match message["content"].as_array().map(Vec::as_slice) {
+        Some([part]) if part["type"] == "text" => part["text"].as_str(),
+        _ => None,
+    }
 }
 
 fn owned_run<'a>(state: &'a mut State, view: &View<'_, Pi>) -> Result<&'a mut Run> {
@@ -613,6 +843,9 @@ fn stream(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
+    if domain.mcp.notice(record) {
+        return Ok(vec![]);
+    }
     let passive = matches!(
         record.kind.as_str(),
         "extension_ui_request" | "queue_update"
@@ -756,10 +989,10 @@ fn extension_request(
     let Ok(run) = owned_run(domain.run, view) else {
         return domain.reverse.refuse(record);
     };
-    if !run.started
+    if crate::side::is_chooser(record)
+        || (!run.started && !run.command)
         || view.stopping()
         || run.ended.is_some()
-        || run.command
         || domain.review.tracks(record.string("id"))
     {
         return domain.reverse.refuse(record);
@@ -778,26 +1011,126 @@ fn extension_request(
     )
 }
 
+// Pi has one untagged stream for all foreground intents. Normalize it once;
+// observers attribute the normalized facts to the admitted slot in this frame.
+fn routed(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+    handle: Reducer<Pi>,
+) -> Result<Effects> {
+    let DomainState::Foreground(domain) = d.feature else {
+        return Err(uncertain());
+    };
+    domain.run.routed = None;
+    let slot = domain
+        .run
+        .current
+        .as_ref()
+        .filter(|run| Some(run.key) == view.foreground())
+        .map_or(Slot::Prompt, |run| run.slot);
+    let fx = handle(
+        super::Domain {
+            wire: d.wire,
+            feature: DomainState::Foreground(Domain {
+                run: domain.run,
+                projector: domain.projector,
+                review: domain.review,
+                reverse: domain.reverse,
+                mcp: domain.mcp,
+                execution: domain.execution,
+                steering: domain.steering,
+            }),
+        },
+        view,
+        record,
+    )?;
+    if slot == Slot::Prompt {
+        return Ok(fx);
+    }
+    let (immediate, attributed) = fx
+        .into_iter()
+        .partition(|fx| matches!(fx, Effect::RefuseReverse { .. } | Effect::Binding(_)));
+    domain.run.routed = Some((slot, attributed));
+    Ok(immediate)
+}
+
+fn observe_command(
+    state: &super::State,
+    view: &View<'_, Pi>,
+    record: &RpcRecord,
+) -> Result<Effects> {
+    observe_owned(Slot::Command, state, view, record)
+}
+fn observe_new(state: &super::State, view: &View<'_, Pi>, record: &RpcRecord) -> Result<Effects> {
+    observe_owned(Slot::NewInput, state, view, record)
+}
 fn settlement_observer(
     state: &super::State,
     view: &View<'_, Pi>,
-    _: &RpcRecord,
+    record: &RpcRecord,
 ) -> Result<Effects> {
-    let Some(key) = view.active(Slot::Prompt).next() else {
+    observe_owned(Slot::Prompt, state, view, record)
+}
+fn observe_owned(
+    slot: Slot,
+    state: &super::State,
+    view: &View<'_, Pi>,
+    record: &RpcRecord,
+) -> Result<Effects> {
+    let Some(run) = state
+        .run
+        .current
+        .as_ref()
+        .filter(|run| run.slot == slot && view.active(slot).any(|key| key == run.key))
+    else {
         return Ok(vec![]);
     };
-    let Some(run) = &state.run.current else {
-        return Ok(vec![]);
-    };
-    if run.key != key {
-        return Ok(vec![]);
-    }
     let mut effects = Vec::new();
-    run.terminal(view, &state.steering, &mut effects)?;
+    if slot != Slot::Prompt
+        && matches!(view.cause, Cause::Native)
+        && matches!(
+            transport::classify_notice(record, state.review.tag())?,
+            Selector::Run
+                | Selector::Stream
+                | Selector::ToolRequest
+                | Selector::ExtensionRequest
+                | Selector::CallbackMessage
+        )
+    {
+        if let Some((owner, routed)) = &state.run.routed {
+            if *owner != slot {
+                return Err(uncertain());
+            }
+            for effect in routed {
+                effects.push(match effect {
+                    Effect::Project(key, fact) => Effect::Project(*key, fact.clone()),
+                    Effect::Admit(key) => Effect::Admit(*key),
+                    Effect::Open(key) => Effect::Open(key.clone()),
+                    Effect::Close(key) => Effect::Close(key.clone()),
+                    Effect::Ready(key, condition, ready) => Effect::Ready(*key, *condition, *ready),
+                    Effect::ForegroundDeadline(step, due) => {
+                        Effect::ForegroundDeadline(*step, *due)
+                    }
+                    Effect::RetryDeadline(step, due) => Effect::RetryDeadline(*step, *due),
+                    _ => return Err(uncertain()),
+                });
+            }
+        }
+    }
+    if run.response != Some(Admission::Local) {
+        run.terminal(view, &state.steering, &mut effects)?;
+    }
     Ok(effects)
 }
 
 impl Run {
+    fn matches_echo(&self, message: &Value) -> bool {
+        echo_text(message).is_some_and(|text| match &self.skill {
+            Some((name, body)) => PiAdapter::dispatch_skill_echo(text, name, body),
+            None => text == self.text,
+        })
+    }
     fn dispatched(&mut self, effects: &mut Effects) {
         if std::mem::replace(&mut self.dispatched, true) {
             return;

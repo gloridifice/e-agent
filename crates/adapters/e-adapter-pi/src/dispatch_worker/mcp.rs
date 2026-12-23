@@ -1,0 +1,650 @@
+use e_runtime::mcp::{McpEvent, McpOperation, McpPatch, McpSnapshot};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::*;
+use crate::protocol::ExtensionUiResponse;
+
+pub(super) const GET: &str = "__pie_mcp_get_v1";
+pub(super) const SAVE: &str = "__pie_mcp_save_v1";
+pub(super) const OPEN: &str = "__pie_mcp_open_v1";
+pub(super) const CATALOG: Handler<Pi, McpGet> = Handler {
+    start: get,
+    register: |hooks| {
+        hooks.handle(Selector::McpControl, control);
+        hooks.response(route::response);
+    },
+};
+pub(super) const STORE: Handler<Pi, McpSave> = Handler {
+    start: save,
+    register: |hooks| hooks.response(route::response),
+};
+pub(super) const ACTION: Handler<Pi, McpAction> = Handler {
+    start: action,
+    register: |hooks| {
+        hooks.handle(Selector::McpUi, oauth_input);
+        hooks.observe(observe_oauth);
+        hooks.response(route::response);
+    },
+};
+pub(super) const CONTINUE: Handler<Pi, Continuation> = Handler {
+    start: continuation,
+    register: |hooks| hooks.response(route::response),
+};
+
+#[derive(Default)]
+pub(super) struct State {
+    pub available: bool,
+    pending: Option<Pending>,
+    status: Option<(Vec<String>, String)>,
+    action: Option<Action>,
+    browser: Option<Pending>,
+}
+struct Pending {
+    id: String,
+    kind: &'static str,
+    reply: Option<Control>,
+}
+struct Action {
+    owner: Attempt,
+    id: String,
+    server: String,
+    operation: McpOperation,
+    prompt: Option<String>,
+    url: Option<String>,
+    opened: bool,
+    decision: Option<Attempt>,
+    result: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Control {
+    protocol: u64,
+    id: String,
+    session_id: String,
+    kind: String,
+    success: bool,
+    #[serde(default)]
+    saved: bool,
+    snapshot: Option<McpSnapshot>,
+}
+
+impl State {
+    pub fn new(commands: &[Value], parent: bool) -> Self {
+        Self {
+            available: parent
+                && ["mcp", GET, SAVE, OPEN, crate::adapter::RELOAD_COMMAND]
+                    .iter()
+                    .all(|name| refresh::command(commands, name)),
+            ..Self::default()
+        }
+    }
+
+    pub fn matches(&self, key: &DecisionKey) -> bool {
+        self.action.as_ref().is_some_and(|a| {
+            a.owner == key.owner
+                && a.operation == McpOperation::Login
+                && key.kind == DecisionKind::Mcp
+                && (a.prompt.as_deref() == Some(&key.request) || a.id == key.request && a.opened)
+        })
+    }
+    pub fn permits(&self, key: Attempt) -> bool {
+        self.action
+            .as_ref()
+            .is_some_and(|a| a.decision == Some(key))
+    }
+    pub fn written(
+        &mut self,
+        key: &DecisionKey,
+    ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
+        if !self.matches(key) {
+            return Err(uncertain());
+        }
+        self.action.as_mut().ok_or_else(uncertain)?.prompt = None;
+        Ok(vec![])
+    }
+    pub fn closing(&mut self, owner: Attempt, record: &RpcRecord) -> Effects {
+        let Some(action) = self
+            .action
+            .as_mut()
+            .filter(|a| a.owner == owner && record.string("command") == Some("prompt"))
+        else {
+            return vec![];
+        };
+        let mut effects = Vec::new();
+        if let Some(prompt) = action.prompt.take() {
+            effects.push(Effect::Close(action.key(prompt)));
+        }
+        if action.opened {
+            effects.push(Effect::Close(action.key(action.id.clone())));
+            action.opened = false;
+        }
+        effects
+    }
+
+    /// Native textual notices are evidence only under the exact current control. Do not forward URLs or native errors as transcript messages.
+    pub fn notice(&mut self, record: &RpcRecord) -> bool {
+        let Some(message) = record
+            .string("message")
+            .filter(|text| record.string("method") == Some("notify") && text.len() <= 16 * 1024)
+        else {
+            return false;
+        };
+        if let Some((names, status)) = &mut self.status {
+            let lines = message
+                .lines()
+                .filter(|line| {
+                    line.split_once(": ").is_some_and(|(name, value)| {
+                        names.iter().any(|n| n == name) && status_value(value).is_some()
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !lines.is_empty() || message.starts_with("No MCP servers configured.") {
+                *status = lines.join("\n");
+                return true;
+            }
+        }
+        let Some(a) = &mut self.action else {
+            return message.starts_with("Sign in to MCP server \"");
+        };
+        let name = &a.server;
+        if a.operation == McpOperation::Login {
+            if let Some(url) = message
+                .strip_prefix(&format!(
+                    "Sign in to MCP server \"{name}\" in your browser:\n"
+                ))
+                .filter(|url| valid_url(url))
+            {
+                if !a.opened {
+                    a.url = Some(url.to_owned());
+                }
+                return true;
+            }
+        }
+        let success = match a.operation {
+            McpOperation::Login => {
+                message.starts_with(&format!("Signed in to MCP server \"{name}\" ("))
+            }
+            McpOperation::Logout => {
+                message == format!("Signed out of MCP server \"{name}\".")
+                    || message == format!("No stored credentials for MCP server \"{name}\".")
+            }
+            McpOperation::Reconnect => {
+                message.starts_with(&format!("Reconnected to MCP server \"{name}\" ("))
+            }
+        };
+        if success {
+            a.result = Some(true);
+            return true;
+        }
+        if message == "Sign-in cancelled." || record.string("notifyType") == Some("error") {
+            a.result = Some(false);
+            return true;
+        }
+        false
+    }
+}
+impl Action {
+    fn key(&self, request: String) -> DecisionKey {
+        DecisionKey {
+            owner: self.owner,
+            kind: DecisionKind::Mcp,
+            request,
+        }
+    }
+}
+fn valid_url(url: &str) -> bool {
+    url.len() <= 4096
+        && ["https://", "http://"].iter().any(|prefix| {
+            url.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.split('/').next().unwrap_or_default().contains('@')
+                    && !url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            })
+        })
+}
+fn status_value(value: &str) -> Option<&'static str> {
+    let (state, exposure) = value.rsplit_once(" (")?;
+    if !matches!(exposure, "codemode)" | "deferred)" | "direct)" | "hidden)") {
+        return None;
+    }
+    let state = state.split(',').next()?;
+    match state {
+        "connected" => Some("connected"),
+        "starting" => Some("starting"),
+        "disabled" => Some("disabled"),
+        "disconnected" => Some("disconnected"),
+        "failed" => Some("failed"),
+        text if text.starts_with("needs sign-in") => Some("needs sign-in"),
+        _ => None,
+    }
+}
+
+fn control(d: super::Domain<'_>, _: &View<'_, Pi>, record: Option<&RpcRecord>) -> Result<Effects> {
+    let record = record.ok_or_else(uncertain)?;
+    let text = record
+        .string("statusText")
+        .filter(|text| text.len() <= 256 * 1024)
+        .ok_or_else(uncertain)?;
+    let control = serde_json::from_str::<Control>(text).map_err(|_| uncertain())?;
+    let session = d.wire.session.clone();
+    let d = route::route_domain(d)?;
+    let pending = if control.kind == "open" {
+        &mut d.mcp.browser
+    } else {
+        &mut d.mcp.pending
+    };
+    if let Some(p) = pending.as_mut().filter(|p| {
+        p.id == control.id
+            && p.kind == control.kind
+            && control.session_id == session
+            && control.protocol == 1
+    }) {
+        if p.reply.replace(control).is_some() {
+            return Err(uncertain());
+        }
+    }
+    Ok(vec![])
+}
+
+fn oauth_input(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let d = route::route_domain(d)?;
+    let record = record.ok_or_else(uncertain)?;
+    let Some(action) = d
+        .mcp
+        .action
+        .as_mut()
+        .filter(|a| a.operation == McpOperation::Login && view.committed(a.owner))
+    else {
+        return d.reverse.refuse(record);
+    };
+    let id = record
+        .string("id")
+        .filter(|id| reverse::identity(id))
+        .ok_or_else(uncertain)?;
+    if action.prompt.is_some() || record.string("title") != Some(format!("Waiting for sign-in to \"{}\". If the browser cannot reach this machine, paste the URL it was redirected to.", action.server).as_str()) {
+        return d.reverse.refuse(record);
+    }
+    action.prompt = Some(id.into());
+    let mut effects = vec![
+        Effect::Open(action.key(id.into())),
+        Effect::Project(
+            action.owner,
+            fact(McpEvent::Prompt {
+                id: action.id.clone(),
+                prompt_id: id.into(),
+                message: "Paste the MCP sign-in redirect URL".into(),
+            }),
+        ),
+    ];
+    if !action.opened {
+        action.opened = true;
+        effects.push(Effect::Open(action.key(action.id.clone())));
+    }
+    Ok(effects)
+}
+
+fn observe_oauth(state: &super::State, view: &View<'_, Pi>, record: &RpcRecord) -> Result<Effects> {
+    let Some(action) = &state.mcp.action else {
+        return Ok(vec![]);
+    };
+    if !view.committed(action.owner) || record.string("method") != Some("notify") {
+        return Ok(vec![]);
+    }
+    let Some(url) = &action.url else {
+        return Ok(vec![]);
+    };
+    if record.string("message").and_then(|msg| {
+        msg.strip_prefix(&format!(
+            "Sign in to MCP server \"{}\" in your browser:\n",
+            action.server
+        ))
+    }) != Some(url)
+    {
+        return Ok(vec![]);
+    }
+    Ok(vec![Effect::Project(
+        action.owner,
+        fact(McpEvent::Authorization {
+            id: action.id.clone(),
+            url: url.clone(),
+        }),
+    )])
+}
+
+fn fact(event: McpEvent) -> Fact {
+    agent(AgentEvent::Mcp(event))
+}
+fn finished(id: String, result: Result<()>) -> Fact {
+    fact(McpEvent::Finished {
+        id,
+        error: result.err().map(|e| e.message),
+    })
+}
+fn complete<Q>(lease: OpLease<Pi, Q>, id: String, result: Result<()>) -> Finish {
+    match result {
+        Err(e) if e.kind == RuntimeErrorKind::Uncertain => route::terminal(lease, Err(e)),
+        result => lease.finish(finished(id, result)),
+    }
+}
+async fn exchange<Q>(
+    lease: &mut OpLease<Pi, Q>,
+    kind: &'static str,
+    id: &str,
+    args: Value,
+) -> Result<Control> {
+    if !reverse::identity(id) || id.len() > 128 {
+        return Err(stale());
+    }
+    let session = lease.transition(|d| d.wire.session.clone())?;
+    let mut args = args;
+    args["id"] = json!(id);
+    args["sessionId"] = json!(session);
+    lease.transition(|d| {
+        let state = route::route_domain(d)?.mcp;
+        if !state.available {
+            return Err(rejected("Native Pi MCP controls are unavailable"));
+        }
+        let pending = if kind == "open" {
+            &mut state.browser
+        } else {
+            &mut state.pending
+        };
+        if pending
+            .replace(Pending {
+                id: id.to_owned(),
+                kind,
+                reply: None,
+            })
+            .is_some()
+        {
+            return Err(uncertain());
+        }
+        Ok(())
+    })??;
+    let response = route::call(
+        lease,
+        RpcCommand::Prompt {
+            id: None,
+            message: format!("/__pie_mcp_{kind}_v1 {args}"),
+            streaming_behavior: None,
+        },
+    )
+    .await?;
+    let reply = lease.transition(|d| {
+        let state = route::route_domain(d)?.mcp;
+        Ok::<_, RuntimeError>(
+            if kind == "open" {
+                state.browser.take()
+            } else {
+                state.pending.take()
+            }
+            .and_then(|p| p.reply),
+        )
+    })??;
+    if !handled(&response) {
+        return Err(uncertain());
+    }
+    reply.ok_or_else(uncertain)
+}
+
+async fn snapshot<Q>(lease: &mut OpLease<Pi, Q>, id: &str) -> Result<McpSnapshot> {
+    let control = exchange(lease, "get", id, json!({})).await?;
+    control
+        .snapshot
+        .filter(|_| control.success)
+        .ok_or_else(|| rejected("Pi could not inspect MCP configuration"))
+}
+
+async fn publish<Q>(lease: &mut OpLease<Pi, Q>, id: &str, mut snapshot: McpSnapshot) -> Result<()> {
+    let names = snapshot.servers.iter().map(|s| s.name.clone()).collect();
+    lease.transition(|d| {
+        route::route_domain(d)?.mcp.status = Some((names, String::new()));
+        Ok(())
+    })??;
+    let response = route::call(
+        lease,
+        RpcCommand::Prompt {
+            id: None,
+            message: "/mcp".into(),
+            streaming_behavior: None,
+        },
+    )
+    .await?;
+    let status = lease.transition(|d| {
+        route::route_domain(d)?
+            .mcp
+            .status
+            .take()
+            .map(|(_, status)| status)
+            .ok_or_else(uncertain)
+    })??;
+    if !handled(&response) {
+        return Err(uncertain());
+    }
+    for (name, value) in status.lines().filter_map(|line| line.split_once(": ")) {
+        if let Some(server) = snapshot
+            .servers
+            .iter_mut()
+            .find(|server| server.name == name)
+        {
+            server.runtime_status = status_value(value).map(str::to_owned);
+        }
+    }
+    let state = route::state(lease).await?;
+    if !route::native_idle(&state) {
+        return Err(uncertain());
+    }
+    lease.project(fact(McpEvent::Snapshot {
+        id: id.to_owned(),
+        snapshot,
+    }))?;
+    if !status.is_empty() {
+        lease.project(fact(McpEvent::Status {
+            id: id.to_owned(),
+            message: status,
+        }))?;
+    }
+    Ok(())
+}
+
+fn get(_: Context<Pi>, mut lease: OpLease<Pi, McpGet>, McpGet(id): McpGet) -> Workflow {
+    Box::pin(async move {
+        let result = async {
+            let data = snapshot(&mut lease, &id).await?;
+            publish(&mut lease, &id, data).await
+        }
+        .await;
+        complete(lease, id, result)
+    })
+}
+fn save(
+    _: Context<Pi>,
+    mut lease: OpLease<Pi, McpSave>,
+    McpSave {
+        id,
+        server,
+        revision,
+        patch,
+    }: McpSave,
+) -> Workflow {
+    Box::pin(async move {
+        let result = async {
+            let patch = match patch {
+                McpPatch::Enabled(value) => json!({"enabled":value}),
+                McpPatch::Exposure(value) => json!({"exposure":value}),
+            };
+            let saved = exchange(
+                &mut lease,
+                "save",
+                &id,
+                json!({"server":server,"revision":revision,"patch":patch}),
+            )
+            .await?;
+            if !saved.saved {
+                return Err(rejected("Pi did not save MCP configuration"));
+            }
+            lease.project(fact(McpEvent::ReloadRequired(true)))?;
+            lease.project(fact(McpEvent::Saved {
+                message: "MCP settings saved; reloading Pi resources".into(),
+            }))?;
+            refresh::execute(&mut lease).await?;
+            let data = snapshot(&mut lease, &id).await?;
+            publish(&mut lease, &id, data).await
+        }
+        .await;
+        complete(lease, id, result)
+    })
+}
+
+fn action(
+    _: Context<Pi>,
+    mut lease: OpLease<Pi, McpAction>,
+    McpAction(id, server, operation): McpAction,
+) -> Workflow {
+    Box::pin(async move {
+        let result = async {
+            if server.is_empty()
+                || server.len() > 128
+                || !server
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err(stale());
+            }
+            if !snapshot(&mut lease, &id)
+                .await?
+                .servers
+                .iter()
+                .any(|candidate| candidate.name == server && candidate.enabled)
+            {
+                return Err(rejected("No enabled Pi MCP server matches the request"));
+            }
+            lease.transition(|d| {
+                route::route_domain(d)?.mcp.action = Some(Action {
+                    owner: lease.key(),
+                    id: id.clone(),
+                    server: server.clone(),
+                    operation,
+                    prompt: None,
+                    url: None,
+                    opened: false,
+                    decision: None,
+                    result: None,
+                });
+                Ok(())
+            })??;
+            let action = match operation {
+                McpOperation::Login => "login",
+                McpOperation::Logout => "logout",
+                McpOperation::Reconnect => "reconnect",
+            };
+            let response = route::call_until(
+                &mut lease,
+                RpcCommand::Prompt {
+                    id: None,
+                    message: format!("/mcp {action} {server}"),
+                    streaming_behavior: None,
+                },
+                Duration::from_secs(300),
+            )
+            .await?;
+            let result = lease.transition(|d| {
+                route::route_domain(d)?
+                    .mcp
+                    .action
+                    .take()
+                    .map(|a| a.result)
+                    .ok_or_else(uncertain)
+            })??;
+            if !handled(&response) {
+                return Err(uncertain());
+            }
+            let data = snapshot(&mut lease, &id).await?;
+            publish(&mut lease, &id, data).await?;
+            if result == Some(true) {
+                Ok(())
+            } else {
+                Err(rejected("Pi did not confirm the requested MCP action"))
+            }
+        }
+        .await;
+        complete(lease, id, result)
+    })
+}
+
+fn continuation(
+    _: Context<Pi>,
+    mut lease: OpLease<Pi, Continuation>,
+    continuation: Continuation,
+) -> Workflow {
+    Box::pin(async move {
+        let key = match lease.decision() {
+            Ok(key) => key,
+            Err(error) => return lease.fail(error),
+        };
+        let pending = lease.transition(|d| {
+            let d = route::route_domain(d)?;
+            if !d.mcp.matches(&key) {
+                return Err(stale());
+            }
+            let action = d.mcp.action.as_mut().ok_or_else(stale)?;
+            let attempt = lease.key();
+            let response = match &continuation {
+                Continuation::OpenUrl(id, url)
+                    if *id == action.id && action.url.as_ref() == Some(url) =>
+                {
+                    None
+                }
+                Continuation::Reply(id, prompt, url)
+                    if *id == action.id
+                        && action.prompt.as_ref() == Some(prompt)
+                        && valid_url(url) =>
+                {
+                    Some(reverse::encode(
+                        prompt.clone(),
+                        ExtensionUiResponse::Value { value: url.clone() },
+                    )?)
+                }
+                Continuation::Cancel(id) if *id == action.id => Some(reverse::encode(
+                    action.prompt.clone().ok_or_else(stale)?,
+                    ExtensionUiResponse::Cancelled { cancelled: true },
+                )?),
+                _ => return Err(stale()),
+            };
+            action.decision = Some(attempt);
+            Ok(response)
+        });
+        match pending.and_then(|p| p) {
+            Ok(Some(bytes)) => {
+                lease
+                    .reply_once(bytes, Instant::now() + Duration::from_secs(10))
+                    .await
+            }
+            Ok(None) => {
+                let Continuation::OpenUrl(id, url) = continuation else {
+                    return lease.fail(stale());
+                };
+                let result = exchange(&mut lease, "open", &id, json!({"url": url}))
+                    .await
+                    .map(|opened| {
+                        fact(McpEvent::Notice {
+                            id,
+                            message: if opened.success {
+                                "Browser launch requested."
+                            } else {
+                                "Unable to open the browser."
+                            }
+                            .into(),
+                        })
+                    });
+                route::terminal(lease, result)
+            }
+            Err(error) => lease.fail(error),
+        }
+    })
+}

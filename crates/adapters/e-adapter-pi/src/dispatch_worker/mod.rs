@@ -3,6 +3,8 @@ mod branch;
 mod compact;
 mod foreground;
 mod local;
+mod mcp;
+mod refresh;
 mod reverse;
 mod review;
 mod route;
@@ -59,10 +61,13 @@ fn budget(slot: Slot) -> Duration {
         // Admission is bounded; the regular echo removes this clock. Native
         // retries and interruption have their own deadlines.
         Slot::Prompt | Slot::Command => Duration::from_secs(30),
+        Slot::NewInput => Duration::from_secs(65),
         Slot::Steer | Slot::Withdraw => Duration::from_secs(15),
         Slot::Interrupt => Duration::from_secs(40),
         Slot::Compact => Duration::from_secs(360),
         Slot::Branch => Duration::from_secs(95),
+        Slot::McpAction => Duration::from_secs(330),
+        Slot::McpSave | Slot::Reload => Duration::from_secs(90),
         _ => Duration::from_secs(30),
     }
 }
@@ -76,6 +81,8 @@ struct State {
     local: Arc<local::Local>,
     compact: compact::State,
     branch: branch::State,
+    refresh: refresh::State,
+    mcp: mcp::State,
     run: foreground::State,
     steering: steering::State,
     review: review::State,
@@ -125,6 +132,9 @@ enum Selector {
     CallbackMessage,
     ManualCompaction,
     BranchStatus,
+    McpControl,
+    McpUi,
+    ReloadError,
     SteerStatus,
     SteerMessage,
     PrivateText,
@@ -143,13 +153,17 @@ impl Protocol for Pi {
 
     fn domain(state: &mut State, slot: Slot) -> Domain<'_> {
         let feature = match slot {
-            Slot::Prompt | Slot::Command => DomainState::Foreground(foreground::Domain {
-                run: &mut state.run,
-                projector: &mut state.projector,
-                review: &mut state.review,
-                reverse: &mut state.reverse,
-                steering: &state.steering,
-            }),
+            Slot::Prompt | Slot::Command | Slot::NewInput => {
+                DomainState::Foreground(foreground::Domain {
+                    run: &mut state.run,
+                    projector: &mut state.projector,
+                    review: &mut state.review,
+                    reverse: &mut state.reverse,
+                    mcp: &mut state.mcp,
+                    execution: state.execution,
+                    steering: &state.steering,
+                })
+            }
             Slot::Interrupt => DomainState::Stop(&mut state.run, &mut state.compact),
             Slot::Compact | Slot::CompactionRoute => DomainState::Compact(compact::Domain {
                 state: &mut state.compact,
@@ -170,6 +184,10 @@ impl Protocol for Pi {
                 state: &mut state.route,
                 projector: &mut state.projector,
                 compact: &mut state.compact,
+                run: &mut state.run,
+                refresh: &mut state.refresh,
+                mcp: &mut state.mcp,
+                reverse: &mut state.reverse,
             }),
         };
         Domain {
@@ -197,7 +215,7 @@ impl Protocol for Pi {
             return fail("Pi's shared companion is not enabled on this binding");
         }
         if slot == Slot::ClearAsap && state.shared
-            || slot == Slot::Attach && !state.route.can_attach()
+            || matches!(slot, Slot::Attach | Slot::NewInput) && !state.route.can_attach()
         {
             return fail("Pi direct-session control is unavailable on this binding");
         }
@@ -216,6 +234,17 @@ impl Protocol for Pi {
                     reason: HoldReason::RouteBusy,
                     observed_revision: 0,
                 });
+            }
+        }
+        if matches!(slot, Slot::McpSave | Slot::McpAction) && scope != Some(&Scope::Control) {
+            return fail("Missing Pi MCP mutation authorization");
+        }
+        if slot == Slot::Continuation {
+            let Some(Scope::Decision(key)) = scope else {
+                return fail("Missing Pi MCP interaction authorization");
+            };
+            if !state.mcp.matches(key) {
+                return fail("Pi MCP interaction is no longer pending");
             }
         }
         if slot == Slot::ToolDecision {
@@ -252,7 +281,9 @@ impl Protocol for Pi {
             return false;
         }
         match slot {
-            Slot::Prompt | Slot::Command => state.run.permits(key, &state.wire.session),
+            Slot::Prompt | Slot::Command | Slot::NewInput => {
+                state.run.permits(key, &state.wire.session)
+            }
             Slot::Interrupt => {
                 state.run.permits_stop(key, &state.wire.session, step)
                     || state.compact.permits_stop(key)
@@ -269,6 +300,7 @@ impl Protocol for Pi {
             Slot::Confirmation | Slot::Answers | Slot::CancelQuestions => {
                 state.reverse.permits(key, &state.wire.session)
             }
+            Slot::Continuation => state.mcp.permits(key),
             Slot::ClearAsap => !state.shared,
             Slot::Attach => !state.shared && state.route.can_attach(),
             Slot::Generate => state.text.permits(key),
@@ -291,10 +323,11 @@ impl Protocol for Pi {
         d: Domain<'_>,
         key: &DecisionKey,
     ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
-        let DomainState::Reverse(state) = d.feature else {
-            return Err(uncertain());
-        };
-        state.written(key)
+        match d.feature {
+            DomainState::Reverse(state) => state.written(key),
+            DomainState::Route(route) if key.kind == DecisionKind::Mcp => route.mcp.written(key),
+            _ => Err(uncertain()),
+        }
     }
 
     fn bytes(fact: &Fact) -> usize {
@@ -424,22 +457,22 @@ fn table() -> Result<Arc<Features<Pi>>> {
                 capture_prompt_state: Supported(route::CAPTURE),
                 record: Supported(|state, _, slot| {
                     state.execution == ExecutionBoundary::Native
-                        && matches!(slot, Slot::Prompt | Slot::Command)
+                        && matches!(slot, Slot::Prompt | Slot::Command | Slot::NewInput)
                 }),
                 command: Supported(foreground::COMMAND),
                 compact: Supported(compact::COMPACT),
                 compaction_route: Supported(compact::ROUTE),
-                reload: Unsupported,
+                reload: Supported(refresh::RELOAD),
                 decide_approval: Supported(review::DECIDE),
                 approval_answer: Supported(reverse::CONFIRM),
                 answer_questions: Supported(reverse::ANSWER),
                 cancel_questions: Supported(reverse::CANCEL),
                 mcp: McpSlots {
-                    get: Unsupported,
-                    save: Unsupported,
-                    action: Unsupported,
+                    get: Supported(mcp::CATALOG),
+                    save: Supported(mcp::STORE),
+                    action: Supported(mcp::ACTION),
                     reload: Unsupported,
-                    continuation: Unsupported,
+                    continuation: Supported(mcp::CONTINUE),
                 },
                 generate_text: Supported(text::GENERATE),
                 history: Unsupported,
@@ -447,7 +480,7 @@ fn table() -> Result<Arc<Features<Pi>>> {
                 prepare_branch: Supported(branch::BRANCH),
                 attach: Supported(route::ATTACH),
                 list_sessions: Unsupported,
-                new_input: Unsupported,
+                new_input: Supported(foreground::NEW),
                 host_tool_response: Unsupported,
             })
             .map(Arc::new)

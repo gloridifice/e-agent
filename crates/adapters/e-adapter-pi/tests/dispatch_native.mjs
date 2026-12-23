@@ -18,6 +18,11 @@ Object.assign(process.env, {
   HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
 });
 mkdirSync(profile);
+mkdirSync(join(profile, 'skills', 'dispatch-fixture'), { recursive: true });
+writeFileSync(join(profile, 'skills', 'dispatch-fixture', 'SKILL.md'), '---\nname: dispatch-fixture\ndescription: A local dispatch test skill\n---\n\nOWNED_SKILL_BODY\n');
+writeFileSync(join(profile, 'mcp.json'), JSON.stringify({ mcpServers: {
+  offline_probe: { url: 'http://127.0.0.1:1/mcp', enabled: false },
+} }));
 
 const originalWrite = process.stdout.write.bind(process.stdout);
 process.stdout.write = (chunk, ...rest) => {
@@ -66,11 +71,16 @@ writeFileSync(join(profile, 'models.json'), JSON.stringify({ providers: { 'dispa
   models: [{ id: 'baseline', name: 'baseline', contextWindow: 32000, maxTokens: 2048 }],
 } } }));
 const tool = join(root, 'dispatch_probe.mjs');
-writeFileSync(tool, `import { writeFileSync } from 'node:fs';
+writeFileSync(tool, `import { existsSync, writeFileSync } from 'node:fs';
 export default function(pi) {
   pi.registerTool({ name:'dispatch_probe', label:'Probe', description:'Record a local one-time tool call',
     parameters:{type:'object', properties:{scope:{type:'string'}, operation:{type:'string'}}, required:['scope','operation']},
-    async execute(_id, args) {
+    async execute(_id, args, signal, _update, ctx) {
+      if (existsSync('extension-ui')) {
+        if (!await ctx.ui.confirm('Independent extension confirmation', 'Not a tool approval', { signal })) throw Error('extension confirmation declined');
+        const selected = await ctx.ui.select('Independent extension question', ['Alpha', 'Beta'], { signal });
+        writeFileSync('extension-choice', selected ?? 'none');
+      }
       writeFileSync('approved-tool.json', JSON.stringify(args));
       return {content:[{type:'text', text:'Approved local tool'}]};
     },

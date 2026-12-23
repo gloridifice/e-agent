@@ -156,7 +156,9 @@ async fn initialize(
     let mut steering_available = false;
     let mut text_available = false;
     let mut branch_available = false;
-    let mut allowed_commands = Default::default();
+    let mut reload = refresh::State::new(&[], false, false);
+    let mut mcp = mcp::State::default();
+    let mut foreground = foreground::State::new(&[], launch.app_bridge.is_some());
     for command in projector.startup_commands() {
         let value = serde_json::to_value(command).map_err(|_| transport_error())?;
         let kind = value["type"].as_str().ok_or_else(transport_error)?;
@@ -244,7 +246,16 @@ async fn initialize(
                 branch_available = commands.iter().any(|entry| {
                     entry["source"] == "extension" && entry["name"] == crate::side::COMMAND
                 });
-                allowed_commands = foreground::commands(commands);
+                foreground.refresh_commands(commands);
+                reload = refresh::State::new(
+                    commands,
+                    permission_tag.is_some(),
+                    launch.app_bridge.is_some(),
+                );
+                mcp = mcp::State::new(
+                    commands,
+                    launch.execution == ExecutionBoundary::Native && !launch.delegated_child,
+                );
             }
             "get_messages" if !data["messages"].is_array() => return Err(transport_error()),
             "get_available_models" if !data["models"].is_array() => return Err(transport_error()),
@@ -312,12 +323,14 @@ async fn initialize(
         projector,
         local: profile.local,
         compact: compact::State::new(profile.compaction_path),
+        refresh: reload,
+        mcp,
         branch: branch::State::new(
             profile.assets.map(|assets| assets.directory().to_owned()),
             launch.cwd.clone(),
             branch_available,
         ),
-        run: foreground::State::new(allowed_commands, launch.app_bridge.is_some()),
+        run: foreground,
         steering: steering::State::new(steering_available),
         review: review::State::new(permission_tag.map(str::to_owned)),
         reverse: reverse::State::default(),
@@ -397,8 +410,7 @@ impl Reader {
             } else {
                 let key = classify_notice(&record, permission_tag.as_deref())?;
                 match key {
-                    Selector::PermissionReady | Selector::BridgeReady => return Err(uncertain()),
-                    Selector::ToolRequest | Selector::ExtensionRequest => {
+                    Selector::ToolRequest | Selector::ExtensionRequest | Selector::McpUi => {
                         Incoming::Reverse(vec![key], record)
                     }
                     _ => Incoming::Notification(vec![key], record),
@@ -409,7 +421,7 @@ impl Reader {
     }
 }
 
-fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
+pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
     if record.kind == "extension_ui_request" {
         return Ok(match record.string("method") {
             Some("confirm") if tag.is_some() && record.string("title") == tag => {
@@ -419,6 +431,7 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
                 Some(key) if key == steering::COMMAND => Selector::SteerStatus,
                 Some(key) if key == text::STATUS => Selector::PrivateText,
                 Some("pie-side-v1") => Selector::BranchStatus,
+                Some("pie-mcp-v1") => Selector::McpControl,
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-result") == Some(tag)) => {
                     Selector::ToolReceipt
                 }
@@ -435,6 +448,13 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
             },
             Some("notify" | "setTitle" | "set_editor_text") => Selector::Stream,
             Some("setWidget") => Selector::Ignored,
+            Some("input")
+                if record
+                    .string("title")
+                    .is_some_and(|title| title.starts_with("Waiting for sign-in to \"")) =>
+            {
+                Selector::McpUi
+            }
             Some("confirm" | "select" | "input" | "editor") => Selector::ExtensionRequest,
             _ => return Err(transport_error()),
         });
@@ -459,6 +479,14 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
         "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
         "compaction_start" | "compaction_end" if record.string("reason") == Some("manual") => {
             Selector::ManualCompaction
+        }
+        "extension_error"
+            if record.string("event") == Some("command")
+                && record.string("extensionPath").is_some_and(|path| {
+                    path.strip_prefix("command:") == Some(crate::adapter::RELOAD_COMMAND)
+                }) =>
+        {
+            Selector::ReloadError
         }
         "turn_start"
         | "turn_end"
