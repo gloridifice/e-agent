@@ -126,7 +126,8 @@ async function replyFor(ctx, messages, dsh = false) {
       ctx.visibleCallback = question.trim() === 'QA_CALLBACK_VISIBLE';
     } else {
       if (!JSON.parse(results.at(-1)).task_id) throw Error('background command did not start');
-      await delay(n === 20 ? 1500 : 250);
+      // Keep the simulated parent busy for the last probe's full command budget.
+      await delay(n === 20 ? 10_000 : 250);
     }
     if (n === 20) return 'QA_ALL_COMMANDS_STARTED';
     const label = `Probe${String(n + 1).padStart(2, '0')}`;
