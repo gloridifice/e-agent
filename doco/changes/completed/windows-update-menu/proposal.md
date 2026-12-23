@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-23T06:02:45Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-23T06:02:45Z completed-at=2026-12-23T06:42:12Z archived-at=- -->
 # Windows update menu and tab recovery
 
 ## Purpose
@@ -11,4 +11,4 @@ The Windows update button is next to Settings, substitutes unrelated status icon
 - Provide a fresh, unupgraded Windows rehearsal bundle for interactive testing. Exercise both restart choices using hidden native windows and leave the change active for independent acceptance. Server replacement, remote tab persistence and replay of work are out of scope. The broader publication and service-upgrade plan in `doco:windows-desktop-updates` is unchanged.
 
 ## Result
-Pending — not completed.
+Delivered the circular progress control after Help, a dismissible version menu and per-restart local tab choices. Independent hidden Windows runs verified both successor layouts, retained drafts and history, no replay in idle fixtures and the single action for an empty workspace. The signed rehearsal is available for manual testing. Live provider work and online publication were not tested.
