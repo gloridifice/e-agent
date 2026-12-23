@@ -799,6 +799,9 @@ fn live_foreground<'a>(
         Some(fg.key) == view.foreground()
             && fg.step == view.step(fg.key)
             && fg.step.is_some()
+            // A mode setter's possible effect cannot admit a session-only update
+            // to the successor prompt. Its exact reply is still independently keyed.
+            && (!fg.mode_changed || fg.dispatched)
             && view.committed(fg.key)
     })
 }
