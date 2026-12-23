@@ -85,7 +85,8 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 - [ ] 3.4 Remove obsolete implementation gates and enable operation-first dispatch.
   - The cutover and [isolated checks](#stage-3-cutover-and-qualification-limits) are in place. No new client feature or public action was introduced.
-  - Blocked: [independent production acceptance](independent-acceptance.md) reproduced installed Pi Full access tool-review failure in Desktop and TUI, and the Pi steering continuation and Pi-to-DSH handoff timed out on repeat. Integrated first-attempt and S25 launch-profile proof remains incomplete.
+  - Verification: [stage 3 repair](stage-3-repair.md) matched Pi receipts to their reserved answers and corrected offline DSH child routes. Rebuilt Desktop passed the exact 21 failed cases (69 tiles reviewed); both installed Pi ConPTY tool runs, scoped service regressions and Pi/DSH loopbacks passed. Explicit DSH child routes still fail as required.
+  - Blocked: independent S high rebuild and full rerun after the [original FAIL](independent-acceptance.md), plus remaining integrated first-attempt and S25 launch-profile evidence. The repair run does not replace independent acceptance.
   - Dependencies: 3.3
   - Acceptance: No first-attempt support preflight, server implementation matrix, duplicated legacy route or two-command probe. Retain independent controller, native safety, queue, Record, handoff and recovery constraints. Review runtime capability consumers individually; preserve disclosures required by the client contract. Verify [S03–S14, S18, S23–S25](specs/worker-dispatch.md#acceptance-scenarios) end to end, including a real first attempt through each previously gated path. Record the adapter-local change surface separately from the framework migration; demonstrate opt-in and opt-out using an existing qualified implementation, not a new public capability.
 
@@ -99,7 +100,7 @@ The reviewer assembles a numbered contact sheet per agent. The parent assembles 
 
 - [ ] 4.1 Run integrated validation and synchronize delivered contracts.
   - Blocked: 3.4, remaining [independent S01–S25 and admission evidence](independent-acceptance.md), full matched A20, and the [authorized live Desktop/Playwright MCP audit](live-voxel-plan.md). No live plan has been approved or run.
-  - Verification: built and exercised the real Windows Desktop/service and ConPTY, reran scoped fixtures and available installed loopbacks, and compared a matched real-TUI subset. The Desktop full plan returned 32 machine passes and 21 failures; visual decisions are separate. Current architecture/runtime contracts already document the delivered dispatch boundary, not the unresolved qualification.
+  - Verification: built and exercised the real Windows Desktop/service and ConPTY, reran scoped fixtures and available installed loopbacks, and compared a matched real-TUI subset. The original independent Desktop full plan returned 32 machine passes and 21 failures; visual decisions are separate. Do not combine that count with the targeted stage 3 rerun. Current architecture/runtime contracts already document the delivered dispatch boundary, not the unresolved qualification.
   - Dependencies: 3.4
   - Acceptance: Map actual evidence and explicit gaps to [S01–S25](specs/worker-dispatch.md#acceptance-scenarios). Use the scoped commands below, workspace formatting and Clippy, and isolated native checks where available. Recheck the affected [agent admission](../../../../specs/agent-admission.md) rows. Update architecture and runtime specs only for delivered behavior. Run `doco check worker-adapter-features`. Do not claim full acceptance from fixture-only coverage.
 
