@@ -899,12 +899,17 @@ fn callback_failed(
         .and_then(Callback::marker)
         .filter(|callback| callback.valid(&d.wire.session))
         .ok_or_else(uncertain)?;
-    if domain.run.current.as_ref().is_some_and(|run| {
-        view.foreground() == Some(run.key) && run.native.as_ref() == Some(&callback)
-    }) {
-        return Err(uncertain());
-    }
-    Ok(vec![])
+    let Some(run) =
+        domain.run.current.as_ref().filter(|run| {
+            view.foreground() == Some(run.key) && run.native.as_ref() == Some(&callback)
+        })
+    else {
+        return Ok(vec![]);
+    };
+    Ok(vec![Effect::Terminal(
+        run.key,
+        Fact::Refused(Refusal::Uncertain(uncertain())),
+    )])
 }
 
 fn callback_message(
@@ -1152,6 +1157,9 @@ fn tool_request(
     let Ok(run) = owned_run(domain.run, view) else {
         return domain.reverse.refuse(record);
     };
+    if domain.reverse.tracks(record.string("id")) {
+        return Err(uncertain());
+    }
     if !run.echo || !run.started || view.stopping() || run.ended.is_some() {
         return domain.reverse.refuse(record);
     }

@@ -8,6 +8,8 @@ use crate::protocol::ExtensionUiResponse;
 pub(super) const GET: &str = "__pie_mcp_get_v1";
 pub(super) const SAVE: &str = "__pie_mcp_save_v1";
 pub(super) const OPEN: &str = "__pie_mcp_open_v1";
+const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) const CATALOG: Handler<Pi, McpGet> = Handler {
     start: get,
     register: |hooks| {
@@ -25,11 +27,15 @@ pub(super) const ACTION: Handler<Pi, McpAction> = Handler {
         hooks.handle(Selector::McpUi, oauth_input);
         hooks.handle(Selector::McpUrl, oauth_url);
         hooks.response(route::response);
+        hooks.on_timeout(expiration);
     },
 };
 pub(super) const CONTINUE: Handler<Pi, Continuation> = Handler {
     start: continuation,
-    register: |hooks| hooks.response(route::response),
+    register: |hooks| {
+        hooks.response(route::response);
+        hooks.on_timeout(expiration);
+    },
 };
 
 #[derive(Default)]
@@ -55,6 +61,7 @@ struct Action {
     url: Option<String>,
     expires: Instant,
     answer: Option<Attempt>,
+    answer_written: bool,
     browser: Option<Attempt>,
     result: Option<bool>,
     completed: bool,
@@ -87,8 +94,7 @@ impl State {
         self.action.as_ref().is_some_and(|a| {
             a.owner == key.owner
                 && a.operation == McpOperation::Login
-                && !a.completed
-                && a.expires > Instant::now()
+                && a.awaiting_decision()
                 && match key.kind {
                     DecisionKind::Mcp => a.prompt.as_deref() == Some(&key.request),
                     DecisionKind::McpOpenUrl => a.id == key.request && a.url.is_some(),
@@ -98,8 +104,7 @@ impl State {
     }
     pub fn permits(&self, key: Attempt) -> bool {
         self.action.as_ref().is_some_and(|a| {
-            !a.completed
-                && a.expires > Instant::now()
+            a.awaiting_decision()
                 && (a.answer == Some(key) && a.prompt.is_some()
                     || a.browser == Some(key) && a.url.is_some())
         })
@@ -113,8 +118,7 @@ impl State {
                 && a.owner == key.owner
                 && a.prompt.as_deref() == Some(&key.request)
         }) {
-            action.prompt = None;
-            action.url = None;
+            action.answer_written = true;
         } else if let Some(index) = self.retired.iter().position(|retired| retired == key) {
             self.retired.remove(index);
         } else {
@@ -134,7 +138,7 @@ impl State {
         let mut effects = Vec::new();
         if let Some(prompt) = action.prompt.take() {
             let key = action.key(DecisionKind::Mcp, prompt);
-            if action.answer.is_some() {
+            if action.answer.is_some() && !action.answer_written {
                 if self.retired.len() >= e_runtime::CONTROL_CAPACITY {
                     self.retired.pop_front();
                 }
@@ -142,7 +146,8 @@ impl State {
             }
             effects.push(Effect::Close(key));
         }
-        if action.url.take().is_some() {
+        if action.operation == McpOperation::Login {
+            action.url = None;
             effects.push(Effect::Close(
                 action.key(DecisionKind::McpOpenUrl, action.id.clone()),
             ));
@@ -210,10 +215,15 @@ impl Action {
 
     fn awaiting_login(&self, view: &View<'_, Pi>) -> bool {
         self.operation == McpOperation::Login
-            && self.expires > Instant::now()
-            && self.result.is_none()
-            && !self.completed
+            && self.awaiting_decision()
             && view.committed(self.owner)
+    }
+
+    fn awaiting_decision(&self) -> bool {
+        !self.completed
+            && !self.answer_written
+            && self.result.is_none()
+            && self.expires > Instant::now()
     }
 }
 fn valid_url(url: &str) -> bool {
@@ -277,13 +287,21 @@ fn oauth_input(
 ) -> Result<Effects> {
     let d = route::route_domain(d)?;
     let record = record.ok_or_else(uncertain)?;
-    let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
-        return d.reverse.refuse(record);
-    };
     let id = record
         .string("id")
         .filter(|id| reverse::identity(id))
         .ok_or_else(uncertain)?;
+    if d.mcp
+        .action
+        .as_ref()
+        .is_some_and(|a| a.prompt.as_deref() == Some(id))
+        || d.mcp.retired.iter().any(|key| key.request == id)
+    {
+        return Err(uncertain());
+    }
+    let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
+        return d.reverse.refuse(record);
+    };
     if action.prompt.is_some() || record.string("title") != Some(format!("Waiting for sign-in to \"{}\". If the browser cannot reach this machine, paste the URL it was redirected to.", action.server).as_str()) {
         return d.reverse.refuse(record);
     }
@@ -365,12 +383,15 @@ async fn exchange<Q>(
     let mut args = args;
     args["id"] = json!(id);
     args["sessionId"] = json!(session);
-    lease.transition(|d| {
+    let deadline = lease.transition(|d| {
         let state = route::route_domain(d)?.mcp;
         if !state.available {
             return Err(rejected("Native Pi MCP controls are unavailable"));
         }
+        let now = Instant::now();
+        let mut deadline = now + EXCHANGE_TIMEOUT;
         let pending = if kind == "open" {
+            deadline = deadline.min(state.action.as_ref().ok_or_else(stale)?.expires);
             &mut state.browser
         } else {
             &mut state.pending
@@ -383,15 +404,16 @@ async fn exchange<Q>(
             kind,
             reply: None,
         });
-        Ok(())
+        Ok(deadline)
     })??;
-    let response = route::call(
+    let response = route::call_until(
         lease,
         RpcCommand::Prompt {
             id: None,
             message: format!("/__pie_mcp_{kind}_v1 {args}"),
             streaming_behavior: None,
         },
+        deadline.saturating_duration_since(Instant::now()),
     )
     .await;
     let reply = lease.transition(|d| {
@@ -543,6 +565,7 @@ fn action(
             {
                 return Err(rejected("No enabled Pi MCP server matches the request"));
             }
+            let deadline = Instant::now() + ACTION_TIMEOUT;
             lease.transition(|d| {
                 route::route_domain(d)?.mcp.action = Some(Action {
                     owner: lease.key(),
@@ -551,8 +574,9 @@ fn action(
                     operation,
                     prompt: None,
                     url: None,
-                    expires: Instant::now() + Duration::from_secs(300),
+                    expires: deadline,
                     answer: None,
+                    answer_written: false,
                     browser: None,
                     result: None,
                     completed: false,
@@ -571,7 +595,7 @@ fn action(
                     message: format!("/mcp {action} {server}"),
                     streaming_behavior: None,
                 },
-                Duration::from_secs(300),
+                deadline.saturating_duration_since(Instant::now()),
             )
             .await?;
             let result = lease.transition(|d| {
@@ -624,7 +648,8 @@ fn continuation(
                     None
                 }
                 Continuation::Reply(id, prompt, url)
-                    if *id == action.id
+                    if key.kind == DecisionKind::Mcp
+                        && *id == action.id
                         && action.prompt.as_ref() == Some(prompt)
                         && valid_url(url) =>
                 {
@@ -633,10 +658,12 @@ fn continuation(
                         ExtensionUiResponse::Value { value: url.clone() },
                     )?)
                 }
-                Continuation::Cancel(id) if *id == action.id => Some(reverse::encode(
-                    action.prompt.clone().ok_or_else(stale)?,
-                    ExtensionUiResponse::Cancelled { cancelled: true },
-                )?),
+                Continuation::Cancel(id) if key.kind == DecisionKind::Mcp && *id == action.id => {
+                    Some(reverse::encode(
+                        action.prompt.clone().ok_or_else(stale)?,
+                        ExtensionUiResponse::Cancelled { cancelled: true },
+                    )?)
+                }
                 _ => return Err(stale()),
             };
             if response.is_some() {

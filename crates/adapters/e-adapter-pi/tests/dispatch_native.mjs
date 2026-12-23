@@ -20,7 +20,7 @@ Object.assign(process.env, {
 mkdirSync(profile, { recursive: true });
 writeFileSync(join(profile, 'settings.json'), JSON.stringify({
   retry: { enabled: true, maxRetries: 1, baseDelayMs: 25, maxDelayMs: 50 },
-  compaction: { enabled: false, keepRecentTokens: 160 },
+  compaction: { enabled: existsSync('callback-autocompact'), reserveTokens: 4096, keepRecentTokens: 160 },
 }));
 mkdirSync(join(profile, 'skills', 'dispatch-fixture'), { recursive: true });
 writeFileSync(join(profile, 'skills', 'dispatch-fixture', 'SKILL.md'), '---\nname: dispatch-fixture\ndescription: A local dispatch test skill\n---\n\nOWNED_SKILL_BODY\n');
@@ -37,14 +37,15 @@ process.stdout.write = (chunk, ...rest) => {
 };
 
 function reply(res, tool) {
-  const delta = tool ? { tool_calls: [{ index: 0, id: 'tool-probe', type: 'function', function: {
-    name: 'dispatch_probe', arguments: JSON.stringify({ scope: 'different-directory', operation: 'not_classified' }),
+  const delta = tool ? { tool_calls: [{ index: 0, id: tool.id, type: 'function', function: {
+    name: tool.name, arguments: JSON.stringify(tool.args),
   } }] } : { content: 'LOCAL_PI_REPLY' };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const done of [false, true]) {
     const chunk = { id: 'local', object: 'chat.completion.chunk', created: 1, model: 'baseline', choices: [{
       index: 0, delta: done ? {} : { role: 'assistant', ...delta }, finish_reason: done ? (tool ? 'tool_calls' : 'stop') : null,
     }] };
+    if (done && existsSync('callback-seed')) chunk.usage = { prompt_tokens: 30_000, completion_tokens: 5, total_tokens: 30_005 };
     res.write(`data: ${JSON.stringify(chunk)}\n\n`);
   }
   res.end('data: [DONE]\n\n');
@@ -71,14 +72,24 @@ const server = createServer(async (req, res) => {
   if (req.headers.authorization !== 'Bearer offline' || !['baseline', 'compactor'].includes(payload.model)) return res.writeHead(400).end();
   appendFileSync('model-requests.jsonl', JSON.stringify(payload.messages) + '\n');
   const first = ++count === 1;
-  if (first) {
-    while (!existsSync('release-model') && !res.destroyed) await delay(5);
-  }
+  const user = payload.messages.findLast(m => m.role === 'user');
+  const successor = existsSync('detached-command') && JSON.stringify(user?.content)?.includes('DETACHED_SUCCESSOR') &&
+    !payload.messages.some(m => m.role === 'tool' && m.tool_call_id === 'successor-probe');
+  const gate = first ? 'release-model' : successor ? 'release-successor-model' : undefined;
+  if (gate) while (!existsSync(gate) && !res.destroyed) await delay(5);
   if (res.destroyed) return;
   if (first && existsSync('force-retry')) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Rate limit exceeded (loopback)', type: 'rate_limit_error', code: 'rate_limit_exceeded' } }));
-  } else reply(res, first && !existsSync('no-initial-tool'));
+  } else {
+    const probe = id => ({ id, name: 'dispatch_probe', args: { scope: 'different-directory', operation: 'not_classified' } });
+    let tool = first && !existsSync('no-initial-tool') ? probe('tool-probe') : undefined;
+    if (existsSync('detached-command')) {
+      if (first) tool = { id: 'command-fixture', name: 'e_command', args: { command: 'printf DETACHED_COMMAND_RAN', timeout: 5 } };
+      else if (successor) tool = probe('successor-probe');
+    }
+    reply(res, tool);
+  }
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -92,7 +103,13 @@ writeFileSync(join(profile, 'models.json'), JSON.stringify({ providers: { 'dispa
 } } }));
 const tool = join(root, 'dispatch_probe.mjs');
 writeFileSync(tool, `import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 export default function(pi) {
+  if (existsSync('detached-command')) pi.on('tool_execution_start', async event => {
+    if (event.toolName === 'bash' && event.parentToolCallId === 'command-fixture') {
+      while (!existsSync('release-nested-bash')) await delay(5);
+    }
+  });
   pi.registerTool({ name:'dispatch_probe', label:'Probe', description:'Record a local one-time tool call',
     parameters:{type:'object', properties:{scope:{type:'string'}, operation:{type:'string'}}, required:['scope','operation']},
     async execute(_id, args, signal, _update, ctx) {

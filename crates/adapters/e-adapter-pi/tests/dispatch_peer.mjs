@@ -21,7 +21,21 @@ const extension = process.argv.find(arg => arg.endsWith('pie-permission.mjs'));
 const tag = extension && readFileSync(extension, 'utf8').match(/const title = "([^"]+)"/)[1];
 
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\n');
-if (tag) out({ type:'extension_ui_request', id:'boot', method:'setStatus', statusKey:tag+'-ready', statusText:sessionId });
+const statusNotice = (suffix, statusText) => out({ type:'extension_ui_request', id:'notice', method:'setStatus', statusKey:tag + suffix, statusText });
+if (tag) statusNotice('-ready', sessionId);
+if (existsSync('simulate-callback-failure')) {
+  statusNotice('-bridge', sessionId);
+  void (async () => {
+    while (!existsSync('start-callback')) await delay(5);
+    const callback = {task_id:'b'.repeat(32), receipt:'c'.repeat(32), session:sessionId};
+    statusNotice('-callback', JSON.stringify(callback));
+    out({type:'compaction_start', reason:'threshold'});
+    statusNotice('-callback-failed', JSON.stringify({...callback, receipt:'d'.repeat(32)}));
+    out({type:'compaction_end', reason:'threshold', aborted:true});
+    while (!existsSync('fail-callback')) await delay(5);
+    statusNotice('-callback-failed', JSON.stringify(callback));
+  })();
+}
 const response = (command, data, success = true) => out({ type: 'response', id: command.id, command: command.type, success, data });
 const notify = message => out({ type:'extension_ui_request', id: 'notice', method:'notify', message });
 const oauthUrl = 'http://127.0.0.1:1/no-browser-is-launched';

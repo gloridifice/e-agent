@@ -250,6 +250,12 @@ impl Protocol for Pi {
                 observed_revision: 0,
             });
         }
+        if state.background_blocks(slot) {
+            return Err(Refusal::Unavailable {
+                reason: HoldReason::Busy,
+                observed_revision: 0,
+            });
+        }
         if slot == Slot::Branch && scope != Some(&Scope::Control) {
             return fail("Missing Pi branch preparation authorization");
         }
@@ -297,6 +303,9 @@ impl Protocol for Pi {
     }
 
     fn permitted(state: &State, key: Attempt, slot: Slot, step: u64) -> bool {
+        if state.background_blocks(slot) {
+            return false;
+        }
         if state.execution != ExecutionBoundary::Native
             && !matches!(
                 slot,
@@ -583,6 +592,13 @@ fn current_state<'a>(record: &'a RpcRecord, session: &str) -> Option<&'a Value> 
         && record.string("command") == Some("get_state")
         && data.get("sessionId").and_then(Value::as_str) == Some(session))
     .then_some(data)
+}
+
+impl State {
+    fn background_blocks(&self, slot: Slot) -> bool {
+        matches!(slot, Slot::Branch | Slot::Reload | Slot::McpSave)
+            && self.review.background_active()
+    }
 }
 
 fn handled(record: &RpcRecord) -> bool {

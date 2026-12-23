@@ -54,16 +54,20 @@ pub(super) fn encode(id: String, response: ExtensionUiResponse) -> Result<Vec<u8
 }
 
 impl State {
+    pub fn tracks(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| {
+            self.pending.as_ref().is_some_and(|p| p.key.request == id)
+                || self.refusals.values().any(|pending| pending.id == id)
+        })
+    }
+
     pub fn refuse(&mut self, record: &RpcRecord) -> Result<Effects> {
         let id = record
             .string("id")
             .filter(|id| identity(id))
             .ok_or_else(uncertain)?;
         // An ambiguous duplicate cannot safely be answered, not even negatively.
-        if self.pending.as_ref().is_some_and(|p| p.key.request == id)
-            || self.refusals.len() >= e_runtime::CONTROL_CAPACITY
-            || self.refusals.values().any(|pending| pending.id == id)
-        {
+        if self.tracks(Some(id)) {
             return Err(uncertain());
         }
         let token = self.queue_refusal(RefusalFrame {

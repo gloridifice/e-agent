@@ -34,6 +34,14 @@ impl Worker {
             .display()
             .to_string()];
         launch.shared_extension_ui = shared;
+        if markers.contains(&"simulate-callback-failure") {
+            launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+                "http://127.0.0.1:1/tasks".into(),
+                "a".repeat(64),
+                true,
+                vec!["pi"],
+            ));
+        }
         launch.session_dir = Some(root.path().join("sessions"));
         Self::launch(instance, root, launch).await
     }
@@ -268,6 +276,34 @@ async fn dispatch_stop_refuses_the_owned_extension_prompt_after_abort_write() {
     worker.prompt(3, "after-stop").await;
     worker.interrupt(4, RunKey(run.0 + 1)).await;
     worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_callback_failure_after_pre_start_compaction_retires_without_replay() {
+    let mut worker = Worker::scripted(70, true, &["simulate-callback-failure"]).await;
+    std::fs::write(worker.root.path().join("start-callback"), []).unwrap();
+    let run = worker
+        .until(|p| matches!(p.fact, Fact::NativeRun))
+        .await
+        .key
+        .unwrap();
+    worker.until(|p| p.key == Some(run) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) if matches!(record.fact, TimelineFact::AutoCompactionFinished { .. }))).await;
+    std::fs::write(worker.root.path().join("fail-callback"), []).unwrap();
+    worker
+        .until(|p| p.key == Some(run) && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_))))
+        .await;
+    assert_eq!(
+        worker.runtime.join().await.unwrap_err().kind,
+        e_runtime::RuntimeErrorKind::Uncertain
+    );
+    assert!(!worker.seen.iter().any(|p| matches!(
+        evidence(p),
+        Some(RuntimeEventKind::CallbackInput { .. } | RuntimeEventKind::NativeControlFinished)
+    )));
+    assert!(!worker
+        .writes()
+        .iter()
+        .any(|frame| frame["type"] == "prompt"));
 }
 
 #[tokio::test]
@@ -925,17 +961,15 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
     worker.runtime.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection() {
-    use e_runtime::shared_session::NativeControl;
-    let mut worker = Worker::start(1, true).await;
-    let control = RuntimeCommand::NativeControl;
+async fn set_fixture_compaction_route(worker: &mut Worker) {
     worker.authorized(
         1,
-        control(NativeControl::SetCompactionModel {
-            provider: "fixture".into(),
-            model: "updated".into(),
-        }),
+        RuntimeCommand::NativeControl(
+            e_runtime::shared_session::NativeControl::SetCompactionModel {
+                provider: "fixture".into(),
+                model: "updated".into(),
+            },
+        ),
         Target::BindingOnly,
         Scope::Control,
     );
@@ -950,9 +984,16 @@ async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection
         serde_json::from_str::<Value>(&config).unwrap()["model"],
         "updated"
     );
+}
+
+#[tokio::test]
+async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection() {
+    use e_runtime::shared_session::NativeControl;
+    let mut worker = Worker::start(1, true).await;
+    set_fixture_compaction_route(&mut worker).await;
     worker.authorized(
         2,
-        control(NativeControl::Compact {
+        RuntimeCommand::NativeControl(NativeControl::Compact {
             instructions: "loopback".into(),
         }),
         Target::BindingOnly,
@@ -988,6 +1029,58 @@ async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection
         .any(|frame| frame["type"] == "set_thinking_level" && frame["level"] == "high"));
     let run = worker.prompt(5, "after-compaction").await;
     worker.interrupt(6, run).await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_compaction_stop_can_overtake_the_native_start_notice() {
+    use e_runtime::shared_session::NativeControl;
+    let mut worker = Worker::scripted(71, true, &["hold-compaction-start"]).await;
+    set_fixture_compaction_route(&mut worker).await;
+    worker.authorized(
+        2,
+        RuntimeCommand::NativeControl(NativeControl::Compact {
+            instructions: String::new(),
+        }),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    let run = worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(2)) && matches!(p.fact, Fact::Reserved)
+        })
+        .await
+        .key
+        .unwrap()
+        .run
+        .unwrap();
+    worker.saw_write(|frame| frame["type"] == "compact").await;
+    worker
+        .sender()
+        .try_interrupt(OperationId(3), Target::Run(run))
+        .unwrap();
+    std::fs::write(worker.root.path().join("release-compaction-start"), []).unwrap();
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(3))
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    assert!(worker
+        .seen
+        .iter()
+        .any(|p| p.key.is_some_and(|k| k.operation == OperationId(2))
+            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))));
+    worker.send(4, AgentRequest::ModelGet, Target::BindingOnly);
+    worker.until(|p| p.key.is_some_and(|k| k.operation == OperationId(4)) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Models { current: Some(route), .. }))) if route.model == "initial" && route.reasoning_effort.as_deref() == Some("low"))).await;
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|frame| frame["type"] == "abort")
+            .count(),
+        1
+    );
     worker.runtime.shutdown().await.unwrap();
 }
 
@@ -1587,10 +1680,202 @@ async fn dispatch_installed_pi_branch_has_one_claimant() {
     );
 }
 
+async fn read_bridge_request(conn: &mut tokio::net::TcpStream, token: &str) -> Value {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    loop {
+        let mut bytes = [0u8; 2048];
+        let n = conn.read(&mut bytes).await.unwrap();
+        assert!(n > 0 && buffer.len() < 16 * 1024);
+        buffer.extend_from_slice(&bytes[..n]);
+        if let Some((headers, body)) = std::str::from_utf8(&buffer).unwrap().split_once("\r\n\r\n")
+        {
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {token}")));
+            if let Ok(json) = serde_json::from_str(body) {
+                return json;
+            }
+        }
+    }
+}
+
+async fn bridge_reply(conn: &mut tokio::net::TcpStream, value: Value) {
+    use tokio::io::AsyncWriteExt;
+    let body = value.to_string();
+    conn.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi and native Bash, loopback only"]
+async fn dispatch_installed_pi_detached_bash_needs_a_binding_scoped_one_time_grant() {
+    use tokio::io::AsyncReadExt;
+    let bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "a".repeat(64);
+    let url = format!("http://{}/tasks", bridge.local_addr().unwrap());
+    let task = "b".repeat(32);
+    let (completed, output) = tokio::sync::oneshot::channel();
+    let server = {
+        let token = token.clone();
+        let task = task.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = bridge.accept().await.unwrap();
+                let request = read_bridge_request(&mut conn, &token).await;
+                match request["action"].as_str() {
+                    Some("receive" | "command_watch") => {
+                        tokio::spawn(async move {
+                            let _ = conn.read_u8().await;
+                        });
+                    }
+                    Some("command") => {
+                        assert_eq!(request["call_id"], "command-fixture");
+                        bridge_reply(
+                            &mut conn,
+                            serde_json::json!({"task_id":task,"execute":true}),
+                        )
+                        .await;
+                    }
+                    Some("command_output") => {
+                        assert_eq!(request["task_id"], task);
+                        bridge_reply(&mut conn, serde_json::json!({})).await;
+                        if request["finished"] == true {
+                            completed.send(request).unwrap();
+                            break;
+                        }
+                    }
+                    other => panic!("unexpected bridge request {other:?}"),
+                }
+            }
+        })
+    };
+    let root = tempfile::tempdir().unwrap();
+    for marker in ["detached-command", "release-model"] {
+        std::fs::write(root.path().join(marker), []).unwrap();
+    }
+    let mut launch = installed_launch(root.path());
+    launch.shared_extension_ui = true;
+    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+        url,
+        token,
+        true,
+        vec!["pi"],
+    ));
+    let mut worker = Worker::launch(67, root, launch).await;
+    worker.prompt(1, "DETACHED_PARENT").await;
+    approve_installed_tool(&mut worker, 2).await;
+    worker.until(settled).await;
+    worker.authorized(
+        3,
+        RuntimeCommand::NativeControl(e_runtime::shared_session::NativeControl::Reload),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(3))
+                && matches!(
+                    p.fact,
+                    Fact::Refused(Refusal::Unavailable {
+                        reason: HoldReason::Busy,
+                        ..
+                    })
+                )
+        })
+        .await;
+    let successor = worker.prompt(4, "DETACHED_SUCCESSOR").await;
+    std::fs::write(worker.root.path().join("release-nested-bash"), []).unwrap();
+    let background = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { label, .. }))) if label == "Pi: bash")).await;
+    let owner = background.key.unwrap();
+    assert_eq!(
+        owner,
+        DecisionKey::background_tool(worker.runtime.binding(), String::new()).owner
+    );
+    let review = tool_review(&background);
+    assert!(review
+        .fields
+        .iter()
+        .any(|field| field.label == "Background task" && field.value == task));
+    assert!(
+        matches!(&review.automation, Some(ToolOperation::Command { line, .. }) if line == "printf DETACHED_COMMAND_RAN")
+    );
+    let approval = || {
+        RuntimeCommand::Agent(AgentRequest::DecideApproval {
+            key: review.key.clone(),
+            decision: ApprovalDecision::Approve,
+        })
+    };
+    let decision = Scope::Decision(DecisionKey::background_tool(
+        owner.binding,
+        review.key.request_id.clone(),
+    ));
+    worker.authorized(5, approval(), Target::Run(successor), decision.clone());
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(5))
+                && matches!(p.fact, Fact::Refused(_))
+        })
+        .await;
+    worker.authorized(6, approval(), Target::BindingOnly, decision.clone());
+    let result = tokio::time::timeout(Duration::from_secs(8), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["output"], "DETACHED_COMMAND_RAN");
+    assert_eq!(result["exit_code"], 0);
+    server.await.unwrap();
+    std::fs::write(worker.root.path().join("release-successor-model"), []).unwrap();
+    let next = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { label, .. }))) if label == "Pi: dispatch_probe")).await;
+    assert_eq!(next.key.unwrap().run, Some(successor));
+    worker.authorized(7, approval(), Target::BindingOnly, decision);
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(7))
+                && matches!(p.fact, Fact::Refused(_))
+        })
+        .await;
+    assert!(!worker.root.path().join("approved-tool.json").exists());
+    worker.interrupt(8, successor).await;
+    assert!(!worker.root.path().join("approved-tool.json").exists());
+    worker.runtime.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "installed Pi loopback only"]
-async fn dispatch_installed_pi_opens_an_owned_callback_without_a_host_prompt() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+async fn dispatch_installed_pi_compacts_before_an_owned_callback_without_a_host_prompt() {
+    use tokio::io::AsyncReadExt;
+    let root = tempfile::tempdir().unwrap();
+    for marker in ["callback-seed", "release-model", "no-initial-tool"] {
+        std::fs::write(root.path().join(marker), []).unwrap();
+    }
+    let mut launch = installed_launch(root.path());
+    launch.shared_extension_ui = true;
+    let mut seed = Worker::launch(68, root, launch.clone()).await;
+    for (id, text) in [
+        (1, "OLDER_CALLBACK_CONTEXT ".repeat(60)),
+        (2, "LATEST_CALLBACK_CONTEXT ".repeat(60)),
+    ] {
+        seed.prompt(id, &text).await;
+        seed.until(settled).await;
+    }
+    seed.runtime.shutdown().await.unwrap();
+    let root = seed.root;
+    std::fs::remove_file(root.path().join("callback-seed")).unwrap();
+    std::fs::write(root.path().join("callback-autocompact"), []).unwrap();
+    let session = std::fs::read_dir(root.path().join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap();
+    launch.session = Some(session.to_str().unwrap().to_owned());
     let bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let token = "a".repeat(64);
     let url = format!("http://{}/tasks", bridge.local_addr().unwrap());
@@ -1603,22 +1888,7 @@ async fn dispatch_installed_pi_opens_an_owned_callback_without_a_host_prompt() {
         let receipt = "c".repeat(32);
         loop {
             let (mut conn, _) = bridge.accept().await.unwrap();
-            let mut buffer = Vec::new();
-            let request: Value = loop {
-                let mut bytes = [0u8; 2048];
-                let n = conn.read(&mut bytes).await.unwrap();
-                assert!(n > 0 && buffer.len() < 8192);
-                buffer.extend_from_slice(&bytes[..n]);
-                let text = std::str::from_utf8(&buffer).unwrap();
-                if let Some((headers, body)) = text.split_once("\r\n\r\n") {
-                    assert!(headers
-                        .to_ascii_lowercase()
-                        .contains(&format!("authorization: bearer {expected}")));
-                    if let Ok(json) = serde_json::from_str(body) {
-                        break json;
-                    }
-                }
-            };
+            let request = read_bridge_request(&mut conn, &expected).await;
             let value = match request["action"].as_str() {
                 Some("receive") => {
                     let Some(trigger) = delivery.take() else {
@@ -1639,29 +1909,16 @@ async fn dispatch_installed_pi_opens_an_owned_callback_without_a_host_prompt() {
                 }
                 other => panic!("unexpected bridge request {other:?}"),
             };
-            let body = value.to_string();
-            conn.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
+            bridge_reply(&mut conn, value).await;
         }
     });
-    let mut worker = installed_worker_with_bridge(
-        false,
-        Some(e_adapter_pi::process::PiAppBridge::with_targets(
-            url,
-            token,
-            true,
-            vec!["pi"],
-        )),
-    )
-    .await;
-    std::fs::write(worker.root.path().join("release-model"), "release").unwrap();
+    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+        url,
+        token,
+        true,
+        vec!["pi"],
+    ));
+    let mut worker = Worker::launch(69, root, launch).await;
     give.send(()).unwrap();
     let run = worker
         .until(|p| matches!(p.fact, Fact::NativeRun))
@@ -1672,7 +1929,7 @@ async fn dispatch_installed_pi_opens_an_owned_callback_without_a_host_prompt() {
         .until(|p| matches!(evidence(p), Some(RuntimeEventKind::CallbackInput { .. })))
         .await;
     assert_eq!(input.key, Some(run));
-    approve_installed_tool(&mut worker, 1).await;
+    assert!(worker.seen.iter().any(|p| p.key == Some(run) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) if matches!(record.fact, TimelineFact::AutoCompactionFinished { .. }))));
     worker
         .until(|p| {
             p.key == Some(run)
@@ -1712,13 +1969,7 @@ async fn approve_installed_tool(worker: &mut Worker, operation: u64) {
             )
         })
         .await;
-    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
-        review: Some(review),
-        ..
-    }))) = evidence(&tool)
-    else {
-        unreachable!()
-    };
+    let review = tool_review(&tool);
     assert!(matches!(review.automation, Some(ToolOperation::Native)));
     assert!(!worker.root.path().join("approved-tool.json").exists());
     let key = review.key.clone();
@@ -1746,4 +1997,14 @@ async fn approve_installed_tool(worker: &mut Worker, operation: u64) {
             None,
         )
         .unwrap();
+}
+
+fn tool_review(projection: &Projection) -> &e_runtime::ApprovalReview {
+    match evidence(projection) {
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+            review: Some(review),
+            ..
+        }))) => review,
+        _ => panic!("expected Pi tool review, got {projection:?}"),
+    }
 }

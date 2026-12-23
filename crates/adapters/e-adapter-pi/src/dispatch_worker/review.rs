@@ -68,6 +68,9 @@ impl State {
             p.session == session && p.live() && p.answer.is_some_and(|(answer, _)| answer == key)
         })
     }
+    pub fn background_active(&self) -> bool {
+        !self.commands.is_empty()
+    }
     pub fn background_tool(&self, record: &RpcRecord) -> bool {
         matches!(
             record.kind.as_str(),
@@ -269,9 +272,14 @@ fn background_approval(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
-    state
-        .open_review(view.binding(), None, &d.wire.session, record)
-        .or_else(|_| reverse.refuse(record))
+    if reverse.tracks(record.string("id")) {
+        return Err(uncertain());
+    }
+    match state.open_review(view.binding(), None, &d.wire.session, record) {
+        Ok(effects) => Ok(effects),
+        Err(_) if !state.tracks(record.string("id")) => reverse.refuse(record),
+        Err(error) => Err(error),
+    }
 }
 
 fn approval_key(key: &DecisionKey) -> ApprovalKey {
