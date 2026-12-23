@@ -1,0 +1,32 @@
+# Independent stage 4: Windows Desktop offline rerun
+
+**Machine: 53 passed, 0 failed, 0 blocked. Visual: 52 accepted, 1 issue, 0 unreviewable.** This is a complete new run on clean `0956a2e7f51c3ead8ca68b62e447102543842f1f`, not the union of the [initial audit](independent-acceptance.md) and the [repair rerun](stage-3-repair.md). The old failure record is unchanged. The current Pi history Preview issue prevents a clean visual verdict; the history tool calls and answer passed.
+
+## Evidence and method
+
+Private evidence root: `D:/MyProjects/Rust/e-agent-tui_worktrees/waf-stage4-0956a2e7/`. Preserve the stock outputs and original PNGs locally; they contain local paths. Rebuilt the hidden Windows GPUI Desktop and its sibling service with `node tools/desktop-accept.mjs build`, ran `doctor`, generated a fresh `plan --mode offline --suite full`, then ran that plan without filters. Node 24.21.0, Cargo 1.99.1, FFmpeg 8.1.1, GPUI `1ea6eb95`, native frames 2400 × 1600 at scale 2. Staged build digest `894c02318037f5b86082ad09ee03a5345e3478c252a7b74aa2e475fe7b68ab08`. Installed CLIs used disposable profiles and loopback endpoints only.
+
+- `offline/plan.json` and `offline/desktop-qa-PejEZN/{summary.json,report.md,events.jsonl,screenshots/,review.json}` contain the complete plan, unchanged machine outcomes, 53 original runner composites and individual visual verdicts for all 197 numbered tiles. All PNG hashes matched the machine summary and all scheduled IDs matched the original full plan. Stock evidence does not retain the intermediate full-size frames; the separate pointer and Preview reproductions below do.
+- `review-machine-failed.json` was empty of failed cases before visual review. `review-failed.json` and `review-all.json` include the visual verdicts without changing machine results. `desktop-crosscheck.log` lists each requested case, observed route confirmations and DSH endpoint counts. The stock plan separately excludes 28 unsupported and 14 out-of-plan cases. That includes other native agents, unplanned task combinations and absent workflows, not another 42 passes.
+- Pi confirmed `acceptance/baseline` (effort normalized to `off`); Codex `offline/gpt-5.5` (no explicit effort); DSH parents `deepseek-official/deepseek-v4-flash` low. A missing confirmation in a negative case is not a confirmed route. Scratch removal succeeded in all 53 cases; deletion alone does not prove owned process exit.
+
+## Workflows observed
+
+| Workflow | Outcome in the new full run |
+| --- | --- |
+| Consecutive Pi decisions in Full access | `tools-pi` showed read `marker.txt` → write and edit `result.txt` → Bash `grep`; the fixture verified the resulting file, matching marker and final reply. The Bash Preview matches the operand and edited result. `guard-pi` refused three unplanned launches before `QA_REFUSED`. Neither scenario reproduced the old overlap/binding failure. |
+| Pi steering and subsequent ordinary send | `steering-pi` showed ASAP ahead of AfterTurn, a confirmation, then only the original AfterTurn survivor. The file answer, companion `QA_FOLLOW_OK` and ordinary `QA_NEXT` appeared in that order. The model fixture rejects a withdrawn `QA_WITHDRAW` in later requests. |
+| Handoff and independent chat switching | All six directed same-chat handoff/return and six queued handoff cases passed. In `handoff-pi-dsh`, the fixture deleted the source file after the Pi read; the destination made one DSH loopback request and both destinations recalled the same marker with only the original tool visible. Pending route was distinct from the confirmed notice. Three independent chat switches restored only the original draft and transcript on return. The rejected candidate showed a non-retried failed send while preserving the Pi transcript. |
+| DSH permissions and delegation | Actual DSH Manual denial targeted the synthetic shell write; no file effect, then a fresh answer. Pi→DSH and DSH→DSH used a native-default child, without changing the exact DSH parent. DSH→Pi and DSH→Codex completed with their own route and marker. DSH→DSH produced one completion, one cancellation and two distinct parallel completions, all consumed; the fast cancellation already appeared terminal in its admission capture. |
+| Other task outcomes | Pi command success, exit 7, timeout, cancellation and paused wake-up displayed the expected returns. Pi independent spawn created a separate session without a child result row. Old Pi child results in `late-pi-codex` and `late-pi-dsh` stayed `Unreconciled`, not replayed on the new binding. |
+
+## Remaining visual issue
+
+`history-pi`, tile 4: after `e_history_search` and `e_history_read` returned the right marker and the chat settled, the selected `e_history_read` Preview still displayed “Preparing · 41 characters.” The separate fresh reproduction, `history-preview/{01-settled.png,02-settled-later.png,events.jsonl}`, retained the false preparation label after another 2.5 seconds with a settled chat and the correct answer. This is a visible lifecycle inconsistency, not a claim that the model-facing history lookup failed. No cause or baseline regression attribution established. Keep the stock machine pass and the visual issue separate.
+
+## Additional handoff, cleanup and pointer evidence
+
+- `handoff-process/desktop-qa-j6217c/`: three new executions (Pi→DSH→Pi, DSH→Pi→DSH, rejected Pi→Codex), all machine pass and all 15 tiles accepted. `handoff-process/processes.jsonl` independently sampled the runner's descendant processes by PID and creation time: 58 identities, none still running at end. This complements scratch deletion, but polling does not establish every short-lived process or native cancellation fence. The production Windows DSH cleanup gate is a separate test.
+- `desktop-queue-pointer-focused/`: reviewed five original screenshots. Hovered and clicked the non-tail AfterTurn row's removal button while Pi steering was active. The other AfterTurn and steer remained. The main Stop button cleared both classes, reported the steer uncertain rather than replaying it, then a new `QA_NEXT` worked in the same chat. A separate native companion follow-up also settled; neither removed prompt appeared. Hidden child status matched its PID and scratch cleanup succeeded. No live managed child and background command coexist in this pointer case.
+
+No product or acceptance-tool source changes. No provider account, paid inference, trust, installation, login, hosted game or Playwright MCP run. The six-agent hosted audit remains separately blocked.
