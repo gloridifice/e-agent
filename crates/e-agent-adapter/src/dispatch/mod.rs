@@ -68,6 +68,16 @@ pub trait Protocol: Send + Sync + 'static {
     /// Upper bound including heap payloads. The adapter owns native payload bounds.
     fn bytes(fact: &Fact) -> usize;
     fn permitted(state: &Self::State, key: Attempt, slot: Slot, step: u64) -> bool;
+    /// Independent restoration authority. Validate the exact encoded recovery action
+    /// against the saved obligation and current private route. Never a user mutation.
+    fn permit_recovery(
+        _state: &Self::State,
+        _step: Step,
+        _baseline: &Self::Baseline,
+        _frame: &[u8],
+    ) -> bool {
+        false
+    }
     /// Consume a binding-private, single-use refusal for an exact inbound call.
     /// Recheck that the call still needs a negative response. Never return a grant.
     fn take_refusal(_state: &mut Self::State, _token: u64) -> Result<Option<Vec<u8>>> {

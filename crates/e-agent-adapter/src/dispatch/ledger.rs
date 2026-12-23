@@ -28,6 +28,7 @@ pub(super) struct Queued {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Exchange,
+    Recovery,
     Prompt(BackendId, Option<Instant>),
     OneWay,
     Answer,
@@ -505,7 +506,18 @@ impl<P: Protocol> Ledger<P> {
         }
         Ok(parent)
     }
-    pub fn commit(&mut self, step: Step, now: Instant) -> Result<bool> {
+    fn release_pending(&mut self) -> Result<()> {
+        if let Some(key) = self.gate.foreground() {
+            let owner = self.owner(key)?;
+            if self.gate.ready(owner).map_err(fault)? {
+                if let Some(fact) = self.entries.get_mut(&key.operation).unwrap().pending.take() {
+                    self.finish(owner, fact)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn commit(&mut self, step: Step, now: Instant, bytes: &[u8]) -> Result<bool> {
         let Ok(owner) = self.gate.can_commit(step) else {
             if let Some(o) = self.gate.owner(step.key).filter(|o| {
                 self.gate.current_step(*o) == Ok(step) && self.gate.phase(*o) == Ok(Phase::Queued)
@@ -518,8 +530,14 @@ impl<P: Protocol> Ledger<P> {
         let e = self.entries.get_mut(&id).ok_or_else(uncertain)?;
         if self.slots[&id] == Slot::Withdraw && e.auth.is_none()
             || e.due().is_some_and(|d| d <= now)
-            || !P::permitted(&self.state, step.key, self.slots[&id], step.number)
-            || e.auth.as_mut().is_some_and(|a| !a.commit(step.key))
+            || if e.mode == Mode::Recovery {
+                !e.restoration
+                    .as_ref()
+                    .is_some_and(|r| P::permit_recovery(&self.state, step, &r.baseline, bytes))
+            } else {
+                !P::permitted(&self.state, step.key, self.slots[&id], step.number)
+                    || e.auth.as_mut().is_some_and(|a| !a.commit(step.key))
+            }
         {
             self.finish(owner, Fact::Refused(Refusal::Failed(invalid())))?;
             return Ok(false);
@@ -551,9 +569,9 @@ impl<P: Protocol> Ledger<P> {
         }
         let now = Instant::now();
         match write {
-            Write::Operation(step, bytes) => {
-                Ok(self.commit(step, now)?.then_some((Some(step), bytes)))
-            }
+            Write::Operation(step, bytes) => Ok(self
+                .commit(step, now, &bytes)?
+                .then_some((Some(step), bytes))),
             Write::Refusal { token, stop } => {
                 if stop.is_some_and(|key| {
                     self.stop
@@ -801,6 +819,7 @@ impl<P: Protocol> Ledger<P> {
             }
             self.finish(owner, fact)?;
         }
+        self.release_pending()?;
         self.out.push::<P>(ready, &[])?;
         Ok(wake)
     }
@@ -909,6 +928,7 @@ impl<P: Protocol> Context<P> {
             let mut l = self.0.ledger.lock().map_err(|_| uncertain())?;
             let start = l.out.checkpoint();
             let result = f(&mut l).and_then(|v| {
+                l.release_pending()?;
                 l.out.combine(start)?;
                 Ok(v)
             });
@@ -1191,7 +1211,12 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             if matches!((mode, answer), (Mode::Answer, false) | (Mode::OneWay, true)) {
                 return Ok(None);
             }
-            let step = match l.gate.queue(self.owner) {
+            let queued = if mode == Mode::Recovery {
+                l.gate.queue_recovery(self.owner)
+            } else {
+                l.gate.queue(self.owner)
+            };
+            let step = match queued {
                 Ok(s) => s,
                 Err(Fault::Stale) => return Ok(None),
                 Err(_) => return Err(uncertain()),
@@ -1264,6 +1289,29 @@ impl<P: Protocol, Q> OpLease<P, Q> {
             },
             Err(e) => self.fail(e),
         }
+    }
+    /// Close the selection window first; wake on child release, not on a later frame.
+    pub async fn wait_for_recovery(&self) -> Result<()> {
+        loop {
+            let wake = self.ctx.0.evidence.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            if self.ctx.inspect(|l| {
+                if l.gate.fenced() || l.retiring {
+                    return Err(uncertain());
+                }
+                l.gate.recovery_ready(self.owner).map_err(fault)
+            })?? {
+                return Ok(());
+            }
+            wake.await;
+        }
+    }
+    pub async fn recover(&mut self, frame: Frame<P>) -> Result<()> {
+        self.stage(frame, false, Mode::Recovery)
+            .await?
+            .await
+            .map_err(|_| uncertain())
     }
     /// Resolves on qualified evidence, never on a local write receipt.
     pub async fn exchange(&mut self, frame: Frame<P>) -> Result<()> {

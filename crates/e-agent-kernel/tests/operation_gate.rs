@@ -50,6 +50,40 @@ fn a_partial_route_never_releases_the_next_prompt_or_permission() {
     assert!(g.reserve(Id(5), binding, Class::Foreground).is_ok());
 }
 #[test]
+fn stop_only_permits_the_saved_route_owner_after_its_selection_drains() {
+    let mut g = gate();
+    let parent = g
+        .reserve(Id(1), Target::BindingOnly, Class::Compaction)
+        .unwrap();
+    let run = Target::Run(parent.key.run.unwrap());
+    g.restoration(parent, true).unwrap();
+    assert!(g.queue_recovery(parent).is_err());
+    let override_step = g.queue(parent).unwrap();
+    g.commit(override_step).unwrap();
+    g.prove(override_step).unwrap();
+    g.selection_window(parent, true).unwrap();
+    let child = g.reserve(Id(2), run, Class::Selection(Id(1))).unwrap();
+    let selection = g.queue(child).unwrap();
+    g.commit(selection).unwrap();
+    let stop = g.reserve(Id(3), run, Class::Stop).unwrap();
+    assert!(g.selection_window(parent, true).is_err());
+    assert!(g.queue_recovery(stop).is_err());
+    assert!(g.queue_recovery(parent).is_err());
+    g.prove(selection).unwrap();
+    g.release(child, false).unwrap();
+    g.candidate(parent, Settlement::Run, &[]).unwrap();
+    assert!(g.queue(parent).is_err());
+    assert!(g.recovery_ready(parent).unwrap());
+    let restore = g.queue_recovery(parent).unwrap();
+    g.commit(restore).unwrap();
+    g.prove(restore).unwrap();
+    assert!(g.release(parent, false).is_err());
+    g.restoration(parent, false).unwrap();
+    assert!(g.queue_recovery(parent).is_err());
+    g.release(parent, false).unwrap();
+    assert!(g.queue(stop).is_err());
+}
+#[test]
 fn a_stop_fences_unwritten_grants_and_settlement_waits_for_both_receipts() {
     let mut g = gate();
     let prompt = g

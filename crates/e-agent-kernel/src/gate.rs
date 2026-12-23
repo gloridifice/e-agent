@@ -57,6 +57,7 @@ struct Entry {
     window: bool,
     requires: HashSet<Step>,
     restoring: bool,
+    recovery_step: bool,
     candidate: bool,
 }
 impl Entry {
@@ -181,8 +182,12 @@ impl OperationGate {
         }
     }
     pub fn selection_window(&mut self, owner: Owner, open: bool) -> Result<()> {
+        if open && self.stopping.is_some() {
+            return Err(Fault::Stale);
+        }
         let e = self.entry(owner)?;
-        if e.class != Class::Compaction || open && !e.restoring {
+        if e.class != Class::Compaction || open && (!e.restoring || e.candidate || e.recovery_step)
+        {
             return Err(Fault::Invalid);
         }
         e.window = open;
@@ -221,6 +226,9 @@ impl OperationGate {
             Stop => {
                 let r = run.ok_or(Fault::Conflict(HoldReason::NoForeground))?;
                 self.stopping = Some(r);
+                if let Some(key) = fg {
+                    self.entries.get_mut(&key.operation).unwrap().window = false;
+                }
                 self.decisions.clear();
             }
             Steer => {
@@ -309,12 +317,16 @@ impl OperationGate {
                 window: false,
                 requires: HashSet::new(),
                 restoring: false,
+                recovery_step: false,
                 candidate: false,
             },
         );
         Ok(owner)
     }
     pub fn restoration(&mut self, owner: Owner, required: bool) -> Result<()> {
+        if required && self.stopping.is_some() {
+            return Err(Fault::Stale);
+        }
         let e = self.entry(owner)?;
         if !matches!(
             e.class,
@@ -327,20 +339,36 @@ impl OperationGate {
         Ok(())
     }
     pub fn queue(&mut self, owner: Owner) -> Result<Step> {
-        self.writable(owner)?;
+        self.queue_step(owner, false)
+    }
+    pub fn queue_recovery(&mut self, owner: Owner) -> Result<Step> {
+        self.queue_step(owner, true)
+    }
+    fn queue_step(&mut self, owner: Owner, recovery: bool) -> Result<Step> {
+        self.writable(owner, recovery)?;
         let e = self.entry(owner)?;
         if !matches!(e.phase, Phase::Reserved | Phase::Proven) {
             return Err(Fault::Invalid);
         }
         e.number = e.number.checked_add(1).ok_or(Fault::Exhausted)?;
         e.phase = Phase::Queued;
+        e.recovery_step = recovery;
         Ok(e.step())
     }
-    fn writable(&self, owner: Owner) -> Result<()> {
+    fn writable(&self, owner: Owner, recovery: bool) -> Result<()> {
         let e = self.check(owner)?;
+        if recovery
+            && (!e.restoring
+                || !e.effect
+                || e.window
+                || !matches!(e.class, Class::Compaction | Class::Mutation)
+                || self.stopping.is_some_and(|r| Some(r) != owner.key.run)
+                || self.has_selection(owner))
+        {
+            return Err(Fault::Stale);
+        }
         if self.fenced
-            || self.stopping.is_some() && e.class != Class::Stop
-            || e.candidate
+            || !recovery && (self.stopping.is_some() && e.class != Class::Stop || e.candidate)
             || e.class == Class::Stop && self.foreground().and_then(|k| k.run) != owner.key.run
         {
             return Err(Fault::Stale);
@@ -374,8 +402,8 @@ impl OperationGate {
     }
     pub fn can_commit(&self, step: Step) -> Result<Owner> {
         let o = self.owner(step.key).ok_or(Fault::Stale)?;
-        self.writable(o)?;
         let e = self.check(o)?;
+        self.writable(o, e.recovery_step)?;
         if e.phase != Phase::Queued || e.step() != step {
             return Err(Fault::Stale);
         }
@@ -395,6 +423,7 @@ impl OperationGate {
             return Err(Fault::Stale);
         }
         e.phase = Phase::Proven;
+        e.recovery_step = false;
         for entry in self.entries.values_mut() {
             entry.requires.remove(&step);
         }
@@ -437,15 +466,22 @@ impl OperationGate {
         e.requires.extend(needs.iter().copied());
         Ok(())
     }
+    fn has_selection(&self, owner: Owner) -> bool {
+        self.entries
+            .values()
+            .any(|other| matches!(other.class, Class::Selection(id) if id == owner.key.operation))
+    }
+    pub fn recovery_ready(&self, owner: Owner) -> Result<bool> {
+        let e = self.check(owner)?;
+        Ok(e.restoring && !e.window && !self.has_selection(owner) && e.phase == Phase::Proven)
+    }
     pub fn ready(&self, owner: Owner) -> Result<bool> {
         let e = self.check(owner)?;
         Ok(e.requires.is_empty()
             && !e.restoring
             && !e.window
             && (!matches!(e.class, Class::Foreground | Class::Compaction) || e.candidate)
-            && !self.entries.values().any(
-                |other| matches!(&other.class,Class::Selection(id) if *id==owner.key.operation),
-            ))
+            && !self.has_selection(owner))
     }
     /// A correlated negative native reply, not an admission, non-write or run end.
     pub fn rejected_before_admission(&mut self, step: Step) -> Result<Owner> {
