@@ -7,6 +7,7 @@ let stopped = false;
 let timestamp = 0;
 let printing;
 let pending;
+let compaction;
 let replies = 0;
 let model = 'initial';
 let effort = 'low';
@@ -33,7 +34,7 @@ for await (const line of input) {
   appendFileSync('writes.jsonl', JSON.stringify(command) + '\n');
   switch (command.type) {
     case 'get_state':
-      response(command, { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: false, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort });
+      response(command, { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: !!compaction, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort });
       break;
     case 'get_messages': response(command, {messages:[]}); break;
     case 'get_commands': response(command, {commands: [
@@ -130,7 +131,19 @@ for await (const line of input) {
         statusText:JSON.stringify({id:'tool/1', nonce:'11111111-2222-4333-a444-555555555555', allowed:command.confirmed})});
       end();
       break;
+    case 'compact':
+      if (compaction || model !== 'updated') process.exit(1);
+      compaction = command;
+      out({type:'compaction_start', reason:'manual'});
+      break;
     case 'abort':
+      if (compaction) {
+        out({type:'compaction_end', reason:'manual', aborted:true});
+        response(compaction, undefined, false);
+        compaction = undefined;
+        response(command);
+        break;
+      }
       if (!printing || stopped) process.exit(1);
       stopped = true;
       end(true);

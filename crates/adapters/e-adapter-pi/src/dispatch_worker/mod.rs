@@ -1,5 +1,8 @@
 //! Pi's staged worker. The ordered operation-batch consumer must be installed before cutover.
+mod branch;
+mod compact;
 mod foreground;
+mod local;
 mod reverse;
 mod review;
 mod route;
@@ -33,7 +36,11 @@ use crate::{
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_RECEIPT: usize = 2 * 1024 * 1024;
 
-pub(super) fn open(binding: Binding, launch: PiLaunchOptions) -> Result<RuntimeHandle> {
+pub(super) fn open(
+    binding: Binding,
+    launch: PiLaunchOptions,
+    compaction_path: Option<std::path::PathBuf>,
+) -> Result<RuntimeHandle> {
     launch.validate_execution()?;
     if launch.app_bridge.is_some() && (!launch.shared_extension_ui || launch.delegated_child) {
         return Err(rejected(
@@ -43,7 +50,7 @@ pub(super) fn open(binding: Binding, launch: PiLaunchOptions) -> Result<RuntimeH
     let table = table()?;
     Ok(e_runtime::spawn_dispatch_runtime(
         binding,
-        move |endpoint| transport::run(endpoint, table, launch),
+        move |endpoint| transport::run(endpoint, table, launch, compaction_path),
     ))
 }
 
@@ -54,6 +61,8 @@ fn budget(slot: Slot) -> Duration {
         Slot::Prompt | Slot::Command => Duration::from_secs(30),
         Slot::Steer | Slot::Withdraw => Duration::from_secs(15),
         Slot::Interrupt => Duration::from_secs(40),
+        Slot::Compact => Duration::from_secs(360),
+        Slot::Branch => Duration::from_secs(95),
         _ => Duration::from_secs(30),
     }
 }
@@ -64,6 +73,9 @@ struct State {
     execution: ExecutionBoundary,
     shared: bool,
     projector: PiAdapter,
+    local: Arc<local::Local>,
+    compact: compact::State,
+    branch: branch::State,
     run: foreground::State,
     steering: steering::State,
     review: review::State,
@@ -84,7 +96,9 @@ struct Domain<'a> {
 
 enum DomainState<'a> {
     Foreground(foreground::Domain<'a>),
-    Stop(&'a mut foreground::State),
+    Stop(&'a mut foreground::State, &'a mut compact::State),
+    Compact(compact::Domain<'a>),
+    Branch(branch::Domain<'a>),
     Steering(&'a mut steering::State),
     Review(&'a mut review::State),
     Reverse(&'a mut reverse::State),
@@ -109,6 +123,8 @@ enum Selector {
     BridgeReady,
     CallbackStart,
     CallbackMessage,
+    ManualCompaction,
+    BranchStatus,
     SteerStatus,
     SteerMessage,
     PrivateText,
@@ -134,7 +150,16 @@ impl Protocol for Pi {
                 reverse: &mut state.reverse,
                 steering: &state.steering,
             }),
-            Slot::Interrupt => DomainState::Stop(&mut state.run),
+            Slot::Interrupt => DomainState::Stop(&mut state.run, &mut state.compact),
+            Slot::Compact | Slot::CompactionRoute => DomainState::Compact(compact::Domain {
+                state: &mut state.compact,
+                projector: &mut state.projector,
+                local: &state.local,
+            }),
+            Slot::Branch => DomainState::Branch(branch::Domain {
+                state: &mut state.branch,
+                local: &state.local,
+            }),
             Slot::Steer | Slot::Withdraw => DomainState::Steering(&mut state.steering),
             Slot::ToolDecision => DomainState::Review(&mut state.review),
             Slot::Confirmation | Slot::Answers | Slot::CancelQuestions => {
@@ -144,6 +169,7 @@ impl Protocol for Pi {
             _ => DomainState::Route(route::Domain {
                 state: &mut state.route,
                 projector: &mut state.projector,
+                compact: &mut state.compact,
             }),
         };
         Domain {
@@ -174,6 +200,23 @@ impl Protocol for Pi {
             || slot == Slot::Attach && !state.route.can_attach()
         {
             return fail("Pi direct-session control is unavailable on this binding");
+        }
+        if slot == Slot::Interrupt && state.compact.finished(target) {
+            return Err(Refusal::Unavailable {
+                reason: HoldReason::NoForeground,
+                observed_revision: 0,
+            });
+        }
+        if slot == Slot::Branch && scope != Some(&Scope::Control) {
+            return fail("Missing Pi branch preparation authorization");
+        }
+        if let Some(Scope::Reconcile { owner }) = scope {
+            if !state.compact.selection_window(*owner, target) {
+                return Err(Refusal::Unavailable {
+                    reason: HoldReason::RouteBusy,
+                    observed_revision: 0,
+                });
+            }
         }
         if slot == Slot::ToolDecision {
             let Some(Scope::Decision(key)) = scope else {
@@ -210,7 +253,10 @@ impl Protocol for Pi {
         }
         match slot {
             Slot::Prompt | Slot::Command => state.run.permits(key, &state.wire.session),
-            Slot::Interrupt => state.run.permits_stop(key, &state.wire.session, step),
+            Slot::Interrupt => {
+                state.run.permits_stop(key, &state.wire.session, step)
+                    || state.compact.permits_stop(key)
+            }
             Slot::Steer => {
                 state.shared && state.run.steering_target(key) && state.steering.permits(key)
             }
@@ -228,6 +274,13 @@ impl Protocol for Pi {
             Slot::Generate => state.text.permits(key),
             _ => true,
         }
+    }
+
+    fn permit_recovery(state: &State, step: Step, baseline: &Self::Baseline, bytes: &[u8]) -> bool {
+        state.execution == ExecutionBoundary::Native
+            && state
+                .compact
+                .permit_recovery(step, baseline, &state.wire.session, bytes)
     }
 
     fn take_refusal(state: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
@@ -250,6 +303,7 @@ impl Protocol for Pi {
                 error.message.capacity()
             }
             Fact::RouteConfirmed(route) => selection_bytes(route),
+            Fact::BranchOffered(offer) => offer.payload_bytes(),
             Fact::Evidence(event) => match &**event {
                 RuntimeEventKind::Agent(event) => serialized_bound(event),
                 RuntimeEventKind::SteerConsumed(record) => serialized_bound(record),
@@ -261,10 +315,38 @@ impl Protocol for Pi {
                     task.capacity().saturating_add(receipt.capacity())
                 }
                 RuntimeEventKind::Retrying(_) => 0,
+                RuntimeEventKind::NativeCompaction(checkpoint) => {
+                    checkpoint.reusable.as_ref().map_or(0, |summary| {
+                        summary
+                            .text
+                            .capacity()
+                            .saturating_add(summary.retained_user.capacity())
+                            .saturating_add(
+                                summary
+                                    .prior
+                                    .as_ref()
+                                    .map_or(0, |(_, text)| text.capacity()),
+                            )
+                            .saturating_add(
+                                summary
+                                    .prefix
+                                    .capacity()
+                                    .saturating_mul(size_of::<e_runtime::NativeCompactionText>()),
+                            )
+                            .saturating_add(
+                                summary
+                                    .prefix
+                                    .iter()
+                                    .map(|entry| entry.text.capacity())
+                                    .sum::<usize>(),
+                            )
+                    })
+                }
                 RuntimeEventKind::SteerDeferred
                 | RuntimeEventKind::SteerUnresolved
                 | RuntimeEventKind::NativeControlFinished
-                | RuntimeEventKind::PiRunAborted => 0,
+                | RuntimeEventKind::PiRunAborted
+                | RuntimeEventKind::PreparedBranch(None) => 0,
                 RuntimeEventKind::PromptCancelled {
                     request_id,
                     session_id,
@@ -345,8 +427,8 @@ fn table() -> Result<Arc<Features<Pi>>> {
                         && matches!(slot, Slot::Prompt | Slot::Command)
                 }),
                 command: Supported(foreground::COMMAND),
-                compact: Unsupported,
-                compaction_route: Unsupported,
+                compact: Supported(compact::COMPACT),
+                compaction_route: Supported(compact::ROUTE),
                 reload: Unsupported,
                 decide_approval: Supported(review::DECIDE),
                 approval_answer: Supported(reverse::CONFIRM),
@@ -362,7 +444,7 @@ fn table() -> Result<Arc<Features<Pi>>> {
                 generate_text: Supported(text::GENERATE),
                 history: Unsupported,
                 export_history: Unsupported,
-                prepare_branch: Unsupported,
+                prepare_branch: Supported(branch::BRANCH),
                 attach: Supported(route::ATTACH),
                 list_sessions: Unsupported,
                 new_input: Unsupported,
@@ -429,6 +511,14 @@ fn current_state<'a>(record: &'a RpcRecord, session: &str) -> Option<&'a Value> 
         && record.string("command") == Some("get_state")
         && data.get("sessionId").and_then(Value::as_str) == Some(session))
     .then_some(data)
+}
+
+fn handled(record: &RpcRecord) -> bool {
+    record.bool("success") == Some(true)
+        && record
+            .field("data")
+            .and_then(|data| data["disposition"].as_str())
+            == Some("handled")
 }
 
 fn response_step(view: &View<'_, Pi>) -> Result<Step> {

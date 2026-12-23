@@ -16,6 +16,7 @@ pub(super) async fn run(
     mut endpoint: DispatchEndpoint,
     table: Arc<Features<Pi>>,
     mut launch: PiLaunchOptions,
+    compaction_path: Option<std::path::PathBuf>,
 ) -> Result<()> {
     let now = std::time::Instant::now();
     let startup = startup_budget(BackendId::Pi, now);
@@ -37,20 +38,27 @@ pub(super) async fn run(
     let stderr_task =
         tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
     let mut reader = Reader::new(output);
+    let local = local::Local::new();
+    let profile = Profile {
+        local: local.clone(),
+        compaction_path,
+        assets: tag.as_ref(),
+    };
     let initialized = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|b| *b) => Ok(None),
         init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Control, startup, std::time::Instant::now()),
-            initialize(&endpoint.events, &launch, &mut input, &mut reader, tag.as_ref().filter(|_| launch.shared_extension_ui).map(|assets| assets.1.as_str()))) => {
+            initialize(&endpoint.events, &launch, &mut input, &mut reader, profile)) => {
             match init { Ok(result) => result.map(Some), Err(_) => Err(transport_error()) }
         },
     };
     let close: Cleanup = Box::pin(async move {
-        let closed = child.close().await;
+        let (closed, locals) = tokio::join!(child.close(), local.close());
         stderr_task.abort();
         let _ = stderr_task.await;
         drop((guidance, tag));
-        closed.map_err(|_| cleanup())
+        closed.map_err(|_| cleanup())?;
+        locals.map_err(|_| cleanup())
     });
     let state = match initialized {
         Ok(Some(state)) => state,
@@ -95,24 +103,14 @@ async fn setup(
                 .push(assets.directory().join("pie-permission.mjs"));
         }
         if !launch.delegated_child {
-            if launch.shared_extension_ui {
+            if launch.shared_extension_ui && launch.app_bridge.is_none() {
                 launch
                     .extension_paths
                     .push(assets.directory().join("pie-steering-companion.mjs"));
             }
-            if launch.app_bridge.is_some() {
-                // The managed companion installs steering itself for a shared parent.
-                launch
-                    .extension_paths
-                    .retain(|path| path != &assets.directory().join("pie-steering-companion.mjs"));
-                launch
-                    .extension_paths
-                    .push(assets.directory().join("pie-companion.mjs"));
-            } else {
-                launch
-                    .extension_paths
-                    .push(assets.directory().join("pie-btw-companion.mjs"));
-            }
+            launch
+                .extension_paths
+                .push(assets.directory().join("pie-companion.mjs"));
         }
         Some(assets)
     } else {
@@ -128,13 +126,23 @@ async fn setup(
     Ok((process, guidance, assets))
 }
 
+struct Profile<'a> {
+    local: Arc<local::Local>,
+    compaction_path: Option<std::path::PathBuf>,
+    assets: Option<&'a Assets>,
+}
+
 async fn initialize(
     events: &e_runtime::RuntimeEventSender,
     launch: &PiLaunchOptions,
     output: &mut tokio::process::ChildStdin,
     reader: &mut Reader,
-    permission_tag: Option<&str>,
+    profile: Profile<'_>,
 ) -> Result<State> {
+    let permission_tag = profile
+        .assets
+        .filter(|_| launch.shared_extension_ui)
+        .map(|assets| assets.1.as_str());
     let session_root = launch
         .session_dir
         .clone()
@@ -147,6 +155,7 @@ async fn initialize(
     let mut session = None;
     let mut steering_available = false;
     let mut text_available = false;
+    let mut branch_available = false;
     let mut allowed_commands = Default::default();
     for command in projector.startup_commands() {
         let value = serde_json::to_value(command).map_err(|_| transport_error())?;
@@ -232,6 +241,9 @@ async fn initialize(
                     && commands.iter().any(|entry| {
                         entry["source"] == "extension" && entry["name"] == text::COMMAND
                     });
+                branch_available = commands.iter().any(|entry| {
+                    entry["source"] == "extension" && entry["name"] == crate::side::COMMAND
+                });
                 allowed_commands = foreground::commands(commands);
             }
             "get_messages" if !data["messages"].is_array() => return Err(transport_error()),
@@ -298,6 +310,13 @@ async fn initialize(
         execution: launch.execution,
         shared: launch.shared_extension_ui,
         projector,
+        local: profile.local,
+        compact: compact::State::new(profile.compaction_path),
+        branch: branch::State::new(
+            profile.assets.map(|assets| assets.directory().to_owned()),
+            launch.cwd.clone(),
+            branch_available,
+        ),
         run: foreground::State::new(allowed_commands, launch.app_bridge.is_some()),
         steering: steering::State::new(steering_available),
         review: review::State::new(permission_tag.map(str::to_owned)),
@@ -399,6 +418,7 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
             Some("setStatus") => match record.string("statusKey") {
                 Some(key) if key == steering::COMMAND => Selector::SteerStatus,
                 Some(key) if key == text::STATUS => Selector::PrivateText,
+                Some("pie-side-v1") => Selector::BranchStatus,
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-result") == Some(tag)) => {
                     Selector::ToolReceipt
                 }
@@ -437,6 +457,9 @@ fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
         }
         "message_end" if message.is_some_and(|message| message["role"] == "user") => Selector::Run,
         "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
+        "compaction_start" | "compaction_end" if record.string("reason") == Some("manual") => {
+            Selector::ManualCompaction
+        }
         "turn_start"
         | "turn_end"
         | "message_start"

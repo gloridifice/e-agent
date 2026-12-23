@@ -242,7 +242,15 @@ impl PiFactory {
         binding: Binding,
         options: PiLaunchOptions,
     ) -> Result<RuntimeHandle, RuntimeError> {
-        super::dispatch_worker::open(binding, options)
+        Self::open_dispatch_with_compaction(binding, options, None)
+    }
+
+    pub fn open_dispatch_with_compaction(
+        binding: Binding,
+        options: PiLaunchOptions,
+        compaction_path: Option<std::path::PathBuf>,
+    ) -> Result<RuntimeHandle, RuntimeError> {
+        super::dispatch_worker::open(binding, options, compaction_path)
     }
 
     pub fn open_session(

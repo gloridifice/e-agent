@@ -47,7 +47,7 @@ export default function registerCompanion(pi) {
   registerBtw(pi);
   registerMcpControls(pi);
   registerSideControls(pi);
-  if (!registerManagedDelegation(pi)) registerDelegationSwitch(pi);
+  if (!registerManagedDelegation(pi) && "__PIE_DISPATCH__" !== "enabled") registerDelegationSwitch(pi);
   pi.registerCommand("__pie_reload_v1", {
     description: "Internal pie resource reload",
     handler: async (_args, ctx) => {

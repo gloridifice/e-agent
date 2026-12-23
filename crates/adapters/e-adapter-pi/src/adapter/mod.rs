@@ -282,6 +282,12 @@ impl PiAdapter {
         self
     }
 
+    pub(super) fn dispatch_has_model(&self, provider: &str, id: &str) -> bool {
+        self.available_models
+            .iter()
+            .any(|model| model["provider"] == provider && model["id"] == id)
+    }
+
     pub(super) fn dispatch_state(&mut self, data: &Value) -> Vec<AgentEvent> {
         let mut output = session::state_response(self, Some(data));
         output.merge(model::available_model_catalog(self));

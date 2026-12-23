@@ -32,7 +32,13 @@ impl Worker {
     }
 
     async fn launch(instance: u64, root: tempfile::TempDir, launch: PiLaunchOptions) -> Self {
-        let mut runtime = PiFactory::open_dispatch(Binding { instance, epoch: 1 }, launch).unwrap();
+        let path = root.path().join("compaction-model.json");
+        let mut runtime = PiFactory::open_dispatch_with_compaction(
+            Binding { instance, epoch: 1 },
+            launch,
+            Some(path),
+        )
+        .unwrap();
         loop {
             match tokio::time::timeout(Duration::from_secs(8), runtime.recv())
                 .await
@@ -70,6 +76,22 @@ impl Worker {
             )
             .unwrap()
             .unwrap()
+    }
+
+    fn authorized(&self, id: u64, cmd: RuntimeCommand, target: Target, scope: Scope) {
+        let operation = OperationId(id);
+        let auth = Revoker::issue(self.runtime.binding(), operation, scope).1;
+        self.sender()
+            .try_submit(
+                CommandEnvelope {
+                    operation,
+                    command: cmd,
+                },
+                target,
+                Some(auth),
+                None,
+            )
+            .unwrap();
     }
 
     fn withdraw(&self, id: u64, steer: &SubmissionTicket, run: RunKey, approved: bool) {
@@ -719,6 +741,72 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
     worker.runtime.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn dispatch_compaction_stop_restores_the_latest_confirmed_nested_selection() {
+    use e_runtime::shared_session::NativeControl;
+    let mut worker = Worker::start(1, true).await;
+    let control = RuntimeCommand::NativeControl;
+    worker.authorized(
+        1,
+        control(NativeControl::SetCompactionModel {
+            provider: "fixture".into(),
+            model: "updated".into(),
+        }),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(1))
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    let config = std::fs::read_to_string(worker.root.path().join("compaction-model.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&config).unwrap()["model"],
+        "updated"
+    );
+    worker.authorized(
+        2,
+        control(NativeControl::Compact {
+            instructions: "loopback".into(),
+        }),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    let run = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(rec)))) if matches!(rec.fact, TimelineFact::CompactionStarted { .. }))).await.key.unwrap().run.unwrap();
+    worker.authorized(
+        3,
+        RuntimeCommand::Agent(AgentRequest::ModelSet {
+            provider: "fixture".into(),
+            model: "initial".into(),
+            reasoning_effort: Some("high".into()),
+        }),
+        Target::Run(run),
+        Scope::Reconcile {
+            owner: OperationId(2),
+        },
+    );
+    worker.until(|p| p.key.is_some_and(|k| k.operation == OperationId(3)) && matches!(&p.fact, Fact::RouteConfirmed(route) if route.model == "initial" && route.reasoning_effort.as_deref() == Some("high"))).await;
+    worker.interrupt(4, run).await;
+    assert!(worker
+        .seen
+        .iter()
+        .any(|p| p.key.is_some_and(|k| k.operation == OperationId(2))
+            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))));
+    let writes = worker.writes();
+    let abort = writes
+        .iter()
+        .position(|frame| frame["type"] == "abort")
+        .unwrap();
+    assert!(writes[abort + 1..]
+        .iter()
+        .any(|frame| frame["type"] == "set_thinking_level" && frame["level"] == "high"));
+    let run = worker.prompt(5, "after-compaction").await;
+    worker.interrupt(6, run).await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
 async fn installed_worker(delegated_child: bool) -> Worker {
     installed_worker_with_bridge(delegated_child, None).await
 }
@@ -845,6 +933,59 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     let session = std::fs::read_to_string(&sessions[0]).unwrap();
     assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
     assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_branch_has_one_claimant() {
+    let mut worker = installed_worker(false).await;
+    let workspace = worker.root.path().to_owned();
+    std::fs::write(workspace.join("release-model"), "release").unwrap();
+    worker.prompt(1, "BRANCH_SOURCE_TEXT").await;
+    approve_installed_tool(&mut worker, 2).await;
+    worker.until(settled).await;
+    let directory = workspace.join("branches");
+    std::fs::create_dir(&directory).unwrap();
+    for id in [3, 4] {
+        worker.authorized(
+            id,
+            RuntimeCommand::PrepareBranch {
+                directory: directory.clone(),
+                before_user: None,
+            },
+            Target::BindingOnly,
+            Scope::Control,
+        );
+        let result = worker
+            .until(|p| {
+                p.key.is_some_and(|k| k.operation == OperationId(id))
+                    && matches!(p.fact, Fact::BranchOffered(_) | Fact::Refused(_))
+            })
+            .await;
+        let Fact::BranchOffered(offer) = result.fact else {
+            panic!("expected native branch, got {result:?}")
+        };
+        let key = result.key.unwrap();
+        assert!(offer
+            .claim(Attempt {
+                operation: OperationId(99),
+                ..key
+            })
+            .is_none());
+        if id == 3 {
+            let continuation = offer.claim(key).expect("exact branch owner");
+            assert!(offer.claim(key).is_none());
+            assert!(std::fs::read_to_string(continuation.resume_ref)
+                .unwrap()
+                .contains("BRANCH_SOURCE_TEXT"));
+        }
+    }
+    worker.runtime.shutdown().await.unwrap();
+    assert_eq!(
+        std::fs::read_dir(&directory).unwrap().count(),
+        1,
+        "unclaimed file must be removed even while its batch survives"
+    );
 }
 
 #[tokio::test]

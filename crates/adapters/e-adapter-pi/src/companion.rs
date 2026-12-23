@@ -25,9 +25,13 @@ impl Assets {
             );
         let subagents = include_str!("subagents.mjs")
             .replace("__PIE_DISPATCH_TAG__", if receipts { &tag } else { "" });
+        let companion = include_str!("companion.mjs").replace(
+            "__PIE_DISPATCH__",
+            if receipts { "enabled" } else { "disabled" },
+        );
         for (name, source) in [
             ("pie-permission.mjs", hook.as_str()),
-            ("pie-companion.mjs", include_str!("companion.mjs")),
+            ("pie-companion.mjs", companion.as_str()),
             ("pie-mcp-companion.mjs", include_str!("mcp_companion.mjs")),
             ("pie-subagents.mjs", subagents.as_str()),
             (

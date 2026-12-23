@@ -901,10 +901,13 @@ impl Run {
     }
 }
 
-fn interrupt(_: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interrupt) -> Workflow {
+fn interrupt(context: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interrupt) -> Workflow {
     Box::pin(async move {
         let result = async {
             let key = lease.key();
+            if context.read(|state| state.compact.is_target(key))? {
+                return compact::interrupt(&mut lease).await;
+            }
             lease
                 .wait_for(|state| {
                     state
@@ -919,7 +922,7 @@ fn interrupt(_: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interrupt) ->
                 })
                 .await?;
             let frame = lease.transition(|d| {
-                let DomainState::Stop(state) = d.feature else {
+                let DomainState::Stop(state, _) = d.feature else {
                     return Err(stale());
                 };
                 let run = state
@@ -972,11 +975,14 @@ fn stop_response(
     view: &View<'_, Pi>,
     record: Option<&RpcRecord>,
 ) -> Result<Effects> {
-    let DomainState::Stop(state) = d.feature else {
+    let DomainState::Stop(state, compact) = d.feature else {
         return Err(uncertain());
     };
     let step = response_step(view)?;
     let record = record.ok_or_else(uncertain)?;
+    if compact.permits_stop(step.key) {
+        return compact::stop_response(compact, &d.wire.session, step, record);
+    }
     let run = state
         .current
         .as_mut()
