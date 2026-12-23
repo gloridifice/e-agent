@@ -26,10 +26,12 @@ pub struct Attempt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DecisionKind {
     Tool,
+    BackgroundTool,
     Confirmation,
     Questions,
     HostTool,
     Mcp,
+    McpOpenUrl,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,6 +39,21 @@ pub struct DecisionKey {
     pub owner: Attempt,
     pub kind: DecisionKind,
     pub request: String,
+}
+
+impl DecisionKey {
+    /// This identity belongs to the binding, not a foreground operation.
+    pub fn background_tool(binding: Binding, request: String) -> Self {
+        Self {
+            owner: Attempt {
+                binding,
+                run: None,
+                operation: OperationId(0),
+            },
+            kind: DecisionKind::BackgroundTool,
+            request,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

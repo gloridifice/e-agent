@@ -1,5 +1,6 @@
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -22,6 +23,8 @@ delete process.env.EAGENT_APP_BRIDGE_TARGETS;
 const { url: bridgeUrl, token: bridgeToken, scope: bridgeScope, targets: bridgeTargets } = globalThis[bridgeKey] ?? {};
 const sharedParent = bridgeScope === "shared-parent";
 const dispatchTag = "__PIE_DISPATCH_TAG__";
+const backgroundKey = Symbol.for("pie.background-command");
+const background = dispatchTag ? (globalThis[backgroundKey] ??= new AsyncLocalStorage()) : undefined;
 const sessionKey = (ctx) => ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId();
 
 function bridgeCall(action, sessionId, args, signal) {
@@ -56,7 +59,7 @@ function bridgeCall(action, sessionId, args, signal) {
   });
 }
 
-async function runCommand(ctx, owner, task_id, args, stop) {
+async function runCommand(ctx, owner, task_id, call, args, stop) {
   const watch = new AbortController();
   const cancel = new AbortController();
   const signal = AbortSignal.any([stop, cancel.signal]);
@@ -74,7 +77,21 @@ async function runCommand(ctx, owner, task_id, args, stop) {
     try {
       const cwd = args.cwd?.replaceAll("'", "'\\''");
       const command = cwd ? `cd -- '${cwd}' || exit $?\n${args.command}` : args.command;
-      const { result, isError } = await ctx.executeTool("bash", { command, timeout: args.timeout ?? 3600 }, { signal, onUpdate });
+      const execute = () => ctx.executeTool("bash", { command, timeout: args.timeout ?? 3600 }, { signal, onUpdate });
+      const identity = { session: ctx.sessionManager.getSessionId(), task_id, call };
+      const mark = (phase) => ctx.ui.setStatus(`${dispatchTag}-command`, JSON.stringify({ ...identity, phase }));
+      let outcome;
+      if (background) {
+        mark("start");
+        try {
+          outcome = await background.run({ ...identity, signal }, execute);
+        } finally {
+          mark("end");
+        }
+      } else {
+        outcome = await execute();
+      }
+      const { result, isError } = outcome;
       const data = result.structuredContent;
       exit_code = data?.exit_code ?? (isError ? null : 0);
       output = data?.output ?? result.content.map(c => c.text ?? "").join("\n");
@@ -116,7 +133,7 @@ function registerApplicationDelegation(pi) {
           const result = await bridgeCall(action, owner, parameters, combined);
           if (action === "command" && result.execute) {
             delete result.execute;
-            void runCommand(ctx, owner, result.task_id, args, stop.signal).catch(error => {
+            void runCommand(ctx, owner, result.task_id, callId, args, stop.signal).catch(error => {
               if (!stop.signal.aborted) ctx.ui.notify(`Background command unconfirmed: ${error.message}`, "error");
             });
           }
@@ -184,18 +201,20 @@ function registerApplicationDelegation(pi) {
     }
     inFlight = { task_id, receipt };
     const details = dispatchTag ? { ...inFlight, session: ctx.sessionManager.getSessionId() } : inFlight;
+    const failed = () => {
+      if (!current() || inFlight?.receipt !== receipt) return;
+      if (dispatchTag) ctx.ui.setStatus(`${dispatchTag}-callback-failed`, JSON.stringify(details));
+      inFlight = undefined;
+      ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
+    };
     try {
+      // An idle native custom-message run can compact before before_agent_start.
+      if (dispatchTag && ctx.isIdle()) ctx.ui.setStatus(`${dispatchTag}-callback`, JSON.stringify(details));
       const sent = pi.sendMessage({ customType, display: false, details, content },
         { deliverAs: "followUp", triggerTurn: true });
-      if (dispatchTag) void Promise.resolve(sent).catch(() => {
-        if (current() && inFlight?.receipt === receipt) {
-          inFlight = undefined;
-          ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
-        }
-      });
+      if (dispatchTag) void Promise.resolve(sent).catch(failed);
     } catch {
-      ctx.ui.notify("Application task delivery could not be confirmed. Inspect /tasks.", "error");
-      inFlight = undefined;
+      failed();
     }
     // The host releases the next delivery only after settlement or expiry.
     void receive(ctx, owner);

@@ -11,9 +11,10 @@ pub(crate) struct Handler;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Call {
     pub(super) id: String,
-    tool: String,
+    pub(super) tool: String,
     input: Value,
     pub(super) nonce: Option<String>,
+    pub(super) background: Option<String>,
 }
 
 impl PermissionHandler for Handler {

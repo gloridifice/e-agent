@@ -587,9 +587,10 @@ impl Reader {
             } else {
                 let key = classify_notice(&record, permission_tag.as_deref())?;
                 match key {
-                    Selector::ToolRequest | Selector::ExtensionRequest | Selector::McpUi => {
-                        Incoming::Reverse(vec![key], record)
-                    }
+                    Selector::ToolRequest
+                    | Selector::BackgroundApproval
+                    | Selector::ExtensionRequest
+                    | Selector::McpUi => Incoming::Reverse(vec![key], record),
                     _ => Incoming::Notification(vec![key], record),
                 }
             };
@@ -604,6 +605,16 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
             Some("confirm") if tag.is_some() && record.string("title") == tag => {
                 Selector::ToolRequest
             }
+            Some("confirm")
+                if tag.is_some_and(|tag| {
+                    record
+                        .string("title")
+                        .and_then(|title| title.strip_suffix("-background"))
+                        == Some(tag)
+                }) =>
+            {
+                Selector::BackgroundApproval
+            }
             Some("setStatus") => match record.string("statusKey") {
                 Some(key) if key == steering::COMMAND => Selector::SteerStatus,
                 Some(key) if key == text::STATUS => Selector::PrivateText,
@@ -615,14 +626,29 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-ready") == Some(tag)) => {
                     Selector::PermissionReady
                 }
+                Some(key) if tag.is_some_and(|tag| key.strip_suffix("-command") == Some(tag)) => {
+                    Selector::BackgroundCommand
+                }
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-bridge") == Some(tag)) => {
                     Selector::BridgeReady
                 }
                 Some(key) if tag.is_some_and(|tag| key.strip_suffix("-callback") == Some(tag)) => {
                     Selector::CallbackStart
                 }
+                Some(key)
+                    if tag.is_some_and(|tag| key.strip_suffix("-callback-failed") == Some(tag)) =>
+                {
+                    Selector::CallbackFailed
+                }
                 _ => Selector::Stream,
             },
+            Some("notify")
+                if record
+                    .string("message")
+                    .is_some_and(|text| text.starts_with("Sign in to MCP server \"")) =>
+            {
+                Selector::McpUrl
+            }
             Some("notify" | "setTitle" | "set_editor_text") => Selector::Stream,
             Some("setWidget") => Selector::Ignored,
             Some("input")

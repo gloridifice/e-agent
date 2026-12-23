@@ -12,24 +12,31 @@ export default function registerPermissions(pi) {
   pi.on("tool_call", (event, ctx) => {
     const check = async () => {
       const denied = { block: true, reason: "Tool call not approved by e." };
-      if (ctx.signal?.aborted || !ctx.hasUI) return denied;
+      const background = receipts ? globalThis[Symbol.for("pie.background-command")]?.getStore() : undefined;
+      if (background && (event.toolName !== "bash" || event.parentToolCallId !== background.call ||
+          ctx.sessionManager.getSessionId() !== background.session)) return denied;
+      const signal = background
+        ? AbortSignal.any([background.signal, AbortSignal.timeout(120_000)])
+        : ctx.signal;
+      if (signal?.aborted || !ctx.hasUI) return denied;
+      const nonce = receipts ? randomUUID() : undefined;
+      const message = JSON.stringify({
+        id: event.toolCallId,
+        tool: event.toolName,
+        input: event.input,
+        nonce,
+        background: background?.task_id,
+      });
+      if (Buffer.byteLength(message) > 60000) return denied;
+      let allowed = false;
       try {
-        const nonce = receipts ? randomUUID() : undefined;
-        const message = JSON.stringify({
-          id: event.toolCallId,
-          tool: event.toolName,
-          input: event.input,
-          nonce,
-        });
-        if (Buffer.byteLength(message) > 60000) return denied;
-        const approved = await ctx.ui.confirm("__PIE_PERMISSION_TAG__", message, { signal: ctx.signal });
-        const allowed = approved === true && !ctx.signal?.aborted;
-        if (receipts) {
-          ctx.ui.setStatus("__PIE_PERMISSION_TAG__-result", JSON.stringify({ id: event.toolCallId, nonce, allowed }));
-        }
-        if (allowed) return;
+        const title = "__PIE_PERMISSION_TAG__" + (background ? "-background" : "");
+        allowed = await ctx.ui.confirm(title, message, { signal }) === true && !signal?.aborted;
       } catch {}
-      return denied;
+      if (receipts) {
+        ctx.ui.setStatus("__PIE_PERMISSION_TAG__-result", JSON.stringify({ id: event.toolCallId, nonce, allowed }));
+      }
+      return allowed ? undefined : denied;
     };
     const result = tail.then(check, check);
     tail = result.then(() => {});

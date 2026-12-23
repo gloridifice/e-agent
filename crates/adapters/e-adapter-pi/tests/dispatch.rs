@@ -19,7 +19,14 @@ struct Worker {
 
 impl Worker {
     async fn start(instance: u64, shared: bool) -> Self {
+        Self::scripted(instance, shared, &[]).await
+    }
+
+    async fn scripted(instance: u64, shared: bool, markers: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
+        for marker in markers {
+            std::fs::write(root.path().join(marker), []).unwrap();
+        }
         let mut launch = PiLaunchOptions::for_cwd(root.path());
         launch.executable = "node".into();
         launch.executable_args = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -200,12 +207,13 @@ impl Worker {
     }
 
     async fn saw_prompt_write(&self, text: &str) {
+        self.saw_write(|frame| frame["message"].as_str().is_some_and(|s| s.contains(text)))
+            .await;
+    }
+
+    async fn saw_write(&self, predicate: impl Fn(&Value) -> bool) {
         tokio::time::timeout(Duration::from_secs(3), async {
-            while !self
-                .writes()
-                .iter()
-                .any(|frame| frame["message"].as_str().is_some_and(|s| s.contains(text)))
-            {
+            while !self.writes().iter().any(&predicate) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
@@ -240,6 +248,168 @@ fn settled(p: &Projection) -> bool {
 
 fn consumed(p: &Projection) -> bool {
     matches!(evidence(p), Some(RuntimeEventKind::SteerConsumed(_)))
+}
+
+#[tokio::test]
+async fn dispatch_stop_refuses_the_owned_extension_prompt_after_abort_write() {
+    let mut worker = Worker::start(61, true).await;
+    let run = worker.prompt(1, "stop-with-extension").await;
+    worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Question { request_id, .. }))) if request_id == "stop-question")).await;
+    worker.interrupt(2, run).await;
+    let writes = worker.writes();
+    let abort = writes
+        .iter()
+        .position(|frame| frame["type"] == "abort")
+        .unwrap();
+    assert_eq!(writes[abort + 1]["type"], "extension_ui_response");
+    assert_eq!(writes[abort + 1]["id"], "stop-question");
+    assert_eq!(writes[abort + 1]["cancelled"], true);
+    assert_eq!(writes[abort + 2]["type"], "get_state");
+    worker.prompt(3, "after-stop").await;
+    worker.interrupt(4, RunKey(run.0 + 1)).await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_mcp_browser_and_cancel_have_independent_authority() {
+    use e_runtime::mcp::{McpEvent, McpRequest};
+    let mut worker = Worker::scripted(65, true, &["simulate-oauth"]).await;
+    let (owner, url, redirect) = mcp_login(&mut worker).await;
+    let key = |kind, request: &str| {
+        Scope::Decision(DecisionKey {
+            owner,
+            kind,
+            request: request.into(),
+        })
+    };
+    let open = || {
+        RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::OpenUrl {
+            id: "login".into(),
+            url: url.clone(),
+        }))
+    };
+    worker.authorized(
+        2,
+        open(),
+        Target::BindingOnly,
+        key(DecisionKind::Mcp, &redirect),
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(2))
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    worker.authorized(
+        3,
+        open(),
+        Target::BindingOnly,
+        key(DecisionKind::McpOpenUrl, "login"),
+    );
+    worker.saw_prompt_write("/__pie_mcp_open_v1 ").await;
+    let cancel =
+        || RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Cancel { id: "login".into() }));
+    worker.authorized(
+        4,
+        cancel(),
+        Target::BindingOnly,
+        key(DecisionKind::McpOpenUrl, "login"),
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(4))
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    worker.authorized(
+        5,
+        cancel(),
+        Target::BindingOnly,
+        key(DecisionKind::Mcp, &redirect),
+    );
+    worker.until(|p| p.key == Some(owner) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Finished { id, error: Some(_) }))) if id == "login")).await;
+    let assertion = |p: &Projection| {
+        p.key.is_some_and(|k| k.operation == OperationId(3))
+            && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Notice { id, .. }))) if id == "login")
+    };
+    if !worker.seen.iter().any(assertion) {
+        worker.until(assertion).await;
+    }
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|frame| frame["type"] == "extension_ui_response")
+            .count(),
+        1
+    );
+    worker.authorized(
+        6,
+        cancel(),
+        Target::BindingOnly,
+        key(DecisionKind::Mcp, &redirect),
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(6))
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        })
+        .await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_mcp_expiry_does_not_fake_native_cancellation() {
+    let mut worker = Worker::scripted(66, true, &["simulate-oauth"]).await;
+    let (owner, _, _) = mcp_login(&mut worker).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::time::resume();
+    worker
+        .until(|p| p.key == Some(owner) && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_))))
+        .await;
+    assert_eq!(
+        worker.runtime.join().await.unwrap_err().kind,
+        e_runtime::RuntimeErrorKind::Uncertain
+    );
+    assert!(worker
+        .writes()
+        .iter()
+        .all(|frame| frame["type"] != "extension_ui_response"));
+}
+
+async fn mcp_login(worker: &mut Worker) -> (Attempt, String, String) {
+    use e_runtime::mcp::{McpEvent, McpOperation, McpRequest};
+    worker.authorized(
+        1,
+        RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Action {
+            id: "login".into(),
+            server: "mock".into(),
+            operation: McpOperation::Login,
+        })),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    let prompt = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Prompt { id, .. }))) if id == "login")).await;
+    let Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Prompt { prompt_id, .. }))) =
+        evidence(&prompt)
+    else {
+        unreachable!()
+    };
+    let urls: Vec<_> = worker
+        .seen
+        .iter()
+        .filter_map(|p| match evidence(p) {
+            Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Authorization { id, url })))
+                if id == "login" =>
+            {
+                Some(url.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls, ["http://127.0.0.1:1/no-browser-is-launched"]);
+    (prompt.key.unwrap(), urls[0].clone(), prompt_id.clone())
 }
 
 #[tokio::test]

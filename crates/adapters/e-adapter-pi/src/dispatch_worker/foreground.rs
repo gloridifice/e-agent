@@ -84,6 +84,8 @@ struct Stop {
     key: Attempt,
     verified: bool,
     abort: bool,
+    acknowledged: bool,
+    writer_check: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,15 +135,19 @@ impl State {
         })
     }
     pub fn permits_stop(&self, key: Attempt, session: &str, step: u64) -> bool {
-        self.current.as_ref().is_some_and(|run| {
-            run.session == session
-                && run.stop.as_ref().is_some_and(|stop| stop.key == key)
-                && (step != 1
-                    || run
-                        .stop
-                        .as_ref()
-                        .is_some_and(|stop| !stop.abort || run.ended.is_none()))
-        })
+        let Some(stop) = self
+            .current
+            .as_ref()
+            .filter(|run| run.session == session)
+            .and_then(|run| run.stop.as_ref())
+            .filter(|stop| stop.key == key)
+        else {
+            return false;
+        };
+        if step == 1 {
+            stop.writer_check.notify_one();
+        }
+        true
     }
     pub fn steering_target(&self, key: Attempt) -> bool {
         self.current.as_ref().is_some_and(|run| {
@@ -186,6 +192,7 @@ pub(super) fn commands(commands: &[Value]) -> HashSet<String> {
 fn register_prompt(hooks: &mut Hooks<Pi>) {
     hooks.native_run(qualify_callback);
     hooks.handle(Selector::CallbackStart, callback_start);
+    hooks.handle(Selector::CallbackFailed, callback_failed);
     hooks.handle(Selector::CallbackMessage, |d, view, msg| {
         routed(d, view, msg, callback_message)
     });
@@ -810,7 +817,13 @@ fn qualify_callback(state: &super::State, record: &RpcRecord) -> bool {
                 == Some(tag)
         })
         && Callback::marker(record).is_some_and(|callback| {
-            callback.valid(&state.wire.session) && !state.run.callbacks.contains(&callback.receipt)
+            callback.valid(&state.wire.session)
+                && !state.run.callbacks.contains(&callback.receipt)
+                && !state
+                    .run
+                    .current
+                    .as_ref()
+                    .is_some_and(|run| run.native.as_ref() == Some(&callback))
         })
 }
 
@@ -826,7 +839,13 @@ fn callback_start(
         .and_then(Callback::marker)
         .filter(|callback| callback.valid(&d.wire.session))
         .ok_or_else(uncertain)?;
-    if domain.run.callbacks.contains(&callback.receipt) {
+    if domain.run.callbacks.contains(&callback.receipt)
+        || domain
+            .run
+            .current
+            .as_ref()
+            .is_some_and(|run| run.native.as_ref() == Some(&callback))
+    {
         return Ok(vec![]);
     }
     let key = view
@@ -862,6 +881,29 @@ fn callback_start(
         qualified_end: true,
         checkpoint: None,
     });
+    Ok(vec![Effect::ForegroundDeadline(
+        view.step(key).ok_or_else(uncertain)?,
+        Some(Instant::now() + Duration::from_secs(330)),
+    )])
+}
+
+fn callback_failed(
+    d: super::Domain<'_>,
+    view: &View<'_, Pi>,
+    record: Option<&RpcRecord>,
+) -> Result<Effects> {
+    let DomainState::Foreground(domain) = d.feature else {
+        return Err(uncertain());
+    };
+    let callback = record
+        .and_then(Callback::marker)
+        .filter(|callback| callback.valid(&d.wire.session))
+        .ok_or_else(uncertain)?;
+    if domain.run.current.as_ref().is_some_and(|run| {
+        view.foreground() == Some(run.key) && run.native.as_ref() == Some(&callback)
+    }) {
+        return Err(uncertain());
+    }
     Ok(vec![])
 }
 
@@ -913,8 +955,14 @@ fn callback_message(
             receipt: callback.receipt,
         }),
     )];
-    if original && domain.steering.available() {
-        effects.push(Effect::Ready(key, Condition::Steering, true));
+    if original {
+        effects.push(Effect::ForegroundDeadline(
+            view.step(key).ok_or_else(uncertain)?,
+            None,
+        ));
+        if domain.steering.available() {
+            effects.push(Effect::Ready(key, Condition::Steering, true));
+        }
     }
     Ok(effects)
 }
@@ -953,7 +1001,7 @@ fn stream(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
-    if domain.mcp.notice(record) {
+    if domain.review.background_tool(record) || domain.mcp.notice(record) {
         return Ok(vec![]);
     }
     let passive = matches!(
@@ -1308,7 +1356,7 @@ impl Run {
     ) -> Result<()> {
         let stop = self.stop.as_ref().filter(|stop| view.committed(stop.key));
         let stopped = stop.is_some_and(|stop| stop.verified);
-        if stop.is_some() && !stopped
+        if view.stopping() && !stopped
             || self.response.is_none()
             || self.ended.is_some() && !self.qualified_end && !self.stopping_at_end
             || !steering.linked_ready(view, self.key)
@@ -1405,8 +1453,9 @@ fn interrupt(context: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interru
                         .map(|_| ())
                 })
                 .await?;
-            let frame = lease.transition(|d| {
-                let DomainState::Stop(state, _) = d.feature else {
+            let writer_check = Arc::new(tokio::sync::Notify::new());
+            let (frame, abort, refusal) = lease.transition(|d| {
+                let DomainState::Stop(state, _, reverse) = d.feature else {
                     return Err(stale());
                 };
                 let run = state
@@ -1415,20 +1464,56 @@ fn interrupt(context: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interru
                     .filter(|run| run.key.run == key.run && run.session == d.wire.session)
                     .ok_or_else(stale)?;
                 let abort = run.ended.is_none() && run.response != Some(Admission::Rejected);
+                let refusal = if abort {
+                    reverse.stop_refusal(run.key, &run.session)?
+                } else {
+                    None
+                };
                 run.stop = Some(Stop {
                     key,
                     verified: false,
                     abort,
+                    acknowledged: false,
+                    writer_check: writer_check.clone(),
                 });
                 let command = if abort {
                     RpcCommand::Abort { id: None }
                 } else {
                     RpcCommand::GetState { id: None }
                 };
-                Ok((d.wire.frame(command, Duration::from_secs(30))?, abort))
+                Ok((
+                    d.wire.frame(command, Duration::from_secs(30))?,
+                    abort,
+                    refusal,
+                ))
             })??;
-            let (frame, abort) = frame;
-            lease.exchange(frame).await?;
+            if let Some(token) = refusal {
+                let deadline = frame.deadline;
+                {
+                    let exchange = lease.exchange(frame);
+                    tokio::pin!(exchange);
+                    tokio::select! {
+                        biased;
+                        result = &mut exchange => result?,
+                        _ = writer_check.notified() => {},
+                    }
+                }
+                lease.refuse_reverse(token, deadline).await?;
+                lease
+                    .wait_for(|state| {
+                        state
+                            .run
+                            .current
+                            .as_ref()?
+                            .stop
+                            .as_ref()
+                            .filter(|stop| stop.key == key && stop.acknowledged)
+                            .map(|_| ())
+                    })
+                    .await?;
+            } else {
+                lease.exchange(frame).await?;
+            }
             if abort {
                 let frame = lease.transition(|d| {
                     d.wire
@@ -1468,7 +1553,7 @@ fn stop_response(
     view: &View<'_, Pi>,
     record: Option<&RpcRecord>,
 ) -> Result<Effects> {
-    let DomainState::Stop(state, compact) = d.feature else {
+    let DomainState::Stop(state, compact, _) = d.feature else {
         return Err(uncertain());
     };
     let step = response_step(view)?;
@@ -1491,7 +1576,7 @@ fn stop_response(
         record.string("command"),
         record.bool("success"),
     ) {
-        (1, Some("abort"), Some(true)) if stop.abort => {}
+        (1, Some("abort"), Some(true)) if stop.abort => stop.acknowledged = true,
         (step, Some("get_state"), Some(true))
             if step == if stop.abort { 2 } else { 1 }
                 && current_state(record, &run.session).is_some_and(route::native_idle) =>
