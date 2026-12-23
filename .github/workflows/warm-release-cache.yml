@@ -1,0 +1,31 @@
+name: Warm release caches
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '.cargo/**'
+      - 'vendor/yummy-gpui'
+      - 'tools/voice/**'
+      - 'tools/distribution/voice.py'
+      - '.github/workflows/warm-release-cache.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/runtime-qualification.yml'
+      - '.github/workflows/windows-desktop.yml'
+      - '.github/workflows/macos.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/master'
+    # Match the reusable workflow's permission ceiling. Its publish job skips branch builds.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      preview: false

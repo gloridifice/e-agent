@@ -48,6 +48,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: runtime-offline-windows
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Run deterministic qualification layers (not native or visual certification)
         run: node tools/runtime-qualify.mjs offline --out "${{ runner.temp }}/qualification"
       - uses: actions/upload-artifact@v4
