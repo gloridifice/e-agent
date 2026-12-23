@@ -25,19 +25,10 @@ pub(super) struct Selection {
 #[derive(Default)]
 pub(super) struct Readback(Option<(sdk::Step, ValueOrError)>);
 
-pub(super) fn model_get(_: Context, lease: Lease<ModelGet>, _: ModelGet) -> sdk::Workflow {
-    Box::pin(async move {
-        let result = lease.transition(|domain| {
-            let Domain::Route(_, route) = domain else {
-                unreachable!()
-            };
-            catalog_fact(route)
-        });
-        match result {
-            Ok(fact) => lease.finish(fact),
-            Err(error) => lease.fail(error),
-        }
-    })
+impl sdk::LocalSnapshot<ModelGet> for Codex {
+    fn snapshot(state: &State) -> Fact {
+        catalog_fact(&state.route)
+    }
 }
 
 fn catalog_fact(route: &Route) -> Fact {
@@ -47,8 +38,10 @@ fn catalog_fact(route: &Route) -> Fact {
     }))
 }
 
-pub(super) fn ping(_: Context, lease: Lease<Ping>, _: Ping) -> sdk::Workflow {
-    Box::pin(async move { lease.finish(interaction(InteractionEvent::Heartbeat)) })
+impl sdk::LocalSnapshot<Ping> for Codex {
+    fn snapshot(_: &State) -> Fact {
+        interaction(InteractionEvent::Heartbeat)
+    }
 }
 
 pub(super) fn model_set(

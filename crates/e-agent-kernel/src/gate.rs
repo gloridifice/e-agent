@@ -209,7 +209,7 @@ impl OperationGate {
             _ => return Err(Fault::Conflict(HoldReason::NoForeground)),
         };
         let any = |f: fn(&Class) -> bool| self.entries.values().any(|e| f(&e.class));
-        if self.stopping.is_some() {
+        if class != Snapshot && self.stopping.is_some() {
             return Err(Fault::Conflict(HoldReason::Stopping));
         }
         if class != Stop && self.entries.values().any(|e| e.phase == Phase::Held) {
@@ -280,6 +280,7 @@ impl OperationGate {
                     return Err(busy);
                 }
             }
+            Snapshot if run.is_some() => return Err(Fault::Stale),
             Snapshot => {}
             IndependentRead if !any(|c| matches!(c, Mutation | Compaction | Selection(_))) => {}
             Private if !any(|c| matches!(c, Private | Mutation | Compaction | Selection(_))) => {}
@@ -379,6 +380,7 @@ impl OperationGate {
             return Err(Fault::Stale);
         }
         if self.fenced
+            || e.class == Class::Snapshot
             || !recovery && (self.stopping.is_some() && e.class != Class::Stop || e.candidate)
             || e.class == Class::Stop && self.foreground().and_then(|k| k.run) != owner.key.run
         {

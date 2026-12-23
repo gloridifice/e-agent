@@ -103,6 +103,7 @@ pub type Observer<P> =
 type QualifyRun<P> = fn(&<P as Protocol>::State, &<P as Protocol>::Message) -> bool;
 type Maintenance<P> = for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, u64) -> Result<Frame<P>>;
 pub struct Hooks<P: Protocol> {
+    pub(super) snapshot: bool,
     pub(super) native_run: Option<QualifyRun<P>>,
     pub(super) maintenance: Option<Maintenance<P>>,
     owners: Vec<(P::Selector, Reducer<P>)>,
@@ -159,6 +160,7 @@ impl<P: Protocol> Routes<P> {
     }
     pub fn install(&mut self, slot: Slot, register: fn(&mut Hooks<P>)) -> Result<()> {
         let mut h = Hooks {
+            snapshot: false,
             native_run: None,
             maintenance: None,
             owners: vec![],
@@ -172,6 +174,7 @@ impl<P: Protocol> Routes<P> {
         };
         register(&mut h);
         if h.invalid
+            || h.snapshot && !matches!(slot, Slot::Ping | Slot::ModelGet)
             || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none())
             || h.native_run.is_some() && (slot != Slot::Prompt || h.transfer.is_none())
             || h.maintenance.is_some() && (slot != Slot::Ping || h.response.is_none())

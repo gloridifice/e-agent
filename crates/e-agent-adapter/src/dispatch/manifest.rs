@@ -59,6 +59,18 @@ pub struct Handler<P: Protocol, Q> {
     pub start: fn(Context<P>, OpLease<P, Q>, Q) -> Workflow,
     pub register: fn(&mut Hooks<P>),
 }
+/// A bounded binding-local read. No lease, mutable domain or native exchange.
+pub trait LocalSnapshot<Q>: Protocol {
+    fn snapshot(state: &Self::State) -> Fact;
+}
+impl<P: LocalSnapshot<Q>, Q: Send + 'static> Handler<P, Q> {
+    pub fn snapshot() -> Self {
+        Self {
+            register: |hooks| hooks.snapshot = true,
+            start: |_, lease, _| Box::pin(async move { lease.finish_snapshot() }),
+        }
+    }
+}
 /// A Record narrows the body, but is never a second dispatch or a second lease.
 pub type RecordGuard<P> = fn(&<P as Protocol>::State, u64, Slot) -> bool;
 pub struct FeatureSlots<P: Protocol> {
@@ -446,6 +458,9 @@ impl<P: Protocol> Features<P> {
                 Branch(directory, before_user)
             ),
         };
+        if p.class == Query && self.routes.hooks[&p.slot].snapshot {
+            p.class = Class::Snapshot;
+        }
         p.record = record;
         Ok(p)
     }

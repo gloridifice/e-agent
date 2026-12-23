@@ -326,6 +326,25 @@ async fn controls() {
     path_exists(&dir, "settings-only").await;
     submit(
         &handle,
+        20,
+        agent(AgentRequest::ModelGet),
+        Target::BindingOnly,
+    );
+    until(&mut handle, |p| {
+        assert!(!matches!(p.fact, Fact::RouteConfirmed(_)));
+        assert!(!matches!(p.fact, Fact::Refused(_)), "{:?}", p.fact);
+        has(p, 20, |k| {
+            matches!(
+                k,
+                RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
+                    current: Some(route), ..
+                })) if route.model == MODEL
+            )
+        })
+    })
+    .await;
+    submit(
+        &handle,
         3,
         input("must wait for owned settings reply"),
         Target::BindingOnly,
@@ -512,6 +531,18 @@ async fn early_stop_and_restricted() {
     assert_eq!(dir.writes("turn/interrupt"), 0);
     dir.flag("release-id");
     path_exists(&dir, "interrupt-ack").await;
+    submit(&handle, 7, agent(AgentRequest::Ping), Target::BindingOnly);
+    until(&mut handle, |p| {
+        assert!(!has(p, 2, is_idle));
+        assert!(!matches!(p.fact, Fact::Refused(_)), "{:?}", p.fact);
+        has(p, 7, |k| {
+            matches!(
+                k,
+                RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Heartbeat))
+            )
+        })
+    })
+    .await;
     submit(
         &handle,
         4,

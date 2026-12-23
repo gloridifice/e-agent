@@ -112,7 +112,7 @@ impl Protocol for Codex {
             | Slot::ToolDecision
             | Slot::Answers
             | Slot::CancelQuestions => Domain::Run(&s.session, &mut s.runs),
-            Slot::ModelGet | Slot::ModelSet => Domain::Route(&s.session, &mut s.route),
+            Slot::ModelSet => Domain::Route(&s.session, &mut s.route),
             Slot::Compact => Domain::Compact(&s.session, &mut s.runs),
             Slot::ListSessions | Slot::McpGet | Slot::McpReload | Slot::ExportHistory => {
                 Domain::Read(&mut s.read)
@@ -296,9 +296,9 @@ fn table() -> Result<Arc<Features<Codex>>> {
                 steering: Supported(handler(turn::steer, turn::register_steer)),
                 withdrawal: Unsupported,
                 clear_asap: Unsupported,
-                model_get: Supported(handler(controls::model_get, |_| {})),
+                model_get: Supported(sdk::Handler::snapshot()),
                 model_set: Supported(handler(controls::model_set, controls::register_route)),
-                ping: Supported(handler(controls::ping, |_| {})),
+                ping: Supported(sdk::Handler::snapshot()),
                 capture_prompt_state: Unsupported,
                 record: Unsupported,
                 command: Unsupported,

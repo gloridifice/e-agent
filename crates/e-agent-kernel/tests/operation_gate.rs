@@ -22,6 +22,13 @@ fn a_partial_route_never_releases_the_next_prompt_or_permission() {
     g.commit(setter).unwrap();
     g.prove(setter).unwrap();
     let readback = g.queue(owner).unwrap();
+    let snapshot = g.reserve(Id(6), binding, Class::Snapshot).unwrap();
+    assert!(g.queue(snapshot).is_err());
+    g.release(snapshot, true).unwrap();
+    assert_eq!(
+        g.reserve(Id(7), binding, Class::Query),
+        Err(Fault::Conflict(HoldReason::RouteBusy))
+    );
     assert_eq!(
         g.reserve(Id(2), binding, Class::Foreground),
         Err(Fault::Conflict(HoldReason::RouteBusy))

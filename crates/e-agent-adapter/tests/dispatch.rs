@@ -1251,6 +1251,14 @@ async fn a_notification_only_run_can_outlive_its_write_and_retain_detached_evide
     tx.try_send(prompt("long")).unwrap();
     let key = a.batch().await.facts[0].key.unwrap();
     a.bytes(b"run").await;
+    tx.try_send(agent(5, A::ModelGet)).unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::Busy,
+            ..
+        })
+    ));
     tokio::time::advance(Duration::from_secs(3600)).await;
     a.event(10).await;
     assert!(matches!(a.batch().await.facts[0].fact, Fact::Detached));
