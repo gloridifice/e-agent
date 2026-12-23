@@ -130,8 +130,19 @@ fn history_tool(
     facts: ToolFacts,
     snapshot: Option<Arc<Snapshot>>,
 ) -> Item {
+    // Unlike the terminal, desktop rows show the label without the summary.
+    let label =
+        if facts.kind == e_runtime::shared_session::ToolKind::Command && !label.contains(' ') {
+            let verb = facts.display_label(&label);
+            match &facts.operand {
+                Some(command) => format!("{verb} {command}"),
+                None => verb.to_owned(),
+            }
+        } else {
+            label
+        };
     Item::Tool {
-        label: facts.display_label(&label).to_owned(),
+        label,
         detail: ToolDetail {
             succeeded: facts.status == ToolStatus::Completed,
             facts,
@@ -2339,6 +2350,33 @@ mod tests {
     }
 
     #[test]
+    fn command_history_without_snapshot_uses_only_public_operands() {
+        for (operand, expected) in [(Some("git status"), "bash git status"), (None, "bash")] {
+            let mut transcript = Transcript::new("own", "stream", None);
+            transcript.history(
+                vec![HistoryEntry {
+                    sequence: 1,
+                    fact: HistoryFact::Tool {
+                        tool: "Command".into(),
+                        summary: "Completed".into(),
+                        facts: ToolFacts {
+                            operation: Some(e_runtime::tool_observation::Operation::Command),
+                            kind: e_runtime::shared_session::ToolKind::Command,
+                            shell: Some("bash".into()),
+                            operand: operand.map(str::to_owned),
+                            status: ToolStatus::Completed,
+                        },
+                    },
+                }],
+                false,
+            );
+            assert!(
+                matches!(transcript.items().as_slice(), [Item::Tool { label, .. }] if label == expected)
+            );
+        }
+    }
+
+    #[test]
     fn snapshots_attach_only_for_own_conversation_and_name_hunk_paths() {
         let mut transcript = Transcript::default();
         transcript.source(Path::new("state").into(), "own".into());
@@ -2372,9 +2410,15 @@ mod tests {
         let restored = || HistoryEntry {
             sequence: 1,
             fact: HistoryFact::ToolSnapshot {
-                tool: "读取 b.rs".into(),
-                summary: "b.rs".into(),
-                facts: ToolFacts::default(),
+                tool: "bash git status".into(),
+                summary: "git status · Completed".into(),
+                facts: ToolFacts {
+                    operation: Some(e_runtime::tool_observation::Operation::Command),
+                    kind: e_runtime::shared_session::ToolKind::Command,
+                    shell: Some("bash".into()),
+                    operand: Some("git status".into()),
+                    status: ToolStatus::Completed,
+                },
                 snapshot: snapshot("own"),
             },
         };
@@ -2399,7 +2443,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("读取 b.rs", true),
+                ("bash git status", true),
                 ("编辑 src/a.rs", true),
                 ("编辑 src/a.rs", false)
             ]
