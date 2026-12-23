@@ -28,7 +28,7 @@ pub(super) struct Queued {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Exchange,
-    Prompt(BackendId),
+    Prompt(BackendId, Option<Instant>),
     OneWay,
     Answer,
 }
@@ -36,14 +36,31 @@ pub(super) struct Entry<P: Protocol> {
     ticket: SubmissionTicket,
     auth: Option<Authorization>,
     deadline: Option<Instant>,
+    prompt_limit: Option<Instant>,
+    retry: Option<Instant>,
     mode: Mode,
     step_deadline: Option<Instant>,
     pub restoration: Option<Restoration<P::Baseline>>,
     waiter: Option<oneshot::Sender<()>>,
     teardown: bool,
+    live_cancel: bool,
     response_sent: bool,
     pending: Option<Fact>,
     settlement: Vec<Projection>,
+}
+impl<P: Protocol> Entry<P> {
+    fn due(&self) -> Option<Instant> {
+        [
+            self.deadline,
+            self.prompt_limit,
+            self.retry,
+            self.step_deadline,
+            self.restoration.as_ref().map(|r| r.deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
 }
 struct Stop {
     key: Attempt,
@@ -122,14 +139,7 @@ impl<P: Protocol> Ledger<P> {
     pub fn deadline(&self) -> Option<Instant> {
         self.entries
             .values()
-            .flat_map(|e| {
-                [
-                    e.deadline,
-                    e.step_deadline,
-                    e.restoration.as_ref().map(|r| r.deadline),
-                ]
-            })
-            .flatten()
+            .filter_map(Entry::due)
             .chain(self.stop_deadline())
             .min()
     }
@@ -141,11 +151,7 @@ impl<P: Protocol> Ledger<P> {
     pub fn expired(&self, now: Instant) -> Vec<Owner> {
         self.entries
             .iter()
-            .filter(|(_, e)| {
-                e.deadline.is_some_and(|d| d <= now)
-                    || e.step_deadline.is_some_and(|d| d <= now)
-                    || e.restoration.as_ref().is_some_and(|r| r.deadline <= now)
-            })
+            .filter(|(_, e)| e.due().is_some_and(|d| d <= now))
             .filter_map(|(id, _)| self.gate.owner(self.gate.lookup(*id)?))
             .collect()
     }
@@ -351,11 +357,14 @@ impl<P: Protocol> Ledger<P> {
                 ticket: s.ticket,
                 auth: s.authorization,
                 deadline: Some(deadline),
+                prompt_limit: None,
+                retry: None,
                 mode: Mode::Exchange,
                 step_deadline: None,
                 restoration: None,
                 waiter: None,
                 teardown: false,
+                live_cancel: false,
                 response_sent: false,
                 pending: None,
                 settlement: Vec::new(),
@@ -460,8 +469,12 @@ impl<P: Protocol> Ledger<P> {
         }
         let entry = self.entries.get_mut(&key.operation).unwrap();
         if !refusal {
+            if entry.live_cancel {
+                self.out.cancellation = Some(key);
+            }
             self.out
                 .push::<P>(std::mem::take(&mut entry.settlement), &[])?;
+            self.out.cancellation = None;
         }
         let reply = !entry.response_sent;
         entry.response_sent = true;
@@ -504,9 +517,7 @@ impl<P: Protocol> Ledger<P> {
         let id = step.key.operation;
         let e = self.entries.get_mut(&id).ok_or_else(uncertain)?;
         if self.slots[&id] == Slot::Withdraw && e.auth.is_none()
-            || e.deadline.is_some_and(|d| d <= now)
-            || e.step_deadline.is_some_and(|d| d <= now)
-            || e.restoration.as_ref().is_some_and(|r| r.deadline <= now)
+            || e.due().is_some_and(|d| d <= now)
             || !P::permitted(&self.state, step.key, self.slots[&id], step.number)
             || e.auth.as_mut().is_some_and(|a| !a.commit(step.key))
         {
@@ -514,8 +525,9 @@ impl<P: Protocol> Ledger<P> {
             return Ok(false);
         }
         self.gate.commit(step).map_err(fault)?;
-        if let Mode::Prompt(backend) = e.mode {
-            e.deadline = e_agent_kernel::timing::PromptClock::new(backend, now.into_std())
+        if let Mode::Prompt(backend, admission) = e.mode {
+            e.deadline = admission;
+            e.prompt_limit = e_agent_kernel::timing::PromptClock::new(backend, now.into_std())
                 .deadline()
                 .map(Into::into);
             e.step_deadline = None;
@@ -617,6 +629,13 @@ impl<P: Protocol> Ledger<P> {
                     if self.slots[&key.operation] != *slot || candidate.replace(*key).is_some() {
                         return Err(uncertain());
                     }
+                    if *settlement == e_agent_kernel::turn::Settlement::CancelledBeforeAdmission
+                        && self.gate.stopping()
+                        && !P::REQUIRE_VERIFIED_CANCELLATION
+                        && !self.retiring
+                    {
+                        self.entries.get_mut(&key.operation).unwrap().live_cancel = true;
+                    }
                     self.gate
                         .candidate(owner, *settlement, needs)
                         .map_err(fault)?;
@@ -641,7 +660,10 @@ impl<P: Protocol> Ledger<P> {
                     | Restored(k)
                     | RequireVerifiedTeardown(k) => k,
                     Open(ref d) | Close(ref d) => d.owner,
-                    Prove(s) => s.key,
+                    Prove(s)
+                    | ForegroundDeadline(s, _)
+                    | RetryDeadline(s, _)
+                    | RejectedBeforeAdmission(s, _) => s.key,
                 };
                 let owner = self.owner(key)?;
                 if self.slots[&key.operation] != slot {
@@ -682,6 +704,37 @@ impl<P: Protocol> Ledger<P> {
                     }
                     Open(k) => self.gate.open_decision(k).map_err(fault)?,
                     Close(k) => self.gate.close_decision(&k),
+                    ForegroundDeadline(step, due) | RetryDeadline(step, due) => {
+                        let entry = self.entries.get_mut(&key.operation).ok_or_else(uncertain)?;
+                        if self.gate.foreground() != Some(key)
+                            || self.gate.current_step(owner) != Ok(step)
+                            || !matches!(
+                                self.gate.phase(owner),
+                                Ok(Phase::Committed | Phase::Proven)
+                            )
+                            || entry.due().is_some_and(|d| d <= Instant::now())
+                        {
+                            return Err(uncertain());
+                        }
+                        if matches!(effect, RetryDeadline(..)) {
+                            entry.retry = match (entry.retry, due) {
+                                (Some(old), Some(new)) => Some(old.min(new)),
+                                _ => due,
+                            };
+                        } else {
+                            entry.deadline = due;
+                        }
+                    }
+                    RejectedBeforeAdmission(step, error) => {
+                        if self.pending.values().any(|s| *s == step)
+                            || self.entries[&key.operation].teardown
+                        {
+                            return Err(uncertain());
+                        }
+                        self.gate.rejected_before_admission(step).map_err(fault)?;
+                        self.retire(owner)?;
+                        self.refuse(key, Refusal::Failed(error))?;
+                    }
                     Prove(step) => {
                         if self.entries[&key.operation].mode == Mode::Answer
                             || self.pending.values().any(|s| *s == step)
@@ -940,8 +993,11 @@ impl<P: Protocol> OpLease<P, Prompt> {
     /// Transfer the actual prompt (not a setup step) to the kernel prompt clock.
     /// The frame deadline still bounds writing, never the entire streamed run.
     pub async fn stage_prompt(self, frame: Frame<P>) -> Finish {
+        self.stage_prompt_until(frame, None).await
+    }
+    pub async fn stage_prompt_until(self, frame: Frame<P>, admission: Option<Instant>) -> Finish {
         match self
-            .stage(frame, true, Mode::Prompt(self.ctx.0.backend))
+            .stage(frame, true, Mode::Prompt(self.ctx.0.backend, admission))
             .await
         {
             Ok(_) => Finish(self.owner),

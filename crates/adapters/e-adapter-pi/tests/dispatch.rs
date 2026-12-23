@@ -132,7 +132,7 @@ impl Worker {
             Target::BindingOnly,
         );
         self.until(|p| {
-            p.key.operation == OperationId(id)
+            p.key.expect("operation projection").operation == OperationId(id)
                 && matches!(
                     p.fact,
                     Fact::ReadinessChanged {
@@ -144,6 +144,7 @@ impl Worker {
         })
         .await
         .key
+        .expect("prompt reservation")
         .run
         .unwrap()
     }
@@ -153,7 +154,7 @@ impl Worker {
             .try_interrupt(OperationId(id), Target::Run(run))
             .unwrap();
         self.until(|p| {
-            p.key.operation == OperationId(id)
+            p.key.expect("operation projection").operation == OperationId(id)
                 && matches!(
                     p.fact.as_evidence(),
                     Some(RuntimeEventKind::NativeControlFinished)
@@ -227,7 +228,7 @@ async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
     );
     a.withdraw(3, &sa, ra, false);
     a.until(|p| {
-        p.key.operation == OperationId(3)
+        p.key.expect("operation projection").operation == OperationId(3)
             && matches!(
                 p.fact,
                 Fact::ReviewRequired {
@@ -242,7 +243,7 @@ async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
         .is_some_and(|text| text.contains("\"cancel\""))));
     a.withdraw(4, &sa, ra, true);
     a.until(|p| {
-        p.key.operation == OperationId(4)
+        p.key.expect("operation projection").operation == OperationId(4)
             && matches!(
                 p.fact,
                 Fact::WithdrawalAccepted {
@@ -252,7 +253,7 @@ async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
     })
     .await;
     a.until(|p| {
-        p.key.operation == OperationId(4)
+        p.key.expect("operation projection").operation == OperationId(4)
             && matches!(
                 p.fact,
                 Fact::Withdrawn {
@@ -302,7 +303,7 @@ async fn dispatch_stop_fences_unresolved_input_without_retiring_healthy_pi() {
         worker.withdraw(cancel, &steer, run, true);
         let result = worker
             .until(|p| {
-                p.key.operation == OperationId(cancel)
+                p.key.expect("operation projection").operation == OperationId(cancel)
                     && matches!(p.fact, Fact::Withdrawn { .. } | Fact::Refused(_))
             })
             .await;
@@ -311,15 +312,20 @@ async fn dispatch_stop_fences_unresolved_input_without_retiring_healthy_pi() {
             worker
                 .seen
                 .iter()
-                .any(|p| p.key.operation == steer.operation() && consumed(p)),
+                .any(
+                    |p| p.key.expect("operation projection").operation == steer.operation()
+                        && consumed(p)
+                ),
             wins
         );
         assert_eq!(
             worker
                 .seen
                 .iter()
-                .any(|p| p.key.operation == steer.operation()
-                    && matches!(evidence(p), Some(RuntimeEventKind::SteerDeferred))),
+                .any(
+                    |p| p.key.expect("operation projection").operation == steer.operation()
+                        && matches!(evidence(p), Some(RuntimeEventKind::SteerDeferred))
+                ),
             !wins
         );
     }
@@ -333,8 +339,13 @@ async fn dispatch_stop_fences_unresolved_input_without_retiring_healthy_pi() {
     // Wait for actual native writes, not the command's enqueue acknowledgement.
     worker.saw_prompt_write("stop-pending").await;
     worker.interrupt(7, run).await;
-    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(6)
-        && matches!(evidence(p), Some(RuntimeEventKind::SteerUnresolved))));
+    assert!(worker
+        .seen
+        .iter()
+        .any(
+            |p| p.key.expect("operation projection").operation == OperationId(6)
+                && matches!(evidence(p), Some(RuntimeEventKind::SteerUnresolved))
+        ));
     let commands = worker.writes();
     let abort = commands.iter().position(|f| f["type"] == "abort").unwrap();
     assert_eq!(commands[abort + 1]["type"], "get_state");
@@ -360,21 +371,29 @@ async fn dispatch_stop_before_echo_and_unanswered_withdrawal_preserve_delivery_i
         .unwrap();
     worker
         .until(|p| {
-            p.key.operation == OperationId(2)
+            p.key.expect("operation projection").operation == OperationId(2)
                 && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
         })
         .await;
-    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(1)
-        && matches!(evidence(p), Some(RuntimeEventKind::PromptCancelled { .. }))));
-    assert!(
-        !worker.seen.iter().any(|p| p.key.operation == OperationId(1)
-            && matches!(
-                evidence(p),
-                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                    InteractionEvent::PromptAdmission { .. }
-                )))
-            ))
-    );
+    assert!(worker
+        .seen
+        .iter()
+        .any(
+            |p| p.key.expect("operation projection").operation == OperationId(1)
+                && matches!(evidence(p), Some(RuntimeEventKind::PromptCancelled { .. }))
+        ));
+    assert!(!worker
+        .seen
+        .iter()
+        .any(
+            |p| p.key.expect("operation projection").operation == OperationId(1)
+                && matches!(
+                    evidence(p),
+                    Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                        InteractionEvent::PromptAdmission { .. }
+                    )))
+                )
+        ));
 
     let run = worker.prompt(3, "new input").await;
     let steer = worker.send(
@@ -423,7 +442,8 @@ async fn dispatch_route_readback_and_handled_command() {
     worker.send(1, route("max"), Target::BindingOnly);
     worker
         .until(|p| {
-            matches!(p.fact, Fact::Refused(Refusal::Failed(_))) && p.key.operation == OperationId(1)
+            matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+                && p.key.expect("operation projection").operation == OperationId(1)
         })
         .await;
     worker.send(
@@ -458,7 +478,7 @@ async fn dispatch_route_readback_and_handled_command() {
         Target::BindingOnly,
     );
     worker
-        .until(|p| p.key.operation == OperationId(4) && settled(p))
+        .until(|p| p.key.expect("operation projection").operation == OperationId(4) && settled(p))
         .await;
     assert!(worker.seen.iter().any(|p| matches!(
         evidence(p),
@@ -486,13 +506,14 @@ async fn dispatch_route_readback_and_handled_command() {
     );
     worker
         .until(|p| {
-            p.key.operation == OperationId(5) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+            p.key.expect("operation projection").operation == OperationId(5)
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
         })
         .await;
     assert!(!worker
         .seen
         .iter()
-        .any(|p| p.key.operation == OperationId(5) && settled(p)));
+        .any(|p| p.key.expect("operation projection").operation == OperationId(5) && settled(p)));
     worker.runtime.shutdown().await.unwrap();
 }
 
@@ -526,7 +547,7 @@ async fn dispatch_tool_decision_needs_the_live_kind_binding_and_witness() {
             binding,
             op,
             Scope::Decision(DecisionKey {
-                owner: approval.key,
+                owner: approval.key.expect("decision owner"),
                 kind,
                 request: request_id.clone(),
             }),
@@ -557,8 +578,13 @@ async fn dispatch_tool_decision_needs_the_live_kind_binding_and_witness() {
     ));
     send_decision(4, DecisionKind::Tool, false).unwrap();
     worker.until(settled).await;
-    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(2)
-        && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))));
+    assert!(worker
+        .seen
+        .iter()
+        .any(
+            |p| p.key.expect("operation projection").operation == OperationId(2)
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        ));
     let writes = worker.writes();
     let confirms = writes
         .iter()
@@ -567,13 +593,18 @@ async fn dispatch_tool_decision_needs_the_live_kind_binding_and_witness() {
     assert_eq!(confirms.len(), 1);
     assert_eq!(confirms[0]["id"], "review-1");
     assert_eq!(confirms[0]["confirmed"], true);
-    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(4)
-        && matches!(
-            evidence(p),
-            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                InteractionEvent::ApprovalWithdrawn { .. }
-            )))
-        )));
+    assert!(worker
+        .seen
+        .iter()
+        .any(
+            |p| p.key.expect("operation projection").operation == OperationId(4)
+                && matches!(
+                    evidence(p),
+                    Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                        InteractionEvent::ApprovalWithdrawn { .. }
+                    )))
+                )
+        ));
     worker.runtime.shutdown().await.unwrap();
 }
 
@@ -602,7 +633,10 @@ async fn dispatch_private_generation_has_its_own_session_qualified_reply() {
             )
         })
         .await;
-    assert_eq!(result.key.operation, OperationId(2));
+    assert_eq!(
+        result.key.expect("operation projection").operation,
+        OperationId(2)
+    );
     assert!(
         matches!(evidence(&result), Some(RuntimeEventKind::Agent(AgentEvent::GeneratedText { text: Some(text), .. })) if text == "tool-free fixture answer")
     );
@@ -643,13 +677,14 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
     worker.send(1, attach(&foreign), Target::BindingOnly);
     worker
         .until(|p| {
-            p.key.operation == OperationId(1) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+            p.key.expect("operation projection").operation == OperationId(1)
+                && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
         })
         .await;
     worker.send(2, attach(&local), Target::BindingOnly);
     worker
         .until(|p| {
-            p.key.operation == OperationId(2)
+            p.key.expect("operation projection").operation == OperationId(2)
                 && matches!(
                     evidence(p),
                     Some(RuntimeEventKind::Agent(AgentEvent::Session(
@@ -658,7 +693,7 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
                 )
         })
         .await;
-    assert!(worker.seen.iter().any(|p| p.key.operation == OperationId(2) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Session(e_runtime::agent::SessionEvent::Attached(attached)))) if attached.id.ends_with("local.jsonl"))));
+    assert!(worker.seen.iter().any(|p| p.key.expect("operation projection").operation == OperationId(2) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Session(e_runtime::agent::SessionEvent::Attached(attached)))) if attached.id.ends_with("local.jsonl"))));
     let writes = worker.writes();
     let switches = writes
         .iter()
@@ -672,7 +707,7 @@ async fn dispatch_direct_attach_checks_workspace_and_rekeys_only_after_native_re
     worker.send(3, AgentRequest::Ping, Target::BindingOnly);
     worker
         .until(|p| {
-            p.key.operation == OperationId(3)
+            p.key.expect("operation projection").operation == OperationId(3)
                 && matches!(
                     evidence(p),
                     Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
@@ -758,7 +793,7 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     worker.withdraw(3, &steer, run, true);
     worker
         .until(|p| {
-            p.key.operation == OperationId(3)
+            p.key.expect("operation projection").operation == OperationId(3)
                 && matches!(
                     p.fact,
                     Fact::Withdrawn {
@@ -784,7 +819,7 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
             .seen
             .iter()
             .filter(|p| consumed(p))
-            .map(|p| p.key.operation)
+            .map(|p| p.key.expect("operation projection").operation)
             .collect::<Vec<_>>(),
         vec![OperationId(4)]
     );
@@ -832,7 +867,7 @@ async fn approve_installed_tool(worker: &mut Worker, operation: u64) {
         key.binding,
         OperationId(operation),
         Scope::Decision(DecisionKey {
-            owner: tool.key,
+            owner: tool.key.expect("decision owner"),
             kind: DecisionKind::Tool,
             request: key.request_id.clone(),
         }),
@@ -847,7 +882,7 @@ async fn approve_installed_tool(worker: &mut Worker, operation: u64) {
                     decision: ApprovalDecision::Approve,
                 }),
             },
-            Target::Run(tool.key.run.unwrap()),
+            Target::Run(tool.key.expect("operation projection").run.unwrap()),
             Some(auth),
             None,
         )

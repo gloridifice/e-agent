@@ -849,6 +849,83 @@ async fn reader_evidence_survives_transfer_and_an_old_timer_cannot_release_anoth
     a.worker.shutdown().await.unwrap();
 }
 #[tokio::test(start_paused = true)]
+async fn rejection_releases_without_admission_and_retry_keeps_its_first_deadline() {
+    let mut manifest = slots();
+    manifest.prompt.register = |h| {
+        h.transferable(transfer);
+        h.on_cleanup(transfer);
+        h.on_timeout(transfer);
+        h.response(|_, v, _| {
+            let Cause::Response(step) = v.cause else {
+                unreachable!()
+            };
+            if step.key.operation == Id(1) {
+                return Ok(vec![Effect::RejectedBeforeAdmission(
+                    step,
+                    e_runtime::RuntimeError::new(RuntimeErrorKind::Rejected, "not accepted"),
+                )]);
+            }
+            Ok(vec![
+                Effect::Prove(step),
+                Effect::Admit(step.key),
+                Effect::ForegroundDeadline(step, None),
+                Effect::Ready(step.key, Condition::Steering, true),
+            ])
+        });
+        h.handle(2, |_, v, _| {
+            let k = v.foreground().unwrap();
+            Ok(vec![
+                Effect::RetryDeadline(
+                    v.step(k).unwrap(),
+                    Some(Instant::now() + Duration::from_secs(10)),
+                ),
+                Effect::Project(k, Fact::evidence(Event::Retrying(true))),
+            ])
+        });
+    };
+    manifest.prompt.start = |_, lease, _| {
+        Box::pin(async move {
+            let id = lease.key().operation.0 as u8;
+            lease
+                .stage_prompt_until(
+                    frame(b"body", id),
+                    Some(Instant::now() + Duration::from_secs(5)),
+                )
+                .await
+        })
+    };
+    let mut s = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    for id in 1..=2 {
+        let mut input = prompt("body");
+        input.operation = Id(id);
+        s.worker.command_sender().try_send(input).unwrap();
+        assert!(matches!(s.batch().await.facts[0].fact, Fact::Reserved));
+        s.bytes(b"body").await;
+        s.reply(id as u8).await;
+        let result = s.batch().await;
+        assert_eq!(result.facts.len(), 1);
+        assert!(matches!(
+            (id, &result.facts[0].fact),
+            (1, Fact::Refused(Refusal::Failed(_))) | (2, Fact::ReadinessChanged { .. })
+        ));
+    }
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    for _ in 0..2 {
+        s.event(2).await;
+        assert!(matches!(
+            s.batch().await.facts[0].fact.as_evidence(),
+            Some(Event::Retrying(true))
+        ));
+        tokio::time::advance(Duration::from_secs(5)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(1), s.reaped)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(s.worker.join().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_notification_only_run_can_outlive_its_write_and_retain_detached_evidence() {
     use e_runtime::agent::{
         ActivityState, AgentEvent, CatalogEvent, TimelineEvent, TimelineFact, TimelineRecord,

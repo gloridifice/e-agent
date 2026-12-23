@@ -447,6 +447,27 @@ impl OperationGate {
                 |other| matches!(&other.class,Class::Selection(id) if *id==owner.key.operation),
             ))
     }
+    /// A correlated negative native reply, not an admission, non-write or run end.
+    pub fn rejected_before_admission(&mut self, step: Step) -> Result<Owner> {
+        let owner = self.owner(step.key).ok_or(Fault::Stale)?;
+        let e = self.check(owner)?;
+        if self.foreground() != Some(step.key)
+            || e.admitted
+            || e.candidate
+            || e.restoring
+            || e.window
+            || e.phase != Phase::Committed
+            || e.step() != step
+            || self.decisions.iter().any(|d| d.owner == step.key)
+            || self.entries.values().any(
+                |other| matches!(other.class, Class::Selection(id) if id == step.key.operation),
+            )
+        {
+            return Err(Fault::Invalid);
+        }
+        self.retire(owner)?;
+        Ok(owner)
+    }
     /// Retire the foreground identity without claiming run settlement. The hold lasts
     /// for the binding lifetime, including after any late tool observations.
     pub fn detach(&mut self, owner: Owner) -> Result<()> {

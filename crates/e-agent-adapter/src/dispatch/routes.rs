@@ -70,6 +70,12 @@ pub enum Effect {
         deadline: Instant,
     },
     Admit(Attempt),
+    /// Qualified native evidence changes only the foreground observation budget.
+    ForegroundDeadline(Step, Option<Instant>),
+    /// Repeated observations cannot extend a live retry episode.
+    RetryDeadline(Step, Option<Instant>),
+    /// Replaces Prove + Terminal for a definitive refusal of this exact step.
+    RejectedBeforeAdmission(Step, RuntimeError),
     Ready(Attempt, Condition, bool),
     Open(DecisionKey),
     Close(DecisionKey),

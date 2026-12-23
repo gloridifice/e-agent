@@ -184,7 +184,7 @@ fn has(
     id: u64,
     predicate: impl FnOnce(&RuntimeEventKind) -> bool,
 ) -> bool {
-    projection.key.operation == OperationId(id)
+    projection.key.expect("operation projection").operation == OperationId(id)
         && projection.fact.as_evidence().is_some_and(predicate)
 }
 
@@ -216,10 +216,14 @@ async fn steering(echo_first: bool) {
         })
     })
     .await;
-    let run = got.facts[0].key.run.expect("worker run key");
+    let run = got.facts[0]
+        .key
+        .expect("operation projection")
+        .run
+        .expect("worker run key");
     submit(&handle, 2, steer("too early"), Target::Run(run));
     until(&mut handle, |p| {
-        p.key.operation == OperationId(2)
+        p.key.expect("operation projection").operation == OperationId(2)
             && matches!(
                 p.fact,
                 Fact::Refused(Refusal::Unavailable {
@@ -232,7 +236,7 @@ async fn steering(echo_first: bool) {
     assert_eq!(dir.writes("turn/steer"), 0);
     dir.flag("release-initial");
     until(&mut handle, |p| {
-        p.key.run == Some(run)
+        p.key.expect("operation projection").run == Some(run)
             && matches!(
                 p.fact,
                 Fact::ReadinessChanged {
@@ -258,7 +262,8 @@ async fn steering(echo_first: bool) {
             !has(p, 3, |k| matches!(k, RuntimeEventKind::SteerConsumed(_))),
             "one native receipt is not consumption"
         );
-        p.key.operation == EARLY && matches!(p.fact, Fact::Refused(Refusal::Unsupported))
+        p.key.expect("operation projection").operation == EARLY
+            && matches!(p.fact, Fact::Refused(Refusal::Unsupported))
     })
     .await;
     dir.flag("release-second");
@@ -324,7 +329,7 @@ async fn controls() {
             !matches!(p.fact, Fact::RouteConfirmed(_)),
             "notification alone confirmed a route"
         );
-        p.key.operation == OperationId(3)
+        p.key.expect("operation projection").operation == OperationId(3)
             && matches!(
                 p.fact,
                 Fact::Refused(Refusal::Unavailable {
@@ -336,7 +341,7 @@ async fn controls() {
     .await;
     assert_eq!(dir.writes("turn/start"), 0);
     dir.flag("release-settings");
-    until(&mut handle, |p| p.key.operation == OperationId(2) && matches!(&p.fact, Fact::RouteConfirmed(route) if route.model == OTHER && route.reasoning_effort.as_deref() == Some("high"))).await;
+    until(&mut handle, |p| p.key.expect("operation projection").operation == OperationId(2) && matches!(&p.fact, Fact::RouteConfirmed(route) if route.model == OTHER && route.reasoning_effort.as_deref() == Some("high"))).await;
     submit(
         &handle,
         4,
@@ -425,7 +430,8 @@ async fn controls() {
             k,
             RuntimeEventKind::NativeCompaction(_) | RuntimeEventKind::NativeControlFinished
         )));
-        p.key.operation == OperationId(9) && matches!(p.fact, Fact::ControlAccepted)
+        p.key.expect("operation projection").operation == OperationId(9)
+            && matches!(p.fact, Fact::ControlAccepted)
     })
     .await;
     dir.flag("release-compact");
@@ -466,7 +472,8 @@ async fn early_stop_and_restricted() {
         Target::BindingOnly,
     );
     until(&mut handle, |p| {
-        p.key.operation == OperationId(1) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        p.key.expect("operation projection").operation == OperationId(1)
+            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
     })
     .await;
     assert_eq!(
@@ -477,13 +484,19 @@ async fn early_stop_and_restricted() {
     submit(&handle, 2, input("early stop"), Target::BindingOnly);
     path_exists(&dir, "awaiting-id").await;
     let reserved = until(&mut handle, |p| {
-        p.key.operation == OperationId(2) && matches!(p.fact, Fact::Reserved)
+        p.key.expect("operation projection").operation == OperationId(2)
+            && matches!(p.fact, Fact::Reserved)
     })
     .await;
-    let run = reserved.facts[0].key.run.expect("worker run key");
+    let run = reserved.facts[0]
+        .key
+        .expect("operation projection")
+        .run
+        .expect("worker run key");
     submit(&handle, 6, steer("restricted steer"), Target::Run(run));
     until(&mut handle, |p| {
-        p.key.operation == OperationId(6) && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
+        p.key.expect("operation projection").operation == OperationId(6)
+            && matches!(p.fact, Fact::Refused(Refusal::Failed(_)))
     })
     .await;
     handle
@@ -504,7 +517,7 @@ async fn early_stop_and_restricted() {
             !has(p, 2, is_idle),
             "interrupt acknowledgment is not turn settlement"
         );
-        p.key.operation == OperationId(4)
+        p.key.expect("operation projection").operation == OperationId(4)
             && matches!(
                 p.fact,
                 Fact::Refused(Refusal::Unavailable {
@@ -540,7 +553,14 @@ async fn linked_stop() {
         )
     })
     .await;
-    let run = ready.facts.last().unwrap().key.run.unwrap();
+    let run = ready
+        .facts
+        .last()
+        .unwrap()
+        .key
+        .expect("operation projection")
+        .run
+        .unwrap();
     submit(&handle, 2, steer("may have been written"), Target::Run(run));
     path_exists(&dir, "steer-written").await;
     handle
@@ -560,7 +580,7 @@ async fn linked_stop() {
             k,
             RuntimeEventKind::SteerUnresolved | RuntimeEventKind::SteerConsumed(_)
         )));
-        p.key.operation == OperationId(4)
+        p.key.expect("operation projection").operation == OperationId(4)
             && matches!(
                 p.fact,
                 Fact::Refused(Refusal::Unavailable {

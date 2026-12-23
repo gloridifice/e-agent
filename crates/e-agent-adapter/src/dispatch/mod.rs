@@ -81,6 +81,8 @@ pub trait Protocol: Send + Sync + 'static {
     ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
         Ok(Vec::new())
     }
+    /// Require the cleanup finalizer even for a qualified pre-admission cancellation.
+    const REQUIRE_VERIFIED_CANCELLATION: bool = false;
     /// A process group alone may not cover work launched by an unsettled turn.
     const REQUIRE_SETTLED_GROUP: bool = false;
 }
