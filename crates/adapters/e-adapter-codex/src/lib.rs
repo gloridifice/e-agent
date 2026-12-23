@@ -10,6 +10,7 @@ mod history;
 mod interaction;
 mod mcp;
 mod policy;
+pub use policy::CodexPermissions;
 mod process;
 mod protocol;
 mod wire;
@@ -140,11 +141,21 @@ impl CodexFactory {
         Ok(())
     }
 
-    /// Stage 2 endpoint for operation-batch consumers. Not a replacement for
-    /// `RuntimeFactory::open` until reverse replies and the service cutover land.
+    /// Staged endpoint for operation-batch consumers. Do not connect ordered receivers.
     pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
         self.validate_launch(&launch)?;
-        worker::dispatch::spawn(self.clone(), launch)
+        worker::dispatch::spawn(self.clone(), launch, None)
+    }
+
+    /// Managed staged endpoint. Supply `NativeDefault` in the launch request and
+    /// an I/O-free effective-level source here, never the ordered resolver.
+    pub fn open_dispatch_managed(
+        &self,
+        launch: LaunchRequest,
+        permissions: CodexPermissions,
+    ) -> Result<RuntimeHandle, RuntimeError> {
+        self.validate_launch(&launch)?;
+        worker::dispatch::spawn(self.clone(), launch, Some(permissions))
     }
 
     fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {

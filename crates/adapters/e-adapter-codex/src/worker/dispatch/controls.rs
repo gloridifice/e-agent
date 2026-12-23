@@ -585,7 +585,13 @@ fn compact_response(
             ]);
             effects.extend(compact.finish(&session.thread));
         }
-        // Gate has no native refusal settlement for a foreground operation.
+        Err(code @ -32602..=-32600) if compact.turn.is_none() => {
+            runs.compact = None;
+            return Ok(vec![Effect::RejectedBeforeAdmission(
+                step,
+                rejection("thread/compact/start", *code),
+            )]);
+        }
         Err(_) => return Err(uncertain("Codex did not qualify compaction completion")),
     }
     Ok(effects)

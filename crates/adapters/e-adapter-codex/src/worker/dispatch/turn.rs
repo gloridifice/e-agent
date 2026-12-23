@@ -16,10 +16,12 @@ struct Foreground {
     key: Attempt,
     native: Option<String>,
     input: Option<Vec<String>>,
+    level: Option<e_runtime::PermissionLevel>,
     echoed: bool,
     ack: bool,
     started: bool,
     result: Option<TurnStatus>,
+    retry: RetryState,
     fence: Fence,
     // The existing bounded item/tail projector is also used by the ordered worker.
     items: HashMap<String, Item>,
@@ -41,7 +43,7 @@ struct Stop {
 }
 
 impl Runs {
-    pub(super) fn permitted(&self, key: Attempt, slot: Slot) -> bool {
+    pub(super) fn permitted(&self, session: &Session, key: Attempt, slot: Slot) -> bool {
         let Some(run) = self
             .current
             .as_ref()
@@ -50,7 +52,7 @@ impl Runs {
             return false;
         };
         match slot {
-            Slot::Prompt => run.key == key,
+            Slot::Prompt => run.key == key && run.level == session.turn_level(),
             Slot::Steer => {
                 run.ack
                     && run.echoed
@@ -93,16 +95,19 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                     if session.shared {
                         params["clientUserMessageId"] = json!(client_id(key));
                     }
-                    configure_turn(&mut params, session.sandbox.as_ref(), None);
+                    let level = session.turn_level();
+                    configure_turn(&mut params, session.sandbox.as_ref(), level);
                     let frame = native_frame(session.thread.clone(), key, 1, "turn/start", params)?;
                     runs.current = Some(Foreground {
                         key,
                         native: None,
                         input,
+                        level,
                         echoed: false,
                         ack: false,
                         started: false,
                         result: None,
+                        retry: RetryState::default(),
                         fence: Fence::parent(BackendId::Codex),
                         items: HashMap::new(),
                         tails: HashMap::new(),
@@ -114,7 +119,10 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                 .and_then(|r| r)
         });
         match result {
-            Ok(frame) => lease.stage_and_transfer(frame).await,
+            Ok(frame) => {
+                let admission = frame.deadline;
+                lease.stage_prompt_until(frame, Some(admission)).await
+            }
             Err(error) => lease.fail(error),
         }
     })
@@ -288,6 +296,131 @@ impl Foreground {
         }
     }
 
+    fn retry_id(&self) -> String {
+        format!(
+            "model-retry:{}:{}",
+            self.key.run.expect("foreground run").0,
+            self.retry.episode
+        )
+    }
+
+    fn retry_notice(
+        &mut self,
+        step: sdk::Step,
+        params: &Value,
+        stopping: bool,
+        out: &mut sdk::Effects,
+    ) {
+        let Some(retrying) = params["willRetry"].as_bool() else {
+            return;
+        };
+        if stopping {
+            return;
+        }
+        let reason = timeline::retry_reason(params["error"]["message"].as_str());
+        out.push(Effect::Project(
+            self.key,
+            evidence(RuntimeEventKind::Retrying(retrying)),
+        ));
+        if retrying {
+            self.retry.attempt = self.retry.attempt.saturating_add(1);
+            self.retry.active = true;
+            self.retry.final_reason = None;
+            let deadline = self
+                .retry
+                .budget
+                .get_or_insert_with(|| Budget::new(Instant::now().into_std(), CODEX_RETRY_LIMIT))
+                .deadline();
+            out.push(Effect::RetryDeadline(step, Some(deadline.into())));
+            out.push(Effect::Project(
+                self.key,
+                timeline(TimelineFact::RetryStarted {
+                    id: self.retry_id(),
+                    retry: self.retry.attempt,
+                    step: None,
+                    reason,
+                }),
+            ));
+        } else {
+            self.retry.final_reason = reason.clone();
+            self.pause_retry(step, reason, out);
+        }
+    }
+
+    fn pause_retry(&mut self, step: sdk::Step, reason: Option<String>, out: &mut sdk::Effects) {
+        if self.retry.attempt == 0 {
+            return;
+        }
+        self.retry.budget = None;
+        out.push(Effect::RetryDeadline(step, None));
+        if std::mem::take(&mut self.retry.active) || reason.is_some() {
+            out.push(Effect::Project(
+                self.key,
+                timeline(TimelineFact::RetryPaused {
+                    id: self.retry_id(),
+                    reason,
+                }),
+            ));
+        }
+    }
+
+    fn recover_retry(&mut self, step: sdk::Step, out: &mut sdk::Effects) {
+        if !self.retry.active {
+            return;
+        }
+        let id = self.retry_id();
+        self.retry = RetryState {
+            episode: self.retry.episode.saturating_add(1),
+            ..Default::default()
+        };
+        out.extend([
+            Effect::RetryDeadline(step, None),
+            Effect::Project(self.key, evidence(RuntimeEventKind::Retrying(false))),
+            Effect::Project(
+                self.key,
+                timeline(TimelineFact::RetryFinished {
+                    id,
+                    outcome: timeline::LifecycleOutcome::Success,
+                    reason: None,
+                    covered_turn_end: None,
+                }),
+            ),
+        ]);
+    }
+
+    fn finish_retry(&mut self, step: sdk::Step, turn: &Turn, out: &mut sdk::Effects) {
+        use timeline::LifecycleOutcome;
+        if let Some(reason) =
+            timeline::retry_reason(turn.error.as_ref().map(|e| e.message.as_str()))
+        {
+            self.retry.final_reason = Some(reason);
+        }
+        if self.retry.attempt == 0 {
+            return;
+        }
+        self.retry.active = false;
+        self.retry.budget = None;
+        out.extend([
+            Effect::RetryDeadline(step, None),
+            Effect::Project(self.key, evidence(RuntimeEventKind::Retrying(false))),
+            Effect::Project(
+                self.key,
+                timeline(TimelineFact::RetryFinished {
+                    id: self.retry_id(),
+                    outcome: match turn.status {
+                        TurnStatus::Completed => LifecycleOutcome::Success,
+                        TurnStatus::Interrupted => LifecycleOutcome::Cancelled,
+                        _ => LifecycleOutcome::Failure,
+                    },
+                    reason: (turn.status == TurnStatus::Failed)
+                        .then(|| self.retry.final_reason.clone())
+                        .flatten(),
+                    covered_turn_end: None,
+                }),
+            ),
+        ]);
+    }
+
     fn candidate(
         &mut self,
         session: &Session,
@@ -323,8 +456,14 @@ impl Foreground {
                 key,
                 timeline(TimelineFact::TurnEnd {
                     reason: Some(status.label().into()),
-                    error_message: (status == TurnStatus::Failed)
-                        .then(|| "Codex reported a failed turn".into()),
+                    error_message: (status == TurnStatus::Failed && self.retry.attempt == 0).then(
+                        || {
+                            self.retry
+                                .final_reason
+                                .clone()
+                                .unwrap_or_else(|| "Codex reported a failed turn".into())
+                        },
+                    ),
                     error_code: None,
                 }),
             ),
@@ -379,7 +518,13 @@ fn prompt_reply(
             decode_value(value.clone())?
         }
         Ok(_) => return Err(uncertain("Codex acknowledged input for a different thread")),
-        // A committed foreground rejection cannot clear lease without a candidate.
+        Err(code @ -32602..=-32600) if run.native.is_none() => {
+            runs.current = None;
+            return Ok(vec![Effect::RejectedBeforeAdmission(
+                step,
+                rejection("turn/start", *code),
+            )]);
+        }
         Err(_) => {
             return Err(uncertain(
                 "Codex rejected or did not confirm prompt admission; no replay",
@@ -390,7 +535,11 @@ fn prompt_reply(
         return Err(fault("Codex reused a retired turn identity"));
     }
     run.set_native(&reply.turn.id)?;
-    let mut effects = vec![Effect::Prove(step), Effect::Admit(step.key)];
+    let mut effects = vec![
+        Effect::Prove(step),
+        Effect::Admit(step.key),
+        Effect::ForegroundDeadline(step, None),
+    ];
     run.begin(session, &mut effects);
     run.ack = true;
     run.fence.observe(Evidence::Admission);
@@ -468,7 +617,13 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         };
     };
     let key = run.key;
+    let step = view
+        .step(key)
+        .ok_or_else(|| fault("Missing Codex prompt clock owner"))?;
     let mut effects = vec![];
+    if view.stopping() && run.retry.active {
+        run.pause_retry(step, None, &mut effects);
+    }
     match method.as_str() {
         "turn/started" | "turn/completed" => {
             let scoped: ScopedTurn = decode_value(params.clone())?;
@@ -488,6 +643,7 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
                     return Ok(vec![]);
                 }
                 run.result = Some(scoped.turn.status);
+                run.finish_retry(step, &scoped.turn, &mut effects);
                 for item in &scoped.turn.items {
                     run.item(session, item, true, &mut effects)?;
                 }
@@ -496,27 +652,37 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
             }
         }
         _ if run.native.as_deref() != Some(native) || run.result.is_some() => {}
-        "item/started" | "item/completed" => run.item(
-            session,
-            &params["item"],
-            method == "item/completed",
-            &mut effects,
-        )?,
+        "item/started" | "item/completed" => run
+            .item(
+                session,
+                &params["item"],
+                method == "item/completed",
+                &mut effects,
+            )
+            .map(|resumed| {
+                if resumed {
+                    run.recover_retry(step, &mut effects);
+                }
+            })?,
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
             let delta: Delta = decode_value(params.clone())?;
             let item = item_entry(&mut run.items, &delta.item_id)?;
             if item.state != ItemState::Completed {
+                let item_step = item.step;
                 let (text, reasoning) = if method == "item/agentMessage/delta" {
                     (delta.delta, String::new())
                 } else {
                     (String::new(), delta.delta)
                 };
+                if !text.trim().is_empty() || !reasoning.trim().is_empty() {
+                    run.recover_retry(step, &mut effects);
+                }
                 effects.push(Effect::Project(
                     key,
                     timeline(TimelineFact::AssistantChunk {
                         text,
                         reasoning,
-                        step: Some(item.step),
+                        step: Some(item_step),
                         turn: key.run.map(|r| r.0),
                         usage: None,
                     }),
@@ -527,14 +693,20 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
             let delta: Delta = decode_value(params.clone())?;
             collect_tail(&run.items, &mut run.tails, delta);
         }
-        "error" => {
-            if let Some(retrying) = params["willRetry"].as_bool() {
-                effects.push(Effect::Project(
-                    key,
-                    evidence(RuntimeEventKind::Retrying(retrying)),
-                ));
+        "item/reasoning/textDelta" | "item/plan/delta" => {
+            if let Ok(delta) = decode_value::<Delta>(params.clone()) {
+                if protocol::valid_id(&delta.item_id)
+                    && !delta.delta.trim().is_empty()
+                    && !run
+                        .items
+                        .get(&delta.item_id)
+                        .is_some_and(|item| item.state == ItemState::Completed)
+                {
+                    run.recover_retry(step, &mut effects);
+                }
             }
         }
+        "error" => run.retry_notice(step, params, view.stopping(), &mut effects),
         _ => {}
     }
     Ok(effects)
@@ -547,7 +719,7 @@ impl Foreground {
         item: &Value,
         completed: bool,
         out: &mut sdk::Effects,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let id = item["id"]
             .as_str()
             .ok_or_else(|| fault("Invalid Codex item identity"))?;
@@ -558,7 +730,7 @@ impl Foreground {
         let display_id = format!("{turn}:{id}");
         let entry = item_entry(&mut self.items, id)?;
         if entry.state == ItemState::Completed || !completed && entry.state == ItemState::Started {
-            return Ok(());
+            return Ok(false);
         }
         let step = entry.step;
         entry.state = if completed {
@@ -584,14 +756,14 @@ impl Foreground {
                 }
                 self.steering_ready(session, out);
             }
-            return Ok(());
+            return Ok(false);
         }
         if item["type"] == "subAgentActivity" {
             out.push(Effect::Project(
                 key,
                 evidence(RuntimeEventKind::NativeCollaboration),
             ));
-            return Ok(());
+            return Ok(false);
         }
         if session.shared && compaction_item(item).is_some() {
             entry.compaction = true;
@@ -617,10 +789,11 @@ impl Foreground {
                     }),
                 ));
             }
-            return Ok(());
+            return Ok(false);
         }
         let tool = protocol::tool_call(item, display_id.clone(), entry.tool.as_ref());
         let changed = tool != entry.tool;
+        let resumed = (tool.is_some() && changed) || item_resumes_retry(item);
         entry.tool = if completed { None } else { tool.clone() };
         let final_fact = completed
             .then(|| {
@@ -641,7 +814,20 @@ impl Foreground {
                 evidence(project_fact(session.shared, item, fact)),
             ));
         }
-        Ok(())
+        Ok(resumed)
+    }
+}
+
+fn item_resumes_retry(item: &Value) -> bool {
+    let nonempty = |text: &Value| text.as_str().is_some_and(|s| !s.trim().is_empty());
+    match item["type"].as_str() {
+        Some("agentMessage" | "plan") => nonempty(&item["text"]),
+        Some("reasoning") => ["summary", "content"].iter().any(|key| {
+            item[*key]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(nonempty))
+        }),
+        _ => false,
     }
 }
 

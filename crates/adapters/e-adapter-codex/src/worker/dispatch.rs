@@ -41,6 +41,17 @@ struct Session {
     shared: bool,
     sandbox: Option<Sandbox>,
     guidance: Vec<String>,
+    permissions: Option<crate::CodexPermissions>,
+    live_turn_policy: bool,
+}
+
+impl Session {
+    fn turn_level(&self) -> Option<e_runtime::PermissionLevel> {
+        self.permissions
+            .as_ref()
+            .filter(|_| self.live_turn_policy)
+            .map(crate::CodexPermissions::level)
+    }
 }
 
 enum Domain<'a> {
@@ -125,7 +136,9 @@ impl Protocol for Codex {
     fn permitted(s: &State, key: Attempt, slot: Slot, _: u64) -> bool {
         allowed(&s.session, slot)
             && match slot {
-                Slot::Prompt | Slot::Steer | Slot::Interrupt => s.runs.permitted(key, slot),
+                Slot::Prompt | Slot::Steer | Slot::Interrupt => {
+                    s.runs.permitted(&s.session, key, slot)
+                }
                 Slot::ModelSet => s.route.target.as_ref().is_some_and(|p| p.key == key),
                 _ => true,
             }
@@ -276,10 +289,23 @@ fn table() -> Result<Arc<Features<Codex>>> {
 
 pub(crate) fn spawn(
     factory: crate::CodexFactory,
-    launch: LaunchRequest,
+    mut launch: LaunchRequest,
+    permissions: Option<crate::CodexPermissions>,
 ) -> Result<e_runtime::RuntimeHandle> {
-    if launch.execution == e_runtime::ExecutionBoundary::Native
-        && matches!(launch.policy, e_runtime::LaunchPolicy::Managed(_))
+    use e_runtime::{ExecutionBoundary, LaunchPolicy};
+    if let Some(source) = &permissions {
+        if launch.execution != ExecutionBoundary::Native
+            || launch.policy != LaunchPolicy::NativeDefault
+        {
+            return Err(blocked(
+                "Managed staged Codex requires a native launch and one I/O-free permission source",
+            ));
+        }
+        let source = source.clone();
+        launch.policy =
+            LaunchPolicy::Managed(e_runtime::LivePermissions::new(move || source.level()));
+    } else if launch.execution == ExecutionBoundary::Native
+        && matches!(launch.policy, LaunchPolicy::Managed(_))
     {
         return Err(blocked(
             "Staged Codex dispatch requires an I/O-free live permission source",
@@ -288,7 +314,7 @@ pub(crate) fn spawn(
     let table = table()?;
     Ok(e_runtime::spawn_dispatch_runtime(
         launch.binding,
-        move |endpoint| run(table, factory, launch, endpoint),
+        move |endpoint| run(table, factory, launch, permissions, endpoint),
     ))
 }
 
@@ -296,6 +322,7 @@ async fn run(
     table: Arc<Features<Codex>>,
     factory: crate::CodexFactory,
     launch: LaunchRequest,
+    permissions: Option<crate::CodexPermissions>,
     mut endpoint: DispatchEndpoint,
 ) -> Result<()> {
     if *endpoint.shutdown.borrow() {
@@ -309,7 +336,11 @@ async fn run(
     };
     let mut wire = Wire::spawn(&executable, &launch.cwd)?;
     let shared_steering = factory.shared_steering;
-    let mut startup = Actor::new(endpoint.events.clone(), false, shared_steering);
+    let mut startup = Actor::new(
+        endpoint.events.clone(),
+        factory.command_approvals,
+        shared_steering,
+    );
     let ready = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|b| *b) => None,
@@ -333,6 +364,11 @@ async fn run(
             shared: shared_steering,
             sandbox: startup.sandbox,
             guidance: startup.system_guidance,
+            permissions,
+            live_turn_policy: startup
+                .managed
+                .as_ref()
+                .is_some_and(|(_, eligible)| *eligible),
         },
         route: controls::Route {
             current: startup.current,
@@ -391,8 +427,6 @@ async fn run(
             Box::pin(super::super::wire::cleanup(process)),
             |slot| match slot {
                 Slot::Compact => Duration::from_secs(300),
-                // SDK does not yet disarm the outer operation deadline on admission.
-                Slot::Prompt => Duration::from_secs(60 * 60),
                 Slot::Interrupt => Duration::from_secs(100),
                 _ => RPC_TIMEOUT,
             },

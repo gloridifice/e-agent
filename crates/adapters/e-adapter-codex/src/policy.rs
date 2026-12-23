@@ -1,7 +1,46 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
+};
 
-use e_runtime::{ExecutionBoundary, LaunchRequest, RuntimeError, RuntimeErrorKind};
+use e_runtime::{
+    ExecutionBoundary, LaunchRequest, PermissionLevel, RuntimeError, RuntimeErrorKind,
+};
 use serde_json::{json, Value};
+
+/// Binding-local input for staged dispatch. The service owns updates and revokes
+/// obsolete decision witnesses before publishing a changed effective level.
+#[derive(Clone)]
+pub struct CodexPermissions(Arc<AtomicU8>);
+
+impl CodexPermissions {
+    pub fn new(level: PermissionLevel) -> Self {
+        Self(Arc::new(AtomicU8::new(Self::encode(level))))
+    }
+
+    pub fn set(&self, level: PermissionLevel) {
+        self.0.store(Self::encode(level), Ordering::Release);
+    }
+
+    pub fn level(&self) -> PermissionLevel {
+        match self.0.load(Ordering::Acquire) {
+            2 => PermissionLevel::Full,
+            1 => PermissionLevel::Automatic,
+            _ => PermissionLevel::Manual,
+        }
+    }
+
+    fn encode(level: PermissionLevel) -> u8 {
+        match level {
+            PermissionLevel::Full => 2,
+            PermissionLevel::Automatic => 1,
+            PermissionLevel::Manual => 0,
+        }
+    }
+}
 
 pub(crate) fn validate(launch: &LaunchRequest) -> Result<(), RuntimeError> {
     if launch.execution == ExecutionBoundary::Native {
