@@ -13,7 +13,7 @@ pub(super) struct Scheduler {
     // Retain correlation for late native evidence, never offer this input again.
     pub discarded: Option<u64>,
     withdrawal: Option<Withdrawal>,
-    clearing: Vec<u64>,
+    clearing: Option<(OperationId, Vec<u64>)>,
     last_id: u64,
     recovery: Option<Recovery>,
     flight: Option<Flight>,
@@ -378,8 +378,16 @@ impl Scheduler {
         Ok(pending.ids)
     }
 
+    pub fn begin_withdrawal(&mut self, attempt: OperationId) {
+        self.clearing = Some((attempt, Vec::new()));
+    }
+
     pub fn clearing(&mut self, ids: Vec<u64>) {
-        self.clearing = ids;
+        self.clearing.as_mut().expect("withdrawal dispatched").1 = ids;
+    }
+
+    pub fn withdrawal_attempt(&self) -> Option<OperationId> {
+        self.clearing.as_ref().map(|(id, _)| *id)
     }
 
     pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {
@@ -507,7 +515,7 @@ impl Scheduler {
     }
 
     pub fn finish_flight(&mut self) -> bool {
-        self.clearing.clear();
+        self.clearing = None;
         self.admission = None;
         self.flight.take().is_some()
     }
@@ -551,7 +559,11 @@ impl Scheduler {
         }
     }
 
-    pub fn defer_steer(&mut self) -> anyhow::Result<()> {
+    pub fn defer_steer(&mut self, withdrawn: Option<OperationId>) -> anyhow::Result<()> {
+        let reviewed = self
+            .clearing
+            .take()
+            .filter(|(attempt, _)| Some(*attempt) == withdrawn);
         let head = self
             .queue
             .first_mut()
@@ -564,8 +576,10 @@ impl Scheduler {
         {
             let id = head.id;
             self.remove(id);
-            for id in std::mem::take(&mut self.clearing) {
-                self.remove(id);
+            if let Some((_, ids)) = reviewed {
+                for id in ids {
+                    self.remove(id);
+                }
             }
         } else {
             self.deferred = Some(head.id);

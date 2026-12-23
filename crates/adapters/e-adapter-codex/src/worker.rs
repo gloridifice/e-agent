@@ -594,7 +594,7 @@ impl Actor {
         let operation = envelope.operation;
         let command = match envelope.command {
             RuntimeCommand::Agent(command) => command,
-            RuntimeCommand::CancelSteer => {
+            RuntimeCommand::CancelSteer { .. } => {
                 return Err(unsupported("Codex cannot withdraw native steering"))
             }
             RuntimeCommand::ExportHistory(request) => {

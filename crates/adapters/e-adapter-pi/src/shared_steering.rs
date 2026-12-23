@@ -26,9 +26,15 @@ struct Pending {
     id: String,
     text: String,
     ack_by: Option<Instant>,
-    cancelling: bool,
+    cancellation: Option<Cancellation>,
     cancel_by: Option<Instant>,
     settled: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Cancellation {
+    Interrupt,
+    Withdrawal(OperationId),
 }
 
 impl Pending {
@@ -77,7 +83,7 @@ impl Steering {
             id,
             text: text.into(),
             ack_by: Some(Instant::now() + ACK_TIMEOUT),
-            cancelling: false,
+            cancellation: None,
             cancel_by: None,
             settled: false,
         });
@@ -86,31 +92,32 @@ impl Steering {
 
     pub fn interrupt(&mut self, rpc: &mpsc::Sender<RpcCommand>) {
         if let Some(pending) = &mut self.pending {
-            if !pending.cancelling && rpc.try_send(pending.withdrawal()).is_ok() {
-                pending.cancelling = true;
+            if pending.cancellation.is_none() && rpc.try_send(pending.withdrawal()).is_ok() {
+                pending.cancellation = Some(Cancellation::Interrupt);
             }
         }
     }
 
     pub async fn cancel(
         &mut self,
-        operation: OperationId,
+        attempt: OperationId,
+        target: OperationId,
         rpc: &mpsc::Sender<RpcCommand>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some(pending) = self
             .pending
             .as_mut()
-            .filter(|pending| pending.operation == operation && !pending.cancelling)
+            .filter(|pending| pending.operation == target && pending.cancellation.is_none())
         else {
             // Consumption or deferral may already be on its way to the actor.
-            return Ok(());
+            return Ok(false);
         };
         rpc.send(pending.withdrawal())
             .await
             .map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
-        pending.cancelling = true;
+        pending.cancellation = Some(Cancellation::Withdrawal(attempt));
         pending.cancel_by = Some(Instant::now() + ACK_TIMEOUT);
-        Ok(())
+        Ok(true)
     }
 
     pub fn record(&mut self, record: &RpcRecord) -> (bool, Option<Evidence>) {
@@ -171,8 +178,22 @@ impl Steering {
                         .and_then(|text| text.split_once(' '))
                         .filter(|(id, _)| *id == pending.id)
                         .map(|(_, status)| status);
-                    match (status, pending.ack_by, pending.cancelling) {
-                        (Some("withdrawn"), None, true) | (Some("deferred"), Some(_), _) => {
+                    match (status, pending.ack_by, pending.cancellation) {
+                        (Some("withdrawn"), None, Some(cancel)) => {
+                            let attempt = match cancel {
+                                Cancellation::Withdrawal(id) => Some(id),
+                                Cancellation::Interrupt => None,
+                            };
+                            let pending = self.pending.take().unwrap();
+                            return (
+                                true,
+                                Some((
+                                    Some(pending.operation),
+                                    RuntimeEventKind::SteerWithdrawn { attempt },
+                                )),
+                            );
+                        }
+                        (Some("deferred"), Some(_), _) => {
                             let pending = self.pending.take().unwrap();
                             return (
                                 true,
@@ -251,10 +272,14 @@ impl Steering {
         }
         if pending.cancel_by.is_some_and(|deadline| now >= deadline) {
             pending.cancel_by = None;
-            return Some((
-                Some(pending.operation),
-                RuntimeEventKind::SteerWithdrawalUnconfirmed,
-            ));
+            if let Some(Cancellation::Withdrawal(attempt)) = pending.cancellation {
+                return Some((
+                    Some(attempt),
+                    RuntimeEventKind::SteerWithdrawalUnconfirmed {
+                        target: pending.operation,
+                    },
+                ));
+            }
         }
         None
     }

@@ -795,8 +795,10 @@ async fn run(
                     continue;
                 }
                 if let Some(expired) = runtime.adapter.expire_extension() { io.pending.push_back(expired); }
-                if runtime.adapter.shared_extension_ui && matches!(request.command, RuntimeCommand::CancelSteer) {
-                    steering.cancel(request.operation, &rpc).await?;
+                if let RuntimeCommand::CancelSteer { target } = request.command {
+                    if !runtime.adapter.shared_extension_ui || !steering.cancel(request.operation, target, &rpc).await? {
+                        io.runtime_events.send(Some(request.operation), RuntimeEventKind::SteerWithdrawalUnconfirmed { target }).await.map_err(|error| error.to_string())?;
+                    }
                     continue;
                 }
                 if let RuntimeCommand::PrepareBranch { directory, before_user } = request.command {

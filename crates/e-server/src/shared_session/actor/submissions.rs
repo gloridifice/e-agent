@@ -397,7 +397,12 @@ impl Actor {
             return Ok(());
         }
         let cleanup = match self.scheduler.cancellation(id)? {
-            Cancellation::Withdraw(operation) => {
+            Cancellation::Withdraw(target) => {
+                self.operation = self
+                    .operation
+                    .checked_add(1)
+                    .context("Native operation IDs exhausted")?;
+                let operation = OperationId(self.operation);
                 ensure!(
                     !self.bindings.cleanup_unconfirmed(),
                     "Native process cleanup could not be verified"
@@ -408,9 +413,10 @@ impl Actor {
                     .command_sender()
                     .try_send(CommandEnvelope {
                         operation,
-                        command: RuntimeCommand::CancelSteer,
+                        command: RuntimeCommand::CancelSteer { target },
                     })
                     .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
+                self.scheduler.begin_withdrawal(operation);
                 return self.phase(SubmissionPhase::CancellingSteer);
             }
             Cancellation::Head => {

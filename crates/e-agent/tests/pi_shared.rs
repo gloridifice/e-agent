@@ -183,8 +183,13 @@ async fn next(client: &mut Connection) -> ServerMessage {
 }
 
 async fn check_steering() {
-    for stop in [None, Some(false), Some(true)] {
-        tokio::time::timeout(Duration::from_secs(12), steering(stop))
+    for (stop, defer) in [
+        (None, true),
+        (None, false),
+        (Some(false), false),
+        (Some(true), false),
+    ] {
+        tokio::time::timeout(Duration::from_secs(12), steering(stop, defer))
             .await
             .expect("shared Pi did not steer and settle within the fixture run");
     }
@@ -228,11 +233,14 @@ async fn withdrawal_review(
     }
 }
 
-async fn steering(stop: Option<bool>) {
+async fn steering(stop: Option<bool>, defer: bool) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("steering-fixture"), []).unwrap();
+    if defer {
+        fs::write(cwd.join("defer-before-cancel"), []).unwrap();
+    }
     if stop.is_some() {
         fs::write(cwd.join("hold-withdrawal"), []).unwrap();
     }
@@ -473,6 +481,15 @@ async fn steering(stop: Option<bool>) {
                 update: Update::Submissions(entries),
                 ..
             } if !entries.iter().any(|entry| entry.id == steer) => {
+                if defer {
+                    assert!(
+                        entries.iter().any(|entry| entry.text == "later steer"),
+                        "spontaneous deferral cleared a reviewed sibling"
+                    );
+                    assert!(entries.iter().any(|entry| entry.id == after_turn));
+                    server.kill().await.unwrap();
+                    return;
+                }
                 assert!(matches!(entries.as_slice(), [entry] if entry.id == after_turn));
                 break;
             }
@@ -2515,7 +2532,10 @@ fn native_fixture(args: &[String]) {
                             let (pending, text) = pending_steer.take().unwrap();
                             assert_eq!(id, pending);
                             assert_eq!(request["id"], format!("{id}-cancel"));
-                            if text == "inside run" {
+                            if cwd.join("defer-before-cancel").exists() {
+                                steer_status(id, "deferred");
+                                steer_status(id, "too_late");
+                            } else if text == "inside run" {
                                 emit(
                                     json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":text}}),
                                 );
@@ -2532,6 +2552,10 @@ fn native_fixture(args: &[String]) {
                         assert_eq!(request["id"], id);
                         let text = payload["text"].as_str().unwrap();
                         writeln!(wire, "steer {text}").unwrap();
+                        if cwd.join("defer-before-cancel").exists() {
+                            pending_steer = Some((id.to_owned(), text.to_owned()));
+                            continue;
+                        }
                         steer_status(
                             id,
                             if text == "next run" {

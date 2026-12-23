@@ -1814,11 +1814,9 @@ impl Actor {
         if is_input {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
-        drop(
-            sender
-                .try_reserve()
-                .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?,
-        );
+        let permit = sender
+            .try_reserve()
+            .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
         if task_result {
             log.prepare_task_result(operation, &mut request).await?;
         } else if let AgentRequest::Steer { prompt } = &mut request {
@@ -1833,12 +1831,12 @@ impl Actor {
             if trust_send {
                 self.verify_workspace_trust()?;
             }
-            sender
-                .try_send(CommandEnvelope {
-                    operation,
-                    command: RuntimeCommand::Agent(request),
-                })
-                .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))
+            ensure!(!sender.is_closed(), "Native request queue is unavailable");
+            permit.send(CommandEnvelope {
+                operation,
+                command: RuntimeCommand::Agent(request),
+            });
+            Ok(())
         })();
         if let Err(error) = sent {
             self.log
@@ -1996,9 +1994,10 @@ impl Actor {
                     "Steering consumption is unknown. The message was not resent.".into(),
                 ))?;
             }
-            RuntimeEventKind::SteerWithdrawalUnconfirmed => {
+            RuntimeEventKind::SteerWithdrawalUnconfirmed { target } => {
                 if operation.is_some()
-                    && self.scheduler.steer() == operation
+                    && self.scheduler.withdrawal_attempt() == operation
+                    && self.scheduler.steer() == Some(target)
                     && self
                         .scheduler
                         .head()
@@ -2010,7 +2009,14 @@ impl Actor {
                     ))?;
                 }
             }
-            RuntimeEventKind::SteerDeferred => {
+            RuntimeEventKind::SteerDeferred | RuntimeEventKind::SteerWithdrawn { .. } => {
+                let withdrawn = match event.kind {
+                    RuntimeEventKind::SteerWithdrawn { attempt } => attempt,
+                    _ => None,
+                };
+                if withdrawn.is_some() && withdrawn != self.scheduler.withdrawal_attempt() {
+                    return Ok(());
+                }
                 let steer = self
                     .scheduler
                     .steer()
@@ -2029,7 +2035,7 @@ impl Actor {
                         .is_some(),
                     "No matching deferred steering delivery"
                 );
-                self.scheduler.defer_steer()?;
+                self.scheduler.defer_steer(withdrawn)?;
                 self.publish_queue()?;
             }
             RuntimeEventKind::SteerConsumed(mut record) => {

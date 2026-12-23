@@ -78,7 +78,12 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 ## Verification
 
-**Status:** design only. The commands below are planned, not reported passes. Reconfirm harness selectors against the checkout at execution time. Follow the [testing guide](../../../../guides/testing.md) for installed CLI and platform prerequisites.
+**Status:** in progress. The commands below are the verification plan, not blanket pass claims.
+
+- Initial Windows fixture run: Codex `shared-steering` passed both acknowledgement orders; `shared-routes`, Pi `interrupt` and `controls` returned success during the staged build. These are not native CLI qualifications or resource comparisons.
+- P2: the `pi_shared` steering fixture withheld the initial disposition until the cancellation arrived. On the original reducer `deferred` incorrectly removed the second reviewed ASAP. After separating withdrawal attempt and target IDs and requiring `withdrawn` for group clearing, `cargo test --locked -p e-agent --test pi_shared -- steering` passed, including ordinary withdrawal and stop cases.
+- S21 (terminal failure only): `cargo test --locked -p e-runtime --test worker_exit` failed before the change with an empty queue after the last ordinary fact. It passed after reserving one terminal credit. This does not verify stop progress, writer saturation or process teardown.
+Reconfirm harness selectors against the checkout at execution time. Follow the [testing guide](../../../../guides/testing.md) for installed CLI and platform prerequisites.
 
 ```sh
 cargo test --locked -p e-agent --test pi_shared -- steering

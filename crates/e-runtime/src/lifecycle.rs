@@ -290,7 +290,9 @@ impl std::error::Error for RuntimeError {}
 pub enum RuntimeCommand {
     Agent(AgentRequest),
     /// Target the original steer operation, not the enclosing run.
-    CancelSteer,
+    CancelSteer {
+        target: OperationId,
+    },
     HostToolResponse(HostToolResponse),
     ExportHistory(crate::HistoryExportRequest),
     PrepareBranch {
@@ -348,10 +350,16 @@ pub enum RuntimeEventKind {
     NativeCompaction(NativeCompaction),
     NativeControlFinished,
     PreparedBranch(Option<NativeContinuation>),
-    /// The backend confirmed non-delivery (declined or individually withdrawn).
+    /// The backend declined the steer. This never proves a group withdrawal.
     SteerDeferred,
-    /// Withdrawal is unconfirmed; keep the original steer open for late evidence.
-    SteerWithdrawalUnconfirmed,
+    /// The original steer was revoked; only an explicit attempt can own a reviewed group.
+    SteerWithdrawn {
+        attempt: Option<OperationId>,
+    },
+    /// The enclosing operation is the withdrawal attempt, not the original steer.
+    SteerWithdrawalUnconfirmed {
+        target: OperationId,
+    },
     /// Native work settled without establishing whether the steer was consumed.
     SteerUnresolved,
     /// The backend confirmed consumption of this operation in the enclosing run.
@@ -497,7 +505,12 @@ where
     Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
 {
     let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
-    let (event_tx, events) = mpsc::channel(EVENT_CAPACITY);
+    // Keep terminal failure ordered behind accepted facts without waiting for the consumer.
+    let (event_tx, events) = mpsc::channel(EVENT_CAPACITY + 1);
+    let terminal = event_tx
+        .clone()
+        .try_reserve_owned()
+        .expect("fresh event channel");
     let (stop, shutdown) = watch::channel(false);
     let event_sender = RuntimeEventSender {
         binding,
@@ -507,15 +520,17 @@ where
     let endpoint = RuntimeEndpoint {
         commands: command_rx,
         shutdown,
-        events: event_sender.clone(),
+        events: event_sender,
     };
     let future = run(endpoint);
     let task = tokio::spawn(async move {
         let result = future.await;
         if let Err(error) = &result {
-            let _ = event_sender
-                .send(None, RuntimeEventKind::Error(error.clone()))
-                .await;
+            terminal.send(RuntimeEvent {
+                binding,
+                operation: None,
+                kind: RuntimeEventKind::Error(error.clone()),
+            });
         }
         result
     });
