@@ -23,6 +23,7 @@ struct State {
     native_id: bool,
     observed: usize,
     refusal: Option<u64>,
+    artifact: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 impl Protocol for Peer {
     type State = State;
@@ -848,6 +849,97 @@ async fn reader_evidence_survives_transfer_and_an_old_timer_cannot_release_anoth
     ));
     a.worker.shutdown().await.unwrap();
 }
+#[tokio::test(start_paused = true)]
+async fn local_artifacts_need_live_authority_and_an_exact_single_claim() {
+    let mut manifest = slots();
+    manifest.prepare_branch = Feature::Supported(Handler {
+        register: |h| {
+            h.handle(17, |state, _, _| {
+                state.observed += 1;
+                Ok(vec![])
+            })
+        },
+        start: |_, lease, _| {
+            Box::pin(async move {
+                if lease.key().operation == Id(1) {
+                    lease.project(Fact::ControlAccepted).unwrap();
+                    lease
+                        .wait_for(|s| (s.observed > 0).then_some(()))
+                        .await
+                        .unwrap();
+                }
+                let (offer, cleanup) = BranchOffer::new(
+                    lease.key(),
+                    e_runtime::NativeContinuation {
+                        backend: BackendId::Pi,
+                        source_id: "source".into(),
+                        resume_ref: "branch".into(),
+                    },
+                );
+                lease.transition(|s| s.artifact = Some(cleanup)).unwrap();
+                lease
+                    .prepare_artifact(|key| async move {
+                        assert_ne!(key.operation, Id(1), "revoked producer ran");
+                        Ok(offer)
+                    })
+                    .await
+            })
+        },
+    });
+    let mut s = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    for op in 1..=3 {
+        let (revoker, auth) = Revoker::issue(s.worker.binding(), Id(op), Scope::Control);
+        s.worker
+            .command_sender()
+            .try_submit(
+                CommandEnvelope {
+                    operation: Id(op),
+                    command: R::PrepareBranch {
+                        directory: ".".into(),
+                        before_user: None,
+                    },
+                },
+                Target::BindingOnly,
+                Some(auth),
+                None,
+            )
+            .unwrap();
+        if op == 1 {
+            assert!(matches!(
+                s.batch().await.facts[0].fact,
+                Fact::ControlAccepted
+            ));
+            revoker.revoke();
+            s.event(17).await;
+        }
+        let batch = s.batch().await;
+        let result = &batch.facts[0];
+        if op == 1 {
+            assert!(matches!(result.fact, Fact::Refused(Refusal::Failed(_))));
+            continue;
+        }
+        let Fact::BranchOffered(offer) = &result.fact else {
+            panic!()
+        };
+        let key = result.key.unwrap();
+        assert!(offer
+            .claim(Attempt {
+                operation: Id(5),
+                ..key
+            })
+            .is_none());
+        if op == 2 {
+            assert_eq!(offer.clone().claim(key).unwrap().resume_ref, "branch");
+            assert!(offer.claim(key).is_none());
+        } else {
+            s.worker.request_shutdown();
+            s.worker.join().await.unwrap();
+            assert!(offer.claim(key).is_none());
+            break;
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn rejection_releases_without_admission_and_retry_keeps_its_first_deadline() {
     let mut manifest = slots();

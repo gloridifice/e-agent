@@ -29,6 +29,7 @@ pub(super) struct Queued {
 pub(super) enum Mode {
     Exchange,
     Recovery,
+    Local,
     Prompt(BackendId, Option<Instant>),
     OneWay,
     Answer,
@@ -425,6 +426,10 @@ impl<P: Protocol> Ledger<P> {
                         &[key.operation],
                     );
                 }
+                (Slot::Branch, Fact::BranchOffered(offer))
+                    if offer.key() == key
+                        && self.entries[&key.operation].mode == Mode::Local
+                        && self.gate.phase(owner) == Ok(Phase::Proven) => {}
                 (Slot::ModelSet, Fact::RouteConfirmed(_)) => {}
                 (Slot::Steer | Slot::Withdraw | Slot::ModelSet, _) => return Err(uncertain()),
                 (_, Fact::Evidence(_)) => {}
@@ -754,8 +759,10 @@ impl<P: Protocol> Ledger<P> {
                         self.refuse(key, Refusal::Failed(error))?;
                     }
                     Prove(step) => {
-                        if self.entries[&key.operation].mode == Mode::Answer
-                            || self.pending.values().any(|s| *s == step)
+                        if matches!(
+                            self.entries[&key.operation].mode,
+                            Mode::Answer | Mode::Local
+                        ) || self.pending.values().any(|s| *s == step)
                         {
                             return Err(uncertain());
                         }
@@ -1009,6 +1016,29 @@ fn binding_projection(event: RuntimeEventKind) -> Result<Projection> {
     })
 }
 
+impl<P: Protocol> OpLease<P, Branch> {
+    /// The producer owns cleanup until the receiver paired with this offer resolves.
+    pub async fn prepare_artifact<F: Future<Output = Result<BranchOffer>>>(
+        self,
+        produce: impl FnOnce(Attempt) -> F,
+    ) -> Finish {
+        self.local_effect(|key| async move { produce(key).await.map(Fact::BranchOffered) })
+            .await
+    }
+}
+impl<P: Protocol> OpLease<P, CompactionRoute> {
+    pub async fn persist_route<F: Future<Output = Result<()>>>(
+        self,
+        persist: impl FnOnce() -> F,
+    ) -> Finish {
+        self.local_effect(|_| async move {
+            persist().await?;
+            Ok(Fact::evidence(RuntimeEventKind::NativeControlFinished))
+        })
+        .await
+    }
+}
+
 impl<P: Protocol> OpLease<P, Prompt> {
     /// Transfer the actual prompt (not a setup step) to the kernel prompt clock.
     /// The frame deadline still bounds writing, never the entire streamed run.
@@ -1176,6 +1206,45 @@ impl<P: Protocol, Q> OpLease<P, Q> {
     }
     pub fn handoff(self) -> Finish {
         let _ = self.ctx.lifecycle(self.owner, Cause::Transfer(self.key()));
+        Finish(self.owner)
+    }
+    async fn local_effect<F: Future<Output = Result<Fact>>>(
+        self,
+        perform: impl FnOnce(Attempt) -> F,
+    ) -> Finish {
+        let key = self.key();
+        let committed = self.ctx.change(|l| {
+            l.check(self.owner)?;
+            let entry = l.entries.get_mut(&key.operation).ok_or_else(uncertain)?;
+            if l.retiring
+                || !matches!(
+                    entry.auth.as_ref().map(Authorization::scope),
+                    Some(Scope::Control)
+                )
+            {
+                return Ok(None);
+            }
+            let step = l.gate.queue(self.owner).map_err(fault)?;
+            entry.mode = Mode::Local;
+            Ok(l.commit(step, Instant::now(), &[])?.then_some(step))
+        });
+        let Ok(Some(step)) = committed else {
+            return self.fail(invalid());
+        };
+        // No I/O under the ledger lock. A dropped producer leaves a possible effect.
+        let result = perform(key).await;
+        let _ = self.ctx.change(|l| {
+            if l.gate.owner(key) != Some(self.owner) {
+                return Ok(());
+            }
+            match result {
+                Ok(fact) => {
+                    l.gate.prove(step).map_err(fault)?;
+                    l.finish(self.owner, fact)
+                }
+                Err(error) => l.finish(self.owner, Fact::Refused(Refusal::Uncertain(error))),
+            }
+        });
         Finish(self.owner)
     }
     async fn stage(

@@ -137,6 +137,48 @@ pub enum Refusal {
     Uncertain(RuntimeError),
 }
 
+/// The artifact owner retains the receiver. Only a successful claim transfers
+/// cleanup responsibility; dropping a batch or closing the receiver cannot do so.
+#[derive(Debug, Clone)]
+pub struct BranchOffer {
+    key: Attempt,
+    continuation: crate::NativeContinuation,
+    claim: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+}
+impl BranchOffer {
+    pub fn new(
+        key: Attempt,
+        continuation: crate::NativeContinuation,
+    ) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                key,
+                continuation,
+                claim: Arc::new(std::sync::Mutex::new(Some(tx))),
+            },
+            rx,
+        )
+    }
+    pub fn key(&self) -> Attempt {
+        self.key
+    }
+    pub fn payload_bytes(&self) -> usize {
+        self.continuation
+            .resume_ref
+            .capacity()
+            .saturating_add(self.continuation.source_id.capacity())
+    }
+    pub fn claim(&self, key: Attempt) -> Option<crate::NativeContinuation> {
+        if key != self.key {
+            return None;
+        }
+        let tx = self.claim.lock().ok()?.take()?;
+        tx.send(()).ok()?;
+        Some(self.continuation.clone())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Fact {
     Reserved,
@@ -160,6 +202,7 @@ pub enum Fact {
     ReplyWritten,
     /// The foreground ended without a native idle fence. Do not schedule a successor.
     Detached,
+    BranchOffered(BranchOffer),
     RouteConfirmed(ModelSelection),
     Refused(Refusal),
     /// Existing evidence, never another operation batch.

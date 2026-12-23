@@ -73,7 +73,14 @@ impl Outbox {
                 }
                 _ => {}
             }
-            let n = P::bytes(&projection.fact).max(size_of::<Projection>());
+            let mut n = P::bytes(&projection.fact).max(size_of::<Projection>());
+            if let Fact::BranchOffered(offer) = &projection.fact {
+                if projection.key != Some(offer.key()) || !terminal.contains(&offer.key().operation)
+                {
+                    return Err(uncertain());
+                }
+                n = n.max(size_of::<Projection>().saturating_add(offer.payload_bytes()));
+            }
             if n > P::MAX_RECEIPT {
                 return Err(uncertain());
             }
