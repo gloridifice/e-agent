@@ -31,6 +31,15 @@ export async function antigravity(ctx) {
   await ctx.expect('Fixture background work');
   ctx.step('Background tool visible after the assistant text');
   writeFileSync(path.join(ctx.cwd, 'tool-closed'), '');
+  await ctx.until(text => text.includes('Fixture background work · 1 line') && text.includes('Native work has not settled'),
+    'final tool output without a detached settlement fence');
+  ctx.step('Retire the held local worker explicitly; quitting alone must not settle detached work');
+  ctx.key('\x1b');
+  await ctx.until(text => text.replace(/\s+/g, ' ').includes(
+    'Stopped the local Antigravity worker. Native completion was not confirmed; the input was not replayed.'),
+    'verified local retirement without claiming native completion');
+  assert.deepEqual(readFileSync(path.join(ctx.cwd, 'wire'), 'utf8').trim().split(/\r?\n/),
+    ['initialize', 'session/new', 'session/set_mode', 'session/prompt']);
 }
 
 export async function dsh(ctx) {

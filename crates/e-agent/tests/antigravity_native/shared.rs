@@ -738,7 +738,8 @@ pub(super) fn fixture(cwd: &str) {
                 super::reply(id, json!({"stopReason":"end_turn"}));
                 wait_for("tool-closed");
                 super::update(
-                    json!({"sessionUpdate":"tool_call_update","toolCallId":"open","status":"completed"}),
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"open","status":"completed",
+                        "content":[{"type":"content","content":{"type":"text","text":"ACP_TOOL_CLOSED"}}]}),
                 );
             }
             _ => panic!("unexpected fixture request: {message}"),
