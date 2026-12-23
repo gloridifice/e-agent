@@ -11,7 +11,7 @@ const PRIVATE_THINKING: &str = "private";
 mod peer;
 
 pub(super) fn claude(args: &[String]) {
-    peer::run_with_tools(args, mcp::exercise);
+    peer::run_with_tools(args, mcp::exercise, None);
 }
 
 pub(super) async fn check() {

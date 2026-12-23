@@ -2,6 +2,7 @@ use std::{
     env, fs,
     io::{self, BufRead, Write},
     net::TcpListener,
+    path::Path,
     process::{self, Command, Stdio},
 };
 
@@ -15,13 +16,13 @@ pub(super) fn descendant() -> ! {
     }
 }
 
-pub(super) fn run(args: &[String]) {
-    run_with_tools(args, |_, _| unreachable!());
-}
-
 type Rpc<'a> = dyn Fn(u64, &str, Value) -> Value + 'a;
 
-pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
+pub(super) fn run_with_tools(
+    args: &[String],
+    exercise: fn(&str, &Rpc<'_>),
+    staged_peer: Option<fn(&str, &Path)>,
+) {
     if args == ["--version"] {
         let version = env::var("CLAUDE_FIXTURE_VERSION").unwrap_or_else(|_| "2.1.185".into());
         println!("{version} (Claude Code)");
@@ -31,7 +32,7 @@ pub(super) fn run_with_tools(args: &[String], exercise: fn(&str, &Rpc<'_>)) {
     let cwd = env::current_dir().unwrap();
     let scenario = cwd.file_name().unwrap().to_str().unwrap();
     if scenario.starts_with("dispatch-sdk") {
-        return super::dispatch::peer(&session, &cwd);
+        return staged_peer.expect("staged Claude fixture was not installed")(&session, &cwd);
     }
     if matches!(scenario, "read-only" | "wider-tools") {
         assert!(args.windows(2).any(|a| a == ["--tools", "Read,Glob,Grep"]));
