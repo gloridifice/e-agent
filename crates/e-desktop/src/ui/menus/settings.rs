@@ -6,7 +6,7 @@ use e_native_ui::components::{
         Segments, Toggle, choice_button, choice_buttons, description, dialog, dialog_backdrop,
         dialog_stroke, field, secondary_label, section, setting_row,
     },
-    input::{embedded_textarea, input},
+    input::{form_textarea, input},
 };
 mod prompts;
 mod shortcuts;
@@ -521,12 +521,9 @@ impl Desktop {
                         row()
                             .flex_wrap()
                             .gap(px(8.))
-                            .child(
-                                div().w(px(140.)).child(
-                                    input(&self.paste_limit, cx)
-                                        .context_menu(text_context(cx, self.paste_limit.clone())),
-                                ),
-                            )
+                            .child(div().w(px(140.)).child(input(&self.paste_limit, cx, |i| {
+                                i.context_menu(text_context(cx, self.paste_limit.clone()))
+                            })))
                             .child(
                                 button_with(w, cx, "settings-paste-apply", Variant::Primary)
                                     .child(tr("应用", "Apply"))
@@ -592,18 +589,16 @@ impl Desktop {
             .child(choices)
             .child(secondary_label(help, cx))
             .when(self.shell.shell == ShellKind::Custom, |body| {
-                body.child(
-                    field(tr("可执行文件路径", "Executable path")).child(
-                        input(&self.shell.executable, cx)
-                            .context_menu(text_context(cx, self.shell.executable.clone())),
-                    ),
-                )
+                body.child(field(tr("可执行文件路径", "Executable path")).child(input(
+                    &self.shell.executable,
+                    cx,
+                    |i| i.context_menu(text_context(cx, self.shell.executable.clone())),
+                )))
                 .child(
                     field(tr("启动参数（每行一个）", "Arguments (one per line)")).child(
-                        div().raised(cx).child(
-                            embedded_textarea(&self.shell.args)
-                                .context_menu(text_context(cx, self.shell.args.clone())),
-                        ),
+                        form_textarea(&self.shell.args, cx, |editor| {
+                            editor.context_menu(text_context(cx, self.shell.args.clone()))
+                        }),
                     ),
                 )
             })

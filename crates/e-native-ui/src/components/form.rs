@@ -2,9 +2,10 @@ use crate::Glyph;
 use crate::{
     components::{
         column, glyph,
+        input::InputSurface,
         motion::{SlidingHighlights, changed, fade, hover_state, interactive, mix},
         row,
-        surface::{ControlSize, Surface, control_fill},
+        surface::{ControlSize, FIELD_INSET, Surface, field_text},
     },
     theme,
     typography::text as type_size,
@@ -200,12 +201,11 @@ impl Segments {
         cx: &App,
     ) -> Stateful<Div> {
         let c = theme::colors(cx);
-        let item = ControlSize::Compact
-            .apply(row().id(id), cx)
+        let item = field_text(ControlSize::Compact.apply(row().id(id), cx))
+            .px(FIELD_INSET)
             .cursor_pointer()
             .justify_center()
             .max_w_full()
-            .text_size(type_size(13.))
             .flex_1()
             .min_w(type_size(88.))
             .when(self.selected == index, |el| el.text_color(rgb(c.accent)))
@@ -256,8 +256,8 @@ pub fn choice_button(
                     .child(glyph(Glyph::Check, 14.)),
             )
         });
-    ControlSize::Default
-        .apply(row().id(id), cx)
+    field_text(ControlSize::Default.apply(row().id(id), cx))
+        .px(FIELD_INSET)
         .relative()
         .cursor_pointer()
         .on_hover(listen)
@@ -298,7 +298,8 @@ pub fn stepper<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     w: &mut Window,
     cx: &App,
     on_step: impl Fn(i16) -> F,
-) -> Div {
+) -> InputSurface {
+    let frame_id = ids.value.clone();
     let c = theme::colors(cx);
     let t = changed(ids.value, value.value, 130., w, cx);
     let adjust = |id, symbol, icon, delta, enabled, w: &mut Window| {
@@ -318,19 +319,16 @@ pub fn stepper<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
         };
         button
             .flex_none()
-            .w(px(28.))
+            .w(FIELD_INSET * 2. + px(14.))
             .min_h(ControlSize::Default.height())
             .justify_center()
             .rounded(ControlSize::Default.radius(cx))
             .aria_label(format!("{label} {symbol}"))
             .child(glyph(icon, 14.))
     };
-    ControlSize::Default
-        .apply(row(), cx)
+    let base = field_text(ControlSize::Default.apply(row(), cx))
         .flex_none()
         .px_0()
-        .bg(control_fill(cx, 0.))
-        .inset_stroke(cx)
         .child(adjust(
             ids.decrease,
             "−",
@@ -353,5 +351,12 @@ pub fn stepper<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
             1,
             value.value < *value.range.end(),
             w,
-        ))
+        ));
+    InputSurface::stepper(
+        base,
+        frame_id,
+        value.range.start() == value.range.end(),
+        w,
+        cx,
+    )
 }

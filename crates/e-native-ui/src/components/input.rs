@@ -1,4 +1,6 @@
+mod surface;
 use crate::theme;
+pub use surface::InputSurface;
 use yummy_gpui::kit::{
     component::{
         Sizable, Size as InputSize, StyleSized,
@@ -13,7 +15,7 @@ use super::{
     glyph,
     motion::mix,
     row,
-    surface::{ControlSize, Surface, control_fill, inset},
+    surface::{ControlSize, FIELD_INSET, field_text},
 };
 
 pub type StringPicker = SelectState<SearchableVec<String>>;
@@ -22,33 +24,34 @@ pub fn searchable_select(
     state: &Entity<StringPicker>,
     label: &'static str,
     search: &'static str,
-    w: &Window,
     cx: &App,
-) -> Select<SearchableVec<String>> {
-    select(state, label, w, cx)
-        .search_placeholder(search)
-        .highlight_matches(true)
+    configure: impl FnOnce(Select<SearchableVec<String>>) -> Select<SearchableVec<String>>,
+) -> InputSurface {
+    select(state, label, false, cx, |picker| {
+        configure(picker.search_placeholder(search).highlight_matches(true))
+    })
 }
 
 pub fn select<D: SelectDelegate>(
     state: &Entity<SelectState<D>>,
     label: &'static str,
-    w: &Window,
+    disabled: bool,
     cx: &App,
-) -> Select<D> {
-    let select = Select::new(state)
-        .with_size(InputSize::default())
+    configure: impl FnOnce(Select<D>) -> Select<D>,
+) -> InputSurface {
+    let select = field_text(Select::new(state).with_size(InputSize::Small))
+        .h(ControlSize::Default.height())
+        .px(FIELD_INSET)
         .menu_max_h(rems(17.5))
         .appearance(false)
         .border_0()
         .rounded(ControlSize::Default.radius(cx))
-        .bg(control_fill(cx, 0.))
         .accessibility_label(label);
-    if state.focus_handle(cx).contains_focused(w, cx) {
-        select.shadow(vec![inset(rgb(theme::colors(cx).accent).opacity(0.65))])
-    } else {
-        select.inset_stroke(cx)
-    }
+    let base = div()
+        .min_w_0()
+        .rounded(ControlSize::Default.radius(cx))
+        .child(configure(select).disabled(disabled));
+    InputSurface::field(base, state, cx).with_disabled(disabled)
 }
 
 pub fn search_field(
@@ -56,53 +59,76 @@ pub fn search_field(
     label: &'static str,
     cx: &App,
     configure: impl FnOnce(Input) -> Input,
-) -> Div {
-    search_field_shell(
-        hinted_input(
-            state,
-            Input::new(state).appearance(false),
-            label,
-            InputSize::Small,
+) -> InputSurface {
+    InputSurface::field(
+        search_field_shell(
+            hinted_input(state, px(0.), label, InputSize::Small, cx, configure),
             cx,
-            configure,
         ),
+        state,
         cx,
     )
 }
 
 /// The search field's paint without a native editor or input handlers.
-pub fn search_field_face(value: &str, label: &'static str, cx: &App) -> Div {
+pub fn search_field_face(value: &str, label: &'static str, cx: &App) -> InputSurface {
     let size = InputSize::Small;
     let text = if value.is_empty() {
-        input_hint(label, size, cx)
+        field_text(input_hint(label, size, cx))
     } else {
-        div()
-            .input_text_size(size)
-            .line_height(rems(1.25))
+        field_text(div())
             .text_color(rgb(theme::colors(cx).text))
             .truncate()
             .child(value.to_owned())
     };
-    search_field_shell(row().input_h(size).px(size.input_px()).child(text), cx)
+    InputSurface::face(
+        search_field_shell(row().input_h(size).child(text), cx),
+        false,
+    )
 }
 
 fn search_field_shell(field: impl IntoElement, cx: &App) -> Div {
     row()
-        .px(px(12.))
-        .min_h(px(36.))
+        .px(FIELD_INSET)
+        .min_h(ControlSize::Default.height())
         .flex_shrink_0()
-        .raised(cx)
-        .gap(px(6.))
+        .rounded(ControlSize::Default.radius(cx))
+        .gap(FIELD_INSET)
         .text_color(rgb(theme::colors(cx).text_secondary))
         .child(glyph(crate::Glyph::Search, 14.))
         .child(div().min_w_0().flex_1().child(field))
 }
 
-pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
-    Input::new(state)
-        .appearance(false)
-        .raised(cx)
-        .rounded(ControlSize::Default.radius(cx))
+pub fn input(
+    state: &Entity<InputState>,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> InputSurface {
+    InputSurface::field(
+        div()
+            .min_w_0()
+            .rounded(ControlSize::Default.radius(cx))
+            .child(configure(
+                field_text(Input::new(state).appearance(false)).px(FIELD_INSET),
+            )),
+        state,
+        cx,
+    )
+}
+
+pub fn multiline(state: &Entity<TextareaState>, cx: &App) -> InputSurface {
+    InputSurface::field(
+        div().min_w_0().rounded(ControlSize::Default.radius(cx)),
+        state,
+        cx,
+    )
+}
+
+pub fn disabled_field(cx: &App) -> InputSurface {
+    InputSurface::face(
+        field_text(div()).rounded(ControlSize::Default.radius(cx)),
+        true,
+    )
 }
 
 pub fn input_hint(label: impl Into<SharedString>, size: InputSize, cx: &App) -> Div {
@@ -121,13 +147,18 @@ pub fn text_input(
     size: InputSize,
     cx: &App,
     configure: impl FnOnce(Input) -> Input,
-) -> Div {
-    hinted_input(state, input(state, cx), label, size, cx, configure)
+) -> InputSurface {
+    InputSurface::field(
+        hinted_input(state, FIELD_INSET, label, size, cx, configure)
+            .rounded(ControlSize::Default.radius(cx)),
+        state,
+        cx,
+    )
 }
 
 fn hinted_input(
     state: &Entity<InputState>,
-    field: Input,
+    inset: Pixels,
     label: impl Into<SharedString>,
     size: InputSize,
     cx: &App,
@@ -140,25 +171,57 @@ fn hinted_input(
         .w_full()
         .min_w_0()
         .input_h(size)
-        .child(configure(field.with_size(size).aria_label(label.clone())))
+        .child(configure(
+            field_text(Input::new(state).appearance(false).with_size(size))
+                .px(inset)
+                .aria_label(label.clone()),
+        ))
         .when(state.read(cx).text().len() == 0, |field| {
             field.child(
                 row()
                     .absolute()
                     .inset_0()
-                    .px(size.input_px())
-                    .child(input_hint(label, size, cx)),
+                    .px(inset)
+                    .child(field_text(input_hint(label, size, cx))),
             )
         })
 }
 
-pub fn textarea(state: &Entity<TextareaState>) -> Textarea {
-    Textarea::new(state)
+pub fn form_textarea(
+    state: &Entity<TextareaState>,
+    cx: &App,
+    configure: impl FnOnce(Textarea) -> Textarea,
+) -> InputSurface {
+    // Kit derives the editor's internal horizontal padding from its size.
+    let size = InputSize::Small;
+    multiline(state, cx)
+        .py(FIELD_INSET - size.input_py())
+        .child(configure(field_text(
+            embedded_textarea(state).with_size(size),
+        )))
+}
+
+pub fn hinted_form_textarea(
+    state: &Entity<TextareaState>,
+    label: &'static str,
+    cx: &App,
+) -> InputSurface {
+    form_textarea(state, cx, |editor| editor.aria_label(label))
+        .relative()
+        .when(state.read(cx).text().len() == 0, |frame| {
+            frame.child(
+                field_text(input_hint(label, InputSize::Small, cx))
+                    .absolute()
+                    .top(FIELD_INSET)
+                    .left(FIELD_INSET)
+                    .right(FIELD_INSET),
+            )
+        })
 }
 
 /// A native multiline editor for a host that paints its own frame.
 pub fn embedded_textarea(state: &Entity<TextareaState>) -> Textarea {
-    textarea(state).appearance(false).bordered(false)
+    Textarea::new(state).appearance(false).bordered(false)
 }
 
 pub fn hinted_textarea(

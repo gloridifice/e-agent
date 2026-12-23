@@ -210,7 +210,9 @@ impl Desktop {
         disclosure("voice-mirror", title, expanded, cx, |s, open| {
             s.voice.mirror_expanded = open
         })
-        .child(input(field, cx).context_menu(text_context(cx, field.clone())))
+        .child(input(field, cx, |i| {
+            i.context_menu(text_context(cx, field.clone()))
+        }))
         .child(description(
             tr(
                 "留空使用官方源。镜像前缀后会追加完整的原始 URL。",
@@ -377,10 +379,9 @@ impl Desktop {
             .enumerate()
             {
                 body = body.child(
-                    field(label).child(
-                        input(&self.voice.fields[i], cx)
-                            .context_menu(text_context(cx, self.voice.fields[i].clone())),
-                    ),
+                    field(label).child(input(&self.voice.fields[i], cx, |input| {
+                        input.context_menu(text_context(cx, self.voice.fields[i].clone()))
+                    })),
                 );
             }
         } else if let Some(model) = config.local_model() {
@@ -449,10 +450,9 @@ impl Desktop {
                 "自定义词典（用逗号分隔）",
                 "Vocabulary (comma-separated)",
             ))
-            .child(
-                input(&self.voice.fields[3], cx)
-                    .context_menu(text_context(cx, self.voice.fields[3].clone())),
-            )
+            .child(input(&self.voice.fields[3], cx, |i| {
+                i.context_menu(text_context(cx, self.voice.fields[3].clone()))
+            }))
             .when(config.adapter == Adapter::SenseVoice, |f| {
                 f.child(description(
                     tr(

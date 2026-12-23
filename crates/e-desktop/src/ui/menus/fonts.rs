@@ -167,8 +167,8 @@ impl Desktop {
                             picker,
                             label,
                             tr("搜索字体", "Search fonts"),
-                            w,
                             cx,
+                            |picker| picker,
                         )),
                 );
             }
@@ -226,17 +226,17 @@ impl Desktop {
                     div()
                         .when(!narrow, |r| r.pr(step_width + px(8.)))
                         .opacity(0.65 + 0.35 * amount)
-                        .child(
-                            searchable_select(
-                                &self.fonts[id + 2],
-                                fallback,
-                                tr("搜索字体", "Search fonts"),
-                                w,
-                                cx,
-                            )
-                            .cleanable(true)
-                            .placeholder(tr("系统默认", "System default")),
-                        ),
+                        .child(searchable_select(
+                            &self.fonts[id + 2],
+                            fallback,
+                            tr("搜索字体", "Search fonts"),
+                            cx,
+                            |picker| {
+                                picker
+                                    .cleanable(true)
+                                    .placeholder(tr("系统默认", "System default"))
+                            },
+                        )),
                 ));
             }
         }

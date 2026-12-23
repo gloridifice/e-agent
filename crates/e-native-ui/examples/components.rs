@@ -412,13 +412,10 @@ impl Gallery {
                 )),
             )
             .child(
-                form::field(self.label("备注", "Notes")).child(input::hinted_textarea(
-                    div().raised(cx),
+                form::field(self.label("备注", "Notes")).child(input::hinted_form_textarea(
                     &self.notes,
                     self.label("输入多行文字…", "Write a few lines…"),
-                    InputSize::default(),
                     cx,
-                    |f| f,
                 )),
             )
             .child(form::section(
@@ -438,11 +435,13 @@ impl Gallery {
                         &self.picker,
                         self.label("字体", "Font"),
                         self.label("搜索字体", "Search fonts"),
-                        w,
                         cx,
-                    )
-                    .placeholder(self.label("选择字体", "Choose a font"))
-                    .cleanable(true),
+                        |picker| {
+                            picker
+                                .placeholder(self.label("选择字体", "Choose a font"))
+                                .cleanable(true)
+                        },
+                    ),
                 ),
             )
     }

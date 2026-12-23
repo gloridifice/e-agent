@@ -12,9 +12,13 @@ impl Desktop {
         let busy = self.voice.correction_busy;
         let shown = self.voice.correction_worker.is_some();
         let label = tr("校正适配器", "Correction adapter");
-        let picker =
-            e_native_ui::components::input::select(&self.voice.correction_adapter, label, w, cx)
-                .disabled(!shown);
+        let picker = e_native_ui::components::input::select(
+            &self.voice.correction_adapter,
+            label,
+            !shown,
+            cx,
+            |s| s,
+        );
         let body = column()
             .flex_none()
             .gap(px(10.))
@@ -34,11 +38,11 @@ impl Desktop {
                         "校正时，将发送当前会话最近三轮内已完成的对话，以及光标附近的草稿，作为只读参考。不发送摘要、工具结果或推理。",
                         "While correcting, send finalized dialogue from the last three turns and draft text near the cursor as read-only reference. No summaries, tool output or reasoning.",
                     ), cx)))
-            .child(field(rules).child(div().raised(cx).child(embedded_textarea(&self.voice.rules).aria_label(rules)
+            .child(field(rules).child(form_textarea(&self.voice.rules, cx, |editor| editor.aria_label(rules)
                     .context_menu(text_context(cx, self.voice.rules.clone())))));
         if !self.demo {
             body = body.child(field(key)
-                .child(input(&self.voice.correction_key, cx).aria_label(key))
+                .child(input(&self.voice.correction_key, cx, |i| i.aria_label(key)))
                 .child(description(tr(
                     "密钥仅存于系统凭据库，优先于 DEEPSEEK_API_KEY 环境变量。移除已保存密钥后可使用环境变量。",
                     "The OS credential store takes precedence over DEEPSEEK_API_KEY. Remove the saved key to use the environment variable.",
