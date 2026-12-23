@@ -1,6 +1,6 @@
 use super::*;
 use e_agent_adapter::{dispatch as d, jsonl};
-use e_agent_kernel::turn::Settlement;
+use e_agent_kernel::{timing::route_confirmation_budget, turn::Settlement};
 use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Fact, Refusal, Scope, Target};
 use std::{
     cell::Cell,
@@ -15,14 +15,29 @@ type DisplayTick = Option<(Attempt, std::time::Instant)>;
 
 pub(crate) struct Claude;
 pub(crate) struct State {
-    session: Session,
+    wire: Wire,
+    settings: Settings,
+    turn: Turn,
+}
+
+pub(crate) struct Wire {
     namespace: String,
     sequence: u64,
+}
+
+pub(crate) struct Settings {
+    catalog: Catalog,
+    applied: ModelSelection,
+    route: Option<Route>,
+}
+
+pub(crate) struct Turn {
+    session: Stream,
     run: Option<Attempt>,
     writing_prompt: Cell<Option<Attempt>>,
     answer: Option<(Attempt, DecisionKey)>,
-    route: Option<Route>,
-    refusals: HashMap<u64, String>,
+    closed_on_stop: Option<DecisionKey>,
+    refusals: HashMap<u64, (Option<Attempt>, String)>,
     refusal_sequence: u64,
     refresh: watch::Sender<DisplayTick>,
 }
@@ -56,11 +71,72 @@ pub(crate) enum Message {
     Refresh(Attempt, std::time::Instant),
 }
 
+pub(crate) enum Domain<'a> {
+    Turn(&'a mut Turn, &'a mut Wire, &'a str),
+    Route(RouteDomain<'a>),
+    Answer(AnswerDomain<'a>),
+    Read,
+}
+
+pub(crate) struct RouteDomain<'a> {
+    settings: &'a mut Settings,
+    wire: &'a mut Wire,
+    id: &'a str,
+    version: &'static str,
+}
+
+pub(crate) struct AnswerDomain<'a> {
+    owner: Option<Attempt>,
+    turn: Option<&'a mut Active>,
+    answer: &'a mut Option<(Attempt, DecisionKey)>,
+    refresh: &'a watch::Sender<DisplayTick>,
+}
+
+impl<'a> Domain<'a> {
+    fn turn(self) -> Result<(&'a mut Turn, &'a mut Wire, &'a str)> {
+        match self {
+            Self::Turn(turn, wire, model) => Ok((turn, wire, model)),
+            _ => Err(invalid()),
+        }
+    }
+    fn route(self) -> Result<RouteDomain<'a>> {
+        match self {
+            Self::Route(domain) => Ok(domain),
+            _ => Err(invalid()),
+        }
+    }
+    fn answer(self) -> Result<AnswerDomain<'a>> {
+        match self {
+            Self::Answer(domain) => Ok(domain),
+            _ => Err(invalid()),
+        }
+    }
+}
+
 impl d::Protocol for Claude {
     type State = State;
-    type Domain<'a> = &'a mut State;
-    fn domain(state: &mut State, _: d::Slot) -> Self::Domain<'_> {
-        state
+    type Domain<'a> = Domain<'a>;
+    fn domain(state: &mut State, slot: d::Slot) -> Self::Domain<'_> {
+        match slot {
+            d::Slot::Prompt | d::Slot::Interrupt => Domain::Turn(
+                &mut state.turn,
+                &mut state.wire,
+                &state.settings.applied.model,
+            ),
+            d::Slot::ModelSet => Domain::Route(RouteDomain {
+                settings: &mut state.settings,
+                wire: &mut state.wire,
+                id: &state.turn.session.session,
+                version: state.turn.session.version,
+            }),
+            d::Slot::ToolDecision => Domain::Answer(AnswerDomain {
+                owner: state.turn.run,
+                turn: state.turn.session.active.as_mut(),
+                answer: &mut state.turn.answer,
+                refresh: &state.turn.refresh,
+            }),
+            _ => Domain::Read,
+        }
     }
     type Selector = Select;
     type Rpc = (String, String);
@@ -102,39 +178,44 @@ impl d::Protocol for Claude {
         }
         if slot == d::Slot::ToolDecision
             && !matches!(scope, Some(Scope::Decision(key))
-            if state.run == Some(key.owner) && target == key.owner.run.map_or(Target::BindingOnly, Target::Run)
-                && state.session.active.as_ref().and_then(|a| a.reviews.front()).is_some_and(|p| p.id == key.request))
+            if state.turn.run == Some(key.owner) && target == key.owner.run.map_or(Target::BindingOnly, Target::Run)
+                && state.turn.session.active.as_ref().and_then(|a| a.reviews.front()).is_some_and(|p| p.id == key.request))
         {
             return Err(Refusal::Failed(stale()));
         }
         Ok(())
     }
     fn permitted(state: &State, key: Attempt, slot: d::Slot, _: u64) -> bool {
+        let turn = &state.turn;
         match slot {
             d::Slot::Prompt => {
-                if state.run != Some(key) {
+                if turn.run != Some(key) {
                     return false;
                 }
                 // Under the writer lock, with no scoped grant remaining to check.
-                state.writing_prompt.set(Some(key));
+                turn.writing_prompt.set(Some(key));
+                turn.refresh
+                    .send_replace(Some((key, Instant::now().into_std())));
                 true
             }
             d::Slot::Interrupt => {
-                state.run.is_some_and(|run| run.run == key.run)
-                    && state
+                turn.run.is_some_and(|run| run.run == key.run)
+                    && turn
                         .session
                         .active
                         .as_ref()
                         .is_some_and(|a| a.interrupted.is_some() && a.terminal.is_none())
             }
-            d::Slot::ModelSet => state.route.as_ref().is_some_and(|r| {
-                r.owner == key && valid_route(&r.target) && state.session.catalog.accepts(&r.target)
+            d::Slot::ModelSet => state.settings.route.as_ref().is_some_and(|r| {
+                r.owner == key
+                    && valid_route(&r.target)
+                    && state.settings.catalog.accepts(&r.target)
             }),
-            d::Slot::ToolDecision => state.answer.as_ref().is_some_and(|(a, d)| {
+            d::Slot::ToolDecision => turn.answer.as_ref().is_some_and(|(a, d)| {
                 *a == key
-                    && Some(d.owner) == state.run
-                    && state.session.allowed == "default"
-                    && state.session.active.as_ref().is_some_and(|a| {
+                    && Some(d.owner) == turn.run
+                    && turn.session.allowed == "default"
+                    && turn.session.active.as_ref().is_some_and(|a| {
                         a.admitted
                             && a.terminal.is_none()
                             && a.interrupted.is_none()
@@ -151,21 +232,23 @@ impl d::Protocol for Claude {
     }
     fn take_refusal(state: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
         state
+            .turn
             .refusals
             .remove(&token)
-            .map(|id| encode(&decision_frame(&id, None)))
+            .map(|(_, id)| encode(&decision_frame(&id, None)))
             .transpose()
     }
-    fn reply_written(state: &mut State, key: &DecisionKey) -> Result<Vec<InteractionEvent>> {
-        if state.answer.as_ref().is_some_and(|(_, d)| d == key) {
-            state.answer = None;
+    fn reply_written(domain: Domain<'_>, key: &DecisionKey) -> Result<Vec<InteractionEvent>> {
+        let AnswerDomain {
+            owner,
+            turn,
+            answer,
+            refresh,
+        } = domain.answer()?;
+        if answer.as_ref().is_some_and(|(_, d)| d == key) {
+            *answer = None;
         }
-        let Some(turn) = state
-            .session
-            .active
-            .as_mut()
-            .filter(|_| state.run == Some(key.owner))
-        else {
+        let Some(turn) = turn.filter(|_| owner == Some(key.owner)) else {
             return Ok(vec![]);
         };
         if turn.reviews.front().is_none_or(|p| p.id != key.request) {
@@ -177,9 +260,7 @@ impl d::Protocol for Claude {
             events.extend(turn.reviews.front().map(|p| p.event.clone()));
         }
         // Re-arm the display clock after leaving a review. No settlement clock changes.
-        state
-            .refresh
-            .send_replace(Some((key.owner, Instant::now().into_std())));
+        refresh.send_replace(Some((key.owner, Instant::now().into_std())));
         Ok(events)
     }
 }
@@ -279,16 +360,25 @@ pub(super) async fn drive(
     let session_id = session.session.clone();
     let (refresh, mut ticks) = watch::channel(None::<(Attempt, std::time::Instant)>);
     let state = State {
-        session,
-        namespace: namespace.clone(),
-        sequence: 0,
-        run: None,
-        writing_prompt: Cell::new(None),
-        answer: None,
-        route: None,
-        refusals: HashMap::new(),
-        refusal_sequence: 0,
-        refresh,
+        wire: Wire {
+            namespace: namespace.clone(),
+            sequence: 0,
+        },
+        settings: Settings {
+            catalog: session.catalog,
+            applied: session.route,
+            route: None,
+        },
+        turn: Turn {
+            session: session.stream,
+            run: None,
+            writing_prompt: Cell::new(None),
+            answer: None,
+            closed_on_stop: None,
+            refusals: HashMap::new(),
+            refusal_sequence: 0,
+            refresh,
+        },
     };
     let transport::LiveTransport {
         input,
@@ -319,7 +409,7 @@ pub(super) async fn drive(
                             && !text(&frame, "uuid").is_some_and(|id| id.starts_with(&namespace)) =>
                             d::Incoming::Notification(vec![Select::ModelNotice], Message::Wire(frame, None)),
                         _ => {
-                            let workspace = reported_workspace(&frame);
+                            let workspace = reported_workspace(&frame).await;
                             d::Incoming::Notification(vec![Select::Run], Message::Wire(frame, workspace))
                         }
                     };
@@ -334,7 +424,10 @@ pub(super) async fn drive(
             };
             if tx.send(incoming).await.is_err() { return Ok(()); }
         }
-    }, cleanup, |slot| if slot == d::Slot::ModelSet { Duration::from_secs(30) } else { ADMISSION_LIMIT }).await
+    }, cleanup, |slot| if slot == d::Slot::ModelSet {
+        let now = Instant::now().into_std();
+        route_confirmation_budget(BACKEND, now).remaining(now)
+    } else { ADMISSION_LIMIT }).await
 }
 
 fn uncertain(msg: &'static str) -> RuntimeError {
@@ -382,7 +475,7 @@ fn withdrawn(key: &DecisionKey) -> InteractionEvent {
     }
 }
 
-impl State {
+impl Wire {
     fn next_id(&mut self, class: u8) -> Result<String> {
         let n = self
             .sequence
@@ -392,23 +485,34 @@ impl State {
         self.sequence = n;
         Ok(format!("{}{class:x}{n:011x}", self.namespace))
     }
-    fn active(&self, view: &d::View<'_, Claude>) -> Option<Attempt> {
-        view.foreground()
-            .filter(|key| self.run == Some(*key) && view.committed(*key))
-    }
-    fn request(&mut self, request: Value) -> Result<d::Frame<Claude>> {
+    fn request(&mut self, session: &str, request: Value) -> Result<d::Frame<Claude>> {
         let id = self.next_id(2)?;
         Ok(d::Frame {
             bytes: action(&id, request)?,
-            rpc: Some((self.session.session.clone(), id)),
+            rpc: Some((session.into(), id)),
             deadline: Instant::now() + CONTROL_LIMIT,
         })
     }
-    fn catalog(&self) -> AgentEvent {
+}
+
+impl Settings {
+    fn event(&self) -> AgentEvent {
         AgentEvent::Catalog(CatalogEvent::Models {
-            providers: self.session.catalog.providers(&self.session.route.model),
-            current: Some(self.session.route.clone()),
+            providers: self.catalog.providers(&self.applied.model),
+            current: Some(self.applied.clone()),
         })
+    }
+}
+
+impl Turn {
+    fn project_stop_withdrawal(&mut self, out: &mut d::Effects) {
+        if let Some(key) = self.closed_on_stop.take() {
+            out.push(project(key.owner, AgentEvent::Interaction(withdrawn(&key))));
+        }
+    }
+    fn active(&self, view: &d::View<'_, Claude>) -> Option<Attempt> {
+        view.foreground()
+            .filter(|key| self.run == Some(*key) && view.committed(*key))
     }
     fn progress(&mut self, key: Attempt, stopping: bool, out: &mut d::Effects) {
         let Some(turn) = self.session.active.as_mut() else {
@@ -427,16 +531,16 @@ impl State {
             }
         });
     }
-    fn refuse(&mut self, id: String) -> Result<(u64, Instant)> {
+    fn refuse(&mut self, id: String, stop: Option<Attempt>) -> Result<(u64, Instant)> {
         if self.refusals.len() >= 64 {
             return Err(invalid());
         }
         self.refusal_sequence = self.refusal_sequence.checked_add(1).ok_or_else(invalid)?;
-        self.refusals.insert(self.refusal_sequence, id);
+        self.refusals.insert(self.refusal_sequence, (stop, id));
         Ok((self.refusal_sequence, Instant::now() + WRITE))
     }
     fn negative(&mut self, id: String, out: &mut d::Effects) -> Result<()> {
-        let (token, deadline) = self.refuse(id)?;
+        let (token, deadline) = self.refuse(id, None)?;
         out.push(d::Effect::RefuseReverse { token, deadline });
         Ok(())
     }
@@ -456,8 +560,9 @@ fn prompt(
         };
         let key = lease.key();
         let prepared = lease
-            .transition(|s| {
-                let id = s.next_id(3)?;
+            .transition(|domain| {
+                let (s, wire, _) = domain.turn()?;
+                let id = wire.next_id(3)?;
                 let session = s.session.session.clone();
                 let frame = d::Frame {
                     bytes: encode(&json!({"type":"user", "uuid":id, "session_id":session,
@@ -472,6 +577,8 @@ fn prompt(
                 s.run = Some(key);
                 s.writing_prompt.set(None);
                 s.answer = None;
+                s.closed_on_stop = None;
+                s.refusals.retain(|_, (stop, _)| stop.is_none());
                 Ok((frame, admission, session, id))
             })
             .and_then(|r| r);
@@ -500,7 +607,7 @@ fn prompt(
 
 fn catalog<Q: 'static>(ctx: d::Context<Claude>, lease: d::OpLease<Claude, Q>) -> d::Workflow {
     Box::pin(async move {
-        match ctx.read(State::catalog) {
+        match ctx.read(|s| s.settings.event()) {
             Ok(event) => lease.finish(evidence(event)),
             Err(e) => lease.fail(e),
         }
@@ -516,15 +623,15 @@ fn model_set(
         let target = target.0;
         let prepared = ctx
             .read(|s| {
-                let version = s.session.version;
-                let base = s.session.route.clone();
-                if !valid_route(&target) || !s.session.catalog.accepts(&target) {
+                let version = s.turn.session.version;
+                let base = s.settings.applied.clone();
+                if !valid_route(&target) || !s.settings.catalog.accepts(&target) {
                     return Err(route_error());
                 }
                 let mut steps = vec![];
                 let mut notice = None;
                 if base.model != target.model {
-                    let selector = s.session.catalog.selector(&target.model);
+                    let selector = s.settings.catalog.selector(&target.model);
                     notice = Some(if selector == target.model {
                         target.model.clone()
                     } else {
@@ -556,14 +663,22 @@ fn model_set(
         };
         if let Err(e) = lease.restore_before_write(d::Restoration {
             baseline: base,
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: route_confirmation_budget(BACKEND, Instant::now().into_std())
+                .deadline()
+                .into(),
         }) {
             return lease.fail(e);
         }
         let owner = lease.key();
         for (phase, request) in steps {
             let prepared = lease
-                .transition(|s| {
+                .transition(|domain| {
+                    let RouteDomain {
+                        settings: s,
+                        wire,
+                        id,
+                        ..
+                    } = domain.route()?;
                     let notice = if matches!(phase, RoutePhase::Model) {
                         notice.clone()
                     } else {
@@ -576,7 +691,7 @@ fn model_set(
                         result: None,
                         notice,
                     });
-                    s.request(request)
+                    wire.request(id, request)
                 })
                 .and_then(|r| r);
             let frame = match prepared {
@@ -587,8 +702,11 @@ fn model_set(
                 return lease.fail(e);
             }
             match lease
-                .transition(|s| {
-                    s.route
+                .transition(|domain| {
+                    domain
+                        .route()?
+                        .settings
+                        .route
                         .as_mut()
                         .and_then(|r| r.result.take())
                         .ok_or_else(invalid)
@@ -600,7 +718,7 @@ fn model_set(
                 Err(e) => return lease.fail(e),
             }
         }
-        match ctx.read(|s| (s.catalog(), s.session.route.clone())) {
+        match ctx.read(|s| (s.settings.event(), s.settings.applied.clone())) {
             Ok((catalog, route)) => match lease.project(evidence(catalog)) {
                 Ok(()) => lease.finish(Fact::RouteConfirmed(route)),
                 Err(e) => lease.fail(e),
@@ -611,17 +729,18 @@ fn model_set(
 }
 
 fn model_notice(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
     let Some(Message::Wire(frame, _)) = msg else {
         return Err(invalid());
     };
-    if text(frame, "session_id") != Some(&state.session.session) {
+    let RouteDomain { id, settings, .. } = domain.route()?;
+    if text(frame, "session_id") != Some(id) {
         return Ok(vec![]);
     }
-    if let Some(transaction) = state.route.as_mut().filter(|t| view.committed(t.owner)) {
+    if let Some(transaction) = settings.route.as_mut().filter(|t| view.committed(t.owner)) {
         if transport::model_notice(frame) == transaction.notice.as_deref() {
             transaction.notice = None;
         }
@@ -631,17 +750,20 @@ fn model_notice(
 }
 
 fn route_reply(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
     let (d::Cause::Response(step), Some(Message::Wire(frame, _))) = (view.cause, msg) else {
         return Err(invalid());
     };
-    if frame
-        .get("session_id")
-        .is_some_and(|id| id != &state.session.session)
-    {
+    let RouteDomain {
+        id,
+        version,
+        settings: state,
+        ..
+    } = domain.route()?;
+    if frame.get("session_id").is_some_and(|actual| actual != id) {
         return Err(invalid());
     }
     let route = state
@@ -657,18 +779,17 @@ fn route_reply(
         let settings = &response["response"];
         match route.phase {
             RoutePhase::Model
-                if has_sdk_catalog(state.session.version)
+                if has_sdk_catalog(version)
                     && text(settings, "model") != Some(&route.target.model) =>
             {
                 Err(route_error())
             }
             RoutePhase::Model | RoutePhase::Effort => Ok(()),
             RoutePhase::Readback => state
-                .session
                 .catalog
-                .read_selection(state.session.version, settings, Some(&route.target))
+                .read_selection(version, settings, Some(&route.target))
                 .map(|confirmed| {
-                    state.session.route = confirmed;
+                    state.applied = confirmed;
                     effects.push(d::Effect::Restored(step.key));
                 }),
         }
@@ -693,10 +814,11 @@ fn protocol_deadline(turn: &Active) -> Option<Instant> {
 }
 
 fn native(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
+    let (state, _, model) = domain.turn()?;
     let Some(Message::Wire(frame, workspace)) = msg else {
         return Err(invalid());
     };
@@ -719,23 +841,23 @@ fn native(
     let mut events = Vec::new();
     state
         .session
-        .reduce_native(frame, workspace.as_deref(), &mut events)?;
+        .reduce_native(frame, workspace.as_deref(), model, &mut events)?;
     let turn = state.session.active.as_ref().unwrap();
+    let admitted = turn.admitted;
+    let deadline = protocol_deadline(turn);
     let mut out = Vec::new();
-    if !was_admitted && turn.admitted {
+    state.project_stop_withdrawal(&mut out);
+    if !was_admitted && admitted {
         out.push(d::Effect::Admit(key));
     }
-    let deadline = protocol_deadline(turn);
     if old_deadline != deadline {
         out.push(d::Effect::ForegroundDeadline(step, deadline));
     }
     for event in events {
-        match event {
-            NativeEffect::Event(event) => out.push(project(key, event)),
-            NativeEffect::CloseTool(id) => {
-                withdraw_matching(state, view, key, &mut out, |p| p.tool_id == id, true)?
-            }
+        if let Some(id) = event.closed_tool {
+            withdraw_matching(state, view, key, &mut out, |p| p.tool_id == id);
         }
+        out.push(project(key, event.event));
     }
     state.progress(key, view.stopping(), &mut out);
     if settled(state, view)?.is_some() {
@@ -746,10 +868,11 @@ fn native(
 }
 
 fn display_tick(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
+    let (state, _, _) = domain.turn()?;
     let Some(Message::Refresh(key, due)) = msg else {
         return Err(invalid());
     };
@@ -761,17 +884,20 @@ fn display_tick(
     Ok(out)
 }
 
-fn settled(state: &State, view: &d::View<'_, Claude>) -> Result<Option<Attempt>> {
+fn settled(state: &Turn, view: &d::View<'_, Claude>) -> Result<Option<Attempt>> {
     let Some(key) = state.active(view) else {
         return Ok(None);
     };
     let turn = state.session.active.as_ref().ok_or_else(invalid)?;
+    let stop_written = view.active(d::Slot::Interrupt).any(|a| view.committed(a));
     if turn.terminal.is_none()
         || turn.lifecycle_due.is_some()
-        || turn.interrupted.as_ref().is_some_and(|i| !i.acknowledged)
-        || view.stopping() && turn.interrupted.is_none()
+        || stop_written && turn.interrupted.as_ref().is_none_or(|i| !i.acknowledged)
     {
         return Ok(None);
+    }
+    if matches!(turn.terminal, Some(End::Aborted)) && !stop_written {
+        return Err(invalid());
     }
     if turn.auth_error {
         return Err(auth_error());
@@ -782,7 +908,7 @@ fn settled(state: &State, view: &d::View<'_, Claude>) -> Result<Option<Attempt>>
     Ok(Some(key))
 }
 
-fn settlement(state: &State, step: d::Step) -> Result<d::Effects> {
+fn settlement(state: &Turn, step: d::Step) -> Result<d::Effects> {
     let key = step.key;
     let turn = state.session.active.as_ref().ok_or_else(invalid)?;
     let end = turn.terminal.ok_or_else(invalid)?;
@@ -831,16 +957,18 @@ fn interrupt(
     _: d::Interrupt,
 ) -> d::Workflow {
     Box::pin(async move {
-        let run = lease.key().run;
+        let stop = lease.key();
+        let run = stop.run;
         if let Err(e) = lease
-            .wait_for(|s| s.writing_prompt.get().filter(|a| a.run == run))
+            .wait_for(|s| s.turn.writing_prompt.get().filter(|a| a.run == run))
             .await
         {
             return lease.fail(e);
         }
         let prepared = lease
-            .transition(|s| {
-                let id = s.next_id(1)?;
+            .transition(|domain| {
+                let (s, wire, _) = domain.turn()?;
+                let id = wire.next_id(1)?;
                 let turn = s
                     .session
                     .active
@@ -863,17 +991,23 @@ fn interrupt(
             return lease.fail(e);
         }
         let pending = lease
-            .transition(|s| {
+            .transition(|domain| {
+                let (s, _, _) = domain.turn()?;
                 let mut pending = vec![];
                 let owner = s.run.ok_or_else(invalid)?;
+                s.closed_on_stop = s
+                    .session
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.reviews.front())
+                    .map(|p| approval_key(owner, &p.id));
                 while let Some(p) = s
                     .session
                     .active
                     .as_mut()
                     .and_then(|a| a.reviews.pop_front())
                 {
-                    let key = approval_key(owner, &p.id);
-                    pending.push((key, s.refuse(p.id)?));
+                    pending.push(s.refuse(p.id, Some(stop))?);
                 }
                 Ok::<_, RuntimeError>(pending)
             })
@@ -882,12 +1016,7 @@ fn interrupt(
             Ok(p) => p,
             Err(e) => return lease.fail(e),
         };
-        if let Some((first, _)) = pending.first() {
-            if let Err(e) = lease.project(evidence(AgentEvent::Interaction(withdrawn(first)))) {
-                return lease.fail(e);
-            }
-        }
-        for (_, (token, deadline)) in pending {
+        for (token, deadline) in pending {
             if let Err(e) = lease.refuse_reverse(token, deadline).await {
                 return lease.fail(e);
             }
@@ -897,7 +1026,7 @@ fn interrupt(
 }
 
 fn interrupt_ack(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
@@ -907,6 +1036,7 @@ fn interrupt_ack(
     let Some(stop) = view.active(d::Slot::Interrupt).find(|a| view.committed(*a)) else {
         return Ok(vec![]);
     };
+    let (state, _, _) = domain.turn()?;
     let response = &frame["response"];
     let turn = state.session.active.as_mut().ok_or_else(invalid)?;
     let request = turn.interrupted.as_mut().ok_or_else(invalid)?;
@@ -943,11 +1073,15 @@ fn settle_interrupt(
         return Ok(vec![]);
     };
     if !matches!(text(frame, "type"), Some("result" | "command_lifecycle"))
-        || settled(state, view)?.is_none()
+        || settled(&state.turn, view)?.is_none()
     {
         return Ok(vec![]);
     }
-    Ok(view.active(d::Slot::Interrupt).map(stop_terminal).collect())
+    Ok(view
+        .active(d::Slot::Interrupt)
+        .filter(|a| view.committed(*a))
+        .map(stop_terminal)
+        .collect())
 }
 fn settle_after_ack(
     state: &State,
@@ -960,6 +1094,7 @@ fn settle_after_ack(
     if text(frame, "type") != Some("control_response") {
         return Ok(vec![]);
     }
+    let state = &state.turn;
     let Some(key) = settled(state, view)? else {
         return Ok(vec![]);
     };
@@ -973,13 +1108,16 @@ fn settle_after_ack(
     }
     let mut out = vec![];
     // The result can precede the ACK; close callback ownership before publishing terminal evidence.
+    if let Some(review) = state.closed_on_stop.as_ref() {
+        out.push(project(key, AgentEvent::Interaction(withdrawn(review))));
+    }
     emit_review_retirement(turn, key, &mut out);
     out.extend(settlement(state, view.step(key).ok_or_else(invalid)?)?);
     Ok(out)
 }
 
 fn reverse(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
@@ -989,10 +1127,14 @@ fn reverse(
     let id = text(frame, "request_id")
         .filter(|id| valid_id(id))
         .ok_or_else(invalid)?;
+    let (state, _, _) = domain.turn()?;
     if state.session.approvals.len() >= 4096 || !state.session.approvals.insert(id.into()) {
         return Err(invalid());
     }
     let mut out = vec![];
+    if state.active(view).is_some() {
+        state.project_stop_withdrawal(&mut out);
+    }
     let Some(owner) = state.active(view).filter(|_| !view.stopping()) else {
         state.negative(id.into(), &mut out)?;
         return Ok(out);
@@ -1022,15 +1164,14 @@ fn reverse(
 }
 
 fn withdraw_matching(
-    state: &mut State,
+    state: &mut Turn,
     view: &d::View<'_, Claude>,
     owner: Attempt,
     out: &mut d::Effects,
     predicate: impl Fn(&Pending) -> bool,
-    reply: bool,
-) -> Result<()> {
+) {
     let Some(turn) = state.session.active.as_mut() else {
-        return Ok(());
+        return;
     };
     let head = turn
         .reviews
@@ -1047,15 +1188,7 @@ fn withdraw_matching(
     });
     let next = turn.reviews.front().map(|p| p.event.clone());
     for id in ids {
-        let key = approval_key(owner, &id);
-        let committed = state
-            .answer
-            .as_ref()
-            .is_some_and(|(a, d)| d == &key && view.committed(*a));
-        if reply && !committed {
-            state.negative(id, out)?;
-        }
-        out.push(d::Effect::Close(key));
+        out.push(d::Effect::Close(approval_key(owner, &id)));
     }
     if let Some(key) = head {
         out.push(project(owner, AgentEvent::Interaction(withdrawn(&key))));
@@ -1063,26 +1196,30 @@ fn withdraw_matching(
             out.extend(next.map(|event| project(owner, AgentEvent::Interaction(event))));
         }
     }
-    Ok(())
 }
 fn native_withdraw(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Claude>,
     msg: Option<&Message>,
 ) -> Result<d::Effects> {
     let Some(Message::Wire(frame, _)) = msg else {
         return Err(invalid());
     };
+    let (state, _, _) = domain.turn()?;
     let mut out = vec![];
-    if let Some(owner) = state.active(view).filter(|_| {
-        frame
-            .get("session_id")
-            .is_none_or(|id| id == &state.session.session)
-    }) {
-        let id = text(frame, "request_id")
-            .filter(|id| valid_id(id))
-            .ok_or_else(invalid)?;
-        withdraw_matching(state, view, owner, &mut out, |p| p.id == id, false)?;
+    if frame
+        .get("session_id")
+        .is_some_and(|id| id != &state.session.session)
+    {
+        return Ok(out);
+    }
+    let id = text(frame, "request_id")
+        .filter(|id| valid_id(id))
+        .ok_or_else(invalid)?;
+    state.refusals.retain(|_, (_, pending)| pending != id);
+    if let Some(owner) = state.active(view) {
+        state.project_stop_withdrawal(&mut out);
+        withdraw_matching(state, view, owner, &mut out, |p| p.id == id);
         state.progress(owner, view.stopping(), &mut out);
     }
     Ok(out)
@@ -1101,7 +1238,7 @@ fn emit_review_retirement(turn: &Active, key: Attempt, out: &mut d::Effects) {
             .map(|p| d::Effect::Close(approval_key(key, &p.id))),
     );
 }
-fn retire_reviews(state: &mut State, key: Attempt, out: &mut d::Effects) {
+fn retire_reviews(state: &mut Turn, key: Attempt, out: &mut d::Effects) {
     if let Some(turn) = state.session.active.as_mut() {
         emit_review_retirement(turn, key, out);
         turn.reviews.clear();
@@ -1119,12 +1256,15 @@ fn decide(
             Err(e) => return lease.fail(e),
         };
         let frame = lease
-            .transition(|s| {
-                let pending = s
-                    .session
-                    .active
-                    .as_ref()
-                    .filter(|_| s.run == Some(decision.owner))
+            .transition(|domain| {
+                let AnswerDomain {
+                    owner,
+                    turn,
+                    answer,
+                    ..
+                } = domain.answer()?;
+                let pending = turn
+                    .filter(|_| owner == Some(decision.owner))
                     .and_then(|a| a.reviews.front())
                     .filter(|p| {
                         p.id == decision.request
@@ -1137,7 +1277,7 @@ fn decide(
                     (input.1 == ApprovalDecision::Approve)
                         .then(|| pending.request["input"].clone()),
                 );
-                s.answer = Some((lease.key(), decision));
+                *answer = Some((lease.key(), decision));
                 encode(&msg)
             })
             .and_then(|r| r);

@@ -20,9 +20,7 @@ use tokio::{
     time::{timeout_at, Instant},
 };
 
-use e_agent_acp::{
-    permission::Acp, session as acp, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME,
-};
+use e_agent_acp::{session as acp, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME};
 
 use super::{
     catalog::Catalog,
@@ -710,29 +708,11 @@ impl Session {
                 .await;
             }
         };
-        use e_agent_acp::permission::{AcpCall, Handler};
-        if review.full_only.is_none() {
-            let exact = tool["rawInput"]["cwd"]
-                .as_str()
-                .is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
-                && tool["rawInput"]["command"].is_string()
-                && tool["_meta"].is_null()
-                && tool["name"].is_null()
-                && params["_meta"].is_null()
-                && !p
-                    .tools
-                    .get(&review.tool_id)
-                    .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
-            let operation = Acp.operation(AcpCall {
-                kind: tool["kind"].as_str(),
-                command: tool["rawInput"]["command"]
-                    .as_str()
-                    .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
-                mcp: Acp::mcp(tool),
-                exact,
-            });
-            review.fields.automation = Some(operation.unwrap_or(e_runtime::ToolOperation::Native));
-        }
+        let custom = p
+            .tools
+            .get(&review.tool_id)
+            .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
+        review.supplement(&params, custom);
         self.decisions.push_back(Decision {
             request: id,
             review,
@@ -756,19 +736,7 @@ impl Session {
 
     async fn publish_front(&self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
         if let (Some(p), Some(d)) = (&self.turn, self.decisions.front()) {
-            let review = &d.review;
-            interaction(
-                out,
-                p.operation,
-                InteractionEvent::Approval {
-                    id: review.fields.key.request_id.clone(),
-                    capability: review.capability.clone(),
-                    label: review.label.into(),
-                    reason: "Cursor requests one-time permission".into(),
-                    review: Some(review.fields.clone()),
-                },
-            )
-            .await?;
+            interaction(out, p.operation, d.review.event()).await?;
         }
         Ok(())
     }

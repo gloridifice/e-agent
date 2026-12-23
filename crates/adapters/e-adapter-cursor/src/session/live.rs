@@ -1,25 +1,38 @@
 use super::*;
 use e_agent_adapter::{dispatch as d, jsonl};
-use e_agent_kernel::turn::Settlement;
+use e_agent_kernel::{timing::route_confirmation_budget, turn::Settlement};
 use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Fact, Refusal, Scope, Target};
 use std::{cell::Cell, collections::VecDeque, sync::OnceLock};
 
 pub(crate) struct State {
+    wire: Wire,
+    route: RouteState,
+    turn: TurnState,
+}
+
+pub(crate) struct Wire {
     id: String,
-    cwd: PathBuf,
-    trust: Option<crate::TrustProof>,
+    next_id: u64,
+}
+
+pub(crate) struct RouteState {
     catalog: Catalog,
     metadata: Option<ModelProvider>,
     selection: Option<Selection>,
     route_reply: Option<Result<(), RuntimeError>>,
-    next_id: u64,
+}
+
+pub(crate) struct TurnState {
+    cwd: PathBuf,
+    trust: Option<crate::TrustProof>,
     guidance: Vec<String>,
     prompt: Option<(Attempt, Prompt)>,
     writing_prompt: Cell<Option<Attempt>>,
     decisions: VecDeque<Pending>,
+    closed_on_stop: Option<DecisionKey>,
     seen: std::collections::HashSet<Value>,
     sequence: u64,
-    refusals: HashMap<u64, Value>,
+    refusals: HashMap<u64, (Option<Attempt>, Value)>,
     refusal_sequence: u64,
 }
 
@@ -31,21 +44,50 @@ struct Selection {
     model_step: bool,
 }
 
-struct Pending {
+pub(crate) struct Pending {
     key: DecisionKey,
     native_id: Value,
     review: tools::Review,
-    answer: Option<Attempt>,
+    answer: Option<(Attempt, ApprovalDecision)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Select {
     Update,
+    Config,
     Reverse,
     Withdraw,
 }
 
 pub(crate) struct Cursor;
+
+pub(crate) enum Domain<'a> {
+    Turn(&'a mut TurnState, &'a mut Wire),
+    Route(&'a mut RouteState, &'a mut Wire),
+    Answer(&'a mut VecDeque<Pending>, bool),
+    Read,
+}
+
+impl<'a> Domain<'a> {
+    fn turn(self) -> d::Result<(&'a mut TurnState, &'a mut Wire)> {
+        match self {
+            Self::Turn(state, wire) => Ok((state, wire)),
+            _ => Err(unexpected()),
+        }
+    }
+    fn route(self) -> d::Result<(&'a mut RouteState, &'a mut Wire)> {
+        match self {
+            Self::Route(state, wire) => Ok((state, wire)),
+            _ => Err(unexpected()),
+        }
+    }
+    fn answer(self) -> d::Result<(&'a mut VecDeque<Pending>, bool)> {
+        match self {
+            Self::Answer(queue, visible) => Ok((queue, visible)),
+            _ => Err(unexpected()),
+        }
+    }
+}
 
 fn uncertain(message: &'static str) -> RuntimeError {
     error(Kind::Uncertain, message)
@@ -62,9 +104,21 @@ fn unexpected() -> RuntimeError {
 
 impl d::Protocol for Cursor {
     type State = State;
-    type Domain<'a> = &'a mut State;
-    fn domain(state: &mut State, _: d::Slot) -> Self::Domain<'_> {
-        state
+    type Domain<'a> = Domain<'a>;
+    fn domain(state: &mut State, slot: d::Slot) -> Self::Domain<'_> {
+        match slot {
+            d::Slot::Prompt | d::Slot::Interrupt => Domain::Turn(&mut state.turn, &mut state.wire),
+            d::Slot::ModelSet => Domain::Route(&mut state.route, &mut state.wire),
+            d::Slot::ToolDecision => {
+                let visible = state
+                    .turn
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|(_, p)| !p.clock.stopping() && p.diagnostic.is_none());
+                Domain::Answer(&mut state.turn.decisions, visible)
+            }
+            _ => Domain::Read,
+        }
     }
     type Selector = Select;
     type Rpc = (String, u64);
@@ -94,7 +148,7 @@ impl d::Protocol for Cursor {
         if slot == d::Slot::ToolDecision
             && !matches!(scope, Some(Scope::Decision(key))
             if target == key.owner.run.map_or(Target::BindingOnly, Target::Run)
-                && state.decisions.front().is_some_and(|p| &p.key == key))
+                && state.turn.decisions.front().is_some_and(|p| &p.key == key))
         {
             return Err(Refusal::Failed(stale()));
         }
@@ -102,34 +156,37 @@ impl d::Protocol for Cursor {
     }
     fn permitted(state: &State, key: Attempt, slot: d::Slot, _: u64) -> bool {
         match slot {
-            d::Slot::Prompt => state.prompt.as_ref().is_some_and(|(owner, _)| {
+            d::Slot::Prompt => state.turn.prompt.as_ref().is_some_and(|(owner, _)| {
                 if *owner != key {
                     return false;
                 }
                 // Under the writer lock, with no scoped grant remaining to check.
-                state.writing_prompt.set(Some(key));
+                state.turn.writing_prompt.set(Some(key));
                 true
             }),
             d::Slot::Interrupt => state
+                .turn
                 .prompt
                 .as_ref()
                 .is_some_and(|(owner, p)| owner.run == key.run && p.clock.stopping()),
-            d::Slot::ModelSet => state.selection.as_ref().is_some_and(|s| {
+            d::Slot::ModelSet => state.route.selection.as_ref().is_some_and(|s| {
                 s.owner == key
                     && if s.model_step {
-                        s.option == state.catalog.option && state.catalog.contains(&s.wanted)
+                        s.option == state.route.catalog.option
+                            && state.route.catalog.contains(&s.wanted)
                     } else {
-                        state.catalog.current == s.target.model
+                        state.route.catalog.current == s.target.model
                             && state
+                                .route
                                 .catalog
                                 .effort
                                 .as_ref()
                                 .is_some_and(|e| s.option == e.option && e.contains(&s.wanted))
                     }
             }),
-            d::Slot::ToolDecision => state.decisions.front().is_some_and(|p| {
-                p.answer == Some(key)
-                    && state.prompt.as_ref().is_some_and(|(owner, turn)| {
+            d::Slot::ToolDecision => state.turn.decisions.front().is_some_and(|p| {
+                p.answer.is_some_and(|(answer, _)| answer == key)
+                    && state.turn.prompt.as_ref().is_some_and(|(owner, turn)| {
                         *owner == p.key.owner
                             && !turn.clock.stopping()
                             && turn.diagnostic.is_none()
@@ -141,19 +198,34 @@ impl d::Protocol for Cursor {
     }
     fn take_refusal(state: &mut State, token: u64) -> d::Result<Option<Vec<u8>>> {
         state
+            .turn
             .refusals
             .remove(&token)
-            .map(|msg| encode(&msg))
+            .map(|(_, msg)| encode(&msg))
             .transpose()
     }
-    fn reply_written(state: &mut State, key: &DecisionKey) -> d::Result<Vec<InteractionEvent>> {
+    fn reply_written(domain: Domain<'_>, key: &DecisionKey) -> d::Result<Vec<InteractionEvent>> {
+        let (decisions, visible) = domain.answer()?;
         // A tool result can reach the reader before the writer's flush callback.
-        let Some(front) = state.decisions.front().filter(|p| &p.key == key) else {
+        let Some(front) = decisions.front().filter(|p| &p.key == key) else {
             return Ok(vec![]);
         };
         let mut events = vec![withdrawn(&front.key)];
-        state.decisions.pop_front();
-        events.extend(state.decisions.front().map(review_event));
+        if front
+            .answer
+            .is_some_and(|(_, answer)| answer == ApprovalDecision::Deny)
+        {
+            events.extend(
+                front
+                    .review
+                    .full_only
+                    .map(e_agent_adapter::permission::review_declined),
+            );
+        }
+        decisions.pop_front();
+        if visible {
+            events.extend(decisions.front().map(review_event));
+        }
         Ok(events)
     }
 }
@@ -210,7 +282,10 @@ pub(crate) fn manifest() -> d::Result<Arc<d::Features<Cursor>>> {
         }),
         model_set: Supported(Handler {
             start: model_set,
-            register: |h| h.response(route_reply),
+            register: |h| {
+                h.response(route_reply);
+                h.handle(Select::Config, configuration);
+            },
         }),
         decide_approval: Supported(Handler {
             start: decide,
@@ -271,22 +346,29 @@ pub(super) async fn drive(
     } = transport.into_live();
     let id = session.id.clone();
     let state = State {
-        id: session.id,
-        cwd: launch.cwd,
-        trust: proof,
-        catalog: session.catalog,
-        metadata: session.metadata,
-        selection: None,
-        route_reply: None,
-        next_id,
-        guidance: launch.system_guidance,
-        prompt: None,
-        writing_prompt: Cell::new(None),
-        decisions: VecDeque::new(),
-        seen: Default::default(),
-        sequence: 0,
-        refusals: HashMap::new(),
-        refusal_sequence: 0,
+        wire: Wire {
+            id: session.id,
+            next_id,
+        },
+        route: RouteState {
+            catalog: session.catalog,
+            metadata: session.metadata,
+            selection: None,
+            route_reply: None,
+        },
+        turn: TurnState {
+            cwd: launch.cwd,
+            trust: proof,
+            guidance: launch.system_guidance,
+            prompt: None,
+            writing_prompt: Cell::new(None),
+            decisions: VecDeque::new(),
+            closed_on_stop: None,
+            seen: Default::default(),
+            sequence: 0,
+            refusals: HashMap::new(),
+            refusal_sequence: 0,
+        },
     };
     d::Driver::new(BACKEND, endpoint, table, state)
         .run(
@@ -299,8 +381,14 @@ pub(super) async fn drive(
                             d::Incoming::Response((id.clone(), *n), frame)
                         }
                         Frame::Call { .. } => d::Incoming::Reverse(vec![Select::Reverse], frame),
-                        Frame::Notification { method, .. } if method == acp::UPDATE => {
-                            d::Incoming::Notification(vec![Select::Update], frame)
+                        Frame::Notification { method, params } if method == acp::UPDATE => {
+                            let selector =
+                                if params["update"]["sessionUpdate"] == "config_option_update" {
+                                    Select::Config
+                                } else {
+                                    Select::Update
+                                };
+                            d::Incoming::Notification(vec![selector], frame)
                         }
                         Frame::Notification { method, .. } if method == "$/cancelRequest" => {
                             d::Incoming::Notification(vec![Select::Withdraw], frame)
@@ -318,7 +406,14 @@ pub(super) async fn drive(
                 drop(profile);
                 result
             }),
-            |_| CONTROL,
+            |slot| {
+                if slot == d::Slot::ModelSet {
+                    let now = Instant::now().into_std();
+                    route_confirmation_budget(BACKEND, now).remaining(now)
+                } else {
+                    CONTROL
+                }
+            },
         )
         .await
 }
@@ -332,7 +427,7 @@ fn encode(msg: &Value) -> d::Result<Vec<u8>> {
     })
 }
 
-impl State {
+impl Wire {
     fn request(&mut self, method: &str, params: Value) -> d::Result<d::Frame<Cursor>> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or_else(unexpected)?;
@@ -342,7 +437,10 @@ impl State {
             deadline: Instant::now() + CONTROL,
         })
     }
-    fn refuse(&mut self, response: Value) -> d::Result<(u64, Instant)> {
+}
+
+impl TurnState {
+    fn refuse(&mut self, response: Value, stop: Option<Attempt>) -> d::Result<(u64, Instant)> {
         if self.refusals.len() >= 64 {
             return Err(unexpected());
         }
@@ -350,11 +448,12 @@ impl State {
             .refusal_sequence
             .checked_add(1)
             .ok_or_else(unexpected)?;
-        self.refusals.insert(self.refusal_sequence, response);
+        self.refusals
+            .insert(self.refusal_sequence, (stop, response));
         Ok((self.refusal_sequence, Instant::now() + CONTROL))
     }
     fn negative(&mut self, response: Value, out: &mut d::Effects) -> d::Result<()> {
-        let (token, deadline) = self.refuse(response)?;
+        let (token, deadline) = self.refuse(response, None)?;
         out.push(d::Effect::RefuseReverse { token, deadline });
         Ok(())
     }
@@ -365,19 +464,28 @@ impl State {
             .filter(|(owner, _)| *owner == key && view.committed(key))?;
         Some(key)
     }
-    fn admit(&mut self, key: Attempt, out: &mut d::Effects) {
+    fn project_stop_withdrawal(&mut self, out: &mut d::Effects) {
+        if let Some(key) = self.closed_on_stop.take() {
+            out.push(projection(
+                key.owner,
+                AgentEvent::Interaction(withdrawn(&key)),
+            ));
+        }
+    }
+    fn admit(&mut self, key: Attempt, session_id: &str, out: &mut d::Effects) {
         let p = &mut self.prompt.as_mut().expect("owned turn").1;
         let Some(text) = p.original.take() else {
             return;
         };
         self.guidance.clear();
+        self.trust = None;
         out.extend([
             d::Effect::Admit(key),
             projection(
                 key,
                 AgentEvent::Interaction(InteractionEvent::PromptAdmission {
                     request_id: p.id.to_string(),
-                    session_id: self.id.clone(),
+                    session_id: session_id.into(),
                     expects_run: true,
                 }),
             ),
@@ -394,7 +502,10 @@ impl State {
             projection(key, timeline_event(TimelineFact::TurnStart)),
         ]);
     }
-    fn catalog(&self) -> AgentEvent {
+}
+
+impl RouteState {
+    fn event(&self) -> AgentEvent {
         AgentEvent::Catalog(self.catalog.event(self.metadata.as_ref()))
     }
 }
@@ -428,7 +539,12 @@ fn prompt(
                 "Cursor requires one nonempty bounded text prompt",
             ));
         };
-        let trust = match ctx.read(|s| s.trust.clone().map(|proof| (proof, s.cwd.clone()))) {
+        let trust = match ctx.read(|s| {
+            s.turn
+                .trust
+                .clone()
+                .map(|proof| (proof, s.turn.cwd.clone()))
+        }) {
             Ok(trust) => trust,
             Err(e) => return lease.fail(e),
         };
@@ -441,16 +557,20 @@ fn prompt(
         }
         let key = lease.key();
         let built = lease
-            .transition(|s| {
-                let wire = acp_prompt_with_instructions(text, &s.guidance, false).0;
-                let id = s.next_id;
-                let frame = s.request(
+            .transition(|domain| {
+                let (s, wire) = domain.turn()?;
+                let text_block = acp_prompt_with_instructions(text, &s.guidance, false).0;
+                let id = wire.next_id;
+                let frame = wire.request(
                     "session/prompt",
-                    json!({"sessionId":s.id,"prompt":[acp::text_block(wire)]}),
+                    json!({"sessionId":wire.id,"prompt":[acp::text_block(text_block)]}),
                 )?;
                 s.prompt = Some((key, Prompt::new(id, key.operation, text.into())));
                 s.writing_prompt.set(None);
-                Ok((frame, s.id.clone(), id))
+                s.closed_on_stop = None;
+                // A retired stop can leave its not-yet-committed denials superseded.
+                s.refusals.retain(|_, (stop, _)| stop.is_none());
+                Ok((frame, wire.id.clone(), id))
             })
             .and_then(|f| f);
         let (frame, session_id, id) = match built {
@@ -479,15 +599,17 @@ fn interrupt(
     _: d::Interrupt,
 ) -> d::Workflow {
     Box::pin(async move {
-        let run = lease.key().run;
+        let stop = lease.key();
+        let run = stop.run;
         if let Err(e) = lease
-            .wait_for(|s| s.writing_prompt.get().filter(|a| a.run == run))
+            .wait_for(|s| s.turn.writing_prompt.get().filter(|a| a.run == run))
             .await
         {
             return lease.fail(e);
         }
         let frame = lease
-            .transition(|s| {
+            .transition(|domain| {
+                let (s, wire) = domain.turn()?;
                 let (_, turn) = s
                     .prompt
                     .as_mut()
@@ -497,7 +619,7 @@ fn interrupt(
                     return Err(unexpected());
                 }
                 encode(
-                    &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":s.id}}),
+                    &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":wire.id}}),
                 )
             })
             .and_then(|f| f);
@@ -509,10 +631,12 @@ fn interrupt(
             return lease.fail(e);
         }
         let pending = lease
-            .transition(|s| {
+            .transition(|domain| {
+                let (s, _) = domain.turn()?;
                 let mut pending = Vec::new();
+                s.closed_on_stop = s.decisions.front().map(|d| d.key.clone());
                 while let Some(d) = s.decisions.pop_front() {
-                    pending.push((d.key, s.refuse(tools::permission(d.native_id, None))?));
+                    pending.push(s.refuse(tools::permission(d.native_id, None), Some(stop))?);
                 }
                 Ok::<_, RuntimeError>(pending)
             })
@@ -521,12 +645,7 @@ fn interrupt(
             Ok(items) => items,
             Err(e) => return lease.fail(e),
         };
-        if let Some((first, _)) = pending.first() {
-            if let Err(e) = lease.project(evidence(AgentEvent::Interaction(withdrawn(first)))) {
-                return lease.fail(e);
-            }
-        }
-        for (_, (token, deadline)) in pending {
+        for (token, deadline) in pending {
             if let Err(e) = lease.refuse_reverse(token, deadline).await {
                 return lease.fail(e);
             }
@@ -541,7 +660,7 @@ fn models(
     _: d::ModelGet,
 ) -> d::Workflow {
     Box::pin(async move {
-        match ctx.read(State::catalog) {
+        match ctx.read(|s| s.route.event()) {
             Ok(event) => lease.finish(evidence(event)),
             Err(e) => lease.fail(e),
         }
@@ -555,7 +674,12 @@ fn model_set(
 ) -> d::Workflow {
     Box::pin(async move {
         let target = target.0;
-        let base = match ctx.read(|s| (s.catalog.selection(), s.catalog.contains(&target.model))) {
+        let base = match ctx.read(|s| {
+            (
+                s.route.catalog.selection(),
+                s.route.catalog.contains(&target.model),
+            )
+        }) {
             Ok((base, true)) if target.provider == PROVIDER => base,
             Ok(_) => {
                 return lease.fail(error(
@@ -568,7 +692,8 @@ fn model_set(
         let key = lease.key();
         let mut registered = false;
         for model_step in [true, false] {
-            let next = lease.transition(|s| {
+            let next = lease.transition(|domain| {
+                let (s, wire) = domain.route()?;
                 let (opt, wanted) = if model_step {
                     if s.catalog.current == target.model { return Ok(None); }
                     (s.catalog.option.clone(), target.model.clone())
@@ -580,7 +705,7 @@ fn model_set(
                     if effort.current == wanted { return Ok(None); }
                     (effort.option.clone(), wanted.into())
                 };
-                let frame = s.request("session/set_config_option", json!({"sessionId":s.id,"configId":opt,"value":wanted}))?;
+                let frame = wire.request("session/set_config_option", json!({"sessionId":wire.id,"configId":opt,"value":wanted}))?;
                 s.route_reply = None;
                 s.selection = Some(Selection { owner: key, option: opt, wanted, target: target.clone(), model_step });
                 Ok(Some(frame))
@@ -593,7 +718,9 @@ fn model_set(
             if !registered {
                 if let Err(e) = lease.restore_before_write(d::Restoration {
                     baseline: base.clone(),
-                    deadline: Instant::now() + CONTROL,
+                    deadline: route_confirmation_budget(BACKEND, Instant::now().into_std())
+                        .deadline()
+                        .into(),
                 }) {
                     return lease.fail(e);
                 }
@@ -603,14 +730,22 @@ fn model_set(
                 return lease.fail(e);
             }
             match lease
-                .transition(|s| s.route_reply.take().ok_or_else(unexpected).and_then(|r| r))
+                .transition(|domain| {
+                    domain
+                        .route()?
+                        .0
+                        .route_reply
+                        .take()
+                        .ok_or_else(unexpected)
+                        .and_then(|r| r)
+                })
                 .and_then(|r| r)
             {
                 Ok(()) => {}
                 Err(e) => return lease.fail(e),
             }
         }
-        match ctx.read(|s| (s.catalog(), s.catalog.selection())) {
+        match ctx.read(|s| (s.route.event(), s.route.catalog.selection())) {
             Ok((event, confirmed)) => match lease.project(evidence(event)) {
                 Ok(()) => lease.finish(Fact::RouteConfirmed(confirmed)),
                 Err(e) => lease.fail(e),
@@ -621,13 +756,20 @@ fn model_set(
 }
 
 fn route_reply(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
     frame: Option<&Frame>,
 ) -> d::Result<d::Effects> {
     let (d::Cause::Response(step), Some(Frame::Reply { result, .. })) = (view.cause, frame) else {
         return Err(unexpected());
     };
+    let (state, wire) = domain.route()?;
+    if result
+        .as_ref()
+        .is_ok_and(|r| r.get("sessionId").is_some_and(|id| id != &wire.id))
+    {
+        return Err(unexpected());
+    }
     let select = state
         .selection
         .take()
@@ -664,13 +806,14 @@ fn route_reply(
 }
 
 fn prompt_reply(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
     frame: Option<&Frame>,
 ) -> d::Result<d::Effects> {
     let (d::Cause::Response(step), Some(Frame::Reply { id, result })) = (view.cause, frame) else {
         return Err(unexpected());
     };
+    let (state, wire) = domain.turn()?;
     let key = state
         .active(view)
         .filter(|k| *k == step.key)
@@ -682,7 +825,10 @@ fn prompt_reply(
         .ok_or_else(unexpected)?
         .1;
     let reason = match result {
-        Ok(value) => value["stopReason"].as_str(),
+        Ok(value) if value.get("sessionId").is_none_or(|id| id == &wire.id) => {
+            value["stopReason"].as_str()
+        }
+        Ok(_) => return Err(unexpected()),
         Err(rpc)
             if matches!(rpc.code, -32000 | -32601 | -32602)
                 && p.original.is_some()
@@ -702,8 +848,9 @@ fn prompt_reply(
         Err(_) => None,
     };
     let cancelled = reason == Some("cancelled");
+    let stop_written = view.active(d::Slot::Interrupt).any(|a| view.committed(a));
     if (cancelled && p.original.is_some())
-        || (!cancelled && view.stopping())
+        || (!cancelled && stop_written)
         || !matches!(
             reason,
             Some("cancelled" | "end_turn" | "max_tokens" | "max_turn_requests" | "refusal")
@@ -715,12 +862,11 @@ fn prompt_reply(
             && state
                 .decisions
                 .iter()
-                .any(|d| !d.answer.is_some_and(|a| view.committed(a))))
+                .any(|d| !d.answer.is_some_and(|(a, _)| view.committed(a))))
     {
         return Err(uncertain("Cursor did not confirm prompt, cancellation or tool settlement; input was not replayed"));
     }
-    if p.original.is_some() && p.diagnostic.is_some() {
-        let msg = p.diagnostic.unwrap();
+    if let Some(msg) = p.diagnostic.filter(|_| p.original.is_some()) {
         state.prompt = None;
         return Ok(vec![
             binding(status_event(AgentStatus::Idle)),
@@ -728,6 +874,7 @@ fn prompt_reply(
         ]);
     }
     let mut out = vec![d::Effect::Prove(step)];
+    state.project_stop_withdrawal(&mut out);
     let dependencies = view
         .active(d::Slot::Interrupt)
         .filter(|a| view.committed(*a))
@@ -740,7 +887,7 @@ fn prompt_reply(
     for d in state.decisions.drain(..) {
         out.push(d::Effect::Close(d.key));
     }
-    state.admit(key, &mut out);
+    state.admit(key, &wire.id, &mut out);
     let (_, mut p) = state.prompt.take().unwrap();
     let mut facts = vec![];
     p.close_segment(&mut facts);
@@ -764,7 +911,7 @@ fn prompt_reply(
         key,
         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
             request_id: id.to_string(),
-            session_id: state.id.clone(),
+            session_id: wire.id.clone(),
             confirmed: true,
         }),
     ));
@@ -804,35 +951,48 @@ fn stop_reply(_: &State, view: &d::View<'_, Cursor>, frame: &Frame) -> d::Result
         .collect())
 }
 
-fn update(
-    state: &mut State,
+fn configuration(
+    domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
     frame: Option<&Frame>,
 ) -> d::Result<d::Effects> {
+    let (route, wire) = domain.route()?;
     let Some(Frame::Notification { params, .. }) = frame else {
         return Err(unexpected());
     };
-    let Some(update) = acp::owned_update::<acp::TolerantUpdates>(params, &state.id)? else {
+    let Some(update) = acp::owned_update::<acp::TolerantUpdates>(params, &wire.id)? else {
+        return Ok(vec![]);
+    };
+    let next = Catalog::parse(update).ok_or_else(unexpected)?;
+    if let Some(selection) = route.selection.as_ref().filter(|s| view.committed(s.owner)) {
+        if next.selection() == route.catalog.selection()
+            || (next.current == selection.target.model
+                && (selection.model_step || next.current_effort() == Some(&selection.wanted)))
+        {
+            // Only the reply to the owned setter can update the confirmed route.
+            return Ok(vec![]);
+        }
+    }
+    if next.selection() != route.catalog.selection() {
+        return Err(unexpected());
+    }
+    route.catalog = next;
+    Ok(vec![binding(route.event())])
+}
+
+fn update(
+    domain: Domain<'_>,
+    view: &d::View<'_, Cursor>,
+    frame: Option<&Frame>,
+) -> d::Result<d::Effects> {
+    let (state, wire) = domain.turn()?;
+    let Some(Frame::Notification { params, .. }) = frame else {
+        return Err(unexpected());
+    };
+    let Some(update) = acp::owned_update::<acp::TolerantUpdates>(params, &wire.id)? else {
         return Ok(vec![]);
     };
     let kind = update["sessionUpdate"].as_str().unwrap_or("");
-    if kind == "config_option_update" {
-        let next = Catalog::parse(update).ok_or_else(unexpected)?;
-        if let Some(selection) = state.selection.as_ref().filter(|s| view.committed(s.owner)) {
-            if next.selection() == state.catalog.selection()
-                || (next.current == selection.target.model
-                    && (selection.model_step || next.current_effort() == Some(&selection.wanted)))
-            {
-                // Only the reply to the owned setter can update the confirmed route.
-                return Ok(vec![]);
-            }
-        }
-        if next.selection() != state.catalog.selection() {
-            return Err(unexpected());
-        }
-        state.catalog = next;
-        return Ok(vec![binding(state.catalog())]);
-    }
     if !matches!(
         kind,
         "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
@@ -841,6 +1001,7 @@ fn update(
     }
     let key = state.active(view).ok_or_else(unexpected)?;
     let mut out = vec![];
+    state.project_stop_withdrawal(&mut out);
     let mut facts = vec![];
     if matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
         let thinking = kind == "agent_thought_chunk";
@@ -862,7 +1023,7 @@ fn update(
             ));
             withdraw_matching(state, view, &mut out, |_| true, true)?;
         } else if state.prompt.as_ref().unwrap().1.diagnostic.is_none() {
-            state.admit(key, &mut out);
+            state.admit(key, &wire.id, &mut out);
             state
                 .prompt
                 .as_mut()
@@ -890,7 +1051,7 @@ fn update(
         }
         // Tool observations after a diagnostic cannot prove input delivery.
         if state.prompt.as_ref().unwrap().1.diagnostic.is_none() {
-            state.admit(key, &mut out);
+            state.admit(key, &wire.id, &mut out);
         }
         state
             .prompt
@@ -908,14 +1069,7 @@ fn update(
 }
 
 fn review_event(p: &Pending) -> InteractionEvent {
-    let review = &p.review;
-    InteractionEvent::Approval {
-        id: p.key.request.clone(),
-        capability: review.capability.clone(),
-        label: review.label.into(),
-        reason: "Cursor requests one-time permission".into(),
-        review: Some(review.fields.clone()),
-    }
+    p.review.event()
 }
 fn withdrawn(key: &DecisionKey) -> InteractionEvent {
     InteractionEvent::ApprovalWithdrawn {
@@ -925,7 +1079,7 @@ fn withdrawn(key: &DecisionKey) -> InteractionEvent {
         },
     }
 }
-fn decision_key(state: &mut State, owner: Attempt) -> d::Result<DecisionKey> {
+fn decision_key(state: &mut TurnState, owner: Attempt) -> d::Result<DecisionKey> {
     state.sequence = state.sequence.checked_add(1).ok_or_else(unexpected)?;
     Ok(DecisionKey {
         owner,
@@ -934,7 +1088,7 @@ fn decision_key(state: &mut State, owner: Attempt) -> d::Result<DecisionKey> {
     })
 }
 fn restrict_review(
-    state: &mut State,
+    state: &mut TurnState,
     view: &d::View<'_, Cursor>,
     id: &str,
     out: &mut d::Effects,
@@ -942,7 +1096,7 @@ fn restrict_review(
     let Some(index) = state.decisions.iter().position(|p| {
         p.review.tool_id == id
             && p.review.full_only.is_none()
-            && !p.answer.is_some_and(|a| view.committed(a))
+            && !p.answer.is_some_and(|(a, _)| view.committed(a))
     }) else {
         return Ok(());
     };
@@ -966,10 +1120,11 @@ fn restrict_review(
 }
 
 fn reverse(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
     frame: Option<&Frame>,
 ) -> d::Result<d::Effects> {
+    let (state, wire) = domain.turn()?;
     let Some(Frame::Call { id, method, params }) = frame else {
         return Err(unexpected());
     };
@@ -977,6 +1132,9 @@ fn reverse(
         return Err(unexpected());
     }
     let mut out = vec![];
+    if state.active(view).is_some() {
+        state.project_stop_withdrawal(&mut out);
+    }
     if method != "session/request_permission" {
         state.negative(refuse(id.clone(), method, Value::Null), &mut out)?;
         return Ok(out);
@@ -986,7 +1144,7 @@ fn reverse(
     }
     let key = state.active(view).filter(|_| {
         !view.stopping()
-            && params["sessionId"].as_str() == Some(&state.id)
+            && params["sessionId"].as_str() == Some(&wire.id)
             && state
                 .prompt
                 .as_ref()
@@ -1023,34 +1181,16 @@ fn reverse(
             params,
             !consistent,
         )?;
-        if review.full_only.is_none() {
-            use e_agent_acp::permission::{AcpCall, Handler};
-            let exact = tool["rawInput"]["cwd"]
-                .as_str()
-                .is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
-                && tool["rawInput"]["command"].is_string()
-                && tool["_meta"].is_null()
-                && tool["name"].is_null()
-                && params["_meta"].is_null()
-                && !p
-                    .tools
-                    .get(&review.tool_id)
-                    .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
-            let operation = Acp.operation(AcpCall {
-                kind: tool["kind"].as_str(),
-                command: tool["rawInput"]["command"]
-                    .as_str()
-                    .or_else(|| tool["title"].as_str().and_then(tools::unquote)),
-                mcp: Acp::mcp(tool),
-                exact,
-            });
-            review.fields.automation = Some(operation.unwrap_or(e_runtime::ToolOperation::Native));
-        }
+        let custom = p
+            .tools
+            .get(&review.tool_id)
+            .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }));
+        review.supplement(params, custom);
         Ok(review)
     })();
     match review {
         Ok(review) => {
-            state.admit(owner, &mut out);
+            state.admit(owner, &wire.id, &mut out);
             let pending = Pending {
                 native_id: id.clone(),
                 key: key.clone(),
@@ -1078,7 +1218,7 @@ fn reverse(
 }
 
 fn withdraw_matching(
-    state: &mut State,
+    state: &mut TurnState,
     view: &d::View<'_, Cursor>,
     out: &mut d::Effects,
     predicate: impl Fn(&Pending) -> bool,
@@ -1091,7 +1231,7 @@ fn withdraw_matching(
         .map(|p| p.key.clone());
     while let Some(index) = state.decisions.iter().position(&predicate) {
         let p = state.decisions.remove(index).unwrap();
-        let sent = p.answer.is_some_and(|a| view.committed(a));
+        let sent = p.answer.is_some_and(|(a, _)| view.committed(a));
         if refuse && !sent {
             state.negative(tools::permission(p.native_id, None), out)?;
         }
@@ -1114,14 +1254,18 @@ fn withdraw_matching(
     Ok(())
 }
 fn native_withdraw(
-    state: &mut State,
+    domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
     frame: Option<&Frame>,
 ) -> d::Result<d::Effects> {
     let Some(Frame::Notification { params, .. }) = frame else {
         return Err(unexpected());
     };
+    let (state, _) = domain.turn()?;
     let mut out = vec![];
+    if state.active(view).is_some() {
+        state.project_stop_withdrawal(&mut out);
+    }
     if let Some(id) = params.get("id") {
         withdraw_matching(state, view, &mut out, |p| &p.native_id == id, true)?;
     }
@@ -1138,9 +1282,9 @@ fn decide(
             Err(e) => return lease.fail(e),
         };
         let result = lease
-            .transition(|s| {
-                let p = s
-                    .decisions
+            .transition(|domain| {
+                let (decisions, _) = domain.answer()?;
+                let p = decisions
                     .front_mut()
                     .filter(|p| {
                         p.key == key
@@ -1154,7 +1298,7 @@ fn decide(
                     ApprovalDecision::Deny => p.review.deny.as_deref(),
                 };
                 let bytes = encode(&tools::permission(p.native_id.clone(), choice))?;
-                p.answer = Some(lease.key());
+                p.answer = Some((lease.key(), decision.1));
                 Ok(bytes)
             })
             .and_then(|r| r);
