@@ -314,6 +314,117 @@ impl Session {
     }
 }
 #[tokio::test(start_paused = true)]
+async fn a_proven_prelude_does_not_commit_the_queued_prompt_at_stop() {
+    let mut s = slots();
+    s.prompt = Handler {
+        start: |_, mut lease, _| {
+            Box::pin(async move {
+                lease.exchange(frame(b"setup", 41)).await.unwrap();
+                lease.stage_prompt(frame(b"prompt", 42)).await
+            })
+        },
+        register: |h| {
+            h.response(receipt);
+            h.on_timeout(transfer);
+            h.on_cleanup(transfer);
+            h.transferable(|_, v, _| {
+                let Cause::Transfer(key) = v.cause else {
+                    unreachable!()
+                };
+                Ok(vec![Effect::Project(
+                    key,
+                    Fact::evidence(Event::Retrying(true)),
+                )])
+            });
+            h.handle(7, |state, _, _| {
+                state.refusal = Some(9);
+                Ok(vec![Effect::RefuseReverse {
+                    token: 9,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                }])
+            });
+        },
+    };
+    s.interrupt = Handler {
+        start: |_, lease, _| {
+            Box::pin(async move {
+                lease
+                    .stage_and_transfer(Frame {
+                        rpc: None,
+                        ..frame(b"stop", 43)
+                    })
+                    .await
+            })
+        },
+        register: |h| {
+            h.on_timeout(transfer);
+            h.on_cleanup(transfer);
+            h.transferable(|_, v, _| {
+                let Cause::Transfer(stop) = v.cause else {
+                    unreachable!()
+                };
+                let prompt = v.foreground().unwrap();
+                let step = v.step(prompt).unwrap();
+                assert!(v.committed(prompt));
+                if v.step_committed(step) {
+                    return Ok(vec![]);
+                }
+                Ok(vec![Effect::Terminal(
+                    stop,
+                    Fact::Refused(Refusal::Unavailable {
+                        reason: HoldReason::NoForeground,
+                        observed_revision: 0,
+                    }),
+                )])
+            });
+        },
+    };
+    let mut a = session(Arc::new(Features::try_new(s).unwrap()), 1, 1, false);
+    a.worker
+        .command_sender()
+        .try_send(prompt("queued after prelude"))
+        .unwrap();
+    let owner = a.batch().await.facts[0].key.unwrap();
+    a.bytes(b"setup").await;
+    // Stall the single writer with a two-byte control reply in a one-byte pipe.
+    a.event(7).await;
+    a.reply(41).await;
+    assert!(matches!(
+        a.batch().await.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(true))
+    ));
+    a.worker
+        .command_sender()
+        .try_submit(
+            agent(2, A::Interrupt),
+            Target::Prompt(owner.operation),
+            None,
+            None,
+        )
+        .unwrap();
+    let stop = &a.batch().await.facts[0];
+    assert_eq!(stop.key.unwrap().operation, Id(2));
+    assert!(matches!(
+        stop.fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::NoForeground,
+            ..
+        })
+    ));
+    a.bytes(b"!\x09").await;
+    let prompt = &a.batch().await.facts[0];
+    assert_eq!(prompt.key, Some(owner));
+    assert!(matches!(prompt.fact, Fact::Refused(Refusal::Uncertain(_))));
+    let mut trailing = vec![];
+    a.output.read_to_end(&mut trailing).await.unwrap();
+    assert!(
+        trailing.is_empty(),
+        "unexpected prompt or stop bytes: {trailing:?}"
+    );
+    assert!(a.worker.join().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_publication_sink_cannot_delay_stop_or_hide_unverified_cleanup() {
     let mut a = launch(
         Arc::new(Features::try_new(slots()).unwrap()),

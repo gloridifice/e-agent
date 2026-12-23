@@ -91,7 +91,7 @@ fn stop_only_permits_the_saved_route_owner_after_its_selection_drains() {
     assert!(g.queue(stop).is_err());
 }
 #[test]
-fn a_stop_fences_unwritten_grants_and_settlement_waits_for_both_receipts() {
+fn stop_fences_queued_writes_and_waits_for_linked_receipts() {
     let mut g = gate();
     let prompt = g
         .reserve(Id(1), Target::BindingOnly, Class::Foreground)
@@ -115,19 +115,42 @@ fn a_stop_fences_unwritten_grants_and_settlement_waits_for_both_receipts() {
     g.commit(s).unwrap();
     let withdraw = g.reserve(Id(4), run, Class::Withdraw(Id(3))).unwrap();
     let w = g.queue(withdraw).unwrap();
+    let decision = |request: &str| DecisionKey {
+        owner: prompt.key,
+        kind: DecisionKind::Tool,
+        request: request.into(),
+    };
+    let mut answers = ["committed", "queued"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, request)| {
+            let d = decision(request);
+            g.open_decision(d.clone()).unwrap();
+            let owner = g.reserve(Id(8 + i as u64), run, Class::Answer(d)).unwrap();
+            (owner, g.queue(owner).unwrap())
+        });
+    let (_, written) = answers.next().unwrap();
+    let (unwritten, queued) = answers.next().unwrap();
+    g.commit(written).unwrap();
     let stop = g
         .reserve(Id(5), Target::Prompt(Id(1)), Class::Stop)
         .unwrap();
+    assert!(g.commit(queued).is_err());
+    g.release(unwritten, true).unwrap();
     assert!(g.commit(w).is_err());
     g.release(withdraw, true).unwrap();
     let t = g.queue(stop).unwrap();
     g.commit(t).unwrap();
-    g.candidate(prompt, Settlement::Run, &[s, t]).unwrap();
+    g.candidate(prompt, Settlement::Run, &[s, t, written])
+        .unwrap();
     g.prove(t).unwrap();
     g.release(stop, false).unwrap();
     assert!(g.release(prompt, false).is_err());
     g.prove(s).unwrap();
     g.release(steer, false).unwrap();
+    assert!(g.release(prompt, false).is_err());
+    g.reply_written(written).unwrap();
+    assert!(g.reply_written(written).is_err());
     g.release(prompt, false).unwrap();
     let successor = g
         .reserve(Id(6), Target::BindingOnly, Class::Foreground)

@@ -67,7 +67,25 @@ impl<P: LocalSnapshot<Q>, Q: Send + 'static> Handler<P, Q> {
     pub fn snapshot() -> Self {
         Self {
             register: |hooks| hooks.snapshot = true,
-            start: |_, lease, _| Box::pin(async move { lease.finish_snapshot() }),
+            start: |_, lease, _| Box::pin(async move { lease.finish_snapshot(P::snapshot) }),
+        }
+    }
+}
+/// An exclusively local command slot. Unqualified input never enters a foreground lease.
+pub trait LocalCommandSnapshot: Protocol {
+    fn qualifies(command: &Command) -> bool;
+    fn read_command(state: &Self::State, operation: OperationId, command: Command) -> Fact;
+}
+impl<P: LocalCommandSnapshot> Handler<P, Command> {
+    pub fn command_snapshot() -> Self {
+        Self {
+            register: |hooks| hooks.command_snapshot = Some(P::qualifies),
+            start: |_, lease, command| {
+                Box::pin(async move {
+                    let id = lease.key().operation;
+                    lease.finish_snapshot(|state| P::read_command(state, id, command))
+                })
+            },
         }
     }
 }
@@ -292,7 +310,16 @@ impl<P: Protocol> Features<P> {
                     op!(s.new_input, NewInput, Foreground, NewInput(mode, prompt))
                 }
                 A::Command { line, images } => {
-                    op!(s.command, Command, Foreground, Command { line, images })
+                    let handler = resolve(&s.command)?;
+                    let request = Command { line, images };
+                    let class = match self.routes.hooks[&Slot::Command].command_snapshot {
+                        Some(qualifies) if record.is_none() && qualifies(&request) => {
+                            Class::Snapshot
+                        }
+                        Some(_) => return Err(Refusal::Unsupported),
+                        None => Foreground,
+                    };
+                    plan(handler, Slot::Command, class, request)
                 }
                 A::Attach { session_id } => op!(s.attach, Attach, Mutation, Attach(session_id)),
                 A::ListSessions => op!(s.list_sessions, ListSessions, Query, ListSessions),

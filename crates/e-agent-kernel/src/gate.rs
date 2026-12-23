@@ -560,6 +560,7 @@ impl OperationGate {
         if !matches!(e.class, Class::Answer(_)) || e.phase != Phase::Committed || step != e.step() {
             return Err(Fault::Invalid);
         }
+        self.prove(step)?;
         self.retire(owner)
     }
     pub fn release(&mut self, owner: Owner, non_write: bool) -> Result<()> {

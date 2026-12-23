@@ -1,5 +1,5 @@
 use super::*;
-use e_agent_kernel::turn::Settlement;
+use e_agent_kernel::{gate::Phase, turn::Settlement};
 
 /// The codec must classify a response before supplying notification selectors.
 pub enum Incoming<P: Protocol> {
@@ -31,6 +31,14 @@ impl<P: Protocol> View<'_, P> {
         self.gate
             .owner(key)
             .is_some_and(|o| self.gate.possible_effect(o) == Ok(true))
+    }
+    /// Unlike `committed`, this cannot inherit an earlier step's possible effect.
+    pub fn step_committed(&self, step: Step) -> bool {
+        step.number != 0
+            && self.gate.owner(step.key).is_some_and(|owner| {
+                self.gate.current_step(owner) == Ok(step)
+                    && matches!(self.gate.phase(owner), Ok(Phase::Committed | Phase::Proven))
+            })
     }
     pub fn maintenance(&self, key: Attempt) -> bool {
         self.gate.owner(key).is_some()
@@ -78,6 +86,11 @@ pub enum Effect {
         token: u64,
         deadline: Instant,
     },
+    /// Open this reverse call's decision and request its answer from a binding-local authority.
+    LocalToolDecision {
+        decision: DecisionKey,
+        deadline: Instant,
+    },
     Admit(Attempt),
     /// Qualified native evidence changes only the foreground observation budget.
     ForegroundDeadline(Step, Option<Instant>),
@@ -108,10 +121,14 @@ pub type Observer<P> =
     fn(&<P as Protocol>::State, &View<'_, P>, &<P as Protocol>::Message) -> Result<Effects>;
 type QualifyRun<P> = fn(&<P as Protocol>::State, &<P as Protocol>::Message) -> bool;
 type Maintenance<P> = for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, u64) -> Result<Frame<P>>;
+type LocalToolDecision<P> =
+    for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, &DecisionKey) -> Result<Vec<u8>>;
 pub struct Hooks<P: Protocol> {
     pub(super) snapshot: bool,
+    pub(super) command_snapshot: Option<fn(&Command) -> bool>,
     pub(super) native_run: Option<QualifyRun<P>>,
     pub(super) maintenance: Option<Maintenance<P>>,
+    pub(super) local_tool_decision: Option<LocalToolDecision<P>>,
     owners: Vec<(P::Selector, Reducer<P>)>,
     observers: Vec<Observer<P>>,
     pub(super) response: Option<Reducer<P>>,
@@ -128,6 +145,11 @@ impl<P: Protocol> Hooks<P> {
     }
     pub fn maintenance(&mut self, build: Maintenance<P>) {
         self.invalid |= self.maintenance.replace(build).is_some();
+    }
+    /// Encode an exact, live tool decision only when this binding owns the authority.
+    /// `Protocol::permitted` must recheck that authority at writer commitment.
+    pub fn local_tool_decision(&mut self, build: LocalToolDecision<P>) {
+        self.invalid |= self.local_tool_decision.replace(build).is_some();
     }
     pub fn handle(&mut self, selector: P::Selector, owner: Reducer<P>) {
         self.owners.push((selector, owner))
@@ -167,8 +189,10 @@ impl<P: Protocol> Routes<P> {
     pub fn install(&mut self, slot: Slot, register: fn(&mut Hooks<P>)) -> Result<()> {
         let mut h = Hooks {
             snapshot: false,
+            command_snapshot: None,
             native_run: None,
             maintenance: None,
+            local_tool_decision: None,
             owners: vec![],
             observers: vec![],
             response: None,
@@ -181,9 +205,11 @@ impl<P: Protocol> Routes<P> {
         register(&mut h);
         if h.invalid
             || h.snapshot && !matches!(slot, Slot::Ping | Slot::ModelGet)
+            || h.command_snapshot.is_some() && slot != Slot::Command
             || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none())
             || h.native_run.is_some() && (slot != Slot::Prompt || h.transfer.is_none())
             || h.maintenance.is_some() && (slot != Slot::Ping || h.response.is_none())
+            || h.local_tool_decision.is_some() && slot != Slot::ToolDecision
         {
             return Err(invalid());
         }
