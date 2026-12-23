@@ -16,7 +16,9 @@ fn active() -> Steering {
 async fn stop_revokes_a_blocked_write_without_affecting_a_second_binding() {
     let (blocked, mut blocked_rx) = mpsc::channel(1);
     let (ready, mut ready_rx) = mpsc::channel(1);
-    blocked.try_send(RpcCommand::GetState { id: None }).unwrap();
+    blocked
+        .try_send((RpcCommand::GetState { id: None }, None))
+        .unwrap();
     let mut a = active();
     let mut b = active();
     let op = OperationId(5);
@@ -27,15 +29,33 @@ async fn stop_revokes_a_blocked_write_without_affecting_a_second_binding() {
         _ = a.advance() => panic!("published to a full writer"),
         result = b.advance() => assert!(result.unwrap().is_none()),
     }
+    let (command, ticket) = ready_rx.try_recv().unwrap();
+    assert!(matches!(&command, RpcCommand::Prompt { message, .. } if message.contains("other")));
     assert!(
-        matches!(ready_rx.try_recv(), Ok(RpcCommand::Prompt { message, .. }) if message.contains("other"))
+        matches!(b.interrupt(&ready), Some((Some(id), RuntimeEventKind::SteerDeferred)) if id == op)
     );
+    let (tx, mut rx) = tokio::io::duplex(1024);
+    let mut writer = e_agent_adapter::writer::FrameWriter::new(tx);
+    writer
+        .stage(
+            serde_json::to_vec(&command).unwrap(),
+            tokio::time::Instant::now() + ACK_TIMEOUT,
+            ticket,
+        )
+        .unwrap();
+    writer.finish().await.unwrap();
+    drop(writer);
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut rx, &mut bytes)
+        .await
+        .unwrap();
+    assert!(bytes.is_empty(), "interrupt lost between enqueue and stdin");
     assert!(
         matches!(a.interrupt(&blocked), Some((Some(id), RuntimeEventKind::SteerDeferred)) if id == op)
     );
     assert!(matches!(
         blocked_rx.try_recv(),
-        Ok(RpcCommand::GetState { .. })
+        Ok((RpcCommand::GetState { .. }, None))
     ));
     a.record(&RpcRecord::from_value(json!({"type":"agent_end"})).unwrap());
     a.record(&RpcRecord::from_value(json!({"type":"agent_start"})).unwrap());
@@ -44,6 +64,6 @@ async fn stop_revokes_a_blocked_write_without_affecting_a_second_binding() {
         .is_none());
     assert!(a.advance().await.unwrap().is_none());
     assert!(
-        matches!(blocked_rx.try_recv(), Ok(RpcCommand::Prompt { message, .. }) if message.contains("next"))
+        matches!(blocked_rx.try_recv(), Ok((RpcCommand::Prompt { message, .. }, Some(_))) if message.contains("next"))
     );
 }

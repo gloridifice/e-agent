@@ -383,7 +383,7 @@ async fn initialize_seed(
         runtime
             .process
             .sender()
-            .send(command)
+            .send((command, None))
             .await
             .map_err(|_| "Pi stdin closed during side initialization")?;
         loop {
@@ -436,10 +436,10 @@ impl WorkerIo<'_> {
     async fn output(
         &mut self,
         output: AdapterOutput,
-        rpc: &mpsc::Sender<RpcCommand>,
+        rpc: &mpsc::Sender<super::process::Outbound>,
     ) -> Result<(), String> {
         for command in output.commands {
-            rpc.send(command)
+            rpc.send((command, None))
                 .await
                 .map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
         }
@@ -698,7 +698,7 @@ async fn run(
                     return Err("Pi side-session chooser is unsupported on this binding".into());
                 }
                 if let Some(cancel) = runtime.side.route_chooser(&mut record) {
-                    rpc.send(cancel).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
+                    rpc.send((cancel, None)).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
                     continue;
                 }
                 if !matches!(record.string("command"), Some("get_session_stats")) {
@@ -827,7 +827,7 @@ async fn run(
                     } else {
                         let command = runtime.side.begin_shared(runtime.adapter.native_session_id(), before, Instant::now())?;
                         shared_branch = Some((request.operation, directory));
-                        rpc.send(command).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
+                        rpc.send((command, None)).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
                     }
                     continue;
                 }
@@ -881,7 +881,7 @@ async fn run(
                 match runtime.prepare_side(requested.kind(), Instant::now()) {
                     Ok(command) => {
                         creation = Some(requested);
-                        rpc.send(command).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
+                        rpc.send((command, None)).await.map_err(|_| "Pi RPC stdin channel closed".to_owned())?;
                     }
                     Err(message) => io.publish(SessionWorkerEvent::SidePrepared { creation: requested, result: SidePreparationResult::Failed(message), artifact: None }).await?,
                 }

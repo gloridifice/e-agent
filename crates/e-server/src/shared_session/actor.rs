@@ -2041,10 +2041,6 @@ impl Actor {
                     .filter(|steer| Some(*steer) == operation)
                     .context("Unexpected deferred steering operation")?;
                 ensure!(
-                    self.backend == BackendId::Pi,
-                    "Unexpected native steering deferral"
-                );
-                ensure!(
                     self.log
                         .as_mut()
                         .context("No steering transcript")?

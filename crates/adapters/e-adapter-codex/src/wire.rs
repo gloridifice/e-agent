@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use e_agent_adapter::{
     jsonl::{self, ReadError},
-    writer::FrameWriter,
+    writer::{FrameWriter, WriteTicket},
 };
 use e_runtime::{RuntimeError, RuntimeErrorKind::*};
 use serde::{Deserialize, Serialize};
@@ -131,7 +131,7 @@ impl Wire {
         method: &'static str,
         params: Value,
     ) -> Result<Id, RuntimeError> {
-        let id = self.stage_request(method, params).await?;
+        let id = self.stage_request(method, params, None).await?;
         self.finish_write().await?;
         Ok(id)
     }
@@ -140,6 +140,7 @@ impl Wire {
         &mut self,
         method: &'static str,
         params: Value,
+        ticket: Option<WriteTicket>,
     ) -> Result<Id, RuntimeError> {
         self.finish_write().await?;
         self.next = self
@@ -147,7 +148,7 @@ impl Wire {
             .checked_add(1)
             .ok_or_else(|| fault("Codex request ID space exhausted"))?;
         let id = Id::Number(self.next);
-        self.stage(json!({"id":id,"method":method,"params":params}))?;
+        self.stage(json!({"id":id,"method":method,"params":params}), ticket)?;
         Ok(id)
     }
 
@@ -207,16 +208,16 @@ impl Wire {
 
     async fn write(&mut self, message: Value) -> Result<(), RuntimeError> {
         self.finish_write().await?;
-        self.stage(message)?;
+        self.stage(message, None)?;
         self.finish_write().await
     }
 
-    fn stage(&mut self, message: Value) -> Result<(), RuntimeError> {
+    fn stage(&mut self, message: Value, ticket: Option<WriteTicket>) -> Result<(), RuntimeError> {
         let bytes = jsonl::encode_frame(&message, MAX_OUTBOUND_FRAME).map_err(|_| {
             RuntimeError::new(Rejected, "Codex request exceeds the protocol record limit")
         })?;
         self.input
-            .stage(bytes, time::Instant::now() + RPC_TIMEOUT)
+            .stage(bytes, time::Instant::now() + RPC_TIMEOUT, ticket)
             .map_err(|_| fault("Could not stage Codex stdin frame"))
     }
 

@@ -178,6 +178,7 @@ impl Active {
 struct SteerRpc {
     id: Id,
     lease: SteeringLease,
+    write: e_agent_adapter::writer::WriteLease,
     text: String,
     deadline: Instant,
 }
@@ -1153,8 +1154,9 @@ impl Actor {
         let steering::Prepared { text, params } = steering::FEATURES
             .steer(self.steering_context(operation), operation, prompt)
             .await?;
+        let (write, ticket) = e_agent_adapter::writer::WriteLease::pair();
         let id = wire
-            .stage_request("turn/steer", params)
+            .stage_request("turn/steer", params, Some(ticket))
             .await
             .map_err(|error| {
                 if error.kind == Rejected {
@@ -1168,6 +1170,7 @@ impl Actor {
         self.steer = Some(SteerRpc {
             id,
             lease: SteeringLease::new(operation),
+            write,
             text,
             deadline: Instant::now() + RPC_TIMEOUT,
         });
@@ -1269,6 +1272,7 @@ impl Actor {
             active.deferred_interrupt = Some(operation);
             return Ok(());
         };
+        let revoked = self.steer.take_if(|steer| steer.write.revoke());
         let clock = StopClock::start(BackendId::Codex, Instant::now().into_std());
         let id = wire
             .request(
@@ -1282,6 +1286,14 @@ impl Actor {
             operation,
             clock,
         });
+        if let Some(steer) = revoked {
+            self.output
+                .send(
+                    Some(steer.lease.operation()),
+                    RuntimeEventKind::SteerDeferred,
+                )
+                .await?;
+        }
         for pending in self
             .pending
             .iter()

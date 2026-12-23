@@ -212,13 +212,15 @@ pub enum PiProcessEvent {
     Eof,
 }
 
+pub(crate) type Outbound = (RpcCommand, Option<e_agent_adapter::writer::WriteTicket>);
+
 pub struct PiProcess {
     child: Option<Child>,
     #[cfg(unix)]
     exit_signal: tokio::signal::unix::Signal,
     #[cfg(unix)]
     cleanup_failed: bool,
-    outbound: mpsc::Sender<RpcCommand>,
+    outbound: mpsc::Sender<Outbound>,
     inbound: mpsc::Receiver<PiProcessEvent>,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
     stderr_task: tokio::task::JoinHandle<()>,
@@ -321,13 +323,13 @@ impl PiProcess {
         })
     }
 
-    pub fn sender(&self) -> mpsc::Sender<RpcCommand> {
+    pub(crate) fn sender(&self) -> mpsc::Sender<Outbound> {
         self.outbound.clone()
     }
 
     pub async fn send(&self, command: RpcCommand) -> Result<(), String> {
         self.outbound
-            .send(command)
+            .send((command, None))
             .await
             .map_err(|_| "Pi RPC stdin channel closed".into())
     }
@@ -507,11 +509,11 @@ fn terminate(mut child: Child) -> impl std::future::Future<Output = bool> {
 
 async fn write_loop(
     stdin: tokio::process::ChildStdin,
-    mut commands: mpsc::Receiver<RpcCommand>,
+    mut commands: mpsc::Receiver<Outbound>,
     events: mpsc::Sender<PiProcessEvent>,
 ) {
     let mut writer = e_agent_adapter::writer::FrameWriter::new(stdin);
-    while let Some(command) = commands.recv().await {
+    while let Some((command, ticket)) = commands.recv().await {
         let mut wire = match serde_json::to_vec(&command) {
             Ok(wire) => wire,
             Err(error) => {
@@ -525,7 +527,7 @@ async fn write_loop(
         };
         wire.push(b'\n');
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let written = match writer.stage(wire, deadline) {
+        let written = match writer.stage(wire, deadline, ticket) {
             Ok(()) => writer.finish().await,
             Err(error) => Err(error),
         };

@@ -2,7 +2,9 @@
 
 Use the [implementation design](implement.md) and [target contract](specs/worker-dispatch.md). The scenario IDs below refer to the [acceptance matrix](specs/worker-dispatch.md#acceptance-scenarios). The migration order keeps existing eligibility checks in place until every worker can refuse safely.
 
-**Scope:** planned work only. Use the [operation gate](implement.md#35-operation-gate) and [evidence requirements](specs/native-evidence.md), not current match arms or unexplained fixture expectations, as migration criteria. No parallel legacy and replacement dispatch for the same operation. Scenario references in section 1 mean type, gate and controlled-transport checks; section 2 covers the individual adapter boundary. Tasks 3.1–3.3 exercise the actor reducers with injected dispositions before removing preflights. Only 3.4 and 4.1 can certify integrated operation-first behavior.
+**Paused:** see the [handoff](handoff.md) for the implemented slice, remaining risks, verification and restart order.
+
+**Scope:** target work, not a completion report. Use the [operation gate](implement.md#35-operation-gate) and [evidence requirements](specs/native-evidence.md), not current match arms or unexplained fixture expectations, as migration criteria. No parallel legacy and replacement dispatch for the same operation. Scenario references in section 1 mean type, gate and controlled-transport checks; section 2 covers the individual adapter boundary. Tasks 3.1–3.3 exercise the actor reducers with injected dispositions before removing preflights. Only 3.4 and 4.1 can certify integrated operation-first behavior.
 
 ## 1. Establish the boundary
 
@@ -78,13 +80,13 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 ## Verification
 
-**Status:** in progress. The commands below are the verification plan, not blanket pass claims.
+**Status:** paused with partial implementation. The commands below are the verification plan, not blanket pass claims.
 
 - Initial Windows fixture run: Codex `shared-steering` passed both acknowledgement orders; `shared-routes`, Pi `interrupt` and `controls` returned success during the staged build. These are not native CLI qualifications or resource comparisons.
 - P2: the `pi_shared` steering fixture withheld the initial disposition until the cancellation arrived. On the original reducer `deferred` incorrectly removed the second reviewed ASAP. After separating withdrawal attempt and target IDs and requiring `withdrawn` for group clearing, `cargo test --locked -p e-agent --test pi_shared -- steering` passed, including ordinary withdrawal and stop cases.
 - S21 (terminal failure only): `cargo test --locked -p e-runtime --test worker_exit` failed before the change with an empty queue after the last ordinary fact. It passed after reserving one terminal credit. This does not verify stop progress, writer saturation or process teardown.
 - Steering slice (Windows, isolated fixtures): `cargo test --locked -p e-runtime --test worker_exit` passed both cases, including admission through a full command queue and refusal of a stale prompt target. `cargo test --locked -p e-agent-adapter --lib writer::tests` verified a split frame survives cancellation of a wait and excludes interleaving. `cargo test --locked -p e-adapter-pi --lib shared_steering::tests` verified an independently progressing second binding and interruption before writer reservation. Rebuilt `pi_shared` and `codex_native` and ran all five selectors below successfully. These checks do not exercise installed native CLIs.
-- Remaining coverage: typed registration currently covers steering and withdrawal preparation only. The priority port targets already admitted ordinary prompts; pre-admission stops still use ordered dispatch. Writer progress is not evidence of native delivery. General admission, revocation at actual stdin commitment, recovery, remaining operations, publisher saturation, and live UI acceptance remain open.
+- Remaining coverage: typed registration currently covers steering and withdrawal preparation only. The priority port targets already admitted ordinary prompts; pre-admission stops still use ordered dispatch. Writer progress is not evidence of native delivery. Steer frames now have a pre-write revocation ticket. General admission, authority and run checks at stdin commitment, recovery, remaining operations, publisher saturation, and live UI acceptance remain open.
 
 Reconfirm harness selectors against the checkout at execution time. Follow the [testing guide](../../../../guides/testing.md) for installed CLI and platform prerequisites.
 
