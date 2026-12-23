@@ -331,7 +331,7 @@ function modelAliasTool({ managed = false, isEnabled = () => true }) {
       if (!isEnabled() || signal?.aborted) throw new Error("Model alias lookup is disabled or interrupted.");
       const path = process.env.EAGENT_MODEL_ALIASES_FILE;
       if (!path) throw new Error("Model aliases are unavailable.");
-      if (managed && ordinaryRunsOnly) {
+      if (managed && sharedParent) {
         const deadline = AbortSignal.timeout(8000);
         const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
         await bridgeCall("refresh_aliases", sessionKey(ctx), {}, combined);
