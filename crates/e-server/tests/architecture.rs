@@ -1233,6 +1233,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 "e-runtime",
             ]),
             "e-agent-acp" => BTreeSet::from(["e-agent-adapter", "e-runtime"]),
+            "e-agent-adapter" => BTreeSet::from(["e-agent-kernel", "e-runtime"]),
             "e-adapter-claude" | "e-adapter-codex" | "e-adapter-pi" => {
                 BTreeSet::from(["e-agent-adapter", "e-agent-kernel", "e-runtime"])
             }

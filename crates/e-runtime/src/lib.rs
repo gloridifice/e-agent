@@ -18,6 +18,11 @@ pub mod local_catalog;
 pub mod local_ipc;
 pub mod mcp;
 pub mod model_preferences;
+pub mod operation;
+#[cfg(feature = "local")]
+mod submission;
+#[cfg(feature = "local")]
+pub use submission::*;
 #[cfg(feature = "local")]
 pub mod platform;
 pub mod prompt;

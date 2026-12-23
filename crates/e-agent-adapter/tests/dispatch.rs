@@ -1,0 +1,950 @@
+use e_agent_adapter::dispatch::*;
+use e_agent_kernel::turn::Settlement;
+use e_runtime::{
+    operation::*, spawn_dispatch_runtime, AgentRequest as A, BackendId, Binding, CommandEnvelope,
+    OperationId as Id, PromptInput, RuntimeCommand as R, RuntimeErrorKind,
+    RuntimeEventKind as Event, RuntimeHandle,
+};
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, DuplexStream},
+    sync::mpsc,
+    time::Instant,
+};
+struct Peer;
+#[derive(Default)]
+struct State {
+    native_id: bool,
+    observed: usize,
+}
+impl Protocol for Peer {
+    type State = State;
+    type Domain<'a> = &'a mut State;
+    fn domain(state: &mut State, _: Slot) -> Self::Domain<'_> {
+        state
+    }
+    fn validate(
+        _: &State,
+        _: Slot,
+        _: Target,
+        _: Option<&Scope>,
+    ) -> std::result::Result<(), Refusal> {
+        Ok(())
+    }
+    type Selector = u8;
+    type Rpc = u8;
+    type Message = u8;
+    type Baseline = String;
+    const MAX_FRAME: usize = 32;
+    const MAX_RECEIPT: usize = 2048;
+    fn bytes(_: &Fact) -> usize {
+        512
+    }
+    fn permitted(_: &State, _: Attempt, _: Slot, _: u64) -> bool {
+        true
+    }
+}
+fn frame(bytes: &[u8], id: u8) -> Frame<Peer> {
+    Frame {
+        bytes: bytes.to_vec(),
+        rpc: Some(id),
+        deadline: Instant::now() + Duration::from_secs(60),
+    }
+}
+fn transfer(_: &mut State, _: &View<'_, Peer>, _: Option<&u8>) -> Result<Effects> {
+    Ok(vec![])
+}
+fn receipt(_: &mut State, v: &View<'_, Peer>, _: Option<&u8>) -> Result<Effects> {
+    let Cause::Response(s) = v.cause else {
+        panic!()
+    };
+    Ok(vec![Effect::Prove(s)])
+}
+fn prompt_hooks(h: &mut Hooks<Peer>) {
+    h.response(receipt);
+    h.transferable(transfer);
+    h.on_cleanup(transfer);
+    h.on_timeout(transfer);
+    h.handle(1, |state, v, _| {
+        state.native_id = true;
+        let k = v.foreground().unwrap();
+        Ok(vec![
+            Effect::Admit(k),
+            Effect::Ready(k, Condition::Steering, true),
+        ])
+    });
+    h.handle(2, |state, v, _| {
+        state.observed += 1;
+        Ok(vec![Effect::Project(
+            v.foreground().unwrap(),
+            Fact::evidence(Event::Retrying(true)),
+        )])
+    });
+    h.handle(3, |state, v, _| {
+        let key = v.foreground().unwrap();
+        Ok(vec![
+            Effect::Candidate(key, Settlement::Run, vec![]),
+            Effect::Terminal(key, Fact::evidence(Event::Retrying(state.observed > 0))),
+        ])
+    });
+    h.handle(4, |_, _, _| panic!("reducer"));
+    h.handle(6, |_, v, _| {
+        let prompt = v.foreground().unwrap();
+        let needs =
+            [Slot::Steer, Slot::Interrupt].map(|s| v.step(v.active(s).next().unwrap()).unwrap());
+        Ok(vec![
+            Effect::Candidate(prompt, Settlement::Run, needs.to_vec()),
+            Effect::Project(prompt, Fact::evidence(Event::Retrying(false))),
+            Effect::Terminal(prompt, Fact::evidence(Event::NativeControlFinished)),
+        ])
+    });
+}
+fn slots() -> FeatureSlots<Peer> {
+    use Feature::{Supported, Unsupported as No};
+    FeatureSlots {
+        prompt: Handler {
+            register: prompt_hooks,
+            start: |_, lease, p| {
+                Box::pin(async move {
+                    match p.0.plain_text().unwrap() {
+                        "panic" => panic!("feature"),
+                        "late" => {
+                            let mut lease = lease;
+                            lease.exchange(frame(b"input", 1)).await.unwrap();
+                            panic!("after commit")
+                        }
+                        _ => lease.stage_and_transfer(frame(b"input", 1)).await,
+                    }
+                })
+            },
+        },
+        interrupt: Handler {
+            register: |h| h.response(receipt),
+            start: |_, mut lease, _| {
+                Box::pin(async move {
+                    if let Err(e) = lease.wait_for(|s| s.native_id.then_some(())).await {
+                        return lease.fail(e);
+                    }
+                    if let Err(e) = lease.exchange(frame(b"stop", 2)).await {
+                        return lease.fail(e);
+                    }
+                    lease.finish(Fact::evidence(Event::NativeControlFinished))
+                })
+            },
+        },
+        steering: Supported(Handler {
+            register: |h| h.response(receipt),
+            start: |_, mut lease, _| {
+                Box::pin(async move {
+                    if let Err(e) = lease.exchange(frame(b"steer", 3)).await {
+                        return lease.fail(e);
+                    }
+                    lease.finish(Fact::evidence(Event::SteerDeferred))
+                })
+            },
+        }),
+        withdrawal: No,
+        clear_asap: No,
+        model_get: No,
+        model_set: No,
+        ping: No,
+        capture_prompt_state: No,
+        record: No,
+        command: No,
+        compact: No,
+        compaction_route: No,
+        reload: No,
+        decide_approval: No,
+        approval_answer: No,
+        answer_questions: No,
+        cancel_questions: No,
+        mcp: McpSlots {
+            get: No,
+            save: No,
+            action: No,
+            reload: No,
+            continuation: No,
+        },
+        generate_text: No,
+        history: No,
+        export_history: No,
+        prepare_branch: No,
+        attach: No,
+        list_sessions: No,
+        new_input: No,
+        host_tool_response: No,
+    }
+}
+struct Session {
+    worker: RuntimeHandle,
+    input: mpsc::Sender<Incoming<Peer>>,
+    output: DuplexStream,
+    cleaned: Arc<AtomicUsize>,
+    reaped: tokio::sync::oneshot::Receiver<()>,
+}
+fn session(table: Arc<Features<Peer>>, epoch: u64, capacity: usize, fail_cleanup: bool) -> Session {
+    launch(table, epoch, capacity, fail_cleanup, false)
+}
+fn launch(
+    table: Arc<Features<Peer>>,
+    epoch: u64,
+    capacity: usize,
+    fail_cleanup: bool,
+    saturate: bool,
+) -> Session {
+    let (output, wire) = tokio::io::duplex(capacity);
+    let (input, mut rx) = mpsc::channel(16);
+    let cleaned = Arc::new(AtomicUsize::new(0));
+    let count = cleaned.clone();
+    let (done, reaped) = tokio::sync::oneshot::channel();
+    let worker =
+        spawn_dispatch_runtime(Binding { instance: 1, epoch }, move |endpoint| async move {
+            if saturate {
+                for _ in 0..e_runtime::EVENT_CAPACITY {
+                    endpoint.events.send(None, Event::Retrying(false)).await?;
+                }
+            }
+            Driver::new(BackendId::Claude, endpoint, table, State::default())
+                .run(
+                    wire,
+                    move |tx| async move {
+                        while let Some(m) = rx.recv().await {
+                            tx.send(m).await.unwrap()
+                        }
+                        Ok(())
+                    },
+                    Box::pin(async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let _ = done.send(());
+                        if fail_cleanup {
+                            return Err(e_runtime::RuntimeError::new(
+                                RuntimeErrorKind::CleanupUnconfirmed,
+                                "cleanup",
+                            ));
+                        }
+                        Ok(())
+                    }),
+                    |_| Duration::from_secs(120),
+                )
+                .await
+        });
+    Session {
+        worker,
+        input,
+        output,
+        cleaned,
+        reaped,
+    }
+}
+fn agent(id: u64, request: A) -> CommandEnvelope {
+    CommandEnvelope {
+        operation: Id(id),
+        command: R::Agent(request),
+    }
+}
+fn prompt(text: &str) -> CommandEnvelope {
+    agent(
+        1,
+        A::Input {
+            prompt: PromptInput::text(text),
+        },
+    )
+}
+impl Session {
+    async fn batch(&mut self) -> Batch {
+        let ev = self.worker.recv().await.unwrap();
+        let Event::Operations(b) = ev.kind else {
+            panic!("{:?}", ev.kind)
+        };
+        assert!(b.facts.iter().all(|f| f.key.binding == ev.binding));
+        b
+    }
+    async fn bytes(&mut self, expected: &[u8]) {
+        let mut b = vec![0; expected.len()];
+        self.output.read_exact(&mut b).await.unwrap();
+        assert_eq!(b, expected);
+    }
+    async fn event(&self, id: u8) {
+        self.input
+            .send(Incoming::Notification(vec![id], id))
+            .await
+            .unwrap()
+    }
+    async fn reply(&self, id: u8) {
+        self.input.send(Incoming::Response(id, id)).await.unwrap()
+    }
+    async fn start(&mut self) -> Target {
+        self.worker
+            .command_sender()
+            .try_send(prompt("start"))
+            .unwrap();
+        let key = self.batch().await.facts[0].key;
+        self.bytes(b"input").await;
+        self.reply(1).await;
+        self.event(1).await;
+        assert!(matches!(
+            self.batch().await.facts[0].fact,
+            Fact::ReadinessChanged { revision: 1, .. }
+        ));
+        Target::Run(key.run.unwrap())
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn a_full_publication_sink_cannot_delay_stop_or_hide_unverified_cleanup() {
+    let mut a = launch(
+        Arc::new(Features::try_new(slots()).unwrap()),
+        1,
+        64,
+        true,
+        true,
+    );
+    let tx = a.worker.command_sender();
+    tx.try_send(prompt("start")).unwrap();
+    a.bytes(b"input").await;
+    a.reply(1).await;
+    a.event(1).await;
+    for n in 0..e_runtime::COMMAND_CAPACITY {
+        tx.try_send(agent(n as u64 + 2, A::Ping)).unwrap()
+    }
+    for n in 0..e_runtime::CONTROL_CAPACITY {
+        tx.try_send(agent(
+            200 + n as u64,
+            A::CancelQuestions {
+                request_id: "missing".into(),
+            },
+        ))
+        .unwrap()
+    }
+    tx.try_interrupt(Id(300), Target::Prompt(Id(1))).unwrap();
+    a.bytes(b"stop").await;
+    let start = Instant::now();
+    assert_eq!(
+        a.worker.shutdown().await.unwrap_err().kind,
+        RuntimeErrorKind::CleanupUnconfirmed
+    );
+    assert!(start.elapsed() <= Duration::from_secs(5));
+    assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
+}
+#[tokio::test(start_paused = true)]
+async fn a_revoked_scope_cannot_write_the_second_step_or_release_a_partial_route() {
+    let mut manifest = slots();
+    manifest.decide_approval = Feature::Supported(Handler {
+        register: |h| h.response(receipt),
+        start: |_, mut lease, _| {
+            Box::pin(async move {
+                if let Err(e) = lease.exchange(frame(b"deny", 8)).await {
+                    return lease.fail(e);
+                }
+                lease.finish(Fact::evidence(Event::NativeControlFinished))
+            })
+        },
+    });
+    manifest.model_set = Feature::Supported(Handler {
+        register: |h| {
+            h.response(receipt);
+            h.handle(7, |_, v, _| {
+                let owner = v.active(Slot::ModelSet).next().unwrap();
+                Ok(vec![
+                    Effect::Open(DecisionKey {
+                        owner,
+                        kind: DecisionKind::Tool,
+                        request: "6".into(),
+                    }),
+                    Effect::Project(owner, Fact::evidence(Event::Retrying(true))),
+                ])
+            });
+        },
+        start: |_, mut lease, req| {
+            Box::pin(async move {
+                lease
+                    .restore_before_write(Restoration {
+                        baseline: "old".to_owned(),
+                        deadline: Instant::now() + Duration::from_secs(30),
+                    })
+                    .unwrap();
+                for (bytes, id) in [(b"model".as_slice(), 6), (b"effort".as_slice(), 7)] {
+                    if let Err(e) = lease.exchange(frame(bytes, id)).await {
+                        return lease.fail(e);
+                    }
+                }
+                lease.finish(Fact::RouteConfirmed(req.0))
+            })
+        },
+    });
+    let mut a = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    let tx = a.worker.command_sender();
+    let (revoke, auth) = Revoker::issue(a.worker.binding(), Id(1), Scope::Control);
+    tx.try_submit(
+        agent(
+            1,
+            A::ModelSet {
+                provider: "p".into(),
+                model: "m".into(),
+                reasoning_effort: Some("high".into()),
+            },
+        ),
+        Target::BindingOnly,
+        Some(auth),
+        None,
+    )
+    .unwrap();
+    a.bytes(b"model").await;
+    tx.try_send(agent(
+        2,
+        A::Input {
+            prompt: PromptInput::text("must wait"),
+        },
+    ))
+    .unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::RouteBusy,
+            ..
+        })
+    ));
+    a.input.send(Incoming::Reverse(vec![7], 6)).await.unwrap();
+    let owner = a.batch().await.facts[0].key;
+    for (id, kind) in [(3, DecisionKind::Confirmation), (4, DecisionKind::Tool)] {
+        let (_, auth) = Revoker::issue(
+            owner.binding,
+            Id(id),
+            Scope::Decision(DecisionKey {
+                owner,
+                kind,
+                request: "6".into(),
+            }),
+        );
+        tx.try_submit(
+            agent(
+                id,
+                A::DecideApproval {
+                    key: e_runtime::ApprovalKey {
+                        binding: owner.binding,
+                        request_id: "6".into(),
+                    },
+                    decision: e_runtime::ApprovalDecision::Deny,
+                },
+            ),
+            Target::BindingOnly,
+            Some(auth),
+            None,
+        )
+        .unwrap();
+        if id == 3 {
+            assert!(matches!(
+                a.batch().await.facts[0].fact,
+                Fact::Refused(Refusal::Failed(_))
+            ))
+        }
+    }
+    a.bytes(b"deny").await;
+    a.reply(8).await;
+    assert_eq!(a.batch().await.facts[0].key.operation, Id(4));
+    revoke.revoke();
+    a.reply(6).await;
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Uncertain(_))
+    ));
+    assert_eq!(
+        a.worker.join().await.unwrap_err().kind,
+        RuntimeErrorKind::Uncertain
+    );
+    let mut bytes = vec![];
+    a.output.read_to_end(&mut bytes).await.unwrap();
+    assert!(bytes.is_empty());
+}
+#[tokio::test(start_paused = true)]
+async fn lost_sink_reaps_even_a_worker_waiting_for_evidence() {
+    let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    a.start().await;
+    drop(a.worker);
+    let mut tail = vec![];
+    a.output.read_to_end(&mut tail).await.unwrap();
+    a.reaped.await.unwrap();
+    assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
+}
+#[tokio::test(start_paused = true)]
+async fn a_linked_withdrawal_settles_only_its_original_attempt_and_preserves_a_sibling_binding() {
+    let mut manifest = slots();
+    manifest.steering = Feature::Supported(Handler {
+        register: |h| {
+            h.response(receipt);
+            h.transferable(transfer);
+            h.on_timeout(transfer);
+            h.on_cleanup(transfer);
+            h.handle(8, |_, v, message| {
+                assert_eq!(message, Some(&3));
+                let key = v.active(Slot::Steer).next().unwrap();
+                let record = e_runtime::agent::TimelineRecord {
+                    sequence: None,
+                    time_ms: None,
+                    surface: None,
+                    source_sequences: vec![],
+                    fact: e_runtime::agent::TimelineFact::UserMessage {
+                        text: "more".into(),
+                        source_kind: None,
+                        content: vec![],
+                        source: Default::default(),
+                    },
+                };
+                Ok(vec![Effect::Terminal(
+                    key,
+                    Fact::evidence(Event::SteerConsumed(record)),
+                )])
+            });
+        },
+        start: |_, lease, _| Box::pin(lease.stage_and_transfer(frame(b"steer", 3))),
+    });
+    manifest.withdrawal = Feature::Supported(Handler {
+        register: |h| h.response(receipt),
+        start: |_, lease, req| {
+            Box::pin(async move {
+                if !req.approved_group {
+                    return lease.finish(Fact::ReviewRequired {
+                        target: req.target,
+                        group: true,
+                    });
+                }
+                let mut lease = match lease.revoke_unwritten() {
+                    Ok(done) => return done,
+                    Err(lease) => lease,
+                };
+                if let Err(e) = lease.exchange(frame(b"cancel", 4)).await {
+                    return lease.fail(e);
+                }
+                lease.finish(Fact::Withdrawn { target: req.target })
+            })
+        },
+    });
+    let table = Arc::new(Features::try_new(manifest).unwrap());
+    let mut a = session(table.clone(), 1, 64, false);
+    let mut b = session(table, 2, 64, false);
+    let run = a.start().await;
+    let other = b.start().await;
+    for (peer, target) in [(&mut a, run), (&mut b, other)] {
+        peer.worker
+            .command_sender()
+            .try_submit(
+                agent(
+                    2,
+                    A::Steer {
+                        prompt: PromptInput::text("more"),
+                    },
+                ),
+                target,
+                None,
+                None,
+            )
+            .unwrap();
+        peer.bytes(b"steer").await;
+    }
+    let tx = a.worker.command_sender();
+    let withdraw = |id| CommandEnvelope {
+        operation: Id(id),
+        command: R::CancelSteer { target: Id(2) },
+    };
+    tx.try_submit(withdraw(3), run, None, None).unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::ReviewRequired {
+            target: Id(2),
+            group: true
+        }
+    ));
+    let (_revoke, auth) = Revoker::issue(
+        a.worker.binding(),
+        Id(4),
+        Scope::Withdraw {
+            target: Id(2),
+            group: true,
+        },
+    );
+    tx.try_submit(withdraw(4), run, Some(auth), None).unwrap();
+    a.bytes(b"cancel").await;
+    b.reply(3).await;
+    b.input
+        .send(Incoming::Notification(vec![8], 3))
+        .await
+        .unwrap();
+    let consumed = b.batch().await;
+    assert_eq!(consumed.facts[0].key.operation, Id(2));
+    assert!(matches!(
+        consumed.facts[0].fact.as_evidence(),
+        Some(Event::SteerConsumed(_))
+    ));
+    b.reply(3).await;
+    a.reply(4).await;
+    let end = a.batch().await;
+    assert_eq!(end.facts[0].key.operation, Id(4));
+    assert!(matches!(
+        end.facts[0].fact,
+        Fact::Withdrawn { target: Id(2) }
+    ));
+    a.reply(3).await;
+    for peer in [&mut a, &mut b] {
+        peer.event(3).await;
+        assert_eq!(peer.batch().await.facts[0].key.operation, Id(1));
+        peer.worker.shutdown().await.unwrap();
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn verified_teardown_finalizes_one_indivisible_batch_before_stream_closure() {
+    for failed in [false, true] {
+        let mut manifest = slots();
+        manifest.prompt.register = |h| {
+            h.response(receipt);
+            h.transferable(transfer);
+            h.on_timeout(transfer);
+            h.handle(5, |_, v, _| {
+                Ok(vec![Effect::RequireVerifiedTeardown(
+                    v.foreground().unwrap(),
+                )])
+            });
+            h.on_cleanup(|_, v, _| {
+                let Cause::Cleanup(key, true) = v.cause else {
+                    panic!()
+                };
+                Ok(vec![
+                    Effect::Project(
+                        key,
+                        Fact::evidence(Event::PromptCancelled {
+                            request_id: "owned".into(),
+                            session_id: "matched".into(),
+                        }),
+                    ),
+                    Effect::Candidate(key, Settlement::CancelledBeforeAdmission, vec![]),
+                    Effect::Terminal(key, Fact::evidence(Event::NativeControlFinished)),
+                ])
+            });
+        };
+        let mut a = session(
+            Arc::new(Features::try_new(manifest).unwrap()),
+            1,
+            64,
+            failed,
+        );
+        a.worker.command_sender().try_send(prompt("start")).unwrap();
+        let key = a.batch().await.facts[0].key;
+        a.bytes(b"input").await;
+        a.reply(1).await;
+        a.event(5).await;
+        if failed {
+            assert_eq!(
+                a.worker.join().await.unwrap_err().kind,
+                RuntimeErrorKind::CleanupUnconfirmed
+            );
+            assert!(matches!(
+                a.worker.recv().await.unwrap().kind,
+                Event::Error(_)
+            ));
+        } else {
+            let batch = a.batch().await;
+            assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
+            assert_eq!(batch.facts.len(), 2);
+            assert!(batch.facts.iter().all(|p| p.key == key));
+            assert!(matches!(
+                batch.facts[0].fact.as_evidence(),
+                Some(Event::PromptCancelled { .. })
+            ));
+            assert!(matches!(
+                batch.facts[1].fact.as_evidence(),
+                Some(Event::NativeControlFinished)
+            ));
+            a.worker.join().await.unwrap();
+        }
+        assert!(a.worker.recv().await.is_none());
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn joint_settlement_holds_the_entire_end_batch_until_both_receipts() {
+    let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    let run = a.start().await;
+    let tx = a.worker.command_sender();
+    tx.try_submit(
+        agent(
+            2,
+            A::Steer {
+                prompt: PromptInput::text("more"),
+            },
+        ),
+        run,
+        None,
+        None,
+    )
+    .unwrap();
+    a.bytes(b"steer").await;
+    tx.try_interrupt(Id(3), run).unwrap();
+    a.bytes(b"stop").await;
+    a.event(6).await;
+    a.reply(2).await;
+    assert_eq!(a.batch().await.facts[0].key.operation, Id(3));
+    a.reply(3).await;
+    let end = a.batch().await;
+    assert_eq!(end.facts.len(), 2);
+    assert!(end.facts.iter().all(|p| p.key.operation == Id(1)));
+    assert!(matches!(
+        end.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(false))
+    ));
+    assert_eq!(a.batch().await.facts[0].key.operation, Id(2));
+    a.worker.shutdown().await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn reader_evidence_survives_transfer_and_an_old_timer_cannot_release_another_attempt() {
+    let mut manifest = slots();
+    manifest.prompt = Handler {
+        register: |h| {
+            h.response(|state, v, msg| {
+                state.observed += 1;
+                receipt(state, v, msg)
+            });
+            h.on_timeout(transfer);
+            h.on_cleanup(transfer);
+            h.transferable(|state, v, _| {
+                let Cause::Transfer(key) = v.cause else {
+                    panic!()
+                };
+                assert_eq!(state.observed, 1);
+                Ok(vec![
+                    Effect::Candidate(key, Settlement::LocalInput, vec![]),
+                    Effect::Terminal(key, Fact::evidence(Event::NativeControlFinished)),
+                ])
+            });
+        },
+        start: |_, mut lease, _| {
+            Box::pin(async move {
+                lease.exchange(frame(b"local", 9)).await.unwrap();
+                lease.handoff()
+            })
+        },
+    };
+    let mut a = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    let tx = a.worker.command_sender();
+    tx.try_send(prompt("local")).unwrap();
+    let key = a.batch().await.facts[0].key;
+    a.bytes(b"local").await;
+    a.reply(9).await;
+    let end = a.batch().await;
+    assert_eq!(end.facts[0].key, key);
+    assert!(matches!(
+        end.facts[0].fact.as_evidence(),
+        Some(Event::NativeControlFinished)
+    ));
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    a.reply(9).await;
+    tx.try_interrupt(Id(2), Target::Prompt(Id(1))).unwrap();
+    let stale = a.batch().await;
+    assert_eq!(stale.facts[0].key.operation, Id(2));
+    assert!(matches!(
+        stale.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::NoForeground,
+            ..
+        })
+    ));
+    a.worker.shutdown().await.unwrap();
+}
+#[test]
+fn invalid_graphs_fail_before_launch() {
+    let mut s = slots();
+    s.interrupt.register = |h| h.handle(1, receipt);
+    assert!(Features::try_new(s).is_err());
+    let mut s = slots();
+    s.interrupt.register = |h| {
+        h.on_cleanup(receipt);
+        h.on_cleanup(receipt)
+    };
+    assert!(Features::try_new(s).is_err());
+    let mut s = slots();
+    s.interrupt.register = |h| h.transferable(receipt);
+    assert!(Features::try_new(s).is_err());
+    let mut s = slots();
+    s.steering = Feature::Unsupported;
+    s.withdrawal = Feature::Supported(Handler {
+        register: |_| {},
+        start: |_, _, _| unreachable!(),
+    });
+    assert!(Features::try_new(s).is_err());
+}
+#[tokio::test(start_paused = true)]
+async fn shared_behavior_isolates_sessions_and_does_not_confuse_reverse_with_response() {
+    let table = Arc::new(Features::try_new(slots()).unwrap());
+    let mut a = session(table.clone(), 1, 64, false);
+    let mut b = session(table, 2, 64, false);
+    let run = a.start().await;
+    b.start().await;
+    let tx = a.worker.command_sender();
+    tx.try_submit(
+        agent(
+            2,
+            A::Steer {
+                prompt: PromptInput::text("more"),
+            },
+        ),
+        run,
+        None,
+        None,
+    )
+    .unwrap();
+    a.bytes(b"steer").await;
+    a.input.send(Incoming::Reverse(vec![2], 3)).await.unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(true))
+    ));
+    tx.try_submit(
+        CommandEnvelope {
+            operation: Id(3),
+            command: R::CancelSteer { target: Id(2) },
+        },
+        run,
+        None,
+        None,
+    )
+    .unwrap();
+    let refusal = a.batch().await;
+    assert_eq!(refusal.facts[0].key.operation, Id(3));
+    assert!(matches!(
+        refusal.facts[0].fact,
+        Fact::Refused(Refusal::Unsupported)
+    ));
+    b.event(3).await;
+    assert!(matches!(
+        b.batch().await.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(false))
+    ));
+    b.worker.shutdown().await.unwrap();
+    a.reply(3).await;
+    a.reply(3).await;
+    let end = a.batch().await;
+    assert_eq!(end.facts[0].key.operation, Id(2));
+    assert!(matches!(
+        end.facts[0].fact.as_evidence(),
+        Some(Event::SteerDeferred)
+    ));
+    a.event(3).await;
+    assert!(matches!(
+        a.batch().await.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(true))
+    ));
+    a.worker.shutdown().await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn ingress_stop_overtakes_both_saturated_lanes_without_writing_the_prompt() {
+    let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    let tx = a.worker.command_sender();
+    tx.try_send(prompt("start")).unwrap();
+    for n in 1..e_runtime::COMMAND_CAPACITY {
+        tx.try_send(agent(n as u64 + 1, A::Ping)).unwrap()
+    }
+    assert_eq!(
+        tx.try_send(agent(100, A::Ping)),
+        Err(e_runtime::SubmitError::Full)
+    );
+    for n in 0..e_runtime::CONTROL_CAPACITY {
+        tx.try_send(agent(
+            200 + n as u64,
+            A::CancelQuestions {
+                request_id: "missing".into(),
+            },
+        ))
+        .unwrap()
+    }
+    tx.try_interrupt(Id(300), Target::Prompt(Id(1))).unwrap();
+    let first = a.batch().await;
+    assert_eq!(first.facts[0].key.operation, Id(300));
+    for _ in 0..e_runtime::COMMAND_CAPACITY + e_runtime::CONTROL_CAPACITY {
+        assert!(matches!(a.batch().await.facts[0].fact, Fact::Refused(_)));
+    }
+    a.worker.shutdown().await.unwrap();
+    let mut b = vec![];
+    a.output.read_to_end(&mut b).await.unwrap();
+    assert!(b.is_empty());
+}
+#[tokio::test(start_paused = true)]
+async fn stop_waits_for_exact_native_identity_and_ack_does_not_release_the_run() {
+    let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    let tx = a.worker.command_sender();
+    tx.try_send(prompt("start")).unwrap();
+    a.batch().await;
+    a.bytes(b"input").await;
+    tx.try_interrupt(Id(2), Target::Prompt(Id(1))).unwrap();
+    tx.try_send(agent(3, A::Ping)).unwrap();
+    assert_eq!(a.batch().await.facts[0].key.operation, Id(3));
+    a.reply(1).await;
+    a.event(1).await;
+    a.batch().await;
+    a.bytes(b"stop").await;
+    a.reply(2).await;
+    assert_eq!(a.batch().await.facts[0].key.operation, Id(2));
+    tx.try_send(agent(
+        4,
+        A::Input {
+            prompt: PromptInput::text("next"),
+        },
+    ))
+    .unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::Stopping,
+            ..
+        })
+    ));
+    a.event(3).await;
+    a.batch().await;
+    a.worker.shutdown().await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn a_partial_frame_is_not_extended_by_stop_and_cleanup_failure_survives_backpressure() {
+    let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 2, true);
+    let tx = a.worker.command_sender();
+    tx.try_send(prompt("start")).unwrap();
+    a.batch().await;
+    a.bytes(b"in").await;
+    tx.try_interrupt(Id(2), Target::Prompt(Id(1))).unwrap();
+    a.event(1).await;
+    a.batch().await;
+    let start = Instant::now();
+    assert_eq!(
+        a.worker.join().await.unwrap_err().kind,
+        RuntimeErrorKind::CleanupUnconfirmed
+    );
+    assert!(start.elapsed() <= Duration::from_secs(9));
+    let mut b = vec![];
+    a.output.read_to_end(&mut b).await.unwrap();
+    assert!(b"put".starts_with(&b));
+    assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
+}
+#[tokio::test(start_paused = true)]
+async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
+    let table = Arc::new(Features::try_new(slots()).unwrap());
+    for mode in ["panic", "late", "reader", "reducer", "ambiguous"] {
+        let mut a = session(table.clone(), 1, 64, false);
+        a.worker.command_sender().try_send(prompt(mode)).unwrap();
+        a.batch().await;
+        if mode != "panic" {
+            a.bytes(b"input").await;
+            match mode {
+                "late" => a.reply(1).await,
+                "reader" => drop(a.input),
+                "reducer" => a.event(4).await,
+                _ => a
+                    .input
+                    .send(Incoming::Notification(vec![1, 2], 1))
+                    .await
+                    .unwrap(),
+            }
+        }
+        assert!(a.worker.join().await.is_err(), "{mode}");
+        assert_eq!(a.cleaned.load(Ordering::SeqCst), 1, "{mode}");
+    }
+}

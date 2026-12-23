@@ -289,6 +289,7 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Agent(AgentRequest),
+    NativeControl(crate::shared_session::NativeControl),
     /// Target the original steer operation, not the enclosing run.
     CancelSteer {
         target: OperationId,
@@ -317,6 +318,7 @@ pub struct RuntimeEvent {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEventKind {
+    Operations(crate::operation::Batch),
     Agent(AgentEvent),
     /// Worker-to-storage only. Publish the projected record, never the payload.
     CapturedTool {
@@ -409,11 +411,12 @@ pub const EVENT_CAPACITY: usize = 256;
 #[cfg(feature = "local")]
 pub struct RuntimeHandle {
     binding: Binding,
-    commands: mpsc::Sender<CommandEnvelope>,
+    commands: crate::CommandSender,
     main_stop: Option<mpsc::Sender<MainStop>>,
     events: mpsc::Receiver<RuntimeEvent>,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<Result<(), RuntimeError>>>,
+    exit: Result<(), RuntimeError>,
 }
 
 #[cfg(feature = "local")]
@@ -422,7 +425,7 @@ impl RuntimeHandle {
         self.binding
     }
 
-    pub fn command_sender(&self) -> mpsc::Sender<CommandEnvelope> {
+    pub fn command_sender(&self) -> crate::CommandSender {
         self.commands.clone()
     }
 
@@ -444,10 +447,7 @@ impl RuntimeHandle {
                 .map_err(|_| unavailable()),
             None => self
                 .commands
-                .try_send(CommandEnvelope {
-                    operation,
-                    command: RuntimeCommand::Agent(AgentRequest::Interrupt),
-                })
+                .interrupt_admitted(operation, prompt)
                 .map_err(|_| unavailable()),
         }
     }
@@ -466,18 +466,21 @@ impl RuntimeHandle {
 
     pub async fn shutdown(&mut self) -> Result<(), RuntimeError> {
         self.request_shutdown();
+        self.join().await
+    }
+
+    pub async fn join(&mut self) -> Result<(), RuntimeError> {
         if let Some(task) = &mut self.task {
             let result = task.await;
             self.task = None;
-            result.map_err(|err| {
-                RuntimeError::new(
+            self.exit = result.unwrap_or_else(|_| {
+                Err(RuntimeError::new(
                     RuntimeErrorKind::CleanupUnconfirmed,
-                    format!("Runtime cleanup task failed: {err}"),
-                )
-            })?
-        } else {
-            Ok(())
+                    "Runtime cleanup task failed",
+                ))
+            });
         }
+        self.exit.clone()
     }
 }
 
@@ -505,6 +508,21 @@ pub struct RuntimeEventSender {
 
 #[cfg(feature = "local")]
 impl RuntimeEventSender {
+    pub async fn publish_batch(&self, batch: crate::operation::Batch) -> Result<(), RuntimeError> {
+        self.events
+            .send(RuntimeEvent {
+                binding: self.binding,
+                operation: None,
+                kind: RuntimeEventKind::Operations(batch),
+            })
+            .await
+            .map_err(|_| RuntimeError::new(RuntimeErrorKind::Uncertain, "Worker event sink lost"))
+    }
+
+    pub async fn closed(&self) {
+        self.events.closed().await
+    }
+
     pub fn binding(&self) -> Binding {
         self.binding
     }
@@ -574,6 +592,41 @@ where
     Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
 {
     let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
+    launch(
+        binding,
+        crate::CommandSender::ordered(commands),
+        |events, shutdown| {
+            run(RuntimeEndpoint {
+                commands: command_rx,
+                shutdown,
+                events,
+            })
+        },
+    )
+}
+
+#[cfg(feature = "local")]
+pub fn spawn_dispatch_runtime<F, Fut>(binding: Binding, run: F) -> RuntimeHandle
+where
+    F: FnOnce(crate::DispatchEndpoint) -> Fut,
+    Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
+{
+    let (sender, ports) = crate::submission::channels(binding);
+    launch(binding, sender, |events, shutdown| {
+        run(crate::DispatchEndpoint {
+            ports,
+            events,
+            shutdown,
+        })
+    })
+}
+
+#[cfg(feature = "local")]
+fn launch<F, Fut>(binding: Binding, commands: crate::CommandSender, run: F) -> RuntimeHandle
+where
+    F: FnOnce(RuntimeEventSender, watch::Receiver<bool>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
+{
     // Keep terminal failure ordered behind accepted facts without waiting for the consumer.
     let (event_tx, events) = mpsc::channel(EVENT_CAPACITY + 1);
     let terminal = event_tx
@@ -586,14 +639,14 @@ where
         events: event_tx,
         shutdown: shutdown.clone(),
     };
-    let endpoint = RuntimeEndpoint {
-        commands: command_rx,
-        shutdown,
-        events: event_sender,
-    };
-    let future = run(endpoint);
+    let future = run(event_sender, shutdown);
     let task = tokio::spawn(async move {
-        let result = future.await;
+        let result = tokio::spawn(future).await.unwrap_or_else(|_| {
+            Err(RuntimeError::new(
+                RuntimeErrorKind::CleanupUnconfirmed,
+                "Runtime supervisor failed",
+            ))
+        });
         if let Err(error) = &result {
             terminal.send(RuntimeEvent {
                 binding,
@@ -610,5 +663,6 @@ where
         events,
         stop,
         task: Some(task),
+        exit: Ok(()),
     }
 }

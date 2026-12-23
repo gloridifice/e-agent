@@ -94,7 +94,7 @@ impl SessionWorker {
         *self.switch_idle.borrow()
     }
 
-    pub fn requests(&self) -> mpsc::Sender<CommandEnvelope> {
+    pub fn requests(&self) -> e_runtime::CommandSender {
         self.runtime.command_sender()
     }
 

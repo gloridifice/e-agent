@@ -1833,7 +1833,7 @@ impl Actor {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
         let permit = sender
-            .try_reserve()
+            .try_reserve(e_runtime::Lane::of_agent(&request))
             .map_err(|_| anyhow::anyhow!("Native request queue is unavailable"))?;
         if task_result {
             log.prepare_task_result(operation, &mut request).await?;
@@ -1850,10 +1850,17 @@ impl Actor {
                 self.verify_workspace_trust()?;
             }
             ensure!(!sender.is_closed(), "Native request queue is unavailable");
-            permit.send(CommandEnvelope {
-                operation,
-                command: RuntimeCommand::Agent(request),
-            });
+            permit
+                .submit(
+                    CommandEnvelope {
+                        operation,
+                        command: RuntimeCommand::Agent(request),
+                    },
+                    Default::default(),
+                    None,
+                    None,
+                )
+                .map_err(|_| anyhow::anyhow!("Invalid native request scope"))?;
             Ok(())
         })();
         if let Err(error) = sent {
@@ -2428,7 +2435,14 @@ impl Actor {
                     }
                 }
             }
+            RuntimeEventKind::Operations(_) => {
+                anyhow::bail!("Worker dispatch cutover is not active")
+            }
             RuntimeEventKind::Error(error) => {
+                if operation.is_some() && self.scheduler.withdrawal_attempt() == operation {
+                    self.broadcast(Update::Notice(error.message))?;
+                    return Ok(());
+                }
                 if self.backend == BackendId::Pi && operation.is_none() {
                     self.fail_callback_display();
                 }

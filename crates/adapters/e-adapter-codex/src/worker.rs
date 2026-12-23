@@ -615,6 +615,9 @@ impl Actor {
             RuntimeCommand::ExportHistory(request) => {
                 return self.export_history(wire, operation, request).await
             }
+            RuntimeCommand::NativeControl(_) => {
+                return Err(unsupported("Typed control dispatch is inactive"))
+            }
             RuntimeCommand::PrepareBranch { .. } => {
                 return Err(unsupported(
                     "Codex branches use a separate app-server exchange",

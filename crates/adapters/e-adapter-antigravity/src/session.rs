@@ -714,6 +714,12 @@ impl Session {
                     "Antigravity does not expose native steering",
                 ))
             }
+            RuntimeCommand::NativeControl(_) => {
+                return Err(error(
+                    RuntimeErrorKind::Rejected,
+                    "Typed control dispatch is inactive",
+                ))
+            }
             RuntimeCommand::PrepareBranch { .. } => {
                 return Err(error(
                     RuntimeErrorKind::Unsupported,

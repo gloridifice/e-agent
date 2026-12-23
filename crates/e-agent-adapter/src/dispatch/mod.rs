@@ -1,0 +1,71 @@
+//! Attach a validated manifest once, then construct a fresh driver for each binding.
+mod driver;
+mod ledger;
+mod manifest;
+mod outbox;
+mod routes;
+pub use crate::features::Feature;
+pub use driver::{Cleanup, Driver};
+pub use e_agent_kernel::gate::{Class, Owner, Step};
+use e_agent_kernel::gate::{Fault, OperationGate};
+use e_runtime::{operation::*, OperationId, RuntimeError, RuntimeErrorKind, RuntimeEventKind};
+pub use ledger::{Context, Finish, Frame, OpLease, Restoration};
+pub use manifest::*;
+pub use routes::*;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    future::Future,
+    hash::Hash,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::Instant,
+};
+
+pub type Workflow = Pin<Box<dyn Future<Output = Finish> + Send + 'static>>;
+pub type Result<T> = std::result::Result<T, RuntimeError>;
+fn failure(kind: RuntimeErrorKind, message: &'static str) -> RuntimeError {
+    RuntimeError::new(kind, message)
+}
+fn invalid() -> RuntimeError {
+    failure(
+        RuntimeErrorKind::Rejected,
+        "Stale or invalid native operation",
+    )
+}
+fn uncertain() -> RuntimeError {
+    failure(
+        RuntimeErrorKind::Uncertain,
+        "Native operation requires reconciliation",
+    )
+}
+fn fault(_: Fault) -> RuntimeError {
+    uncertain()
+}
+
+/// The codec supplies session-qualified, direction-specific identifiers. State is
+/// moved into a single driver, never into a shared handler or a process-global cache.
+pub trait Protocol: Send + Sync + 'static {
+    type State: Send + 'static;
+    /// Expose only the selected domain to a feature transition, never a transport or guard.
+    type Domain<'a>;
+    fn domain(state: &mut Self::State, slot: Slot) -> Self::Domain<'_>;
+    /// A private precondition can narrow common admission, not bypass it.
+    fn validate(
+        state: &Self::State,
+        slot: Slot,
+        target: Target,
+        scope: Option<&Scope>,
+    ) -> std::result::Result<(), Refusal>;
+    type Selector: Clone + Eq + Hash + Send + Sync + 'static;
+    type Rpc: Clone + Eq + Hash + Send + Sync + 'static;
+    type Message: Send + 'static;
+    type Baseline: Send + 'static;
+    const MAX_FRAME: usize;
+    const MAX_RECEIPT: usize;
+    /// Upper bound including heap payloads. The adapter owns native payload bounds.
+    fn bytes(fact: &Fact) -> usize;
+    fn permitted(state: &Self::State, key: Attempt, slot: Slot, step: u64) -> bool;
+}

@@ -1,0 +1,187 @@
+//! Local worker vocabulary. Not part of either client protocol.
+use crate::{agent::ModelSelection, Binding, OperationId, RuntimeError, RuntimeEventKind};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunKey(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Target {
+    #[default]
+    BindingOnly,
+    Run(RunKey),
+    Prompt(OperationId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Attempt {
+    pub binding: Binding,
+    pub run: Option<RunKey>,
+    pub operation: OperationId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecisionKind {
+    Tool,
+    Confirmation,
+    Questions,
+    HostTool,
+    Mcp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DecisionKey {
+    pub owner: Attempt,
+    pub kind: DecisionKind,
+    pub request: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    Decision(DecisionKey),
+    Withdraw { target: OperationId, group: bool },
+    Control,
+    Reconcile { owner: OperationId },
+}
+
+/// The issuer retains the revoker. A witness is linear and never reissued.
+#[derive(Debug)]
+pub struct Revoker(Arc<AtomicU64>);
+#[derive(Debug)]
+pub struct Authorization {
+    sequence: Arc<AtomicU64>,
+    expected: u64,
+    binding: Binding,
+    operation: OperationId,
+    scope: Scope,
+}
+impl Revoker {
+    pub fn issue(binding: Binding, operation: OperationId, scope: Scope) -> (Self, Authorization) {
+        let sequence = Arc::new(AtomicU64::new(0));
+        (
+            Self(sequence.clone()),
+            Authorization {
+                sequence,
+                expected: 0,
+                binding,
+                operation,
+                scope,
+            },
+        )
+    }
+    pub fn revoke(&self) {
+        self.0.store(u64::MAX, Ordering::Release);
+    }
+}
+impl Authorization {
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+    pub fn valid_for(&self, binding: Binding, operation: OperationId) -> bool {
+        self.binding == binding
+            && self.operation == operation
+            && self.sequence.load(Ordering::Acquire) == self.expected
+    }
+    pub fn commit(&mut self, key: Attempt) -> bool {
+        if self.binding != key.binding
+            || self.operation != key.operation
+            || self.expected >= u64::MAX - 1
+        {
+            return false;
+        }
+        if self
+            .sequence
+            .compare_exchange(
+                self.expected,
+                self.expected + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.expected += 1;
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Condition {
+    NativeTarget,
+    Steering,
+    Route,
+    Foreground,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldReason {
+    NoForeground,
+    RouteBusy,
+    Busy,
+    NotReady(Condition),
+    Stopping,
+    Recovery,
+    Overload,
+}
+#[derive(Debug, Clone)]
+pub enum Refusal {
+    Unsupported,
+    Unavailable {
+        reason: HoldReason,
+        observed_revision: u64,
+    },
+    Failed(RuntimeError),
+    Uncertain(RuntimeError),
+}
+
+#[derive(Debug, Clone)]
+pub enum Fact {
+    Reserved,
+    ReadinessChanged {
+        condition: Condition,
+        revision: u64,
+        ready: bool,
+    },
+    ReviewRequired {
+        target: OperationId,
+        group: bool,
+    },
+    WithdrawalAccepted {
+        target: OperationId,
+    },
+    Withdrawn {
+        target: OperationId,
+    },
+    ControlAccepted,
+    RouteConfirmed(ModelSelection),
+    Refused(Refusal),
+    /// Existing evidence, never another operation batch.
+    Evidence(Box<RuntimeEventKind>),
+}
+impl Fact {
+    pub fn evidence(kind: RuntimeEventKind) -> Self {
+        Self::Evidence(Box::new(kind))
+    }
+    pub fn as_evidence(&self) -> Option<&RuntimeEventKind> {
+        if let Self::Evidence(kind) = self {
+            Some(kind)
+        } else {
+            None
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct Projection {
+    pub key: Attempt,
+    pub fact: Fact,
+}
+
+/// One channel item is a complete reduction. Consumers reschedule only after the last fact.
+#[derive(Debug, Clone)]
+pub struct Batch {
+    pub sequence: u64,
+    pub facts: Vec<Projection>,
+}

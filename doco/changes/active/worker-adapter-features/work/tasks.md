@@ -2,32 +2,32 @@
 
 Use the [implementation design](implement.md) and [target contract](specs/worker-dispatch.md). The scenario IDs below refer to the [acceptance matrix](specs/worker-dispatch.md#acceptance-scenarios). The migration order keeps existing eligibility checks in place until every worker can refuse safely.
 
-**Paused:** see the [handoff](handoff.md) for the implemented slice, remaining risks, verification and restart order.
+**Resumed:** see the [handoff](handoff.md) for the stage 1 integration boundary and the [baseline](baseline.md) for caller ownership, workload and limitations. The change remains active.
 
 **Scope:** target work, not a completion report. Use the [operation gate](implement.md#35-operation-gate) and [evidence requirements](specs/native-evidence.md), not current match arms or unexplained fixture expectations, as migration criteria. No parallel legacy and replacement dispatch for the same operation. Scenario references in section 1 mean type, gate and controlled-transport checks; section 2 covers the individual adapter boundary. Tasks 3.1–3.3 exercise the actor reducers with injected dispositions before removing preflights. Only 3.4 and 4.1 can certify integrated operation-first behavior.
 
 ## 1. Establish the boundary
 
-- [ ] 1.1 Inventory the command paths and protect the current baseline.
+- [x] 1.1 Inventory the command paths and protect the current baseline.
   - Design: [current entry points](implement.md#1-baseline-and-goals), [dispatch inventory](implement.md#32-dispatch-inventory)
   - Acceptance: Account for each `RuntimeCommand` and `AgentRequest` family, including wrappers, native replies and handoff cleanup. Identify service policy separately from implementation checks. Trace direct, shared, child and side callers, launcher restrictions, detached probes and server eligibility. Reproduce the [baseline risks](specs/native-evidence.md#reading-the-baseline) against contracts and isolate any discrepancies. Record existing failures and comparable resource measurements before changing code; do not absorb unrelated working-tree edits.
 
-- [ ] 1.2 Define correlated runtime dispositions and nonfatal refusal handling.
+- [x] 1.2 Define correlated runtime dispositions and nonfatal refusal handling.
   - Dependencies: 1.1
   - Design: [start versus finish](implement.md#33-start-versus-finish), [identity rules](implement.md#34-identities-and-evidence)
   - Acceptance: Distinguish absent support, temporary non-write, definitive failure and unknown effect. Keep existing evidence payloads. A withdrawal attempt has a separate identity from its target. Errors for it cannot reject the parent input. Define the worker-issued run target, prompt target before run assignment, readiness revisions, scoped decision validation, dedicated stop submission and terminal failure path. Build every command producer and event consumer against the revised internal types, including the Pi runner and detached workers, without changing client IPC. Keep senders on a path actually serviced until [cutover](implement.md#46-safe-cutover). Check the envelope and reduction cases of [S06, S08, S11 and S12](specs/worker-dispatch.md#acceptance-scenarios); integrated checks follow migration.
 
-- [ ] 1.3 Implement validated immutable tables, binding-local context handles and asynchronous dispatch.
+- [x] 1.3 Implement validated immutable tables, binding-local context handles and asynchronous dispatch.
   - Dependencies: 1.2
   - Design: [behavior and context](implement.md#31-immutable-behavior-and-binding-local-state), [async workflow](implement.md#33-start-versus-finish)
   - Acceptance: Required handlers, explicit optional fields and exhaustive routing enforce the intended build checks. Validate dependent slots before native startup. Prove the same table works with two independent contexts. Keep locks private to synchronous context transitions within a binding. No guard across waits, cross-binding mutable state, server `FeatureSet`, support RPC, context downcast or per-call table construction. Check construction and isolation under [S01, S02 and S18](specs/worker-dispatch.md#acceptance-scenarios); check asynchronous execution with the gate and pump in 1.4–1.5.
 
-- [ ] 1.4 Implement the pure gate, binding ledger, per-domain hooks and supervised lease transfers.
+- [x] 1.4 Implement the pure gate, binding ledger, per-domain hooks and supervised lease transfers.
   - Dependencies: 1.3
   - Design: [gate and ownership](implement.md#35-operation-gate), [input reduction](implement.md#36-input-reduction-and-control-progress)
   - Acceptance: Show exclusive admission, dependency-aware refusal, ordered native evidence, exactly one owner, checked multi-step writes and recovery after lease loss. Exercise [S15–S20 and S22](specs/worker-dispatch.md#acceptance-scenarios), including static and dynamic route ambiguity. Use existing kernel clocks and settlement rules.
 
-- [ ] 1.5 Implement independent stop admission, a serialized revocable writer, bounded publication and process supervision.
+- [x] 1.5 Implement independent stop admission, a serialized revocable writer, bounded publication and process supervision.
   - Dependencies: 1.4
   - Acceptance: Verify simultaneous saturation, early stop, stuck or partially written frames, receiver loss and panic. Test deadlines with a controlled clock, not sleeps. Verify [S09, S14, S16, S21 and S22](specs/worker-dispatch.md#acceptance-scenarios), including no idle polling and a cleanup result independent of the event sink.
 
@@ -80,13 +80,23 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
 
 ## Verification
 
-**Status:** paused with partial implementation. The commands below are the verification plan, not blanket pass claims.
+**Status:** stage 1 verified at the shared type, gate and controlled transport boundary. No native adapter has switched to the new driver. Service implementation preflights, client IPC and persistence remain unchanged. No stage 2–4 acceptance is implied.
+
+### Stage 1 verification (Windows, 2026-12-23)
+
+- 1.1: [caller inventory and controlled comparison](baseline.md), including the original six peer harnesses, the failing P2 regression injection, repeat counts, working sets and timing variation. No installed CLI or live provider claim. Adapter-specific injections not covered by the original peers remain in section 2; matched isolated full A20 and UI acceptance remain in 4.1.
+- 1.2: `cargo check --locked -p e-agent -p e-server --tests` built all six adapter dependencies and direct fixture callers. `cargo clippy --locked --workspace --all-targets --message-format short` passed with warnings. S06/S08/S11/S12: typed scope mismatch refused, duplicate and late response fenced, absent withdrawal answered on its own ID, approved revocation removed only the linked parent, the other binding retained its own consumption. The old actor also separates a withdrawal error from generic delivery rejection. `RuntimeEventKind::Operations` is not enabled at legacy receivers. Nonfatal handling here is within the driver; the operation-specific service reductions are section 3.
+- 1.3: S01/S02/S18: `rustc --edition=2021 --crate-type=lib --emit=metadata` probes against the built adapter library: complete 27-field literal passed; separately omitting `prompt`, `interrupt`, or `ping` produced E0063, and substituting `Handler<Q, Prompt>` for `Handler<P, Prompt>` produced E0308. Controlled manifests also rejected duplicate owners, duplicate cleanup, incomplete transfer hooks and withdrawal without steering. Two workers shared one `Arc` and maintained independent outcomes. No invalid source retained.
+- 1.4–1.5: `cargo test --locked -p e-agent-adapter --test dispatch -p e-agent-kernel --test operation_gate -p e-runtime --test worker_exit` passed 13 driver, 2 gate and 2 runtime cases. S15–S20/S22: a keyed reverse denial progressed during an unanswered setter, wrong-kind scope failed, takeover revocation suppressed step two and retained uncertainty, stale owner and step could not release the route, linked receipt order and transfer preserved evidence, dynamic ambiguity retired the worker. S09/S14/S16/S21/S22: an overtaken prompt wrote no bytes; a pre-ID stop awaited the exact target; a partial frame never acquired a stop suffix. Simultaneously full ingress, control and event lanes did not suppress the stop frame or independent cleanup failure. Verified teardown preceded one complete receipt batch. Lost sink, feature panic before/after commitment, reader loss and reducer panic all reached cleanup. Paused Tokio time exercised stop and drain deadlines and a one-hour idle interval; the driver waits on channels/notifications and the earliest live deadline, without a periodic timer. The controlled cleanup future verifies supervision, not a native process-tree implementation.
+- `cargo test --locked -p e-agent-adapter --lib writer::tests` passed. `cargo test --locked -p e-server --test architecture` initially identified the new adapter-to-kernel edge; after updating the exact expected graph per design, all 12 passed. `cargo fmt --all -- --check`, `git diff --check` and `doco check worker-adapter-features` passed (unfinished stages 2–4 expected). See the [handoff](handoff.md) for the cutover constraints.
+
+### Earlier slice and remaining verification plan
 
 - Initial Windows fixture run: Codex `shared-steering` passed both acknowledgement orders; `shared-routes`, Pi `interrupt` and `controls` returned success during the staged build. These are not native CLI qualifications or resource comparisons.
 - P2: the `pi_shared` steering fixture withheld the initial disposition until the cancellation arrived. On the original reducer `deferred` incorrectly removed the second reviewed ASAP. After separating withdrawal attempt and target IDs and requiring `withdrawn` for group clearing, `cargo test --locked -p e-agent --test pi_shared -- steering` passed, including ordinary withdrawal and stop cases.
 - S21 (terminal failure only): `cargo test --locked -p e-runtime --test worker_exit` failed before the change with an empty queue after the last ordinary fact. It passed after reserving one terminal credit. This does not verify stop progress, writer saturation or process teardown.
 - Steering slice (Windows, isolated fixtures): `cargo test --locked -p e-runtime --test worker_exit` passed both cases, including admission through a full command queue and refusal of a stale prompt target. `cargo test --locked -p e-agent-adapter --lib writer::tests` verified a split frame survives cancellation of a wait and excludes interleaving. `cargo test --locked -p e-adapter-pi --lib shared_steering::tests` verified an independently progressing second binding and interruption before writer reservation. Rebuilt `pi_shared` and `codex_native` and ran all five selectors below successfully. These checks do not exercise installed native CLIs.
-- Remaining coverage: typed registration currently covers steering and withdrawal preparation only. The priority port targets already admitted ordinary prompts; pre-admission stops still use ordered dispatch. Writer progress is not evidence of native delivery. Steer frames now have a pre-write revocation ticket. General admission, authority and run checks at stdin commitment, recovery, remaining operations, publisher saturation, and live UI acceptance remain open.
+- The earlier production steering slice still uses its two-slot preparation table and admitted-only priority port. Do not equate its ticket with the new general ledger, or a writer receipt with native delivery. Replace these paths per adapter; leave live acceptance to section 4.
 
 Reconfirm harness selectors against the checkout at execution time. Follow the [testing guide](../../../../guides/testing.md) for installed CLI and platform prerequisites.
 
