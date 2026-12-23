@@ -818,6 +818,12 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
     match msg {
         Some(Message::Update(update)) if update["sessionUpdate"] == "config_option_update" => {
             let fresh = Catalog::parse(update).flatten().ok_or_else(unconfirmed)?;
+            if s.setter
+                .as_ref()
+                .is_some_and(|r| !view.active(Slot::ModelSet).any(|key| key == r.owner))
+            {
+                s.setter = None;
+            }
             if let Some(setter) = s.setter.as_mut() {
                 if !setter.expected.confirms(&fresh.current)
                     && s.catalog
@@ -1216,11 +1222,8 @@ fn route_reply(
     view: &View<'_>,
     message: Option<&Message>,
 ) -> sdk::Result<Effects> {
-    let (
-        Domain::Route(_, _, catalog, setter),
-        Cause::Response(step),
-        Some(Message::Reply(Ok(value))),
-    ) = (domain, view.cause, message)
+    let (Domain::Route(_, _, catalog, setter), Cause::Response(step), Some(Message::Reply(result))) =
+        (domain, view.cause, message)
     else {
         return Err(unconfirmed());
     };
@@ -1228,12 +1231,22 @@ fn route_reply(
         .take()
         .filter(|s| s.owner == step.key)
         .ok_or_else(unconfirmed)?;
-    let next = Catalog::parse(value)
+    let Some(next) = result
+        .as_ref()
+        .ok()
+        .and_then(Catalog::parse)
         .flatten()
         .filter(|c| {
             planned.expected.confirms(&c.current) && planned.notice.is_none_or(|n| n == c.current)
         })
-        .ok_or_else(unconfirmed)?;
+    else {
+        return Ok(vec![Effect::Terminal(
+            step.key,
+            Fact::Refused(Refusal::Uncertain(route_uncertain(
+                "DSH did not confirm the requested route; no input was sent",
+            ))),
+        )]);
+    };
     let event = next.event();
     *catalog = Some(next);
     Ok(vec![

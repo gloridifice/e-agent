@@ -245,6 +245,10 @@ pub(super) async fn fixture() {
     input(&runtime, 2, "route-first");
     observed_answer(&mut runtime, 2, "route-first").await;
     route(&runtime, 3, "family/selected", "max");
+    next(&mut runtime, |b| {
+        keyed(b, 3, |f| matches!(f, Fact::Refused(Refusal::Uncertain(_))))
+    })
+    .await;
     assert!(runtime.join().await.is_err());
     while let Some(event) = runtime.recv().await {
         if let RuntimeEventKind::Operations(b) = event.kind {
