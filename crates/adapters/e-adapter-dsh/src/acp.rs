@@ -787,7 +787,7 @@ async fn review(
     if tool_id.starts_with("interaction_")
         || (!call["status"].is_null()
             && !matches!(call["status"].as_str(), Some("pending" | "in_progress")))
-        || (!call["kind"].is_null() && call["kind"].as_str() != tool.kind.as_deref())
+        || (!call["kind"].is_null() && !call["kind"].is_string())
         || (!call["title"].is_null() && !call["title"].is_string())
     {
         return Ok(false);
@@ -796,11 +796,26 @@ async fn review(
         return Ok(false);
     };
     use e_agent_acp::permission::{AcpCall, Handler};
-    let conflict = !tool.evidence.observe(call);
-    if tool.evidence.consent {
+    let kind = call["kind"].as_str().or(tool.kind.as_deref());
+    let mut current = e_agent_acp::tool::Evidence::default();
+    let internally_consistent = current.observe(call);
+    tool.evidence.consent |= current.consent;
+    if tool.evidence.consent
+        || (!call["rawInput"].is_null() && !call["rawInput"].is_object())
+        || (!internally_consistent
+            && matches!(kind, Some("execute" | "read" | "edit" | "move" | "delete")))
+    {
         return Ok(false);
     }
-    let raw = merged_input(tool.input.as_ref(), &call["rawInput"]);
+    let label = call["title"].as_str().unwrap_or(&tool.label).to_owned();
+    let conflict = !tool.evidence.observe(call)
+        || call["kind"]
+            .as_str()
+            .is_some_and(|kind| Some(kind) != tool.kind.as_deref())
+        || label != tool.label;
+    // Prior arguments may fill omissions only when the callback agrees with the announcement.
+    let prior = tool.input.as_ref().filter(|_| !conflict);
+    let raw = merged_input(prior, &call["rawInput"]);
     let Some(input) = raw.as_ref().and_then(Value::as_object) else {
         return Ok(false);
     };
@@ -809,7 +824,6 @@ async fn review(
         binding: ep.events.binding(),
         request_id: format!("dsh-{}-{}", p.operation.0, p.decisions),
     };
-    let label = call["title"].as_str().unwrap_or(&tool.label).to_owned();
     let mut review = ApprovalReview {
         automation: None,
         key: key.clone(),
@@ -849,9 +863,8 @@ async fn review(
         && input
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
-    let conflict = conflict || label != tool.label;
     let operation = Acp.operation(AcpCall {
-        kind: tool.kind.as_deref(),
+        kind,
         mcp: Acp::mcp(call),
         command: input.get("command").and_then(Value::as_str),
         exact: command && !input.contains_key("shell"),

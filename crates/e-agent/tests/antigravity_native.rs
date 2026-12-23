@@ -40,6 +40,10 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+    } else if std::env::args().nth(1).as_deref() == Some("standalone-full") {
+        standalone_full().await;
+    } else if std::env::args().nth(1).as_deref() == Some("partial-route") {
+        partial_route().await;
     } else if std::env::args().nth(1).as_deref() == Some("managed") {
         managed::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("managed-live") {
@@ -48,6 +52,8 @@ async fn main() {
         panic!("unknown Antigravity scenario: {flag}");
     } else {
         lifecycle().await;
+        standalone_full().await;
+        partial_route().await;
         disconnect_after_admission().await;
         continuation_and_absence().await;
         parent_guidance().await;
@@ -288,6 +294,66 @@ async fn lifecycle() {
     runtime.shutdown().await.unwrap();
 }
 
+async fn standalone_full() {
+    let mut launch = launch();
+    launch.policy = LaunchPolicy::FullAccess;
+    let mut runtime = AntigravityFactory::with_executable(std::env::current_exe().unwrap())
+        .unwrap()
+        .open(launch)
+        .unwrap();
+    until(&mut runtime, |e| {
+        matches!(e.kind, RuntimeEventKind::Ready(_))
+    })
+    .await;
+    input(&runtime, 1, "fixture-standalone-full").await;
+    until(&mut runtime, |e| match &e.kind {
+        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval { .. })) => {
+            panic!("a verified one-time tool request waited for a reviewer in Full access")
+        }
+        RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+            confirmed: true,
+            ..
+        })) => true,
+        _ => false,
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+}
+
+async fn partial_route() {
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = launch();
+    launch.cwd = root.path().join("partial-route-acp");
+    std::fs::create_dir(&launch.cwd).unwrap();
+    let mut runtime = factory().open(launch).unwrap();
+    until(&mut runtime, |e| {
+        matches!(e.kind, RuntimeEventKind::Ready(_))
+    })
+    .await;
+    send(
+        &runtime,
+        1,
+        AgentRequest::ModelSet {
+            provider: "antigravity".into(),
+            model: "second".into(),
+            reasoning_effort: Some("high".into()),
+        },
+    )
+    .await;
+    let error = until(&mut runtime, |e| {
+        e.operation == Some(OperationId(1)) && matches!(e.kind, RuntimeEventKind::Error(_))
+    })
+    .await;
+    assert!(
+        matches!(&error.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Uncertain),
+        "partial native change was reported as a definitive refusal: {error:?}"
+    );
+    assert!(
+        runtime.join().await.is_err(),
+        "an unconfirmed partial route remained usable"
+    );
+}
+
 async fn disconnect_after_admission() {
     let mut runtime = factory().open(launch()).unwrap();
     until(&mut runtime, |event| {
@@ -432,6 +498,7 @@ fn mark(label: &str) {
 }
 
 fn server() {
+    assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["acp"]);
     mark("spawned");
     let cwd = std::env::current_dir()
         .unwrap()
@@ -501,9 +568,30 @@ fn server() {
                     assert!(workspace_verified);
                     assert_eq!(session, "saved");
                 }
+                if scenario == Some("partial-route-acp") {
+                    let choice = |value| json!({"value":value,"name":value});
+                    reply(
+                        id,
+                        json!({"sessionId":session,"cwd":cwd,"configOptions":[
+                            {"id":"m","category":"model","type":"select","currentValue":"first","options":[choice("first"),choice("second")]},
+                            {"id":"e","category":"thought_level","type":"select","currentValue":"low","options":[choice("low"),choice("high")]}
+                        ]}),
+                    );
+                } else {
+                    reply(
+                        id,
+                        json!({"sessionId":session,"cwd":cwd,"modes":{"currentModeId":"fixture-mode","availableModes":[{"id":"fixture-mode","name":"Fixture Mode"}]},"models":{"currentModelId":"fixture-model","availableModels":[{"modelId":"fixture-model","name":"Fixture model"}]}}),
+                    );
+                }
+            }
+            Some("session/set_config_option") if scenario == Some("partial-route-acp") => {
+                assert_eq!(
+                    p,
+                    &json!({"sessionId":"fixture-session","configId":"m","value":"second"})
+                );
                 reply(
                     id,
-                    json!({"sessionId":session,"cwd":cwd,"modes":{"currentModeId":"fixture-mode","availableModes":[{"id":"fixture-mode","name":"Fixture Mode"}]},"models":{"currentModelId":"fixture-model","availableModels":[{"modelId":"fixture-model","name":"Fixture model"}]}}),
+                    json!({"configOptions":[{"id":"m","category":"model","type":"select","currentValue":"second","options":[{"value":"second","name":"second"}]}]}),
                 );
             }
             Some("session/list") => {
@@ -528,6 +616,12 @@ fn server() {
                     assert_eq!(input, expected);
                     parent_prompts += 1;
                     reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                }
+                if input == "fixture-standalone-full" {
+                    emit(
+                        json!({"jsonrpc":"2.0","id":"opaque-once","method":"session/request_permission","params":{"sessionId":"fixture-session","toolCall":{"toolCallId":"opaque","kind":"future_tool_kind","title":"Native opaque tool","rawInput":{"target":"somewhere else"}},"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"},{"optionId":"persist","kind":"allow_always","name":"Always"}]}}),
+                    );
                     continue;
                 }
                 if input == "fixture-disconnect" {
@@ -601,6 +695,13 @@ fn server() {
                     &cwd,
                     &format!("echo {} tail-sentinel", "details ".repeat(220)),
                 );
+            }
+            None if id == "opaque-once" => {
+                assert_eq!(
+                    msg["result"]["outcome"],
+                    json!({"outcome":"selected","optionId":"one"})
+                );
+                reply(&prompt_id, json!({"stopReason":"end_turn"}));
             }
             None if id == "missing-target" || id == "conflicting-target" || id == "full-file" => {
                 assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");

@@ -1966,6 +1966,28 @@ fn peer() {
                         update(
                             json!({"sessionUpdate":"tool_call_update","toolCallId":"split","status":"completed"}),
                         );
+                        for (tool, callback, outcome) in [
+                            (
+                                "changed-native",
+                                json!({"kind":"future_tool_kind","title":"Other native operation","rawInput":{"command":"different","cwd":cwd.join("elsewhere")}}),
+                                json!({"outcome":"selected","optionId":"yes"}),
+                            ),
+                            (
+                                "internal-conflict",
+                                json!({"kind":"execute","rawInput":{"CommandLine":"one","command":"another"}}),
+                                json!({"outcome":"cancelled"}),
+                            ),
+                        ] {
+                            update(
+                                json!({"sessionUpdate":"tool_call","title":"Shell","kind":"execute","toolCallId":tool,"status":"pending","rawInput":raw}),
+                            );
+                            let mut callback = callback;
+                            callback["toolCallId"] = json!(tool);
+                            ask(callback, outcome);
+                            update(
+                                json!({"sessionUpdate":"tool_call_update","toolCallId":tool,"status":"completed"}),
+                            );
+                        }
                         message("recovered");
                     }
                     "approval" => {

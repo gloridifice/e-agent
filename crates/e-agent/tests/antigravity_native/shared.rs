@@ -652,7 +652,11 @@ pub(super) fn fixture(cwd: &str) {
                             json!({"locations":[{"path":"sample.txt"},{"path":"c"}]}),
                         ),
                         (
-                            "search",
+                            if phase == "full" {
+                                "future_tool_kind"
+                            } else {
+                                "search"
+                            },
                             json!({"rawInput":{"Query":"first"}}),
                             json!({"rawInput":{"Query":"second"}}),
                         ),

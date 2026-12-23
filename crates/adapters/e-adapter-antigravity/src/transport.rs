@@ -76,17 +76,10 @@ pub(super) async fn query(
     result
 }
 
-pub(super) fn spawn(
-    program: &Path,
-    cwd: &Path,
-    full_access: bool,
-) -> Result<Transport, RuntimeError> {
+pub(super) fn spawn(program: &Path, cwd: &Path) -> Result<Transport, RuntimeError> {
     let mut cmd = e_runtime::background_process::async_command(program);
     e_agent_adapter::process::detach_pane_context(&mut cmd);
     cmd.arg("acp").current_dir(cwd);
-    if full_access {
-        cmd.arg("--dangerously-skip-permissions");
-    }
     Transport::spawn(cmd, "Antigravity", 64 * 1024 * 1024).map_err(|err| launch_error(err, "acp"))
 }
 

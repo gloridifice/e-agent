@@ -88,6 +88,7 @@ impl Replay {
 
 struct Session {
     permissions_source: Option<e_runtime::LivePermissions>,
+    standalone_full_access: bool,
     native_auto: bool,
     id: String,
     cwd: PathBuf,
@@ -176,8 +177,7 @@ pub(crate) async fn run(
                 "Native agy executable not found; configure an absolute executable path",
             )
         })?;
-    let full_access = launch.policy == e_runtime::LaunchPolicy::FullAccess;
-    let mut transport = transport::spawn(&executable, &launch.cwd, full_access)?;
+    let mut transport = transport::spawn(&executable, &launch.cwd)?;
     let mut shutdown = endpoint.shutdown.clone();
     let budget = startup_budget(BACKEND, Instant::now().into_std());
     let setup = tokio::select! {
@@ -383,6 +383,7 @@ async fn setup(
             e_runtime::LaunchPolicy::Managed(source) => Some(source.clone()),
             _ => None,
         },
+        standalone_full_access: launch.policy == e_runtime::LaunchPolicy::FullAccess,
         native_auto: false,
         id,
         cwd: launch.cwd,
@@ -794,11 +795,26 @@ impl Session {
         if route.reasoning_effort.is_some() && self.catalog.get(Field::Effort).is_none() {
             return Err(error(RuntimeErrorKind::Unsupported, "This Antigravity catalog encodes effort in the model choice or does not offer independent effort"));
         }
+        let changes_model = self
+            .catalog
+            .get(Field::Model)
+            .is_some_and(|model| model.current != route.model);
         self.mutate(transport, Field::Model, &route.model, endpoint)
             .await?;
         if let Some(effort) = &route.reasoning_effort {
-            self.mutate(transport, Field::Effort, effort, endpoint)
-                .await?;
+            if let Err(failure) = self
+                .mutate(transport, Field::Effort, effort, endpoint)
+                .await
+            {
+                return Err(if changes_model {
+                    error(
+                        RuntimeErrorKind::Uncertain,
+                        "Antigravity changed the model but did not confirm the requested reasoning effort; no input was sent",
+                    )
+                } else {
+                    failure
+                });
+            }
         }
         if !self.catalog.confirms(route) {
             return Err(error(
@@ -1684,7 +1700,9 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<(), RuntimeError> {
-        if method != "session/request_permission" || !self.permission_review {
+        if method != "session/request_permission"
+            || !(self.permission_review || self.standalone_full_access)
+        {
             return refuse(transport, id, method).await;
         }
         let Some(operation) = self.update_operation() else {
@@ -1759,7 +1777,11 @@ impl Session {
         let review = self
             .review(&request, &key)
             .and_then(|(mut review, allowed)| {
-                if self.uncertain || self.permissions_source.is_none() {
+                let tool = &request.tool_call;
+                let correlated = !self.uncertain || self.tools.contains_key(&tool.tool_call_id);
+                if !correlated
+                    || (self.permissions_source.is_none() && !self.standalone_full_access)
+                {
                     return if conflict {
                         Err("the Antigravity permission contains conflicting evidence")
                     } else {
@@ -1767,9 +1789,9 @@ impl Session {
                     };
                 }
                 use e_agent_acp::permission::{AcpCall, Handler};
-                let tool = &request.tool_call;
                 let input = tool.raw_input.as_ref();
                 let exact = !self.native_auto
+                    && !self.uncertain
                     && native_tool
                     && !self
                         .tools
@@ -1789,7 +1811,10 @@ impl Session {
                     mcp,
                     exact,
                 });
-                review.automation = e_agent_acp::permission::Acp::correlate(operation, conflict)?;
+                review.automation = e_agent_acp::permission::Acp::correlate(
+                    operation.or(Some(e_runtime::ToolOperation::Native)),
+                    conflict,
+                )?;
                 Ok((review, allowed))
             });
         let (review, allowed_once) = match review {
@@ -1811,6 +1836,17 @@ impl Session {
             }
         };
         self.admit(endpoint).await?;
+        if self.standalone_full_access && review.automation.is_some() {
+            return transport
+                .send(&wire::permission_response(
+                    &id,
+                    Some(&allowed_once.option_id),
+                ))
+                .await;
+        }
+        if !self.permission_review {
+            return refuse(transport, id, method).await;
+        }
         let pending = PendingPermission {
             event: InteractionEvent::Approval {
                 id: key.request_id.clone(),
@@ -1899,11 +1935,18 @@ impl Session {
                     "This Antigravity request is no longer pending",
                 )
             })?;
-        let declined = e_agent_acp::permission::Acp::declined(&pending.event, decision);
-        let option = if decision == ApprovalDecision::Approve {
-            Some(pending.allowed_once.as_str())
-        } else if declined {
+        let current_request_only =
+            e_agent_acp::permission::Acp::declined(&pending.event, ApprovalDecision::Deny);
+        let declined = current_request_only
+            && (decision == ApprovalDecision::Deny
+                || self
+                    .permissions_source
+                    .as_ref()
+                    .is_some_and(|source| source.level() != e_runtime::PermissionLevel::Full));
+        let option = if declined {
             None
+        } else if decision == ApprovalDecision::Approve {
+            Some(pending.allowed_once.as_str())
         } else {
             pending.reject_once.as_deref()
         };
