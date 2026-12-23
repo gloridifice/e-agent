@@ -92,6 +92,10 @@ impl Actor {
 
     pub(super) fn withdraw_history_access(&mut self, status: &'static str) {
         self.history_access.pager = None;
+        self.withdraw_history_review(status);
+    }
+
+    pub(super) fn withdraw_history_review(&mut self, status: &'static str) {
         if let Some(pending) = self.history_access.pending.take() {
             let _ = self.broadcast(Update::Agent(AgentEvent::Interaction(
                 InteractionEvent::ApprovalWithdrawn { key: pending.key },

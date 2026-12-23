@@ -703,7 +703,8 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":window});
     let mut serial = 0u64;
     let mut parent = None::<String>;
-    for line in io::stdin().lock().lines() {
+    let mut lines = io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = req["type"].as_str().unwrap();
         let reply = |data| {
@@ -806,7 +807,10 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         );
                     }
                     if small {
-                        lookup_omitted(session, text);
+                        lookup_omitted(session, text, &mut lines);
+                        emit(json!({"type":"message_update","assistantMessageEvent":{
+                            "type":"toolcall_start","contentIndex":0,"id":"sparse-history-result","toolName":"e_history_read"
+                        }}));
                         emit(
                             json!({"type":"tool_execution_start","toolCallId":"sparse-history-result","toolName":"e_history_read","args":{}}),
                         );
@@ -851,7 +855,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     }
 }
 
-fn lookup_omitted(session: &Path, prompt: &str) {
+fn lookup_omitted(session: &Path, prompt: &str, lines: &mut io::Lines<impl BufRead>) {
     let bridge = TaskBridge::from_env(session);
     let gap: Value = serde_json::from_str(
         prompt
@@ -906,12 +910,33 @@ fn lookup_omitted(session: &Path, prompt: &str) {
         bridge.ok(request)["arguments"]["status"],
         "permission_spent"
     );
-    let result =
-        bridge.ok(json!({"action":"history_read","id":edits["records"][0]["id"],"field":"result"}));
-    assert!(result["result"]["text"]
-        .as_str()
-        .unwrap()
-        .contains("PRIVATE_TAIL_OUTPUT"));
+    let id = &edits["records"][0]["id"];
+    let first = bridge.ok(json!({"action":"history_read","id":id,"field":"result","bytes":4}));
+    let page = &first["result"];
+    assert_eq!(page["next_offset"], 4);
+    let mut tail =
+        json!({"action":"history_read","id":id,"field":"result","grant":page["grant"],"offset":5});
+    assert_eq!(bridge.post(tail.clone()).0, 409);
+    tail["offset"] = page["next_offset"].clone();
+
+    let nonce = "11111111-2222-4333-a444-000000000001";
+    emit(
+        json!({"type":"extension_ui_request","method":"confirm","id":"page-review",
+        "title":hook_title(),"message":json!({"id":"page-call","nonce":nonce,
+        "tool":"e_history_read","input":tail}).to_string()}),
+    );
+    let answer: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(answer["id"], "page-review");
+    assert_eq!(answer["confirmed"], true);
+    hook_status(
+        "result",
+        &json!({"id":"page-call","nonce":nonce,"allowed":true}).to_string(),
+    );
+    let result = bridge.ok(tail.clone());
+    let text =
+        page["text"].as_str().unwrap().to_owned() + result["result"]["text"].as_str().unwrap();
+    assert!(text.contains("PRIVATE_TAIL_OUTPUT"));
+    assert_eq!(bridge.post(tail).0, 409);
 }
 
 pub(super) fn native_codex() {

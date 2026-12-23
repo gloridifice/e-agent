@@ -112,7 +112,7 @@ impl Actor {
         if self.backend == BackendId::Pi {
             self.register_pi_decision(request)?;
         }
-        self.withdraw_history_access("superseded");
+        self.withdraw_history_review("superseded");
         self.review = Some(Review {
             key: DecisionKey {
                 owner,

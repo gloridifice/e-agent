@@ -302,6 +302,17 @@ pub enum ToolCall {
     },
 }
 
+pub fn is_history_tool_name(name: &str) -> bool {
+    ["e_history_search", "e_history_read"]
+        .into_iter()
+        .any(|tool| {
+            name == tool
+                || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
+                    .into_iter()
+                    .any(|prefix| name.strip_prefix(prefix) == Some(tool))
+        })
+}
+
 impl ToolCall {
     pub fn command(shell: Shell, command: Option<&str>, cwd: Option<&str>) -> Self {
         Self::Command {
@@ -427,15 +438,7 @@ impl ToolCall {
         else {
             return false;
         };
-        server.as_deref().is_none_or(|s| s == "e-agent")
-            && ["e_history_search", "e_history_read"]
-                .into_iter()
-                .any(|tool| {
-                    name == tool
-                        || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
-                            .into_iter()
-                            .any(|prefix| name.strip_prefix(prefix) == Some(tool))
-                })
+        server.as_deref().is_none_or(|s| s == "e-agent") && is_history_tool_name(name)
     }
     pub fn operation(&self) -> Operation {
         match self {

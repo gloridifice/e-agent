@@ -1011,6 +1011,9 @@ impl LiveTranscript {
             _ => return false,
         };
         match &record.fact {
+            TimelineFact::ToolPreparation { name, .. } => {
+                e_runtime::tool_observation::is_history_tool_name(name)
+            }
             TimelineFact::ToolCall(call) => {
                 let history = self.history_tools.contains(&call.id)
                     || call.metadata.as_ref().is_some_and(|m| m.history_lookup);

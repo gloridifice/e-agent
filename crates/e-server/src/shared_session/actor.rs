@@ -1879,9 +1879,8 @@ impl Actor {
         match &kind {
             RuntimeEventKind::Agent(AgentEvent::Interaction(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
-            )) if self.history_access.reviewing() => {
-                // Native prompts supersede a pending review, not a granted page cursor.
-                self.withdraw_history_access("superseded");
+            )) => {
+                self.withdraw_history_review("superseded");
             }
             RuntimeEventKind::Error(error)
                 if error.kind == RuntimeErrorKind::CleanupUnconfirmed =>
