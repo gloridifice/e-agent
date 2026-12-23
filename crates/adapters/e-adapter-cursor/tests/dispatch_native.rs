@@ -337,7 +337,28 @@ async fn scenario() {
         fs::read_to_string(cwd.join("starts")).unwrap(),
         "ordinary\ntrusted\n"
     );
-    w.shutdown().await.unwrap();
+    prompt(&w, 10, "replay retired review");
+    loop {
+        match next(&mut w).await {
+            E::Operations(batch) => assert!(
+                batch.facts.iter().all(|p| !matches!(
+                    p.fact.as_evidence(),
+                    Some(E::Agent(AgentEvent::Interaction(
+                        InteractionEvent::Approval { .. }
+                            | InteractionEvent::PromptSettlement { .. }
+                    )))
+                )),
+                "retired permission request attached to a later prompt"
+            ),
+            E::Error(error) => {
+                assert_eq!(error.kind, e_runtime::RuntimeErrorKind::Uncertain);
+                assert!(error.message.contains("owning operation"), "{error}");
+                break;
+            }
+            _ => panic!("unexpected event after replayed permission request"),
+        }
+    }
+    assert!(w.shutdown().await.is_err());
 
     let cwd = root.path().join("partial");
     fs::create_dir(&cwd).unwrap();
@@ -524,7 +545,7 @@ fn peer(trust: bool) {
                         }
                     }
                     "native rejects input" => emit(json!({"id":id,"error":{"code":-32602}})),
-                    "stop current run" => {
+                    "stop current run" | "replay retired review" => {
                         assert!(current.replace(id.clone()).is_none());
                         emit(
                             json!({"id":"stop-review","method":"session/request_permission","params":{"sessionId":SESSION,

@@ -714,18 +714,20 @@ async fn complete_conversation() -> anyhow::Result<()> {
     })
     .await;
     peer.finish("end_turn").await;
-    let stale = peer
-        .act(Action::DecideApproval {
-            key,
-            decision: ApprovalDecision::Approve,
-        })
-        .await;
-    peer.ack(stale, false).await;
+    let previous = key;
     let original = peer.binding.unwrap();
 
     let req = peer.submit_effort("recall synthetic color", "none").await;
     peer.ack(req, true).await;
     let key = peer.approval().await;
+    assert_ne!(key, previous);
+    let stale = peer
+        .act(Action::DecideApproval {
+            key: previous,
+            decision: ApprovalDecision::Approve,
+        })
+        .await;
+    peer.ack(stale, false).await;
     let req = peer
         .act(Action::DecideApproval {
             key,
@@ -1352,7 +1354,7 @@ async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
     })
     .await;
     let failed = peer.binding;
-    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Failure(text), .. } if text.contains("without confirming settlement"))).await;
+    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Failure(text), .. } if text.contains("did not confirm prompt, cancellation or tool settlement") && text.contains("input was not replayed"))).await;
     assert_cleanup(&cwd).await;
     peer.until(|m| {
         matches!(
@@ -1534,6 +1536,11 @@ fn fixture(trust: bool) {
     for line in io::stdin().lock().lines() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let id = &msg["id"];
+        let reply_id = id
+            .as_str()
+            .and_then(|s| s.strip_prefix("recall-"))
+            .map(Value::from);
+        let id = reply_id.as_ref().unwrap_or(id);
         let p = &msg["params"];
         match msg["method"].as_str() {
             Some("initialize") => {
@@ -1706,6 +1713,14 @@ fn fixture(trust: bool) {
                             "Before "
                         });
                         tool("tool_call", "pending");
+                        // Reverse request IDs, unlike tool labels, identify a single call on this connection.
+                        let event = |mut call: Value| {
+                            if input.starts_with("recall") {
+                                call["id"] =
+                                    json!(format!("recall-{}", call["id"].as_str().unwrap()));
+                            }
+                            event(call);
+                        };
                         update(
                             json!({"sessionUpdate":"tool_call","toolCallId":"changed-read","kind":"read","title":"Read `first.txt`","status":"pending"}),
                         );

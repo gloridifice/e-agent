@@ -866,13 +866,8 @@ fn prompt_reply(
     {
         return Err(uncertain("Cursor did not confirm prompt, cancellation or tool settlement; input was not replayed"));
     }
-    if let Some(msg) = p.diagnostic.filter(|_| p.original.is_some()) {
-        state.prompt = None;
-        return Ok(vec![
-            binding(status_event(AgentStatus::Idle)),
-            d::Effect::RejectedBeforeAdmission(step, error(Kind::Rejected, msg)),
-        ]);
-    }
+    // A diagnostic alone is not admission. The matched terminal reply with
+    // closed tools proves a run, whose failed turn stays on this binding.
     let mut out = vec![d::Effect::Prove(step)];
     state.project_stop_withdrawal(&mut out);
     let dependencies = view
@@ -1128,7 +1123,9 @@ fn reverse(
     let Some(Frame::Call { id, method, params }) = frame else {
         return Err(unexpected());
     };
-    if state.decisions.iter().any(|d| &d.native_id == id) {
+    if state.decisions.iter().any(|d| &d.native_id == id)
+        || state.refusals.values().any(|(_, reply)| &reply["id"] == id)
+    {
         return Err(unexpected());
     }
     let mut out = vec![];
