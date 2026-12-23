@@ -1,4 +1,6 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+pub(super) mod live;
+
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, PromptClock, StartupStage};
 use e_runtime::{
@@ -35,14 +37,25 @@ const SEGMENT_BYTES: usize = 256 * 1024;
 const MAX_TURN_TEXT: usize = 8 * SEGMENT_BYTES;
 const TOOL_LIMIT: usize = 256;
 
+pub(super) enum Endpoint {
+    Legacy(RuntimeEndpoint),
+    Dispatch(
+        e_runtime::DispatchEndpoint,
+        Arc<e_agent_adapter::dispatch::Features<live::Cursor>>,
+    ),
+}
+
 pub(super) async fn run<T>(
     executable: Option<PathBuf>,
     mut launch: LaunchRequest,
     review: oneshot::Sender<Retry>,
-    mut endpoint: RuntimeEndpoint,
+    endpoint: Endpoint,
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
 ) -> Result<(), RuntimeError> {
-    let mut shutdown = endpoint.shutdown.clone();
+    let (events, mut shutdown) = match &endpoint {
+        Endpoint::Legacy(ep) => (ep.events.clone(), ep.shutdown.clone()),
+        Endpoint::Dispatch(ep, _) => (ep.events.clone(), ep.shutdown.clone()),
+    };
     let mut budget = startup_budget(BACKEND, Instant::now().into_std());
     let (launcher, target) = tokio::select! {
         biased;
@@ -62,7 +75,7 @@ pub(super) async fn run<T>(
         _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
         result = bounded_create_session(&mut transport, &wire_workspace, parent.as_ref(), budget) => result,
     };
-    let mut guards = None;
+    let mut proof = None;
     let result = match (result, target) {
         (Ok(Err(rpc)), Some(target)) if target.qualifies(&rpc) => {
             close(transport).await?;
@@ -74,8 +87,7 @@ pub(super) async fn run<T>(
             };
             let (retry, start) = target.wait(executable, retry_profile);
             let interactive = review.send(retry).is_ok();
-            endpoint
-                .events
+            events
                 .send(None, RuntimeEventKind::WorkspaceTrustRequired)
                 .await?;
             if !interactive {
@@ -92,7 +104,7 @@ pub(super) async fn run<T>(
             budget = startup_budget(BACKEND, Instant::now().into_std());
             transport = start.transport;
             profile = start.profile;
-            guards = Some(start.guards);
+            proof = Some(start.proof);
             tokio::select! {
                 biased;
                 _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
@@ -101,25 +113,40 @@ pub(super) async fn run<T>(
         }
         (result, _) => result,
     };
-    drop(guards);
     let result = match result.and_then(|result| result.map_err(setup_error)) {
         Ok((result, bridge)) => tokio::select! {
             biased;
-            _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+            _ = shutdown.wait_for(|stop| *stop) => Ok(None),
             result = async {
                 let managed = bridge.is_some();
                 if let Some(parent) = parent {
                     launch.system_guidance = parent.guidance(managed)?;
                     parent.confirm(bridge)?;
                 }
-                connected(&mut transport, &launch, &mut endpoint, result, managed, budget).await
+                connected(&mut transport, &launch, &events, result, managed, budget).await.map(Some)
             } => result,
         },
         Err(error) => Err(error),
     };
-    close(transport).await?;
-    drop(profile);
-    result
+    match (result, endpoint) {
+        (Ok(Some(session)), Endpoint::Dispatch(endpoint, table)) => {
+            live::drive(session, transport, profile, launch, endpoint, table, proof).await
+        }
+        (Ok(Some(mut session)), Endpoint::Legacy(mut endpoint)) => {
+            drop(proof);
+            let result = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+                result = session.events(&mut transport, &mut endpoint, &launch.system_guidance) => result,
+            };
+            close(transport).await?;
+            result
+        }
+        (result, _) => {
+            close(transport).await?;
+            result.map(drop)
+        }
+    }
 }
 
 type Created<T> = Result<(Value, Option<e_agent_adapter::mcp::McpCandidate<T>>), RpcError>;
@@ -181,11 +208,11 @@ async fn create_session<T>(
 async fn connected(
     transport: &mut Transport,
     launch: &LaunchRequest,
-    endpoint: &mut RuntimeEndpoint,
+    events: &RuntimeEventSender,
     result: Value,
     managed: bool,
     budget: Budget,
-) -> Result<(), RuntimeError> {
+) -> Result<Session, RuntimeError> {
     let id = result["sessionId"]
         .as_str()
         .filter(|s| identity(s))
@@ -237,7 +264,7 @@ async fn connected(
     };
     let model = session.catalog.selection();
     emit(
-        &endpoint.events,
+        events,
         None,
         AgentEvent::Session(SessionEvent::Attached(AttachedSession {
             protocol_version: Some(1),
@@ -252,9 +279,8 @@ async fn connected(
         })),
     )
     .await?;
-    session.models(&endpoint.events, None).await?;
-    endpoint
-        .events
+    session.models(events, None).await?;
+    events
         .send(
             None,
             RuntimeEventKind::Ready(Capabilities {
@@ -275,9 +301,7 @@ async fn connected(
             }),
         )
         .await?;
-    session
-        .events(transport, endpoint, &launch.system_guidance)
-        .await
+    Ok(session)
 }
 
 struct Session {
@@ -457,19 +481,7 @@ impl Session {
             .prompt(&self.id, vec![acp::text_block(wire)])
             .await?;
         self.requests.clear();
-        self.turn = Some(Prompt {
-            id,
-            operation,
-            clock: PromptClock::new(BACKEND, Instant::now().into_std()),
-            diagnostic: None,
-            original: Some(text.into()),
-            text: String::new(),
-            thinking: false,
-            received: 0,
-            segment: 0,
-            tools: HashMap::new(),
-            evidence: HashMap::new(),
-        });
+        self.turn = Some(Prompt::new(id, operation, text.into()));
         interaction(
             out,
             operation,
@@ -988,6 +1000,22 @@ fn in_band_failure(text: &str) -> Option<&'static str> {
 }
 
 impl Prompt {
+    fn new(id: u64, operation: OperationId, text: String) -> Self {
+        Self {
+            id,
+            operation,
+            clock: PromptClock::new(BACKEND, Instant::now().into_std()),
+            diagnostic: None,
+            original: Some(text),
+            text: String::new(),
+            thinking: false,
+            received: 0,
+            segment: 0,
+            tools: HashMap::new(),
+            evidence: HashMap::new(),
+        }
+    }
+
     fn closed(&self, id: &str) -> bool {
         self.tools.get(id).is_some_and(|(tool, _)| {
             !matches!(tool.state, ActivityState::Running | ActivityState::Waiting)
@@ -997,47 +1025,70 @@ impl Prompt {
     async fn chunk(
         &mut self,
         out: &RuntimeEventSender,
+        text: &str,
+        thinking: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut facts = Vec::new();
+        self.push_chunk(&mut facts, text, thinking)?;
+        self.publish(out, facts).await
+    }
+
+    async fn publish(
+        &self,
+        out: &RuntimeEventSender,
+        facts: Vec<TimelineFact>,
+    ) -> Result<(), RuntimeError> {
+        for fact in facts {
+            timeline(out, self.operation, fact).await?;
+        }
+        Ok(())
+    }
+
+    fn push_chunk(
+        &mut self,
+        facts: &mut Vec<TimelineFact>,
         mut text: &str,
         thinking: bool,
     ) -> Result<(), RuntimeError> {
         if self.thinking != thinking {
-            self.finish_segment(out).await?;
+            self.close_segment(facts);
             self.thinking = thinking;
         }
         self.received = self.received.saturating_add(text.len());
         if self.received > MAX_TURN_TEXT {
-            self.finish_segment(out).await?;
+            self.close_segment(facts);
             return Err(error(Kind::Uncertain, "Cursor turn output exceeded the display bound; the response is incomplete and was not retried"));
         }
         while !text.is_empty() {
             let end = text.floor_char_boundary((SEGMENT_BYTES - self.text.len()).min(text.len()));
             if end == 0 {
-                self.finish_segment(out).await?;
+                self.close_segment(facts);
                 continue;
             }
             let (part, rest) = text.split_at(end);
             self.text.push_str(part);
             let (answer, reasoning) = if thinking { ("", part) } else { (part, "") };
-            timeline(
-                out,
-                self.operation,
-                TimelineFact::AssistantChunk {
-                    text: answer.into(),
-                    reasoning: reasoning.into(),
-                    turn: Some(self.id),
-                    step: Some(self.segment),
-                    usage: None,
-                },
-            )
-            .await?;
+            facts.push(TimelineFact::AssistantChunk {
+                text: answer.into(),
+                reasoning: reasoning.into(),
+                turn: Some(self.id),
+                step: Some(self.segment),
+                usage: None,
+            });
             text = rest;
         }
         Ok(())
     }
 
     async fn finish_segment(&mut self, out: &RuntimeEventSender) -> Result<(), RuntimeError> {
+        let mut facts = Vec::new();
+        self.close_segment(&mut facts);
+        self.publish(out, facts).await
+    }
+
+    fn close_segment(&mut self, facts: &mut Vec<TimelineFact>) {
         if self.text.is_empty() {
-            return Ok(());
+            return;
         }
         let step = self.segment;
         self.segment += 1;
@@ -1047,23 +1098,28 @@ impl Prompt {
         } else {
             (body, String::new())
         };
-        timeline(
-            out,
-            self.operation,
-            TimelineFact::AssistantMessage {
-                saved_sequence: None,
-                text,
-                reasoning,
-                content: Vec::new(),
-                turn: Some(self.id),
-                step: Some(step),
-                usage: None,
-            },
-        )
-        .await
+        facts.push(TimelineFact::AssistantMessage {
+            saved_sequence: None,
+            text,
+            reasoning,
+            content: Vec::new(),
+            turn: Some(self.id),
+            step: Some(step),
+            usage: None,
+        });
     }
 
     async fn tool(&mut self, out: &RuntimeEventSender, update: &Value) -> Result<(), RuntimeError> {
+        let mut facts = Vec::new();
+        self.push_tool(&mut facts, update)?;
+        self.publish(out, facts).await
+    }
+
+    fn push_tool(
+        &mut self,
+        facts: &mut Vec<TimelineFact>,
+        update: &Value,
+    ) -> Result<(), RuntimeError> {
         let native_id = tools::call_id(&update["toolCallId"]).ok_or_else(|| {
             error(
                 Kind::Uncertain,
@@ -1100,7 +1156,7 @@ impl Prompt {
                 let next = e_agent_acp::tool::classification(update, Some(&tool.call));
                 if tool.call != next {
                     tool.call = next;
-                    timeline(out, self.operation, tool.clone().fact()).await?;
+                    facts.push(tool.clone().fact());
                 }
             }
             if tool.state == state {
@@ -1118,7 +1174,8 @@ impl Prompt {
             } else {
                 tools::result(tool.id.clone(), state, exit_code)
             };
-            return timeline(out, self.operation, fact).await;
+            facts.push(fact);
+            return Ok(());
         }
         if self.tools.len() == TOOL_LIMIT {
             return Err(error(
@@ -1130,13 +1187,13 @@ impl Prompt {
         let mut tool = e_agent_acp::tool::classification(update, None).invoke(id.clone(), state);
         self.tools
             .insert(native_id.into(), (tool.clone(), exit_code));
-        self.finish_segment(out).await?;
+        self.close_segment(facts);
         if !in_flight(state) {
             tool.state = ActivityState::Running;
         }
-        timeline(out, self.operation, tool.fact()).await?;
+        facts.push(tool.fact());
         if !in_flight(state) {
-            timeline(out, self.operation, tools::result(id, state, exit_code)).await?;
+            facts.push(tools::result(id, state, exit_code));
         }
         Ok(())
     }
@@ -1161,18 +1218,17 @@ async fn timeline(
     op: OperationId,
     fact: TimelineFact,
 ) -> Result<(), RuntimeError> {
-    emit(
-        out,
-        Some(op),
-        AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
-            sequence: None,
-            time_ms: None,
-            surface: None,
-            source_sequences: Vec::new(),
-            fact,
-        })),
-    )
-    .await
+    emit(out, Some(op), timeline_event(fact)).await
+}
+
+fn timeline_event(fact: TimelineFact) -> AgentEvent {
+    AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+        sequence: None,
+        time_ms: None,
+        surface: None,
+        source_sequences: Vec::new(),
+        fact,
+    }))
 }
 async fn status(
     out: &RuntimeEventSender,

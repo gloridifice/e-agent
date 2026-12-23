@@ -15,7 +15,8 @@ use std::{
 };
 
 use e_runtime::{
-    spawn_runtime, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
+    spawn_dispatch_runtime, spawn_runtime, LaunchPolicy, LaunchRequest, RuntimeError,
+    RuntimeErrorKind, RuntimeHandle,
 };
 use tokio::{process::Command, sync::oneshot};
 
@@ -40,6 +41,31 @@ pub fn open_with_parent<T: Send + Sync + 'static>(
     executable: Option<PathBuf>,
     launch: LaunchRequest,
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    open_binding(executable, launch, parent, false)
+}
+
+/// Stage 3 entry point. The receiver must reduce complete operation batches.
+pub fn open_dispatch(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    open_dispatch_with_parent::<()>(executable, launch, None)
+}
+
+pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+    parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    open_binding(executable, launch, parent, true)
+}
+
+fn open_binding<T: Send + Sync + 'static>(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+    parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
+    dispatch: bool,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
     if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
         return Err(error(
@@ -76,9 +102,28 @@ pub fn open_with_parent<T: Send + Sync + 'static>(
     }
     let executable = configured_launcher(executable)?;
     let (review, retry) = oneshot::channel();
-    let worker = spawn_runtime(launch.binding, |endpoint| {
-        session::run(executable, launch, review, endpoint, parent)
-    });
+    let worker = if dispatch {
+        let manifest = session::live::manifest()?;
+        spawn_dispatch_runtime(launch.binding, |endpoint| {
+            session::run(
+                executable,
+                launch,
+                review,
+                session::Endpoint::Dispatch(endpoint, manifest),
+                parent,
+            )
+        })
+    } else {
+        spawn_runtime(launch.binding, |endpoint| {
+            session::run(
+                executable,
+                launch,
+                review,
+                session::Endpoint::Legacy(endpoint),
+                parent,
+            )
+        })
+    };
     Ok((worker, retry))
 }
 
