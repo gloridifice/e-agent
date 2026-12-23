@@ -3,6 +3,9 @@ use e_runtime::operation::{Attempt, Batch, Fact, Projection, Refusal};
 
 impl Actor {
     pub(super) fn reset_dispatch(&mut self) {
+        self.invalidate_private("Native binding retired");
+        self.private = None;
+        self.stop_attempt = None;
         self.batch_sequence = 0;
         self.scheduler.set_foreground(None);
     }
@@ -40,6 +43,14 @@ impl Actor {
                 } => self
                     .scheduler
                     .readiness(key.unwrap(), condition, revision, ready),
+                Fact::ReviewRequired { .. }
+                | Fact::WithdrawalAccepted { .. }
+                | Fact::Withdrawn { .. } => self.withdrawal_result(key.unwrap(), fact).await?,
+                Fact::Refused(_)
+                    if key.map(|k| k.operation) == self.scheduler.withdrawal_attempt() =>
+                {
+                    self.withdrawal_result(key.unwrap(), fact).await?
+                }
                 Fact::Refused(reason) => {
                     if key == self.scheduler.foreground {
                         end = key;
@@ -56,6 +67,24 @@ impl Actor {
                     ) && (operation != self.scheduler.steer()
                         || key.and_then(|k| k.run) != self.scheduler.foreground.and_then(|k| k.run))
                     {
+                        continue;
+                    }
+                    if operation.is_some()
+                        && operation == self.scheduler.steer()
+                        && matches!(
+                            *kind,
+                            RuntimeEventKind::SteerConsumed(_)
+                                | RuntimeEventKind::SteerDeferred
+                                | RuntimeEventKind::SteerUnresolved
+                        )
+                    {
+                        self.lost_withdrawal();
+                    }
+                    if operation.is_some()
+                        && operation == self.stop_attempt
+                        && matches!(*kind, RuntimeEventKind::NativeControlFinished)
+                    {
+                        self.stop_attempt = None;
                         continue;
                     }
                     if key.is_some()
@@ -83,6 +112,17 @@ impl Actor {
 
     async fn refused(&mut self, key: Attempt, reason: Refusal) -> anyhow::Result<()> {
         let op = Some(key.operation);
+        if self.stop_attempt == op || self.scheduler.interrupt_operation() == op {
+            self.stop_attempt = None;
+            if self.scheduler.interrupt_operation() == op {
+                self.fail_handoff(&message(&reason), matches!(reason, Refusal::Uncertain(_)));
+            }
+            if let Refusal::Uncertain(error) = reason {
+                return Err(error.into());
+            }
+            self.operations.retire_cancellation();
+            return self.broadcast(Update::Failure(message(&reason)));
+        }
         if self.scheduler.steer() == op {
             if self.scheduler.foreground.and_then(|k| k.run) != key.run {
                 return Ok(());
@@ -90,6 +130,7 @@ impl Actor {
             if let Refusal::Uncertain(error) = reason {
                 return Err(error.into());
             }
+            self.lost_withdrawal();
             self.log
                 .as_mut()
                 .context("Missing steer transcript")?
@@ -123,7 +164,7 @@ impl Actor {
     }
 }
 
-fn message(reason: &Refusal) -> String {
+pub(super) fn message(reason: &Refusal) -> String {
     match reason {
         Refusal::Unsupported => "This worker does not support the requested action".into(),
         Refusal::Unavailable { reason, .. } => format!("Native action unavailable: {reason:?}"),

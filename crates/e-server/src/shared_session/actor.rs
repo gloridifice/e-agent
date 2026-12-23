@@ -51,6 +51,7 @@ mod history_access;
 use super::ResourceAccess;
 mod mcp;
 mod operations;
+mod private;
 mod records;
 mod recovery;
 mod remote;
@@ -82,6 +83,8 @@ struct Actor {
     epoch: u64,
     operation: u64,
     batch_sequence: u64,
+    private: Option<private::Pending>,
+    stop_attempt: Option<OperationId>,
     lease: Option<Conversation>,
     catalogued: bool,
     resources: super::ResourceStore,
@@ -146,6 +149,7 @@ enum Event {
     NativeControlDeadline,
     McpDeadline,
     TextDeadline,
+    PrivateDeadline,
     Btw(btw::Completion),
     HistoryAccessDeadline,
     RecordDeadline,
@@ -229,6 +233,7 @@ pub(super) async fn run(
             _ = actor.subscriptions.reservation_end() => Event::ReservationEnd,
             event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
+            _ = until(actor.private.as_ref().and_then(private::Pending::deadline)) => Event::PrivateDeadline,
             Some(result) = actor.btw.next() => Event::Btw(result),
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
@@ -288,6 +293,9 @@ pub(super) async fn run(
                 }
             }
             Event::TextDeadline => actor.expire_text(),
+            Event::PrivateDeadline => {
+                actor.invalidate_private("Native action timed out; outcome is unconfirmed")
+            }
             Event::McpDeadline => {
                 actor
                     .retire("Native MCP settlement timed out; the operation was not replayed")
@@ -693,6 +701,8 @@ impl Actor {
             pi_approval,
             operation: 0,
             batch_sequence: 0,
+            private: None,
+            stop_attempt: None,
             text: text::Jobs::load(lease.as_ref()).await?,
             btw: btw::Jobs::default(),
             native_compaction: None,
@@ -742,6 +752,7 @@ impl Actor {
         let result = apply(&mut self.subscriptions);
         if self.subscriptions.owner() != owner {
             self.operations.controller_changed();
+            self.invalidate_private("Controller changed");
             self.scheduler.take_recovery();
         }
         result
@@ -939,6 +950,7 @@ impl Actor {
                 mut action,
             } => {
                 let mut private_reply = None;
+                let mut pending = false;
                 let result = async {
                     self.subscriptions.fence(client, id, generation)?;
                     ensure!(
@@ -1088,7 +1100,15 @@ impl Actor {
                             confirmation,
                         } => {
                             let target = self.scheduler.target(submission, PromptDelivery::Asap)?;
-                            if target.phase == SubmissionPhase::Steering && self.evidence.clear_only
+                            if self.scheduler.foreground.is_some()
+                                && self.scheduler.steer().is_some()
+                                && self.scheduler.head().is_some_and(|h| h.id == submission)
+                            {
+                                self.withdraw((client, generation), id, submission, confirmation)?;
+                                pending = true;
+                                Ok(())
+                            } else if target.phase == SubmissionPhase::Steering
+                                && self.evidence.clear_only
                             {
                                 let owner = (client, generation);
                                 if let Some(token) = confirmation {
@@ -1121,7 +1141,7 @@ impl Actor {
                                     .scheduler
                                     .head()
                                     .is_some_and(|head| head.id == submission
-                                        && head.phase == SubmissionPhase::Steering),
+                                        && self.scheduler.steer().is_some()),
                                 "Native withdrawal requires confirmation"
                             );
                             self.cancel_submission(submission).await
@@ -1169,6 +1189,9 @@ impl Actor {
                     }
                 }
                 .await;
+                if pending {
+                    return;
+                }
                 if let Some(reply) = private_reply {
                     self.direct(client, Arc::new(reply));
                 } else {
@@ -1306,10 +1329,7 @@ impl Actor {
     }
 
     fn can_interrupt_before_echo(&self) -> bool {
-        matches!(
-            self.backend,
-            BackendId::Claude | BackendId::Dsh | BackendId::Cursor | BackendId::Antigravity
-        ) && self.scheduler.only_dispatched_prompt()
+        self.scheduler.only_dispatched_prompt()
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
@@ -1440,6 +1460,7 @@ impl Actor {
             }
             Action::Interrupt | Action::StopMain => {
                 let stopping = matches!(action, Action::StopMain);
+                self.invalidate_private("Native action interrupted");
                 self.withdraw_history_access("cancelled");
                 if stopping
                     && (self.scheduler.interrupt_operation().is_some()
@@ -1479,7 +1500,9 @@ impl Actor {
                         "DSH ACP cancellation is already pending"
                     );
                     ensure!(
-                        stopping || self.status != AgentStatus::Idle,
+                        stopping
+                            || self.can_interrupt_before_echo()
+                            || self.status != AgentStatus::Idle,
                         "No active native work to interrupt"
                     );
                     let operation = self.dispatch(AgentRequest::Interrupt).await?;
@@ -1502,7 +1525,7 @@ impl Actor {
                     before_echo || self.status != AgentStatus::Idle,
                     "No active native work to interrupt"
                 );
-                if stopping {
+                if stopping && self.scheduler.foreground.is_none() {
                     if let Some(prompt) = self.log.as_ref().and_then(|log| log.admitted_prompt()) {
                         ensure!(
                             !self.bindings.cleanup_unconfirmed(),
@@ -1720,6 +1743,14 @@ impl Actor {
         Ok(())
     }
 
+    fn next_operation(&mut self) -> anyhow::Result<OperationId> {
+        self.operation = self
+            .operation
+            .checked_add(1)
+            .context("Native operation IDs exhausted")?;
+        Ok(OperationId(self.operation))
+    }
+
     fn allocate_binding(&mut self) -> anyhow::Result<Binding> {
         self.epoch = self
             .epoch
@@ -1813,8 +1844,9 @@ impl Actor {
             !self.bindings.cleanup_unconfirmed(),
             "Native process cleanup could not be verified"
         );
+        let stopping = matches!(request, AgentRequest::Interrupt);
         let target = match &request {
-            AgentRequest::Steer { .. } => self
+            AgentRequest::Interrupt | AgentRequest::Steer { .. } => self
                 .scheduler
                 .foreground
                 .and_then(|k| k.run)
@@ -1882,6 +1914,9 @@ impl Actor {
                 .rejection(Some(operation), RuntimeErrorKind::Rejected)
                 .await?;
             return Err(error);
+        }
+        if stopping && self.scheduler.foreground.is_some() {
+            self.stop_attempt = Some(operation);
         }
         if trust_send {
             self.clear_workspace_trust();

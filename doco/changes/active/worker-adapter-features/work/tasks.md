@@ -68,6 +68,7 @@ Use the [implementation design](implement.md) and [target contract](specs/worker
   - Acceptance: A proven non-write closes only its prepared attempt; later ordinary input uses a new attempt with the same submission. Count native writes and history records. Keep a real `Flight::Steer` addressable even if projected as `Dispatched`; don't confuse it with an ordinary first prompt. Check wake-up ordering, no repeated retries, early removal, replacement binding and uncertain writes under [S03–S05, S11 and S12](specs/worker-dispatch.md#acceptance-scenarios).
 
 - [ ] 3.2 Move withdrawal scope and main stop to the operation-specific evidence path.
+  - Verification (reducer checkpoint): `cargo test --locked -j4 -p e-server --lib actor::recovery` passed 4 tests. Extended the controlled service case to select a Dispatched steer through `WithdrawAsap`, verify the exact target, no immediate success, one private refusal and both original unsettled deliveries still present. The legacy factory switch, pre-ingress stop, DSH retirement, review/stop races and subsequent production sends remain pending.
   - Dependencies: 3.1
   - Design: [withdrawal and interruption](implement.md#43-withdrawal-and-interruption)
   - Acceptance: Exact target and review ownership survive pending events. Stale approvals cannot affect newly queued items, even at equal counts. Stop never depends on approval or a successful withdrawal. Verify [S05–S10, S14, S21 and S23](specs/worker-dispatch.md#acceptance-scenarios), including stop followed by a fresh send.

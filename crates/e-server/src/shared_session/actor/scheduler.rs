@@ -34,6 +34,9 @@ pub(super) struct Scheduler {
 
 struct Withdrawal {
     owner: (u64, u64),
+    target: Option<OperationId>,
+    run: Option<Attempt>,
+    expires: Instant,
     review: WithdrawalReview,
     ids: Vec<u64>,
 }
@@ -273,6 +276,7 @@ impl Scheduler {
         text: String,
         validate: impl FnOnce(&Submission, &str) -> anyhow::Result<()>,
     ) -> anyhow::Result<Undo> {
+        self.check_reserved(id)?;
         let (index, entry) = self
             .queue
             .iter_mut()
@@ -314,7 +318,19 @@ impl Scheduler {
         true
     }
 
+    fn check_reserved(&self, id: u64) -> anyhow::Result<()> {
+        ensure!(
+            !self
+                .clearing
+                .as_ref()
+                .is_some_and(|(_, ids)| ids.contains(&id)),
+            "Wait for pending withdrawal"
+        );
+        Ok(())
+    }
+
     pub fn remove_waiting(&mut self, id: u64, expected: &str) -> anyhow::Result<()> {
+        self.check_reserved(id)?;
         ensure!(
             self.queue
                 .iter()
@@ -360,7 +376,14 @@ impl Scheduler {
             count: ids.len(),
             agent,
         };
-        self.withdrawal = Some(Withdrawal { owner, review, ids });
+        self.withdrawal = Some(Withdrawal {
+            owner,
+            review,
+            ids,
+            target: self.steer(),
+            run: self.foreground,
+            expires: Instant::now() + Duration::from_secs(300),
+        });
         Ok(review)
     }
 
@@ -375,6 +398,9 @@ impl Scheduler {
             .take()
             .filter(|pending| {
                 pending.owner == owner
+                    && pending.run == self.foreground
+                    && pending.target == self.steer()
+                    && Instant::now() < pending.expires
                     && pending.review.token == token
                     && pending.review.submission == submission
                     && pending.ids == self.asap_ids()
@@ -383,7 +409,16 @@ impl Scheduler {
         Ok(pending.ids)
     }
 
+    pub fn invalidate_review(&mut self) {
+        self.withdrawal = None;
+    }
+
+    pub fn release_group(&mut self) {
+        self.clearing = None;
+    }
+
     pub fn begin_withdrawal(&mut self, attempt: OperationId) {
+        self.invalidate_review();
         self.clearing = Some((attempt, Vec::new()));
     }
 
@@ -396,6 +431,15 @@ impl Scheduler {
     }
 
     pub fn cancellation(&self, id: u64) -> anyhow::Result<Cancellation> {
+        self.check_reserved(id)?;
+        if self.head().is_some_and(|head| head.id == id)
+            && self.discarded != Some(id)
+            && self.clearing.is_none()
+        {
+            if let Some(target) = self.steer() {
+                return Ok(Cancellation::Withdraw(target));
+            }
+        }
         ensure!(
             Some(id) != self.discarded
                 && self.queue.iter().any(|entry| entry.id == id
@@ -515,6 +559,7 @@ impl Scheduler {
     }
 
     pub fn set_foreground(&mut self, owner: Option<Attempt>) {
+        self.invalidate_review();
         self.foreground = owner;
         self.readiness.clear();
         self.deferred = None;
@@ -555,6 +600,7 @@ impl Scheduler {
     }
 
     pub fn finish_flight(&mut self) -> bool {
+        self.invalidate_review();
         self.clearing = None;
         self.admission = None;
         self.flight.take().is_some()
@@ -600,6 +646,7 @@ impl Scheduler {
     }
 
     pub fn defer_steer(&mut self, withdrawn: Option<OperationId>) -> anyhow::Result<()> {
+        self.invalidate_review();
         let reviewed = self
             .clearing
             .take()

@@ -177,7 +177,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
                 observed_revision: 0,
             },
         ),
-        (3, Refusal::Unsupported),
+        (4, Refusal::Unsupported),
     ] {
         actor.dispatch_queued().await?;
         assert!(matches!(
@@ -185,6 +185,52 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
             RuntimeCommand::Agent(AgentRequest::Steer { .. })
         ));
         let steer = actor.scheduler.steer().unwrap();
+        if sequence == 4 {
+            actor.phase(SubmissionPhase::Dispatched)?;
+            let (tx, mut replies) = mpsc::channel(16);
+            actor.subscriptions.register(7, None, None, tx, None);
+            actor.subscriptions.take_control(7)?;
+            actor
+                .message(
+                    7,
+                    ClientMessage::Act {
+                        generation: actor.subscriptions.generation(),
+                        id: 8,
+                        binding: Some(binding),
+                        action: Action::WithdrawAsap {
+                            submission: id,
+                            confirmation: None,
+                        },
+                    },
+                    None,
+                )
+                .await;
+            assert!(
+                matches!(dispatched(&mut received).await, RuntimeCommand::CancelSteer {target} if target==steer)
+            );
+            let child = actor.scheduler.withdrawal_attempt().unwrap();
+            while let Ok(msg) = replies.try_recv() {
+                assert!(!matches!(*msg, ServerMessage::Reply { .. }));
+            }
+            actor
+                .native(batch(3, vec![(child, Fact::Refused(Refusal::Unsupported))]))
+                .await?;
+            assert!(matches!(
+                *replies.try_recv()?,
+                ServerMessage::Reply {
+                    id: 8,
+                    error: Some(_)
+                }
+            ));
+            assert_eq!(
+                actor.submission_projection()[0].phase,
+                SubmissionPhase::Dispatched
+            );
+            assert_eq!(
+                actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+                2
+            );
+        }
         actor
             .native(batch(
                 sequence,
@@ -199,7 +245,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
     }
     actor
         .native(batch(
-            4,
+            5,
             vec![(prompt, ready(4)), (prompt, status(AgentStatus::Running))],
         ))
         .await?;
@@ -215,7 +261,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
     assert!(actor.scheduler.steer().is_none());
     actor
         .native(batch(
-            5,
+            6,
             vec![
                 (prompt, status(AgentStatus::Idle)),
                 (
