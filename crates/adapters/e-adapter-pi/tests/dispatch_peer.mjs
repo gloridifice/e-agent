@@ -37,6 +37,7 @@ for await (const line of input) {
       response(command, { sessionId, sessionFile, sessionName: title, isStreaming: streaming, isCompacting: !!compaction, pendingMessageCount: 0, model: {provider:'fixture', id:model}, thinkingLevel:effort });
       break;
     case 'get_messages': response(command, {messages:[]}); break;
+    case 'get_session_stats': response(command, {sessionId, cost:0.125}); break;
     case 'get_commands': response(command, {commands: [
       ...tag ? [{name:'__pie_shared_steer_v4', source:'extension'}] : [],
       {name:'fixture_title', source:'extension'},

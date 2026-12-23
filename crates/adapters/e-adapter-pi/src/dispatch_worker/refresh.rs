@@ -94,14 +94,14 @@ fn notice(
 
 fn reload(_: Context<Pi>, mut lease: OpLease<Pi, Reload>, _: Reload) -> Workflow {
     Box::pin(async move {
-        let result = execute(&mut lease)
+        let result = execute(&mut lease, true)
             .await
             .map(|()| Fact::evidence(RuntimeEventKind::NativeControlFinished));
         route::terminal(lease, result)
     })
 }
 
-pub(super) async fn execute<Q>(lease: &mut OpLease<Pi, Q>) -> Result<()> {
+pub(super) async fn execute<Q>(lease: &mut OpLease<Pi, Q>, report_acceptance: bool) -> Result<()> {
     let key = lease.key();
     let session = lease.transition(|d| d.wire.session.clone())?;
     lease.transition(|d| {
@@ -134,6 +134,9 @@ pub(super) async fn execute<Q>(lease: &mut OpLease<Pi, Q>) -> Result<()> {
     })??;
     if !handled(&reply) || failed {
         return Err(uncertain());
+    }
+    if report_acceptance {
+        lease.project(Fact::ControlAccepted)?;
     }
     let reply = route::call(lease, RpcCommand::GetState { id: None }).await?;
     let data = current_state(&reply, &session)

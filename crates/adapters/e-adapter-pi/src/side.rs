@@ -301,6 +301,15 @@ impl PreparedSideFile {
         directory: Option<std::path::PathBuf>,
         staging_root: &std::path::Path,
     ) -> Result<Option<Self>, String> {
+        Self::materialize_bounded(seed, directory, staging_root, u64::MAX).await
+    }
+
+    pub(super) async fn materialize_bounded(
+        seed: &mut SideSessionSeed,
+        directory: Option<std::path::PathBuf>,
+        staging_root: &std::path::Path,
+        capacity: u64,
+    ) -> Result<Option<Self>, String> {
         let Some(source) = seed.session_id.as_ref().map(std::path::PathBuf::from) else {
             return Ok(None);
         };
@@ -324,14 +333,34 @@ impl PreparedSideFile {
                 if std::fs::canonicalize(&directory)?.starts_with(&staging_root) {
                     return Err(std::io::Error::other("Native side directory is temporary"));
                 }
-                let mut input = std::fs::File::open(&source)?;
+                use std::io::Read;
+                let input = std::fs::File::open(&source)?;
+                let size = input.metadata()?.len();
+                if size > capacity {
+                    return Err(std::io::Error::other(
+                        "Side artifact exceeds the native history limit",
+                    ));
+                }
                 let mut output = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&destination)?;
-                let artifact = Self(Some(destination));
-                std::io::copy(&mut input, &mut output)?;
-                Ok(artifact)
+                let copied = (|| {
+                    if std::io::copy(&mut input.take(capacity.saturating_add(1)), &mut output)?
+                        != size
+                    {
+                        return Err(std::io::Error::other(
+                            "Staged Pi side artifact changed during copy",
+                        ));
+                    }
+                    output.sync_all()
+                })();
+                drop(output);
+                if let Err(error) = copied {
+                    std::fs::remove_file(&destination)?;
+                    return Err(error);
+                }
+                Ok(Self(Some(destination)))
             })();
             let _ = std::fs::remove_file(&source);
             if let Some(parent) = source.parent() {
@@ -353,9 +382,17 @@ impl PreparedSideFile {
         self.0.take();
     }
 
-    pub async fn cleanup(mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = tokio::fs::remove_file(path).await;
+    pub async fn cleanup(self) {
+        let _ = self.cleanup_verified().await;
+    }
+
+    pub(super) async fn cleanup_verified(mut self) -> std::io::Result<()> {
+        let Some(path) = self.0.take() else {
+            return Ok(());
+        };
+        match tokio::fs::remove_file(path).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
     }
 }

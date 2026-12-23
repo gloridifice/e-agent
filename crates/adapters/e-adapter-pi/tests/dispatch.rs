@@ -33,12 +33,16 @@ impl Worker {
 
     async fn launch(instance: u64, root: tempfile::TempDir, launch: PiLaunchOptions) -> Self {
         let path = root.path().join("compaction-model.json");
-        let mut runtime = PiFactory::open_dispatch_with_compaction(
+        let runtime = PiFactory::open_dispatch_with_compaction(
             Binding { instance, epoch: 1 },
             launch,
             Some(path),
         )
         .unwrap();
+        Self::ready(root, runtime).await
+    }
+
+    async fn ready(root: tempfile::TempDir, mut runtime: RuntimeHandle) -> Self {
         loop {
             match tokio::time::timeout(Duration::from_secs(8), runtime.recv())
                 .await
@@ -138,7 +142,17 @@ impl Worker {
                     }
                 }
                 RuntimeEventKind::Error(error) => {
-                    panic!("Pi worker failed: {error}; received {:?}", self.seen)
+                    let retry_kinds: Vec<_> =
+                        std::fs::read_to_string(self.root.path().join("retry-frames.jsonl"))
+                            .unwrap_or_default()
+                            .lines()
+                            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                            .map(|v| v["type"].to_string())
+                            .collect();
+                    panic!(
+                        "Pi worker failed: {error}; retry frames: {retry_kinds:?}; received {:?}",
+                        self.seen
+                    )
                 }
                 event => panic!("Unbatched live event: {event:?}"),
             }
@@ -823,10 +837,18 @@ async fn installed_worker_profile(
     shared: bool,
     bridge: Option<e_adapter_pi::process::PiAppBridge>,
 ) -> Worker {
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = installed_launch(root.path());
+    launch.shared_extension_ui = shared;
+    launch.delegated_child = delegated_child;
+    launch.app_bridge = bridge;
+    Worker::launch(1, root, launch).await
+}
+
+fn installed_launch(root: &Path) -> PiLaunchOptions {
     let package = std::env::var("EAGENT_PI_PACKAGE")
         .expect("Set EAGENT_PI_PACKAGE to Pi's installed npm package directory");
-    let root = tempfile::tempdir().unwrap();
-    let mut launch = PiLaunchOptions::for_cwd(root.path());
+    let mut launch = PiLaunchOptions::for_cwd(root);
     launch.executable = "node".into();
     launch.executable_args = vec![
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -836,16 +858,13 @@ async fn installed_worker_profile(
         package,
     ];
     launch.trust = e_adapter_pi::process::ProjectTrust::Reject;
-    launch.shared_extension_ui = shared;
-    launch.delegated_child = delegated_child;
-    launch.app_bridge = bridge;
-    launch.session_dir = Some(root.path().join("sessions"));
+    launch.session_dir = Some(root.join("sessions"));
     launch.initial_route = Some(e_runtime::agent::ModelSelection {
         provider: "dispatch-test".into(),
         model: "baseline".into(),
         reasoning_effort: Some("off".into()),
     });
-    Worker::launch(1, root, launch).await
+    launch
 }
 
 #[tokio::test]
@@ -941,6 +960,75 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     let session = std::fs::read_to_string(&sessions[0]).unwrap();
     assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
     assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_retries_natively_under_the_seeded_side_run() {
+    let root = tempfile::tempdir().unwrap();
+    let launch = installed_launch(root.path());
+    let seed = e_runtime::side::SideSessionSeed {
+        session_id: None,
+        workspace: root.path().display().to_string(),
+        model: launch.initial_route.clone(),
+        editor_text: String::new(),
+        parent_session_id: None,
+    };
+    let runtime = PiFactory::open_dispatch_seeded(
+        Binding {
+            instance: 1,
+            epoch: 1,
+        },
+        launch,
+        None,
+        seed,
+    )
+    .unwrap();
+    let mut worker = Worker::ready(root, runtime).await;
+    let workspace = worker.root.path();
+    std::fs::write(workspace.join("force-retry"), "1").unwrap();
+    std::fs::write(workspace.join("release-model"), "1").unwrap();
+    worker.send(
+        1,
+        AgentRequest::Input {
+            prompt: PromptInput::text("OWNED_NATIVE_RETRY"),
+        },
+        Target::BindingOnly,
+    );
+    worker.until(settled).await;
+    let retry = worker
+        .seen
+        .iter()
+        .filter_map(|p| match evidence(p) {
+            Some(RuntimeEventKind::Retrying(retrying)) => {
+                Some((p.key.unwrap().operation, *retrying))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(retry, vec![(OperationId(1), true), (OperationId(1), false)]);
+    let calls = std::fs::read_to_string(worker.root.path().join("model-requests.jsonl")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.contains("OWNED_NATIVE_RETRY"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        worker
+            .seen
+            .iter()
+            .filter(|p| matches!(
+                evidence(p),
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptAdmission { .. }
+                )))
+            ))
+            .count(),
+        1
+    );
+    worker.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1097,6 +1185,99 @@ async fn dispatch_installed_pi_separates_extension_confirm_and_question_from_too
             .is_some_and(|k| k.operation == OperationId(operation))
             && matches!(p.fact, Fact::ReplyWritten)));
     }
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_compacts_and_restores_the_conversation_route() {
+    use e_runtime::shared_session::NativeControl;
+    let mut worker = installed_worker(false).await;
+    let root = worker.root.path().to_owned();
+    std::fs::write(root.join("release-model"), "1").unwrap();
+    std::fs::write(root.join("no-initial-tool"), "1").unwrap();
+    for (id, text) in [
+        (1, "OLDER_COMPLETE_USER_TURN ".repeat(60)),
+        (2, "LATEST_TURN ".repeat(60)),
+    ] {
+        worker.prompt(id, &text).await;
+        worker.until(settled).await;
+    }
+    worker.authorized(
+        3,
+        RuntimeCommand::NativeControl(NativeControl::SetCompactionModel {
+            provider: "dispatch-test".into(),
+            model: "compactor".into(),
+        }),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(3))
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    worker.authorized(
+        4,
+        RuntimeCommand::NativeControl(NativeControl::Compact {
+            instructions: "Summarize the local test".into(),
+        }),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker
+        .until(|p| {
+            p.key.is_some_and(|k| k.operation == OperationId(4))
+                && matches!(evidence(p), Some(RuntimeEventKind::NativeControlFinished))
+        })
+        .await;
+    assert!(worker.seen.iter().any(|p| p.key.is_some_and(|k| k.operation == OperationId(4)) && matches!(evidence(p), Some(RuntimeEventKind::NativeCompaction(checkpoint)) if checkpoint.reusable.as_ref().is_some_and(|summary| summary.prefix.iter().any(|entry| entry.user && entry.text.contains("OLDER_COMPLETE_USER_TURN"))))));
+    let log = std::fs::read_to_string(root.join("model-requests.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 3);
+    let file = std::fs::read_dir(root.join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap();
+    assert!(std::fs::read_to_string(file).unwrap().lines().any(|line| {
+        serde_json::from_str::<Value>(line).is_ok_and(|value| {
+            value["type"] == "compaction" && value["summary"] == "LOCAL_PI_REPLY"
+        })
+    }));
+    worker.send(5, AgentRequest::ModelGet, Target::BindingOnly);
+    worker.until(|p| p.key.is_some_and(|k| k.operation == OperationId(5)) && matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Catalog(e_runtime::agent::CatalogEvent::Models {current:Some(route), ..}))) if route.model == "baseline" && route.reasoning_effort.as_deref() == Some("off"))).await;
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "installed Pi loopback only"]
+async fn dispatch_installed_pi_reconnects_its_live_mcp_server() {
+    use e_runtime::mcp::{McpEvent, McpOperation, McpRequest};
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = installed_launch(root.path());
+    launch.shared_extension_ui = true;
+    std::fs::write(root.path().join("live-mcp"), "1").unwrap();
+    let mut worker = Worker::launch(1, root, launch).await;
+    worker.authorized(
+        1,
+        RuntimeCommand::Agent(AgentRequest::Mcp(McpRequest::Action {
+            id: "reconnect".into(),
+            server: "reconnect_probe".into(),
+            operation: McpOperation::Reconnect,
+        })),
+        Target::BindingOnly,
+        Scope::Control,
+    );
+    worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Finished { id, error:None }))) if id == "reconnect")).await;
+    assert!(worker.seen.iter().any(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Mcp(McpEvent::Snapshot { id, snapshot }))) if id == "reconnect" && snapshot.servers.iter().any(|server| server.name == "reconnect_probe" && server.runtime_status.as_deref() == Some("connected")))));
+    assert_eq!(
+        std::fs::read_to_string(worker.root.path().join("mcp-connections"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
     worker.runtime.shutdown().await.unwrap();
 }
 

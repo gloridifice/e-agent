@@ -22,6 +22,7 @@ pub(super) const CANCEL: Handler<Pi, CancelQuestions> = Handler {
 #[derive(Default)]
 pub(super) struct State {
     pending: Option<Pending>,
+    retired: std::collections::VecDeque<DecisionKey>,
     serial: u64,
     refusals: std::collections::HashMap<u64, (String, bool)>,
 }
@@ -220,7 +221,15 @@ impl State {
         if self.pending.as_ref().is_none_or(|p| p.key.owner != owner) {
             return vec![];
         }
-        let key = self.pending.take().unwrap().key;
+        let pending = self.pending.take().unwrap();
+        let key = pending.key;
+        // The stream can observe terminal evidence before the writer reports flush.
+        if pending.answer.is_some() {
+            if self.retired.len() >= e_runtime::CONTROL_CAPACITY {
+                self.retired.pop_front();
+            }
+            self.retired.push_back(key.clone());
+        }
         vec![
             Effect::Close(key.clone()),
             Effect::Project(owner, agent(AgentEvent::Interaction(resolved(&key)))),
@@ -241,6 +250,10 @@ impl State {
 
     pub fn written(&mut self, key: &DecisionKey) -> Result<Vec<InteractionEvent>> {
         if self.pending.as_ref().is_none_or(|p| p.key != *key) {
+            if let Some(index) = self.retired.iter().position(|pending| pending == key) {
+                self.retired.remove(index);
+                return Ok(vec![]);
+            }
             return Err(uncertain());
         }
         self.pending = None;

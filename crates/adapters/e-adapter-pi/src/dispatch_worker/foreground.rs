@@ -75,11 +75,15 @@ struct Run {
     stop: Option<Stop>,
     native: Option<Callback>,
     retry: bool,
+    stopping_at_end: bool,
+    qualified_end: bool,
+    checkpoint: Option<RpcRecord>,
 }
 
 struct Stop {
     key: Attempt,
     verified: bool,
+    abort: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,11 +125,22 @@ impl State {
                 .as_ref()
                 .is_some_and(|run| run.key == key && run.session == session && run.stop.is_none())
     }
+    pub fn native_ended(&self, target: Target) -> bool {
+        self.current.as_ref().is_some_and(|run| {
+            run.ended.is_some()
+                && (run.key.run.map(Target::Run) == Some(target)
+                    || target == Target::Prompt(run.key.operation))
+        })
+    }
     pub fn permits_stop(&self, key: Attempt, session: &str, step: u64) -> bool {
         self.current.as_ref().is_some_and(|run| {
             run.session == session
                 && run.stop.as_ref().is_some_and(|stop| stop.key == key)
-                && (step != 1 || run.ended.is_none())
+                && (step != 1
+                    || run
+                        .stop
+                        .as_ref()
+                        .is_some_and(|stop| !stop.abort || run.ended.is_none()))
         })
     }
     pub fn steering_target(&self, key: Attempt) -> bool {
@@ -434,6 +449,9 @@ async fn start<Q>(
             stop: None,
             native: None,
             retry: false,
+            stopping_at_end: false,
+            qualified_end: domain.execution != ExecutionBoundary::Native,
+            checkpoint: None,
         });
         Ok(frame)
     });
@@ -456,7 +474,10 @@ async fn start<Q>(
             .response
     });
     match response {
-        Ok(Some(Admission::Started)) => lease.handoff(),
+        Ok(Some(Admission::Started)) => match qualify_end(&mut lease).await {
+            Ok(()) => lease.handoff(),
+            Err(error) => lease.fail(error),
+        },
         Ok(Some(Admission::Local)) => {
             let frame = lease.transition(|d| {
                 d.wire
@@ -475,6 +496,67 @@ async fn start<Q>(
         Ok(Some(Admission::Rejected)) => lease.fail(rejected("Pi rejected input before admission")),
         _ => lease.fail(uncertain()),
     }
+}
+
+async fn qualify_end<Q>(lease: &mut OpLease<Pi, Q>) -> Result<()> {
+    let key = lease.key();
+    let needs_read = lease
+        .wait_for(|state| {
+            state
+                .run
+                .current
+                .as_ref()
+                .filter(|run| run.key == key && run.ended.is_some())
+                .map(|run| !run.qualified_end && !run.stopping_at_end)
+        })
+        .await?;
+    if !needs_read {
+        return Ok(());
+    }
+    let (record, location) = lease.transition(|d| {
+        let DomainState::Foreground(domain) = d.feature else {
+            return Err(uncertain());
+        };
+        let run = domain
+            .run
+            .current
+            .as_mut()
+            .filter(|run| run.key == key)
+            .ok_or_else(uncertain)?;
+        Ok((
+            run.checkpoint.take(),
+            domain.projector.compaction_location(),
+        ))
+    })??;
+    if let Some(record) = record {
+        if let Some(crate::checkpoint::Completion::Current(evidence)) =
+            crate::checkpoint::completed(&record, location).await
+        {
+            lease.transition(|d| {
+                let DomainState::Foreground(domain) = d.feature else {
+                    return Err(uncertain());
+                };
+                let pending = domain
+                    .run
+                    .current
+                    .as_mut()
+                    .filter(|run| run.key == key)
+                    .and_then(|run| run.ended.as_mut())
+                    .ok_or_else(uncertain)?;
+                if let Some(fact) = d.wire.checkpoint(evidence) {
+                    pending.insert(0, fact);
+                }
+                Ok(())
+            })??;
+        }
+    }
+    let frame = lease.transition(|d| {
+        d.wire.frame(
+            RpcCommand::GetSessionStats { id: None },
+            Duration::from_secs(12),
+        )
+    })??;
+    lease.exchange(frame).await
 }
 
 fn response(
@@ -543,11 +625,34 @@ fn response(
                 effects.push(Effect::Project(run.key, run.admission(false)));
             }
         }
+        Some("get_session_stats") if run.ended.is_some() && !run.stopping_at_end => {
+            if domain.execution == ExecutionBoundary::Native {
+                let data = record.field("data").filter(|data| {
+                    record.bool("success") == Some(true)
+                        && data["sessionId"].as_str() == Some(&run.session)
+                });
+                if let Some(data) = data {
+                    let usd = data["cost"]
+                        .as_f64()
+                        .filter(|usd| usd.is_finite() && *usd >= 0.0);
+                    let end = run.ended.as_mut().ok_or_else(uncertain)?;
+                    end.insert(
+                        0,
+                        agent(AgentEvent::Session(SessionEvent::Cost {
+                            session_id: run.display_session.clone(),
+                            usd,
+                        })),
+                    );
+                }
+            }
+            run.qualified_end = true;
+        }
         Some("get_state") if run.response == Some(Admission::Local) => {
             let data = current_state(record, &run.session)
                 .filter(|data| route::native_idle(data))
                 .ok_or_else(uncertain)?;
             run.local_fence = true;
+            run.qualified_end = true;
             let mut end = domain
                 .projector
                 .dispatch_state(data)
@@ -623,6 +728,7 @@ fn run_notice(
         }
         "agent_settled" if run.started && run.ended.is_none() => {
             run.aborted = record.bool("aborted") == Some(true);
+            run.stopping_at_end = view.stopping();
             if !run.echo && !(run.aborted && run.stop.is_some()) {
                 return Err(uncertain());
             }
@@ -752,6 +858,9 @@ fn callback_start(
         stop: None,
         native: Some(callback),
         retry: false,
+        stopping_at_end: false,
+        qualified_end: true,
+        checkpoint: None,
     });
     Ok(vec![])
 }
@@ -851,11 +960,27 @@ fn stream(
         "extension_ui_request" | "queue_update"
     );
     let Ok(run) = owned_run(domain.run, view) else {
-        return if passive {
-            Ok(vec![])
-        } else {
-            Err(uncertain())
-        };
+        if !passive {
+            return Err(uncertain());
+        }
+        // The ledger accepts only stable binding observations without an owner.
+        let output = domain.projector.record(record.clone());
+        if !output.commands.is_empty() {
+            return Err(uncertain());
+        }
+        return Ok(output
+            .events
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    AgentEvent::Session(
+                        SessionEvent::Title(_) | SessionEvent::ExtensionStatus { .. }
+                    )
+                )
+            })
+            .map(|event| Effect::Binding(Box::new(RuntimeEventKind::Agent(event))))
+            .collect());
     };
     if run.command {
         if record.kind == "extension_error"
@@ -912,6 +1037,11 @@ fn stream(
                 run.key,
                 Fact::evidence(RuntimeEventKind::Retrying(false)),
             ));
+        }
+        "compaction_end"
+            if record.bool("aborted") == Some(false) && record.field("result").is_some() =>
+        {
+            run.checkpoint = Some(record.clone());
         }
         _ => {}
     }
@@ -989,11 +1119,13 @@ fn extension_request(
     let Ok(run) = owned_run(domain.run, view) else {
         return domain.reverse.refuse(record);
     };
+    if domain.review.tracks(record.string("id")) {
+        return Err(uncertain());
+    }
     if crate::side::is_chooser(record)
         || (!run.started && !run.command)
         || view.stopping()
         || run.ended.is_some()
-        || domain.review.tracks(record.string("id"))
     {
         return domain.reverse.refuse(record);
     }
@@ -1163,6 +1295,7 @@ impl Run {
         let stopped = stop.is_some_and(|stop| stop.verified);
         if stop.is_some() && !stopped
             || self.response.is_none()
+            || self.ended.is_some() && !self.qualified_end && !self.stopping_at_end
             || !steering.linked_ready(view, self.key)
         {
             return Ok(());
@@ -1249,7 +1382,10 @@ fn interrupt(context: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interru
                         .as_ref()
                         .filter(|run| {
                             run.key.run == key.run
-                                && (run.started || run.response == Some(Admission::Started))
+                                && (run.started
+                                    || run.response.is_some_and(|response| {
+                                        matches!(response, Admission::Started | Admission::Rejected)
+                                    }))
                         })
                         .map(|_| ())
                 })
@@ -1263,19 +1399,28 @@ fn interrupt(context: Context<Pi>, mut lease: OpLease<Pi, Interrupt>, _: Interru
                     .as_mut()
                     .filter(|run| run.key.run == key.run && run.session == d.wire.session)
                     .ok_or_else(stale)?;
+                let abort = run.ended.is_none() && run.response != Some(Admission::Rejected);
                 run.stop = Some(Stop {
                     key,
                     verified: false,
+                    abort,
                 });
-                d.wire
-                    .frame(RpcCommand::Abort { id: None }, Duration::from_secs(30))
+                let command = if abort {
+                    RpcCommand::Abort { id: None }
+                } else {
+                    RpcCommand::GetState { id: None }
+                };
+                Ok((d.wire.frame(command, Duration::from_secs(30))?, abort))
             })??;
+            let (frame, abort) = frame;
             lease.exchange(frame).await?;
-            let frame = lease.transition(|d| {
-                d.wire
-                    .frame(RpcCommand::GetState { id: None }, Duration::from_secs(30))
-            })??;
-            lease.exchange(frame).await?;
+            if abort {
+                let frame = lease.transition(|d| {
+                    d.wire
+                        .frame(RpcCommand::GetState { id: None }, Duration::from_secs(30))
+                })??;
+                lease.exchange(frame).await?;
+            }
             lease
                 .wait_for(|state| {
                     state
@@ -1331,9 +1476,10 @@ fn stop_response(
         record.string("command"),
         record.bool("success"),
     ) {
-        (1, Some("abort"), Some(true)) => {}
-        (2, Some("get_state"), Some(true))
-            if current_state(record, &run.session).is_some_and(route::native_idle) =>
+        (1, Some("abort"), Some(true)) if stop.abort => {}
+        (step, Some("get_state"), Some(true))
+            if step == if stop.abort { 2 } else { 1 }
+                && current_state(record, &run.session).is_some_and(route::native_idle) =>
         {
             stop.verified = true
         }

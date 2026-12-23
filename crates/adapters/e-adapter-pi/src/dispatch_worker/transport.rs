@@ -17,13 +17,17 @@ pub(super) async fn run(
     table: Arc<Features<Pi>>,
     mut launch: PiLaunchOptions,
     compaction_path: Option<std::path::PathBuf>,
+    seed: Option<e_runtime::side::SideSessionSeed>,
 ) -> Result<()> {
     let now = std::time::Instant::now();
     let startup = startup_budget(BackendId::Pi, now);
-    let assets = tokio::select! {
+    let (assets, seed) = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|b| *b) => return Ok(()),
-        init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Initialize, startup, now), setup(&mut launch)) => init.map_err(|_| transport_error())??,
+        init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Initialize, startup, now), async {
+            let seed = if let Some(seed) = seed { Some(prepare_seed(&mut launch, seed).await?) } else { None };
+            Ok::<_, RuntimeError>((setup(&mut launch).await?, seed))
+        }) => init.map_err(|_| transport_error())??,
     };
     let (mut child, guidance, tag) = assets;
     let (Some(mut input), Some(output), Some(mut stderr)) =
@@ -43,6 +47,7 @@ pub(super) async fn run(
         local: local.clone(),
         compaction_path,
         assets: tag.as_ref(),
+        seed,
     };
     let initialized = tokio::select! {
         biased;
@@ -126,10 +131,111 @@ async fn setup(
     Ok((process, guidance, assets))
 }
 
+enum Seed {
+    Saved(crate::session_index::SavedSession),
+    Empty(Option<String>),
+}
+
+async fn prepare_seed(
+    launch: &mut PiLaunchOptions,
+    seed: e_runtime::side::SideSessionSeed,
+) -> Result<Seed> {
+    let cwd = launch.cwd.clone();
+    let directory = launch
+        .session_dir
+        .clone()
+        .unwrap_or_else(|| crate::session_index::project_session_root(&cwd));
+    let persisted = tokio::task::spawn_blocking(move || {
+        if std::path::Path::new(&seed.workspace)
+            .canonicalize()
+            .ok()
+            .zip(cwd.canonicalize().ok())
+            .is_none_or(|(a, b)| a != b)
+        {
+            return Err(rejected("Pi side candidate workspace changed"));
+        }
+        let prepared = if let Some(reference) = seed.session_id {
+            Seed::Saved(
+                crate::session_index::verify_local_session(&directory, &cwd, &reference)
+                    .ok_or_else(|| rejected("Pi side candidate no longer verifies"))?,
+            )
+        } else {
+            let parent = seed
+                .parent_session_id
+                .map(|path| {
+                    crate::session_index::verify_local_session(&directory, &cwd, &path)
+                        .and_then(|session| session.path.to_str().map(str::to_owned))
+                        .ok_or_else(|| rejected("Pi side parent no longer verifies"))
+                })
+                .transpose()?;
+            Seed::Empty(parent)
+        };
+        Ok((prepared, seed.model))
+    })
+    .await
+    .map_err(|_| uncertain())??;
+    let (prepared, model) = persisted;
+    if let Seed::Saved(session) = &prepared {
+        launch.session = Some(session.path.to_str().ok_or_else(stale)?.to_owned());
+    }
+    if model.is_some() {
+        launch.initial_route = model;
+    }
+    Ok(prepared)
+}
+
+async fn seed_empty(
+    output: &mut tokio::process::ChildStdin,
+    reader: &mut Reader,
+    parent_session: Option<String>,
+    projector: &mut PiAdapter,
+) -> Result<Vec<AgentEvent>> {
+    let command = RpcCommand::NewChildSession {
+        id: "seed-new".into(),
+        parent_session,
+    };
+    let mut frame = serde_json::to_vec(&command).map_err(|_| transport_error())?;
+    frame.push(b'\n');
+    output
+        .write_all(&frame)
+        .await
+        .map_err(|_| transport_error())?;
+    output.flush().await.map_err(|_| transport_error())?;
+    let mut events = Vec::new();
+    loop {
+        let record = reader.next().await?;
+        if record.kind == "response" {
+            if record.string("id") != Some("seed-new")
+                || record.string("command") != Some("new_session")
+                || record.bool("success") != Some(true)
+                || record
+                    .field("data")
+                    .is_none_or(|data| data["cancelled"] != false)
+            {
+                return Err(transport_error());
+            }
+            return Ok(events);
+        }
+        if !matches!(
+            classify_notice(&record, None)?,
+            Selector::Stream | Selector::Ignored
+        ) || events.len() >= 32
+        {
+            return Err(transport_error());
+        }
+        let output = projector.record(record);
+        if !output.commands.is_empty() {
+            return Err(transport_error());
+        }
+        events.extend(output.events);
+    }
+}
+
 struct Profile<'a> {
     local: Arc<local::Local>,
     compaction_path: Option<std::path::PathBuf>,
     assets: Option<&'a Assets>,
+    seed: Option<Seed>,
 }
 
 async fn initialize(
@@ -149,7 +255,11 @@ async fn initialize(
         .unwrap_or_else(|| crate::session_index::project_session_root(&launch.cwd));
     let mut projector = PiAdapter::new(&launch.cwd, &session_root).with_ledger_owned_stats();
     projector.shared_extension_ui = launch.shared_extension_ui;
-    let mut startup_events = Vec::new();
+    let mut startup_events = if let Some(Seed::Empty(parent)) = &profile.seed {
+        seed_empty(output, reader, parent.clone(), &mut projector).await?
+    } else {
+        Vec::new()
+    };
     let mut permission_session = None;
     let mut bridge_session = None;
     let mut session = None;
@@ -228,6 +338,32 @@ async fn initialize(
                     return Err(rejected(
                         "Pi did not confirm the requested idle launch profile",
                     ));
+                }
+                match &profile.seed {
+                    Some(Seed::Empty(_)) if data["messageCount"].as_u64() != Some(0) => {
+                        return Err(uncertain())
+                    }
+                    Some(Seed::Saved(saved)) => {
+                        let reported = data["sessionFile"]
+                            .as_str()
+                            .map(std::path::PathBuf::from)
+                            .ok_or_else(uncertain)?;
+                        let expected = saved.path.clone();
+                        if saved.id != id
+                            || !tokio::task::spawn_blocking(move || {
+                                reported
+                                    .canonicalize()
+                                    .ok()
+                                    .zip(expected.canonicalize().ok())
+                                    .is_some_and(|(a, b)| a == b)
+                            })
+                            .await
+                            .map_err(|_| uncertain())?
+                        {
+                            return Err(uncertain());
+                        }
+                    }
+                    _ => {}
                 }
                 session = Some(id.to_owned());
             }
@@ -317,6 +453,7 @@ async fn initialize(
         wire: Wire {
             session,
             next_id: 0,
+            last_checkpoint: None,
         },
         execution: launch.execution,
         shared: launch.shared_extension_ui,
@@ -501,7 +638,10 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
         | "auto_retry_end"
         | "queue_update"
         | "extension_error" => Selector::Stream,
-        "tool_execution_update" => Selector::Ignored,
+        "entry_appended"
+        | "thinking_level_changed"
+        | "session_info_changed"
+        | "tool_execution_update" => Selector::Ignored,
         _ => return Err(transport_error()),
     })
 }

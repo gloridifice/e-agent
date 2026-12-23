@@ -188,17 +188,18 @@ fn prepare(
                 let (tx, rx) = oneshot::channel();
                 local.supervise(move |mut closing| async move {
                     let mut seed = seed;
-                    let artifact = match PreparedSideFile::materialize(
+                    let artifact = match PreparedSideFile::materialize_bounded(
                         &mut seed,
                         Some(directory.clone()),
                         &staging,
+                        MAX_FRAME as u64,
                     )
                     .await
                     {
                         Ok(Some(artifact)) => artifact,
                         _ => {
                             let _ = tx.send(Err(uncertain()));
-                            return;
+                            return Err(uncertain());
                         }
                     };
                     let reference = seed.session_id.unwrap();
@@ -208,9 +209,9 @@ fn prepare(
                     })
                     .await;
                     let Ok(Some(candidate)) = candidate else {
-                        artifact.cleanup().await;
+                        let removed = artifact.cleanup_verified().await;
                         let _ = tx.send(Err(uncertain()));
-                        return;
+                        return removed.map_err(|_| uncertain());
                     };
                     let (offer, mut claim) = BranchOffer::new(
                         key,
@@ -229,10 +230,10 @@ fn prepare(
                         claim.close();
                         if claimed || claim.try_recv().is_ok() {
                             artifact.commit();
-                            return;
+                            return Ok(());
                         }
                     }
-                    artifact.cleanup().await;
+                    artifact.cleanup_verified().await.map_err(|_| uncertain())
                 })?;
                 rx.await.map_err(|_| uncertain())?
             })

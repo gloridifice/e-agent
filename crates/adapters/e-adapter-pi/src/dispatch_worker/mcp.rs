@@ -39,6 +39,7 @@ pub(super) struct State {
     status: Option<(Vec<String>, String)>,
     action: Option<Action>,
     browser: Option<Pending>,
+    retired: std::collections::VecDeque<DecisionKey>,
 }
 struct Pending {
     id: String,
@@ -98,6 +99,10 @@ impl State {
         key: &DecisionKey,
     ) -> Result<Vec<e_runtime::agent::InteractionEvent>> {
         if !self.matches(key) {
+            if let Some(index) = self.retired.iter().position(|retired| retired == key) {
+                self.retired.remove(index);
+                return Ok(vec![]);
+            }
             return Err(uncertain());
         }
         self.action.as_mut().ok_or_else(uncertain)?.prompt = None;
@@ -112,13 +117,23 @@ impl State {
             return vec![];
         };
         let mut effects = Vec::new();
-        if let Some(prompt) = action.prompt.take() {
-            effects.push(Effect::Close(action.key(prompt)));
+        for request in [
+            action.prompt.take(),
+            action.opened.then(|| action.id.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let key = action.key(request);
+            if action.decision.is_some() {
+                if self.retired.len() >= e_runtime::CONTROL_CAPACITY {
+                    self.retired.pop_front();
+                }
+                self.retired.push_back(key.clone());
+            }
+            effects.push(Effect::Close(key));
         }
-        if action.opened {
-            effects.push(Effect::Close(action.key(action.id.clone())));
-            action.opened = false;
-        }
+        action.opened = false;
         effects
     }
 
@@ -492,7 +507,7 @@ fn save(
             lease.project(fact(McpEvent::Saved {
                 message: "MCP settings saved; reloading Pi resources".into(),
             }))?;
-            refresh::execute(&mut lease).await?;
+            refresh::execute(&mut lease, false).await?;
             let data = snapshot(&mut lease, &id).await?;
             publish(&mut lease, &id, data).await
         }

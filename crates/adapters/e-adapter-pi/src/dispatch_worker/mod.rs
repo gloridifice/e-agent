@@ -35,13 +35,14 @@ use crate::{
     protocol::{self, RpcCommand, RpcRecord},
 };
 
-const MAX_FRAME: usize = 8 * 1024 * 1024;
+const MAX_FRAME: usize = crate::framing::DEFAULT_MAX_RECORD_BYTES;
 const MAX_RECEIPT: usize = 2 * 1024 * 1024;
 
 pub(super) fn open(
     binding: Binding,
     launch: PiLaunchOptions,
     compaction_path: Option<std::path::PathBuf>,
+    seed: Option<e_runtime::side::SideSessionSeed>,
 ) -> Result<RuntimeHandle> {
     launch.validate_execution()?;
     if launch.app_bridge.is_some() && (!launch.shared_extension_ui || launch.delegated_child) {
@@ -49,10 +50,21 @@ pub(super) fn open(
             "Pi dispatch requires an interactive parent for the application bridge",
         ));
     }
+    if seed.is_some()
+        && (launch.execution != ExecutionBoundary::Native
+            || launch.shared_extension_ui
+            || launch.delegated_child
+            || launch.session.is_some()
+            || launch.app_bridge.is_some())
+    {
+        return Err(rejected(
+            "Pi side candidates require an independent native launch",
+        ));
+    }
     let table = table()?;
     Ok(e_runtime::spawn_dispatch_runtime(
         binding,
-        move |endpoint| transport::run(endpoint, table, launch, compaction_path),
+        move |endpoint| transport::run(endpoint, table, launch, compaction_path, seed),
     ))
 }
 
@@ -94,6 +106,7 @@ struct State {
 struct Wire {
     session: String,
     next_id: u64,
+    last_checkpoint: Option<[u8; 32]>,
 }
 
 struct Domain<'a> {
@@ -219,7 +232,9 @@ impl Protocol for Pi {
         {
             return fail("Pi direct-session control is unavailable on this binding");
         }
-        if slot == Slot::Interrupt && state.compact.finished(target) {
+        if slot == Slot::Interrupt
+            && (state.compact.finished(target) || state.run.native_ended(target))
+        {
             return Err(Refusal::Unavailable {
                 reason: HoldReason::NoForeground,
                 observed_revision: 0,
@@ -489,6 +504,20 @@ fn table() -> Result<Arc<Features<Pi>>> {
 }
 
 impl Wire {
+    fn checkpoint(&mut self, mut evidence: e_runtime::NativeCompaction) -> Option<Fact> {
+        if evidence.identity.is_some() && evidence.identity == self.last_checkpoint {
+            return None;
+        }
+        self.last_checkpoint = evidence.identity;
+        let fact = Fact::evidence(RuntimeEventKind::NativeCompaction(evidence.clone()));
+        if Pi::bytes(&fact) > MAX_RECEIPT {
+            evidence.reusable = None;
+            Some(Fact::evidence(RuntimeEventKind::NativeCompaction(evidence)))
+        } else {
+            Some(fact)
+        }
+    }
+
     fn frame(&mut self, command: RpcCommand, limit: Duration) -> Result<Frame<Pi>> {
         let mut value = serde_json::to_value(command).map_err(|_| stale())?;
         let method = value["type"].as_str().ok_or_else(stale)?;

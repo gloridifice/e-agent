@@ -1,6 +1,9 @@
 use std::{
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::{
     sync::{oneshot, watch},
@@ -10,7 +13,8 @@ use tokio::{
 use super::*;
 
 pub(super) struct Local {
-    jobs: Mutex<Option<JoinSet<()>>>,
+    jobs: Mutex<Option<JoinSet<Result<()>>>>,
+    failed: AtomicBool,
     closing: watch::Sender<bool>,
 }
 
@@ -18,15 +22,21 @@ impl Local {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             jobs: Mutex::new(Some(JoinSet::new())),
+            failed: AtomicBool::new(false),
             closing: watch::channel(false).0,
         })
     }
 
-    fn submit(&self, submit: impl FnOnce(&mut JoinSet<()>)) -> Result<()> {
+    fn submit(&self, submit: impl FnOnce(&mut JoinSet<Result<()>>)) -> Result<()> {
         let mut jobs = self.jobs.lock().map_err(|_| uncertain())?;
         let jobs = jobs.as_mut().ok_or_else(uncertain)?;
         while let Some(result) = jobs.try_join_next() {
-            result.map_err(|_| uncertain())?;
+            if !matches!(result, Ok(Ok(()))) {
+                self.failed.store(true, Ordering::Release);
+            }
+        }
+        if self.failed.load(Ordering::Acquire) {
+            return Err(uncertain());
         }
         if jobs.len() >= 32 {
             return Err(rejected("Pi local work capacity exceeded"));
@@ -43,12 +53,13 @@ impl Local {
         self.submit(|jobs| {
             jobs.spawn_blocking(move || {
                 let _ = tx.send(work());
+                Ok(())
             });
         })?;
         rx.await.map_err(|_| uncertain())?
     }
 
-    pub fn supervise<F: Future<Output = ()> + Send + 'static>(
+    pub fn supervise<F: Future<Output = Result<()>> + Send + 'static>(
         &self,
         build: impl FnOnce(watch::Receiver<bool>) -> F,
     ) -> Result<()> {
@@ -66,9 +77,9 @@ impl Local {
             .take()
             .ok_or_else(uncertain)?;
         self.closing.send_replace(true);
-        let mut ok = true;
+        let mut ok = !self.failed.load(Ordering::Acquire);
         while let Some(result) = jobs.join_next().await {
-            ok &= result.is_ok();
+            ok &= matches!(result, Ok(Ok(())));
         }
         if ok {
             Ok(())

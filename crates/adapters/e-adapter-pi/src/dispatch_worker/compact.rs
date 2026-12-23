@@ -255,18 +255,20 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
         .filter(|data| route::native_idle(data))
         .ok_or_else(uncertain)?;
     let baseline = route::selection(snapshot).ok_or_else(uncertain)?;
+    // Bare compaction still needs an owned state fence after an abort.
+    lease.restore_before_write(Restoration {
+        baseline: baseline.clone(),
+        deadline: Instant::now() + Duration::from_secs(330),
+    })?;
+    lease.transition(|d| {
+        let p = domain(d)?.state.active.as_mut().ok_or_else(uncertain)?;
+        p.original = Some(baseline.clone());
+        p.restore = Some(baseline.clone());
+        Ok(())
+    })??;
     let mut selected = true;
+    let configured = target.is_some();
     if let Some(want) = target {
-        lease.restore_before_write(Restoration {
-            baseline: baseline.clone(),
-            deadline: Instant::now() + Duration::from_secs(330),
-        })?;
-        lease.transition(|d| {
-            let p = domain(d)?.state.active.as_mut().ok_or_else(uncertain)?;
-            p.original = Some(baseline.clone());
-            p.restore = Some(baseline.clone());
-            Ok(())
-        })??;
         if want.provider != baseline.provider || want.model != baseline.model {
             let reply = call(
                 lease,
@@ -315,14 +317,10 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
         false
     };
     lease.selection_window(false)?;
-    let (restoring, location, end) = lease.transition(|d| {
+    let (location, end) = lease.transition(|d| {
         let d = domain(d)?;
         let p = d.state.active.as_mut().ok_or_else(uncertain)?;
-        Ok((
-            p.original.is_some(),
-            d.projector.compaction_location(),
-            p.end.take(),
-        ))
+        Ok((d.projector.compaction_location(), p.end.take()))
     })??;
     let completion = if compacted {
         if let Some(end) = end {
@@ -333,8 +331,8 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
     } else {
         None
     };
-    if restoring {
-        lease.wait_for_recovery().await?;
+    lease.wait_for_recovery().await?;
+    if configured {
         let route = lease.transition(|d| {
             domain(d)?
                 .state
@@ -369,7 +367,7 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
         lease,
         Stage::Verify,
         RpcCommand::GetState { id: None },
-        restoring,
+        true,
     )
     .await?;
     lease
@@ -383,9 +381,9 @@ async fn execute(lease: &mut OpLease<Pi, Compact>, instructions: String) -> Resu
         })
         .await?;
     if let Some(checkpoint::Completion::Current(completion)) = completion {
-        lease.project(Fact::evidence(RuntimeEventKind::NativeCompaction(
-            completion,
-        )))?;
+        if let Some(fact) = lease.transition(|d| d.wire.checkpoint(completion))? {
+            lease.project(fact)?;
+        }
     }
     if compacted {
         Ok(Fact::evidence(RuntimeEventKind::NativeControlFinished))
@@ -450,11 +448,17 @@ fn notice(
     if !output.commands.is_empty() {
         return Err(uncertain());
     }
-    Ok(output
-        .events
-        .into_iter()
-        .map(|event| Effect::Project(p.key, agent(event)))
-        .collect())
+    let mut effects = Effects::new();
+    if record.kind == "compaction_start" {
+        effects.push(Effect::Project(p.key, Fact::ControlAccepted));
+    }
+    effects.extend(
+        output
+            .events
+            .into_iter()
+            .map(|event| Effect::Project(p.key, agent(event))),
+    );
+    Ok(effects)
 }
 
 fn response(
@@ -480,6 +484,11 @@ fn response(
         })
     {
         return Err(uncertain());
+    }
+    if p.stage == Stage::Override && record.string("command") == Some("get_state") {
+        if let Some(data) = current_state(record, &session) {
+            d.projector.dispatch_state(data);
+        }
     }
     if p.stage == Stage::Verify {
         let data = current_state(record, &session)
