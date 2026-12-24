@@ -21,14 +21,35 @@ if (process.argv[2] === 'mcp-peer') {
     }
 }
 
-export function policyProbe(limited, workspace) {
-    const plan = limited ? ['extra', 'mcp', 'patch', 'overlay', 'grant', 'deny'] : ['write', 'manual', 'automatic', 'again'];
+export function policyProbe(mode, workspace) {
+    const limited = mode === 'policy-limited';
+    const full = ['danger-full-access', 'on-request', 'user'];
+    const manual = ['read-only', 'on-request', 'user'];
+    const { plan, config, expected } = {
+        policy: {
+            plan: ['write', 'manual', 'automatic', 'again'],
+            config: 'approvals_reviewer = "user"\n[windows]\nsandbox = "unelevated"',
+            expected: [full, manual, ['read-only', 'on-request', 'auto_review'], full],
+        },
+        'policy-explicit': {
+            plan: ['manual', 'again'],
+            config: 'approval_policy = "on-request"',
+            expected: [manual, full],
+        },
+        'policy-limited': {
+            plan: ['extra', 'mcp', 'patch', 'overlay', 'grant', 'deny'],
+            config: 'sandbox_mode = "read-only"\napproval_policy = "on-request"',
+            expected: Array(6).fill(manual),
+        },
+        'policy-never': {
+            plan: ['blocked'],
+            config: 'approval_policy = "never"',
+            expected: [['read-only', 'never', 'user']],
+        },
+    }[mode];
     let turn = 0, pending = false;
     return {
-        config: limited ? `sandbox_mode = "read-only"
-approval_policy = "on-request"` : `approvals_reviewer = "user"
-[windows]
-sandbox = "unelevated"`,
+        config,
         features: limited ? 'exec_permission_approvals = true\nrequest_permissions_tool = true' : '',
         mcp: limited ? `[mcp_servers.probe]
 command = ${JSON.stringify(process.execPath)}
@@ -47,17 +68,24 @@ omit_tools_from = ["code_mode", "deferred"]` : '',
                 if (processError) throw new Error(`${text}: ${processError}`);
                 if (text === 'mcp') assert(output.includes('mcp-ok'), 'MCP peer did not execute');
                 else if (text === 'patch') assert(output.includes('Exit code: 0'), 'patch failed');
-                else if (text === 'grant') {
+                else if (text === 'blocked') {
+                    assert(!output.includes('probe-ok') && /approval policy is Never/i.test(output), 'expected native Never refusal');
+                    console.log('blocked: native Never rejected escalation');
+                } else if (text === 'grant') {
                     const grant = JSON.parse(result.output);
                     assert(grant.scope === 'turn' && grant.permissions.file_system?.write?.[0] === workspace, 'missing scoped grant');
                 } else if (text === 'deny') assert(!output.includes('probe-ok') && /reject|declin|denied/i.test(output), 'missing explicit rejection');
-                else assert(output.includes('probe-ok') && output.includes('exited with code 0'), 'command did not succeed');
+                else {
+                    if (/approval policy is Never/i.test(output)) throw new Error(`${text}: native Never rejected escalation`);
+                    assert(output.includes('probe-ok') && output.includes('exited with code 0'), `${text}: command did not succeed`);
+                    console.log(`${text}: PowerShell exit 0, probe-ok`);
+                }
             } else if (!['manual', 'automatic'].includes(text)) {
                 pending = true;
                 const permissions = { network: { enabled: false }, file_system: { write: [workspace] } };
                 const command = { login: false, cmd: `Write-Output probe-ok; Set-Content -Path ${text}.txt -Value probe-ok` };
                 if (text === 'overlay') Object.assign(command, { sandbox_permissions: 'with_additional_permissions', additional_permissions: permissions });
-                else if (limited) Object.assign(command, { sandbox_permissions: 'require_escalated', justification: 'probe' });
+                else if (text !== 'write') Object.assign(command, { sandbox_permissions: 'require_escalated', justification: 'probe' });
                 const id = `resp_${turn}`;
                 const call = { id: `fc_${turn}`, type: 'function_call', call_id, status: 'completed' };
                 const item = text === 'patch' ? { ...call, type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Add File: patch.txt\n+probe-ok\n*** End Patch' }
@@ -86,9 +114,7 @@ omit_tools_from = ["code_mode", "deferred"]` : '',
                     if (type === 'turn_context') contexts.push([payload.sandbox_policy.type, payload.approval_policy, payload.approvals_reviewer]);
                 }
             }
-            const full = ['danger-full-access', 'never', 'user'];
-            const manual = ['read-only', 'on-request', 'user'];
-            assert.deepEqual(contexts, limited ? plan.map(() => manual) : [full, manual, ['read-only', 'on-request', 'auto_review'], full]);
+            assert.deepEqual(contexts, expected);
             console.log('Native turn contexts:', contexts);
         },
     };

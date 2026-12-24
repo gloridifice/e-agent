@@ -494,7 +494,12 @@ fn respond<Q: Send + 'static>(
             })?
         })();
         match result {
-            Ok(bytes) => lease.reply_once(bytes, Instant::now() + RPC_TIMEOUT).await,
+            Ok(bytes) => {
+                if let Some(binding) = binding.filter(|_| crate::policy::trace_enabled()) {
+                    eprintln!("codex policy binding={}:{} operation={} tool_reply_prepared approve={approve}", binding.instance, binding.epoch, lease.key().operation.0);
+                }
+                lease.reply_once(bytes, Instant::now() + RPC_TIMEOUT).await
+            }
             Err(error) => lease.fail(error),
         }
     })

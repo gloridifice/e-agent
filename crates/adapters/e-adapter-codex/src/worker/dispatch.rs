@@ -422,6 +422,8 @@ async fn run(
     };
     let (writer, mut reader, process, startup_last_id) = wire.into_dispatch();
     let shutdown = endpoint.shutdown.clone();
+    let trace = crate::policy::trace_enabled();
+    let binding = launch.binding;
     sdk::Driver::new(BackendId::Codex, endpoint, table, state)
         .run(
             writer,
@@ -438,10 +440,25 @@ async fn run(
                             },
                             Message::Reply(result),
                         ),
-                        Frame::Request { id, method, params } => Incoming::Reverse(
-                            vec![Selector::Reverse],
-                            Message::Reverse { id, method, params },
-                        ),
+                        Frame::Request { id, method, params } => {
+                            if trace {
+                                let kind = match method.as_str() {
+                                    "item/commandExecution/requestApproval" => "command",
+                                    "item/fileChange/requestApproval" => "file",
+                                    "item/permissions/requestApproval" => "permissions",
+                                    interaction::mcp::METHOD => "elicitation",
+                                    _ => "other",
+                                };
+                                eprintln!(
+                                    "codex policy binding={}:{} reverse={kind}",
+                                    binding.instance, binding.epoch
+                                );
+                            }
+                            Incoming::Reverse(
+                                vec![Selector::Reverse],
+                                Message::Reverse { id, method, params },
+                            )
+                        }
                         Frame::Notification { method, mut params } => {
                             match method.as_str() {
                                 "item/started" | "item/completed" => {

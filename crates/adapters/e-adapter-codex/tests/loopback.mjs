@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { respond } from '../../../../tools/acceptance/codex.mjs';
 
-// On Windows, pass the codex_native executable and policy or policy-limited.
+// On Windows, pass the codex_native executable and a policy case.
 const mode = process.argv[3];
-if (mode && (process.platform !== 'win32' || !['policy', 'policy-limited'].includes(mode))) throw new Error('Expected Windows policy or policy-limited');
+const cases = ['policy', 'policy-explicit', 'policy-limited', 'policy-never'];
+if (mode && (process.platform !== 'win32' || !cases.includes(mode))) throw new Error(`Expected Windows case: ${cases.join(', ')}`);
 const executable = resolve(process.argv[2]);
 const root = await mkdtemp(join(tmpdir(), 'e-codex-loopback-'));
 const home = join(root, 'home');
-const probe = mode && (await import('./policy-loopback.mjs')).policyProbe(mode === 'policy-limited', join(root, 'work'));
+const probe = mode && (await import('./policy-loopback.mjs')).policyProbe(mode, join(root, 'work'));
 let count = 0;
 let failure;
 const server = createServer(async (req, res) => {
@@ -73,10 +74,15 @@ ${probe?.mcp ?? ''}
 `);
     const env = {};
     if (probe) {
-        for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP', 'LOCALAPPDATA',
-            'APPDATA', 'USERPROFILE', 'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'ProgramData', 'PSModulePath']) {
+        for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP',
+            'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'ProgramData', 'PSModulePath']) {
             if (process.env[name]) env[name] = process.env[name];
         }
+        env.HOME = env.USERPROFILE = join(root, 'profile');
+        env.APPDATA = join(env.USERPROFILE, 'AppData', 'Roaming');
+        env.LOCALAPPDATA = join(env.USERPROFILE, 'AppData', 'Local');
+        await mkdir(env.APPDATA, { recursive: true });
+        await mkdir(env.LOCALAPPDATA, { recursive: true });
         env.EAGENT_CODEX_POLICY_TRACE = '1';
     } else {
         for (const name of Object.keys(process.env)) {

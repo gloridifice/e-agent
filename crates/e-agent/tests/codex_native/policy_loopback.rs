@@ -64,6 +64,10 @@ pub(super) async fn run() {
             (Full, "grant"),
             (Manual, "deny"),
         ]
+    } else if config.contains("approval_policy = \"never\"") {
+        &[(Full, "blocked")]
+    } else if config.contains("approval_policy = \"on-request\"") {
+        &[(Manual, "manual"), (Full, "again")]
     } else {
         &[
             (Full, "write"),
