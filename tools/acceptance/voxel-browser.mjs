@@ -48,7 +48,38 @@ export async function serveGame(workspace, deps) {
   });
 }
 
+const hostedTools = new Set(['browser_navigate', 'browser_navigate_back', 'browser_snapshot',
+  'browser_take_screenshot', 'browser_click', 'browser_press_key', 'browser_drag', 'browser_hover',
+  'browser_tabs', 'browser_wait_for', 'browser_console_messages', 'browser_network_requests', 'browser_resize', 'browser_close']);
+const shots = ['01-before.png', '02-built.png', '03-reset.png'];
+
+function allowsHostedCall(call, args, urls) {
+  if (!hostedTools.has(call.name) || call.navigation === false) return false;
+  if (args?.url !== undefined && !urls.includes(args.url)) return false;
+  if (call.name === 'browser_take_screenshot') {
+    return !!call.screenshot && (args.type === undefined || args.type === 'png');
+  }
+  return args?.filename === undefined;
+}
+
+function scopeTools(tools, urls) {
+  const allowed = tools.filter(t => hostedTools.has(t.name));
+  for (const tool of allowed) {
+    const schema = tool.inputSchema, fields = schema.properties;
+    if (fields.url) fields.url.enum = urls;
+    if (tool.name === 'browser_take_screenshot') {
+      fields.filename = { type: 'string', enum: shots, description: 'Required QA evidence filename.' };
+      fields.type.enum = ['png'];
+      schema.required = [...new Set([...(schema.required ?? []), 'filename'])];
+    } else {
+      delete fields.filename;
+    }
+  }
+  return allowed;
+}
+
 export async function startMcp({ deps, workspace, output, origin, log, retain, signal, setup = false }) {
+  const urls = [origin, `${origin}/`];
   const cli = join(deps, 'node_modules/@playwright/mcp/cli.js');
   const nonce = randomBytes(16).toString('hex');
   const path = `/mcp/${nonce}`;
@@ -107,18 +138,16 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               Object.hasOwn(message, 'result') === Object.hasOwn(message, 'error')) return res.writeHead(400).end();
             log('client_response', { error: Object.hasOwn(message, 'error') });
           } else {
-            const name = message.method === 'tools/call' && /^browser_[a-z0-9_]{1,80}$/.test(message.params?.name) ? message.params.name : undefined;
+            const name = message.method === 'tools/call' && typeof message.params?.name === 'string'
+              && /^browser_[a-z0-9_]{1,80}$/.test(message.params.name) ? message.params.name : undefined;
             const args = message.params?.arguments;
             call = { ordinal: ++seq, id: message.id ?? null, method: message.method, name, connection: connectionNumber(req.headers['mcp-session-id']),
               // Do not retain arbitrary source, query strings, paths, headers or tool outputs.
-              navigation: name === 'browser_navigate' ? args?.url === `${origin}/` || args?.url === origin : undefined,
-              screenshot: name === 'browser_take_screenshot' && /^(01-before|02-built|03-reset)\.png$/.test(args?.filename ?? '') ? args.filename : undefined };
+              navigation: name === 'browser_navigate' ? urls.includes(args?.url) : undefined,
+              screenshot: name === 'browser_take_screenshot' && shots.includes(args?.filename) ? args.filename : undefined };
             calls.push(call);
             log('request', call);
-            if (message.method === 'tools/call' && (!name || (!setup &&
-              (!/^browser_(navigate|navigate_back|snapshot|take_screenshot|click|press_key|drag|hover|tabs|wait_for|console_messages|network_requests|resize|close)$/.test(name)
-                || (name === 'browser_navigate' && !call.navigation)
-                || (name === 'browser_take_screenshot' && !call.screenshot))))) {
+            if (message.method === 'tools/call' && (!name || (!setup && !allowsHostedCall(call, args, urls)))) {
               call.success = false;
               log('blocked_tool', call);
               return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Tool or arguments outside QA browser scope' } }));
@@ -131,7 +160,9 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
       const peer = request({ host, port: upstream, method: req.method, path: '/mcp', headers }, other => {
         if (!call || other.statusCode >= 400) log('http_status', { method: req.method, status: other.statusCode,
           sessionHeader: headers['mcp-session-id'] != null, ordinal: call?.ordinal });
-        res.writeHead(other.statusCode, other.headers);
+        // Only the pinned server's finite inventory reply needs buffering before delivery.
+        const scopeList = !setup && call?.method === 'tools/list' && call.id != null && other.statusCode === 200;
+        if (!scopeList) res.writeHead(other.statusCode, other.headers);
         let size = 0;
         const response = [];
         other.on('data', chunk => {
@@ -143,7 +174,8 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
           try {
             if (size > cap) throw Error('response cap');
             const payload = Buffer.concat(response).toString('utf8');
-            const replies = (other.headers['content-type'] ?? '').includes('text/event-stream')
+            const sse = (other.headers['content-type'] ?? '').includes('text/event-stream');
+            const replies = sse
               ? payload.split(/\r?\n\r?\n/).map(part => part.split(/\r?\n/).filter(line => line.startsWith('data:'))
                 .map(line => line.slice(5).trimStart()).join('\n')).filter(Boolean).map(line => JSON.parse(line))
               : [JSON.parse(payload)];
@@ -156,6 +188,14 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               call.server = reply.result?.serverInfo?.name;
               call.connection = connectionNumber(other.headers['mcp-session-id']);
             }
+            if (scopeList) {
+              if (replies.length !== 1) throw Error('unexpected inventory stream');
+              if (reply.result) reply.result.tools = scopeTools(reply.result.tools, urls);
+              const body = JSON.stringify(reply);
+              const headers = { ...other.headers };
+              delete headers['content-length'];
+              res.writeHead(other.statusCode, headers).end(sse ? `event: message\ndata: ${body}\n\n` : body);
+            }
             if (call.method === 'tools/list') call.tools = reply.result?.tools?.map(t => t.name).filter(n => /^browser_[a-z0-9_]+$/.test(n));
             if (call.name === 'browser_console_messages') {
               const summary = reply.result?.content?.map(c => c.type === 'text' ? c.text : '').join('\n');
@@ -167,10 +207,14 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               retain(call.screenshot, png, call.ordinal);
             }
             log('result', call);
-          } catch { call.success = false; log('unusable_result', { ordinal: call.ordinal, id: call.id, status: other.statusCode }); }
+          } catch {
+            if (scopeList && !res.headersSent) res.writeHead(502).end();
+            call.success = false;
+            log('unusable_result', { ordinal: call.ordinal, id: call.id, status: other.statusCode });
+          }
         });
         other.on('error', () => { if (call) call.success = false; log('upstream_error', { ordinal: call?.ordinal }); res.destroy(); });
-        other.pipe(res);
+        if (!scopeList) other.pipe(res);
       });
       peer.on('error', () => { if (call) call.success = false; log('proxy_error', { ordinal: call?.ordinal }); if (!res.headersSent) res.writeHead(502); res.end(); });
       res.on('close', () => { if (!res.writableFinished) peer.destroy(); });
