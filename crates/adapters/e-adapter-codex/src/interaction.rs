@@ -82,59 +82,27 @@ pub(crate) fn one_time_callback(
     if supplied("environmentId") && (!local_environment || params["environmentId"] != "local") {
         return None;
     }
-    let (action, capability, label, allowed_extras): (_, _, _, &[_]) = match method {
+    let (action, capability, label) = match method {
         "item/commandExecution/requestApproval" => {
             command_kind(params)?;
             (
                 ApprovalAction::Command,
                 ToolCapability::Command,
                 "Codex one-time execution request",
-                &[
-                    "command",
-                    "environmentId",
-                    "cwd",
-                    "kind",
-                    "approvalId",
-                    "commandActions",
-                    "availableDecisions",
-                    "additionalPermissions",
-                    "networkApprovalContext",
-                    "proposedExecpolicyAmendment",
-                    "proposedNetworkPolicyAmendments",
-                ],
             )
         }
         mcp::METHOD => (
             ApprovalAction::Permission,
             ToolCapability::Generic,
             "Codex one-time MCP tool request",
-            &[
-                "mode",
-                "serverName",
-                "environmentId",
-                "message",
-                "_meta",
-                "requestedSchema",
-            ],
         ),
         "item/fileChange/requestApproval" if !supplied("grantRoot") => (
             ApprovalAction::FileChange,
             ToolCapability::Edit,
             "Codex one-time file request",
-            &[],
         ),
         _ => return None,
     };
-    if params.as_object()?.iter().any(|(name, value)| {
-        !value.is_null()
-            && !matches!(
-                name.as_str(),
-                "threadId" | "turnId" | "itemId" | "startedAtMs" | "reason"
-            )
-            && !allowed_extras.contains(&name.as_str())
-    }) {
-        return None;
-    }
     optional_text(params, "reason")?;
     if method == mcp::METHOD {
         params["serverName"].as_str()?;

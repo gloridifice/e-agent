@@ -354,8 +354,9 @@ pub(super) fn mcp_reviews(thread: &str) {
         emit(json!({"id":id,"method":"mcpServer/elicitation/request","params":params}))
     };
     let params = json!({"threadId":thread,"turnId":"turn","serverName":"fixture","environmentId":null,
-        "mode":"form","message":"Approve?","requestedSchema":{"type":"object","properties":{}},
-        "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"opaque","tool_params":{"target":"exact"}}});
+        "mode":"form","message":"Approve?","future_hint":true,"requestedSchema":{"type":"object","properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"opaque","tool_params":{"target":"exact"},
+            "future_extension":{"display":"opaque"}}});
     request(211, params.clone());
     start("mcp-1");
     let mut different = params.clone();

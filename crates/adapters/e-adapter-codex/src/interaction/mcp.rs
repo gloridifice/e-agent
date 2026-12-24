@@ -90,21 +90,7 @@ impl Calls {
         {
             return Err("Codex did not supply an input-free MCP tool approval form");
         }
-        if meta.as_object().is_none_or(|m| {
-            m.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "codex_approval_kind"
-                        | "tool_name"
-                        | "tool_annotations"
-                        | "tool_description"
-                        | "tool_params"
-                        | "tool_params_display"
-                )
-            })
-        }) {
-            return Err("Codex supplied unsupported MCP approval metadata");
-        }
+        // Codex can extend _meta without changing the approval kind or call identity.
         let expected = identity(
             &params["serverName"],
             &params["environmentId"],
