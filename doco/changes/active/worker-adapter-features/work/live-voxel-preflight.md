@@ -1,5 +1,7 @@
 # Live voxel audit runner handoff
 
+> Historical round 1 runbook. All six original claims are spent. Do not execute its old plans or commands; the authorized follow-up uses the [separate round 2 gate and runbook](live-voxel-round2.md).
+
 No hosted prompt was sent during either preparation phase. The intervening Antigravity and DSH attempts both failed and exhausted their claims. Keep the tracked change active. This setup does not certify an adapter, a subscription, a paid inference request or a rendered game.
 
 ## Runbook

@@ -1,5 +1,7 @@
 # Proposed live Desktop and Playwright MCP audit
 
+> The scope and verdict rules below still apply to the authorized [second round](live-voxel-round2.md). Round 1's claims and evidence remain unchanged.
+
 This plan is separate from the no-cost S01–S25 audit. Antigravity and DSH used their one hosted attempt each; both failed. Keep those claims and evidence unchanged. The other four rows are tracked separately in the [runner handoff](live-voxel-preflight.md). Neither a detached MCP listing nor a rehearsal is hosted acceptance. Test only the requested routes; no default or alternative on mismatch.
 
 ## Scope to authorize
