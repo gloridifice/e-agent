@@ -175,7 +175,7 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
     const px = n => Math.round(n * desk.ready.scale);
     const key = key => desk.send({ op: 'key', key });
     const text = text => desk.send({ op: 'text', text });
-    const shot = async label => frame.add('desktop', label, await desk.shot());
+    const shot = async (label, settleMs = 0) => frame.add('desktop', label, await desk.shot(settleMs));
     const observe = () => desk.send({ op: 'observe' });
     const first = await observe();
     await shot('initial');
@@ -201,18 +201,18 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
     };
     selected = await wait(s => s.key !== first.key && s.chat?.connected && s.chat.controller && s.chat.draft != null);
     check(realpathSync(selected.chat.cwd) === workspace && lines(join(home, 'desktop.jsonl')).some(r => r.event === 'folder_picked'), 'explicit workspace selection not observed');
-    await shot('workspace-selected');
+    await shot('workspace-selected', 250);
     const mark = selected.marks.find(([letter, r]) => letter === row.mark && sameRoute(r, result.requested));
     check(mark, 'exact route missing from picker');
     await key('ctrl-l');
     await wait(s => s.models);
-    await shot('route-picker');
+    await shot('route-picker', 250);
     await key(row.mark);
     await wait(s => !s.menu && sameRoute(s.chat?.selection, result.requested));
     await text('/permissions');
     await key('enter');
     await wait(s => s.menu && !s.models);
-    await shot('permissions-picker');
+    await shot('permissions-picker', 250);
     await key('down');
     await key('enter');
     await wait(s => !s.menu && s.chat?.permissions?.session === 'full');
@@ -237,7 +237,9 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
         result.confirmed = s.chat.route;
         check(!s.chat.queued && !s.chat.children && !s.chat.tools.some(t => t.success === false), 'failed tool or unexpected work');
         if (rehearsal) check(s.chat.answers[0].trim() === 'QA_0123456ABCDE', 'wrong loopback receipt');
-        await shot('final-rendered-markdown');
+        await shot('final-rendered-markdown', 900);
+        const settled = await wait(view => !view.chat.busy && view.chat.answers.length);
+        check(settled.chat.id === selected.chat.id && sameRoute(settled.chat.route, result.requested), 'final frame lost settled conversation');
         break;
       }
       await sleep(220, null, { signal });

@@ -41,7 +41,7 @@ pub fn pi_config(cwd: &Path) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-pub(crate) fn reserve_launch(cwd: &Path, trusted: bool) -> std::io::Result<()> {
+pub fn reserve_launch(cwd: &Path, trusted: bool) -> std::io::Result<()> {
     use std::{io, sync::Mutex};
     static STARTS: Mutex<usize> = Mutex::new(0);
     if workspace(cwd).is_none() {
@@ -59,7 +59,7 @@ pub(crate) fn reserve_launch(cwd: &Path, trusted: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn spawned(cwd: &Path, program: &std::ffi::OsStr, pid: Option<u32>, trusted: bool) {
+pub fn spawned(cwd: &Path, program: &std::ffi::OsStr, pid: Option<u32>, trusted: bool) {
     use std::io::Write;
     let Some(workspace) = workspace(cwd) else {
         return;

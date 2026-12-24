@@ -60,8 +60,12 @@ impl Process {
             .kill_on_drop(true);
         #[cfg(unix)]
         let child = cmd.process_group(0).spawn()?;
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        e_agent_adapter::acceptance::reserve_launch(cwd, false)?;
         #[cfg(windows)]
         let (child, tree) = platform::spawn(cmd)?;
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        e_agent_adapter::acceptance::spawned(cwd, executable.as_os_str(), child.id(), false);
         Ok(Self {
             #[cfg(windows)]
             tree,
