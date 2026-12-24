@@ -48,13 +48,13 @@ try {
     const base = `http://127.0.0.1:${server.address().port}`;
     await mkdir(home);
     await writeFile(join(home, 'config.toml'), `
-${probe?.config ?? ''}
 model = "gpt-5.5"
 model_provider = "offline"
 openai_base_url = "${base}/v1"
 chatgpt_base_url = "${base}"
 cli_auth_credentials_store = "file"
 check_for_update_on_startup = false
+${probe?.config ?? ''}
 [analytics]
 enabled = false
 [skills]

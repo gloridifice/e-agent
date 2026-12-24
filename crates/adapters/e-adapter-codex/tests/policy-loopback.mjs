@@ -26,7 +26,9 @@ export function policyProbe(limited, workspace) {
     let turn = 0, pending = false;
     return {
         config: limited ? `sandbox_mode = "read-only"
-approval_policy = "on-request"` : '',
+approval_policy = "on-request"` : `approvals_reviewer = "user"
+[windows]
+sandbox = "unelevated"`,
         features: limited ? 'exec_permission_approvals = true\nrequest_permissions_tool = true' : '',
         mcp: limited ? `[mcp_servers.probe]
 command = ${JSON.stringify(process.execPath)}
@@ -41,6 +43,8 @@ omit_tools_from = ["code_mode", "deferred"]` : '',
                 const result = input.find(i => i.type === (text === 'patch' ? 'custom_tool_call_output' : 'function_call_output') && i.call_id === call_id);
                 assert(result, 'missing tool outcome');
                 const output = JSON.stringify(result.output);
+                const processError = output.match(/CreateProcessAsUserW failed: \d+/)?.[0];
+                if (processError) throw new Error(`${text}: ${processError}`);
                 if (text === 'mcp') assert(output.includes('mcp-ok'), 'MCP peer did not execute');
                 else if (text === 'patch') assert(output.includes('Exit code: 0'), 'patch failed');
                 else if (text === 'grant') {
