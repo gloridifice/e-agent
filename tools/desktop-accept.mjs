@@ -169,9 +169,12 @@ async function runCase(c, summary, dir, signal) {
   const row = { id: c.id, status: 'running', confirmed: [], requested: c.policy };
   summary.results.push(row);
   const proof = evidence(dir, row, hosted);
-  const home = mkdtempSync(join(tmpdir(), 'e-desktop-case-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'e-qa-'));
+  // Desktop requires the case home directly under TEMP. Native helpers also write alongside it.
+  const home = join(scratch, 'e-desktop-case-home');
   const cwd = join(home, 'work');
   const env = hosted ? desktopEnv() : isolated(home);
+  env.TEMP = env.TMP = scratch;
   env.EAGENT_CONFIG_DIR = join(home, 'config');
   env.EAGENT_ACCEPTANCE_FRAMES = home;
   let stop, desk;
@@ -185,6 +188,7 @@ async function runCase(c, summary, dir, signal) {
     ledger: () => JSON.parse(exec(exe, ['--ledger'], { cwd, env, timeout: 5000 })),
   };
   try {
+    mkdirSync(home);
     mkdirSync(cwd);
     ctx.step('launch');
     if (demo) {
@@ -256,13 +260,13 @@ async function runCase(c, summary, dir, signal) {
       }
     }
     try {
-      await rm(home, { recursive: true, force: true, maxRetries: 12 });
+      await rm(scratch, { recursive: true, force: true, maxRetries: 12 });
       row.cleanup = true;
     } catch (error) {
       row.cleanup = false;
       row.status = 'fail';
       row.reason = [row.reason, 'scratch cleanup failed'].filter(Boolean).join('; ');
-      console.error('Inspect scratch:', home, error.code, error.syscall);
+      console.error('Inspect scratch:', scratch, error.code, error.syscall);
     }
     try {
       proof.finish();
