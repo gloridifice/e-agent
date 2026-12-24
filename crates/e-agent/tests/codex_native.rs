@@ -29,6 +29,8 @@ use serde_json::{json, Value};
 
 #[path = "codex_native/idle_shutdown.rs"]
 mod idle_shutdown;
+#[path = "codex_native/policy_loopback.rs"]
+mod policy_loopback;
 #[path = "codex_native/shared_children.rs"]
 mod shared_children;
 #[path = "codex_native/shared_mcp.rs"]
@@ -85,6 +87,8 @@ async fn main() {
         server();
     } else if mode.as_deref() == Some("--mode") {
         shared_routes::native_pi(&std::env::args().collect::<Vec<_>>());
+    } else if mode.as_deref() == Some("policy-loopback") {
+        policy_loopback::run().await;
     } else if mode.as_deref() == Some("permissions") {
         shared_children::unattended().await;
         lifecycle().await;
@@ -1447,6 +1451,7 @@ fn server() {
     let mut result_turns = 0;
     let mut mcp_reloaded = false;
     let mut decision_scope = "";
+    let mut unattended_replies = std::collections::HashSet::new();
     let mut managed_bridge = Value::Null;
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
     let callback_fixture = std::path::Path::new("callback-fixture").exists();
@@ -1709,6 +1714,34 @@ fn server() {
                         json!({"id":205,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"opaque","kind":"new-native-operation","availableDecisions":["accept","decline","acceptForSession"]}}),
                     );
                     emit(
+                        json!({"id":206,"method":"item/commandExecution/requestApproval","params":{
+                            "threadId":thread,"turnId":"turn","itemId":"net","kind":"command",
+                            "networkApprovalContext":{"host":"fixture.invalid","protocol":"https"},
+                            "availableDecisions":["accept","acceptForSession","cancel"],
+                            "proposedNetworkPolicyAmendments":[{"host":"fixture.invalid","action":"allow"}]
+                        }}),
+                    );
+                    emit(
+                        json!({"id":207,"method":"item/commandExecution/requestApproval","params":{
+                            "threadId":thread,"turnId":"turn","itemId":"cmd","kind":"writeStdin","approvalId":"stdin-once"
+                        }}),
+                    );
+                    emit(
+                        json!({"id":208,"method":"item/fileChange/requestApproval","params":{
+                            "threadId":thread,"turnId":"turn","itemId":"file","grantRoot":null
+                        }}),
+                    );
+                    emit(
+                        json!({"id":209,"method":"item/fileChange/requestApproval","params":{
+                            "threadId":thread,"turnId":"turn","itemId":"root","grantRoot":cwd
+                        }}),
+                    );
+                    emit(
+                        json!({"id":217,"method":"item/commandExecution/requestApproval","params":{
+                            "threadId":thread,"turnId":"turn","itemId":"cmd","kind":"writeStdin","approvalId":"stdin-once"
+                        }}),
+                    );
+                    emit(
                         json!({"id":203,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"unknown","command":"PRIVATE_NO_CWD"}}),
                     );
                     continue;
@@ -1922,16 +1955,25 @@ fn server() {
             None if queue_fixture && id == shared_queue::REVIEW => {
                 shared_queue::native_decision(&thread, &msg["result"]);
             }
-            None if id == 201 || id == 205 => {
-                assert_eq!(msg["result"], json!({"decision":"accept"}))
-            }
-            None if id == 202 => assert_eq!(
-                msg["result"],
-                json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
-            ),
-            None if id == 204 => assert_eq!(msg["result"], json!({"decision":"decline"})),
-            None if id == 203 => {
-                assert_eq!(msg["result"], json!({"decision":"accept"}));
+            None if matches!(id.as_u64(), Some(201..=217)) => {
+                let callback = id.as_u64().unwrap();
+                assert!(unattended_replies.insert(callback));
+                let expected = match callback {
+                    201 | 203 | 205..=208 => json!({"decision":"accept"}),
+                    202 => json!({"permissions":{"network":{"enabled":true}},"scope":"turn"}),
+                    204 | 209 | 217 => json!({"decision":"decline"}),
+                    210 => json!({"action":"accept","content":{},"_meta":null}),
+                    211..=216 => json!({"action":"decline","content":null,"_meta":null}),
+                    _ => unreachable!(),
+                };
+                assert_eq!(msg["result"], expected, "wrong reply to {callback}");
+                if unattended_replies.len() == 10 {
+                    // Keep each group below the independent refusal lane's capacity.
+                    shared_children::mcp_reviews(&thread);
+                }
+                if unattended_replies.len() < 17 {
+                    continue;
+                }
                 if decision_scope == "parent" {
                     shared_children::unattended_child(&managed_bridge);
                 }

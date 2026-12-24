@@ -340,6 +340,45 @@ pub(super) async fn callback_delegation() {
     server.kill().await.unwrap();
 }
 
+pub(super) fn mcp_reviews(thread: &str) {
+    let start = |id| {
+        notify(
+            "item/started",
+            json!({"threadId":thread,"turnId":"turn","item":{
+                "type":"mcpToolCall", "id":id, "server":"fixture", "tool":"opaque", "status":"inProgress",
+                "arguments":{"target":"exact"},"environmentId":null
+            }}),
+        )
+    };
+    let request = |id, params| {
+        emit(json!({"id":id,"method":"mcpServer/elicitation/request","params":params}))
+    };
+    let params = json!({"threadId":thread,"turnId":"turn","serverName":"fixture","environmentId":null,
+        "mode":"form","message":"Approve?","requestedSchema":{"type":"object","properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"opaque","tool_params":{"target":"exact"}}});
+    request(211, params.clone());
+    start("mcp-1");
+    let mut different = params.clone();
+    different["_meta"]["tool_params"]["target"] = json!("other");
+    request(212, different);
+    let mut question = params.clone();
+    question["requestedSchema"]["properties"]["answer"] = json!({"type":"string"});
+    request(213, question);
+    let mut standalone = params.clone();
+    standalone["turnId"] = Value::Null;
+    request(214, standalone);
+    start("mcp-2");
+    request(215, params.clone());
+    notify(
+        "item/completed",
+        json!({"threadId":thread,"turnId":"turn","item":{
+            "type":"mcpToolCall","id":"mcp-2","server":"fixture","tool":"opaque","status":"failed"
+        }}),
+    );
+    request(210, params.clone());
+    request(216, params);
+}
+
 pub(super) fn unattended_child(bridge: &Value) {
     let (ok, result) = tool(
         bridge,
