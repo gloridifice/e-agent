@@ -8,6 +8,9 @@ homepage.workspace = true
 publish.workspace = true
 description = "Headless native adapter SDK for e"
 
+[features]
+acceptance = []
+
 [dependencies]
 e-runtime.workspace = true
 e-agent-kernel.workspace = true

@@ -2012,6 +2012,8 @@ impl Desktop {
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Desktop.Receive");
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        crate::acceptance::desktop_event(&e);
         use Event::*;
         let completion_update = match &e {
             Models(_) => Some((self.current, true)),

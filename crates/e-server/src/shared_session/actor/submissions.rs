@@ -191,7 +191,7 @@ impl Actor {
 
     pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
         #[cfg(feature = "acceptance")]
-        crate::acceptance::send(&entry.route)?;
+        crate::acceptance::send(&self.cwd, &entry.route)?;
         let undo = self
             .scheduler
             .insert(entry, self.bindings.awaiting_send())?;

@@ -187,7 +187,28 @@ async fn observe(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },
             )) => return Err("interactive startup"),
             RuntimeEventKind::Error(_) if waiting.is_some() => return Err("model switch rejected"),
-            RuntimeEventKind::Error(_) => return Err("adapter startup rejected"),
+            RuntimeEventKind::Error(e) => {
+                if std::env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("voxel") {
+                    return Err(match e.message.as_str() {
+                        "Codex did not confirm the requested provider, model and effort" => {
+                            "Codex native route mismatch"
+                        }
+                        "Codex does not advertise that effort for the requested route" => {
+                            "Codex native effort unavailable"
+                        }
+                        "Codex attached a thread in a different workspace" => {
+                            "Codex native workspace mismatch"
+                        }
+                        _ => match e.kind {
+                            RuntimeErrorKind::Transport => "native startup transport failure",
+                            RuntimeErrorKind::Rejected => "native startup rejected",
+                            RuntimeErrorKind::Unsupported => "native startup unsupported",
+                            _ => "adapter startup rejected",
+                        },
+                    });
+                }
+                return Err("adapter startup rejected");
+            }
             _ => continue,
         }
         let Some(target) = switch_to.take() else {

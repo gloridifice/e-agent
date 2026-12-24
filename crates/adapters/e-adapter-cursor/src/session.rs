@@ -169,10 +169,22 @@ async fn create_session<T>(
         .iter()
         .map(|b| e_agent_acp::http_mcp(&b.host_mcp()))
         .collect();
+    #[allow(unused_mut)]
+    let mut params = json!({"cwd":wire_workspace,"mcpServers":servers});
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if let Some(server) = (result["agentCapabilities"]["mcpCapabilities"]["http"] == true)
+        .then(|| e_agent_adapter::acceptance::playwright_acp(std::path::Path::new(wire_workspace)))
+        .flatten()
+    {
+        params["mcpServers"]
+            .as_array_mut()
+            .expect("ACP MCP list")
+            .push(server);
+    }
     let created = transport
         .exchange(
             "session/new",
-            json!({"cwd":wire_workspace,"mcpServers":servers}),
+            params,
             startup_limit(budget, StartupStage::Session),
             |_, _| Ok(()),
             refuse,

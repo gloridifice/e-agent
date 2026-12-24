@@ -30,8 +30,25 @@ impl OwnedProcess {
         cmd.process_group(0);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000 | 0x00000004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        let audit = cmd.as_std().get_current_dir().map(|cwd| {
+            let trusted = cmd.as_std().get_args().any(|arg| arg == "--trust");
+            (
+                cwd.to_owned(),
+                cmd.as_std().get_program().to_owned(),
+                trusted,
+            )
+        });
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        if let Some((cwd, _, trusted)) = &audit {
+            crate::acceptance::reserve_launch(cwd, *trusted).map_err(ProcessError::Spawn)?;
+        }
         let child = cmd.spawn().map_err(ProcessError::Spawn)?;
         let tree = ProcessTree::attach(&child).map_err(ProcessError::Own)?;
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        if let Some((cwd, program, trusted)) = audit {
+            crate::acceptance::spawned(&cwd, &program, child.id(), trusted);
+        }
         Ok(Self { child, tree })
     }
 

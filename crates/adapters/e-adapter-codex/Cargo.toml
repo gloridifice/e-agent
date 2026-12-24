@@ -12,6 +12,9 @@ description = "Native Codex app-server adapter for e"
 name = "dispatch_native"
 harness = false
 
+[features]
+acceptance = ["e-agent-adapter/acceptance"]
+
 [dependencies]
 e-agent-kernel.workspace = true
 e-runtime.workspace = true

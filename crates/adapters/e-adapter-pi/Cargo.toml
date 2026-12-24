@@ -8,6 +8,9 @@ homepage.workspace = true
 publish.workspace = true
 description = "Native Pi RPC adapter for e"
 
+[features]
+acceptance = ["e-agent-adapter/acceptance"]
+
 [dependencies]
 e-agent-kernel.workspace = true
 e-runtime.workspace = true

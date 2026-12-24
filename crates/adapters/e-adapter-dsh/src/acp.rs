@@ -185,10 +185,22 @@ async fn prepare(
         Some(_) => return Err(err("DSH ACP did not advertise HTTP MCP support")),
         None => Vec::new(),
     };
+    #[allow(unused_mut)]
+    let mut params = json!({"cwd":cwd,"mcpServers":mcp});
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if let Some(server) = (initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true)
+        .then(|| e_agent_adapter::acceptance::playwright_acp(cwd))
+        .flatten()
+    {
+        params["mcpServers"]
+            .as_array_mut()
+            .expect("ACP MCP list")
+            .push(server);
+    }
     let created = setup(
         io,
         "session/new",
-        json!({"cwd":cwd,"mcpServers":mcp}),
+        params,
         startup_limit(budget, StartupStage::Session),
     )
     .await?;

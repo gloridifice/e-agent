@@ -214,6 +214,13 @@ pub(crate) async fn launch_command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if let Some(config) = (options.execution == ExecutionBoundary::Native)
+        .then(|| e_agent_adapter::acceptance::pi_config(&options.cwd))
+        .flatten()
+    {
+        command.arg("--mcp-config").arg(config);
+    }
     command
         .env_remove(APP_BRIDGE_URL)
         .env_remove(APP_BRIDGE_TOKEN)

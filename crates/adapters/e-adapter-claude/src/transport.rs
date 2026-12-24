@@ -178,6 +178,14 @@ impl Transport {
                 tools,
             ]);
         }
+        #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+        if let Some(url) = (tools == "default")
+            .then(|| e_agent_adapter::acceptance::playwright_url(cwd))
+            .flatten()
+        {
+            cmd.arg("--mcp-config")
+                .arg(json!({"mcpServers":{"playwright":{"type":"http","url":url}}}).to_string());
+        }
         if let Some(model) = model {
             cmd.arg(format!("--model={model}"));
         }

@@ -59,7 +59,7 @@ fn models(providers: &[e_runtime::agent::ModelProvider]) -> Vec<Value> {
                 .iter()
                 .flat_map(|r| r.efforts.iter().map(|e| &e.id))
                 .collect();
-            rows.push(json!({"provider":provider.id,"model":model.id,"efforts":efforts}));
+            rows.push(json!({"provider":provider.id,"model":model.id,"name":model.name,"efforts":efforts}));
         }
     }
     rows
@@ -84,7 +84,24 @@ pub async fn inspect_model() -> Result<()> {
         "invalid Cursor workspace"
     );
     let temp = tempfile::tempdir()?;
-    let cwd = cursor_workspace.as_deref().unwrap_or(temp.path());
+    let voxel = (env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("voxel"))
+        .then(|| env::var_os("EAGENT_VOXEL_WORKSPACE").map(PathBuf::from))
+        .flatten();
+    if let Some(workspace) = voxel.as_deref() {
+        ensure!(
+            backend != BackendId::Cursor && cursor_workspace.is_none(),
+            "do not open a Cursor QA workspace during preflight"
+        );
+        case_root(workspace)?;
+        ensure!(
+            workspace.read_dir()?.next().is_none(),
+            "inspect only an empty QA workspace"
+        );
+    }
+    let cwd = voxel
+        .as_deref()
+        .or(cursor_workspace.as_deref())
+        .unwrap_or(temp.path());
     let result = match e_server::acceptance::inspect_session(cwd, route, switch_to).await {
         Ok(observed) => {
             let mut data = json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched});
@@ -177,7 +194,9 @@ pub async fn inventory(probe: bool) -> Result<()> {
 fn case_root(cwd: &Path) -> Result<&Path> {
     let root = cwd.parent().context("case root")?;
     ensure!(
-        cwd.ends_with("work")
+        (cwd.ends_with("work")
+            || (cwd.ends_with("driver")
+                && env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("voxel")))
             && root
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("e-desktop-case-"))
@@ -189,11 +208,84 @@ fn case_root(cwd: &Path) -> Result<&Path> {
     Ok(root)
 }
 
+static VOXEL_WORKSPACE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
+    std::sync::OnceLock::new();
+static VOXEL_EVENTS: std::sync::OnceLock<std::sync::Mutex<(fs::File, std::time::Instant)>> =
+    std::sync::OnceLock::new();
+
+pub fn voxel_folder() -> Option<PathBuf> {
+    let chosen = VOXEL_WORKSPACE
+        .get()?
+        .lock()
+        .expect("voxel workspace")
+        .take();
+    if chosen.is_some() {
+        voxel_event("folder_picked", ());
+    }
+    chosen
+}
+
+fn voxel_event<T: serde::Serialize>(event: &str, data: T) {
+    use std::io::Write;
+    if let Some(log) = VOXEL_EVENTS.get() {
+        let (file, start) = &mut *log.lock().expect("voxel Desktop audit");
+        writeln!(
+            file,
+            "{}",
+            json!({"event":event,"ms":start.elapsed().as_millis(),"data":data})
+        )
+        .expect("write voxel Desktop audit");
+    }
+}
+
+pub fn desktop_event(event: &crate::port::Event) {
+    use crate::port::Event::*;
+    match event {
+        Decision(k, d) => voxel_event(
+            if d.is_some() {
+                "decision"
+            } else {
+                "decision_withdrawn"
+            },
+            k,
+        ),
+        Notification(n) if n.level == crate::notifications::Level::Error => {
+            voxel_event("error", ())
+        }
+        DecisionUnknown(k, _)
+        | DecisionFailed(k, _)
+        | TakeoverFailed(k, _)
+        | TrustCanceled(k, _)
+        | Disconnected(k, _)
+        | DeliveryUnknown(k, _, _)
+        | Rejected(k, _, _, _) => voxel_event("error", k),
+        _ => (),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn prepare(cwd: &Path) -> Result<PathBuf> {
     own_process_tree()?;
     let root = case_root(cwd)?;
     let policy = e_server::acceptance::Policy::load()?;
+    if env::var("EAGENT_ACCEPTANCE_MODE").as_deref() == Ok("voxel") {
+        let workspace = root.join("work");
+        ensure!(
+            cwd.ends_with("driver")
+                && workspace.canonicalize()?.parent() == Some(root.canonicalize()?.as_path())
+                && workspace.read_dir()?.next().is_none(),
+            "voxel workspace is not empty or isolated"
+        );
+        VOXEL_WORKSPACE
+            .set(std::sync::Mutex::new(Some(workspace)))
+            .expect("one voxel folder");
+        VOXEL_EVENTS
+            .set(std::sync::Mutex::new((
+                fs::File::create_new(root.join("desktop.jsonl"))?,
+                std::time::Instant::now(),
+            )))
+            .expect("one voxel audit");
+    }
     let state = root.join("state");
     let config_dir = root.join("config");
     if env::var("EAGENT_ACCEPTANCE_REOPEN").as_deref() == Ok("1") {
@@ -379,6 +471,7 @@ pub fn observe(d: &Desktop, cx: &App) -> Value {
         });
         state["chat"] = json!({
             "id":s.info.id,"route":s.info.route,"selection":c.route(),"busy":c.busy(),
+            "cwd":s.info.cwd,"permissions":s.permissions,
             "connected":s.connected,"controller":s.controller,"decision":s.decision.is_some(),"deny":deny,
             "failure":s.status == crate::port::Status::Failed || s.connection_error.is_some() || s.decision_error.is_some() || s.decision_warning.is_some()
                 || c.composer.delivery_warning.is_some()

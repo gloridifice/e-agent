@@ -83,8 +83,19 @@ impl Platform for FixturePlatform {
 
     fn prompt_for_paths(
         &self,
-        _: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        #[cfg(all(debug_assertions, feature = "acceptance"))]
+        if options.directories
+            && !options.files
+            && !options.multiple
+            && let Some(path) = crate::acceptance::voxel_folder()
+        {
+            let (send, recv) = oneshot::channel();
+            let _ = send.send(Ok(Some(vec![path])));
+            return recv;
+        }
+        let _ = options;
         cancelled()
     }
 

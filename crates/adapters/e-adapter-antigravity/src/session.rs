@@ -218,6 +218,16 @@ async fn setup(
             "headers":[{"name":"Authorization", "value":format!("Bearer {}", mcp.bearer_token)}]
         }]);
     }
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if let Some(server) = (native.advertises_http_mcp())
+        .then(|| e_agent_adapter::acceptance::playwright_acp(&launch.cwd))
+        .flatten()
+    {
+        params["mcpServers"]
+            .as_array_mut()
+            .expect("ACP MCP list")
+            .push(server);
+    }
     let append_guidance = native.append_system_prompt() && !launch.system_guidance.is_empty();
     if append_guidance {
         params["_meta"] = json!({"antigravity":{

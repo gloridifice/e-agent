@@ -929,6 +929,21 @@ impl Actor {
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
+        #[cfg(feature = "acceptance")]
+        match &update {
+            Update::Failure(_) => crate::acceptance::voxel("failure", ()),
+            Update::Notice(_) => crate::acceptance::voxel("notice", ()),
+            Update::Permissions(p) => crate::acceptance::voxel("permissions", p),
+            Update::Route(r) => crate::acceptance::voxel("route", (self.binding(), r)),
+            Update::Binding(b) => crate::acceptance::voxel("binding", b),
+            Update::SubmissionEcho { submission, .. } => {
+                crate::acceptance::voxel("submission_echo", submission)
+            }
+            Update::ChildDecisions(d) if !d.is_empty() => {
+                crate::acceptance::voxel("decision", "child")
+            }
+            _ => (),
+        }
         if self.catalogued && matches!(update, Update::Title(_)) {
             if let Some(registry) = self.registry.upgrade() {
                 registry.catalog_changed(&self.cwd);
@@ -942,6 +957,22 @@ impl Actor {
     }
 
     fn direct(&mut self, client: u64, message: Wire) {
+        #[cfg(feature = "acceptance")]
+        match message.as_ref() {
+            ServerMessage::WorkspaceTrustRequired { .. } => {
+                crate::acceptance::voxel("decision", "cursor_trust")
+            }
+            ServerMessage::RecoveryRequired { .. } => {
+                crate::acceptance::voxel("decision", "recovery")
+            }
+            ServerMessage::WithdrawalRequired { .. } => {
+                crate::acceptance::voxel("decision", "withdrawal")
+            }
+            ServerMessage::Error { .. } | ServerMessage::Reply { error: Some(_), .. } => {
+                crate::acceptance::voxel("private_error", ())
+            }
+            _ => (),
+        }
         self.update_subscriptions(|peers| peers.direct(client, message));
     }
 
@@ -1876,6 +1907,8 @@ impl Actor {
         operation: Option<OperationId>,
         kind: RuntimeEventKind,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::native_fact(binding, operation, &kind);
         match &kind {
             RuntimeEventKind::Agent(AgentEvent::Interaction(
                 InteractionEvent::Approval { .. } | InteractionEvent::Question { .. },

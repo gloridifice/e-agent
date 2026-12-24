@@ -36,6 +36,11 @@ impl Actor {
         let source = self.binding();
         let workspace = self.bindings.review_trust(event)?;
         let automatic = self.can_trust_selected_workspace(owner);
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::voxel(
+            "cursor_trust_refusal",
+            (&workspace, key.candidate, key.submission, automatic),
+        );
         let reply = ServerMessage::WorkspaceTrustRequired {
             review: WorkspaceTrustReview {
                 key,
@@ -190,6 +195,11 @@ impl Actor {
             ensure!(
                 !automatic || self.can_trust_selected_workspace(owner),
                 EXPIRED
+            );
+            #[cfg(feature = "acceptance")]
+            crate::acceptance::voxel(
+                "cursor_retry_authorized",
+                (&self.cwd, key.candidate, key.submission, automatic),
             );
             self.bindings.trust_workspace(&self.cwd).await
         }

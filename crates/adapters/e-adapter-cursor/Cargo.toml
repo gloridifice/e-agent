@@ -12,6 +12,9 @@ description = "Native Cursor Agent ACP adapter for e"
 name = "dispatch_native"
 harness = false
 
+[features]
+acceptance = ["e-agent-adapter/acceptance"]
+
 [dependencies]
 e-agent-acp.workspace = true
 e-agent-kernel.workspace = true

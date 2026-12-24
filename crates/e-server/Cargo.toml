@@ -11,7 +11,7 @@ readme = "README.md"
 include = ["src/**", "tests/**", "README.md", "LICENSE.md"]
 
 [features]
-acceptance = []
+acceptance = ["e-agent-adapter/acceptance", "e-adapter-antigravity/acceptance", "e-adapter-claude/acceptance", "e-adapter-codex/acceptance", "e-adapter-cursor/acceptance", "e-adapter-dsh/acceptance", "e-adapter-pi/acceptance"]
 lan = ["e-runtime/lan", "dep:mdns-sd"]
 
 [dependencies]
