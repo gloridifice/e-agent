@@ -102,27 +102,40 @@ impl ManagedPolicy {
             }
             _ => return Err(invalid()),
         };
-        let configured = [
-            "permissions",
-            "default_permissions",
-            "sandbox_workspace_write",
-            "approvals_reviewer",
-            "profile",
-        ]
-        .iter()
-        .any(|key| {
-            !config[*key].is_null() || origins.keys().any(|k| k.split('.').next() == Some(*key))
-        });
+        let nested_origin = |key: &str| {
+            origins
+                .keys()
+                .any(|k| k.split_once('.').is_some_and(|(root, _)| root == key))
+        };
+        let configured =
+            |key: &str| !config[key].is_null() || origins.contains_key(key) || nested_origin(key);
+        if ["permissions", "default_permissions", "profile"]
+            .into_iter()
+            .any(configured)
+        {
+            return Err(invalid());
+        }
+        // Selecting our own reviewer in the base user layer is not a sandbox limit.
+        let reviewer_limit = match &config["approvals_reviewer"] {
+            Value::Null => configured("approvals_reviewer"),
+            v if v == "user" => {
+                nested_origin("approvals_reviewer")
+                    || !origins
+                        .get("approvals_reviewer")
+                        .is_some_and(base_user_layer)
+            }
+            _ => return Err(invalid()),
+        };
         let explicit_limit = |key: &str, unrestricted: &str| {
             if config[key].is_null() {
-                origins.contains_key(key)
+                configured(key)
             } else {
-                config[key] != unrestricted
+                config[key] != unrestricted || nested_origin(key)
             }
         };
         let restriction = if managed {
             Some("native-requirements")
-        } else if configured {
+        } else if reviewer_limit || configured("sandbox_workspace_write") {
             Some("native-profile")
         } else if explicit_limit("sandbox_mode", "danger-full-access") {
             Some("native-sandbox")
@@ -153,16 +166,6 @@ impl ManagedPolicy {
             v if v == "never" => "never",
             _ => return Err(invalid()),
         };
-        if !config["approvals_reviewer"].is_null() && config["approvals_reviewer"] != "user"
-            || ["permissions", "default_permissions", "profile"]
-                .iter()
-                .any(|key| {
-                    !config[*key].is_null()
-                        || origins.keys().any(|k| k.split('.').next() == Some(*key))
-                })
-        {
-            return Err(invalid());
-        }
         Ok(Self {
             full,
             restriction,
@@ -213,6 +216,16 @@ impl ManagedPolicy {
     }
 }
 
+fn base_user_layer(origin: &Value) -> bool {
+    let name = &origin["name"];
+    name["type"] == "user"
+        && name.get("profile") == Some(&Value::Null)
+        && name["file"]
+            .as_str()
+            .is_some_and(|file| Path::new(file).is_absolute())
+        && origin["version"].as_str().is_some_and(|v| !v.is_empty())
+}
+
 pub(super) fn trace_enabled() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os("EAGENT_CODEX_POLICY_TRACE").is_some_and(|v| v == "1")
@@ -244,6 +257,53 @@ fn permissions_require_native_evidence_and_respect_restrictions() {
     );
     assert!(ManagedPolicy::from_config(&defaults, &json!({}), true).is_err());
     assert!(ManagedPolicy::from_config(&json!({"config":{}}), &none, true).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn permissions_distinguish_user_reviewer_from_execution_limits() {
+    let origin = json!({
+        "name":{"type":"user", "file":std::env::temp_dir().join("config.toml"), "profile":null},
+        "version":"v1"
+    });
+    let reviewer =
+        json!({"config":{"approvals_reviewer":"user"},"origins":{"approvals_reviewer":origin}});
+    let none = json!({"requirements":null});
+    let full = |reply: &Value| ManagedPolicy::from_config(reply, &none, true).unwrap().full;
+    assert!(full(&reviewer));
+    for (key, value) in [
+        ("approvals_reviewer", Value::Null),
+        ("sandbox_mode", json!("read-only")),
+        ("approval_policy", json!("on-request")),
+    ] {
+        let mut pinned = reviewer.clone();
+        pinned["config"][key] = value;
+        assert!(!full(&pinned), "{key}");
+    }
+    for (key, value) in [
+        ("approvals_reviewer", "User"),
+        ("approvals_reviewer", "auto_review"),
+        ("profile", "work"),
+    ] {
+        let mut unsupported = reviewer.clone();
+        unsupported["config"][key] = json!(value);
+        assert!(ManagedPolicy::from_config(&unsupported, &none, true).is_err());
+    }
+    for origins in [
+        json!({}),
+        json!({"approvals_reviewer":null}),
+        json!({"approvals_reviewer":origin, "approvals_reviewer.other":origin}),
+        json!({"approvals_reviewer":origin, "approval_policy.granular":origin}),
+    ] {
+        assert!(!full(
+            &json!({"config":reviewer["config"], "origins":origins})
+        ));
+    }
+    for (key, value) in [("type", "system"), ("profile", "work")] {
+        let mut sourced = reviewer.clone();
+        sourced["origins"]["approvals_reviewer"]["name"][key] = json!(value);
+        assert!(!full(&sourced));
+    }
 }
 
 pub(super) struct Sandbox {
