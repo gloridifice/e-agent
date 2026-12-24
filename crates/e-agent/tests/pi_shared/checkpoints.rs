@@ -955,7 +955,7 @@ pub(super) fn native_codex() {
             "configRequirements/read" => reply(json!({"requirements":null})),
             "thread/start" => reply(json!({
                 "cwd":cwd,"model":"fixture-model","modelProvider":"test",
-                "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
+                "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
                 "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}
             })),
             "turn/start" => {

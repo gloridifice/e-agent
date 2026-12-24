@@ -59,8 +59,10 @@ pub(crate) fn validate(launch: &LaunchRequest) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+pub(super) const MANAGED_APPROVAL: &str = "on-request";
+
 /// Resolve the native configuration before asking for a wider launch. Explicit
-/// sandbox and review settings win over E's unattended default.
+/// sandbox and review limits win over the service's live policy.
 pub(super) struct ManagedPolicy {
     pub full: bool,
     pub restriction: Option<&'static str>,
@@ -139,30 +141,22 @@ impl ManagedPolicy {
             Some("native-profile")
         } else if explicit_limit("sandbox_mode", "danger-full-access") {
             Some("native-sandbox")
-        } else if explicit_limit("approval_policy", "never") {
+        } else if explicit_limit("approval_policy", MANAGED_APPROVAL) {
             Some("native-approval")
         } else {
             None
         };
         let full = request_full && restriction.is_none();
-        if full {
-            return Ok(Self {
-                full,
-                restriction,
-                sandbox: "danger-full-access",
-                approval: "never",
-            });
-        }
         let sandbox = match &config["sandbox_mode"] {
+            _ if full => "danger-full-access",
             Value::Null => "read-only",
             v if v == "workspace-write" => "workspace-write",
             v if v == "read-only" || v == "danger-full-access" => "read-only",
             _ => return Err(invalid()),
         };
         let approval = match &config["approval_policy"] {
-            Value::Null => "on-request",
+            v if v.is_null() || v == MANAGED_APPROVAL => MANAGED_APPROVAL,
             v if v == "untrusted" => "untrusted",
-            v if v == "on-request" => "on-request",
             v if v == "never" => "never",
             _ => return Err(invalid()),
         };
@@ -175,9 +169,7 @@ impl ManagedPolicy {
     }
 
     pub fn reviews_allowed(&self) -> bool {
-        // A live binding may enter Full after a read-only startup. Only a
-        // pinned non-interactive native profile rules out future callbacks.
-        self.restriction.is_none() || self.approval != "never"
+        self.approval != "never"
     }
 
     pub fn trace_start(
@@ -239,9 +231,9 @@ fn permissions_require_native_evidence_and_respect_restrictions() {
     let policy = ManagedPolicy::from_config(&defaults, &none, true).unwrap();
     assert!(policy.full);
     for reply in [
-        json!({"sandbox":{"type":"readOnly"},"approvalPolicy":"never","approvalsReviewer":"user"}),
-        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"on-request","approvalsReviewer":"user"}),
-        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"}),
+        json!({"sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","approvalsReviewer":"user"}),
+        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never","approvalsReviewer":"user"}),
+        json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"on-request"}),
     ] {
         assert!(policy.confirm(&reply).is_err());
     }
@@ -271,10 +263,15 @@ fn permissions_distinguish_user_reviewer_from_execution_limits() {
     let none = json!({"requirements":null});
     let full = |reply: &Value| ManagedPolicy::from_config(reply, &none, true).unwrap().full;
     assert!(full(&reviewer));
+    let mut matching = reviewer.clone();
+    matching["config"]["approval_policy"] = json!("on-request");
+    matching["origins"]["approval_policy"] = origin.clone();
+    assert!(full(&matching));
     for (key, value) in [
         ("approvals_reviewer", Value::Null),
         ("sandbox_mode", json!("read-only")),
-        ("approval_policy", json!("on-request")),
+        ("approval_policy", json!("never")),
+        ("approval_policy", json!("untrusted")),
     ] {
         let mut pinned = reviewer.clone();
         pinned["config"][key] = value;

@@ -93,6 +93,7 @@ async fn main() {
         shared_children::unattended().await;
         lifecycle().await;
         continuation_and_policy().await;
+        parent_context().await;
     } else if mode.as_deref() == Some("shared-preview") {
         shared_session_handoff().await;
     } else if mode.as_deref() == Some("shared-routes") {
@@ -1565,8 +1566,9 @@ fn server() {
                         json!({"type":"dangerFullAccess"})
                     };
                 } else if p["sandbox"] == "danger-full-access" {
-                    assert_eq!(p["approvalPolicy"], "never");
-                    response["approvalPolicy"] = json!("never");
+                    assert_eq!(p["approvalPolicy"], "on-request");
+                    assert_eq!(p["approvalsReviewer"], "user");
+                    response["approvalPolicy"] = json!("on-request");
                     response["sandbox"] = json!({"type":"dangerFullAccess"});
                 } else if p["approvalPolicy"] == "on-request" {
                     assert_eq!(p["sandbox"], "read-only");
@@ -1691,7 +1693,8 @@ fn server() {
                 if text.contains("fixture-unattended") && !text.contains("<e_task_result>") {
                     reply(id, json!({"turn":turn("inProgress")}));
                     notify("turn/started", scoped(&thread, "inProgress"));
-                    assert_eq!(p["approvalPolicy"], "never");
+                    assert_eq!(p["approvalPolicy"], "on-request");
+                    assert_eq!(p["approvalsReviewer"], "user");
                     assert_eq!(p["sandboxPolicy"]["type"], "dangerFullAccess");
                     decision_scope = if managed_bridge.is_null() {
                         "child"

@@ -41,6 +41,7 @@ async fn main() {
             linked_stop().await;
             conflicting_route().await;
             retirement_without_replay("peer-exit").await;
+            managed_policy_guards().await;
             managed_reviews(false).await;
             managed_reviews(true).await;
             reverse_during_stop().await;
@@ -862,6 +863,52 @@ async fn written(handle: &mut RuntimeHandle, id: u64) {
     .await;
 }
 
+fn resume(dir: &Workspace) -> LaunchRequest {
+    let mut request = launch(dir);
+    request.continuation = Some(NativeContinuation {
+        backend: BackendId::Codex,
+        source_id: THREAD.into(),
+        resume_ref: THREAD.into(),
+    });
+    request
+}
+
+async fn managed_policy_guards() {
+    use PermissionLevel::*;
+    for mode in ["wrong-approval", "wrong-reviewer"] {
+        let dir = Workspace::new(mode);
+        let request = if mode == "wrong-approval" {
+            resume(&dir)
+        } else {
+            launch(&dir)
+        };
+        let mut handle = fixture()
+            .open_dispatch_managed(request, CodexPermissions::new(Full))
+            .unwrap();
+        assert!(
+            matches!(event(&mut handle).await.kind, RuntimeEventKind::Error(e)
+            if e.kind == RuntimeErrorKind::Rejected && e.message.contains("did not confirm"))
+        );
+        assert!(handle.shutdown().await.is_err());
+        assert_eq!(dir.writes("turn/start"), 0);
+        assert_eq!(dir.writes("thread/start") + dir.writes("thread/resume"), 1);
+    }
+    let dir = Workspace::new("pinned-never");
+    let levels = CodexPermissions::new(Manual);
+    let mut handle = fixture()
+        .open_dispatch_managed(launch(&dir), levels.clone())
+        .unwrap();
+    assert!(!matches!(
+        ready(&mut handle).await.approvals,
+        Support::Available { .. }
+    ));
+    levels.set(Full);
+    submit(&handle, 1, input("cannot escalate"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 1, is_idle)).await;
+    assert_eq!(dir.writes("reverse reply"), 1);
+    clean(handle).await;
+}
+
 async fn managed_reviews(child: bool) {
     let dir = Workspace::new(if child {
         "child-reviews"
@@ -881,7 +928,10 @@ async fn managed_reviews(child: bool) {
         fixture()
     };
     let mut handle = factory
-        .open_dispatch_managed(launch(&dir), levels.clone())
+        .open_dispatch_managed(
+            if child { launch(&dir) } else { resume(&dir) },
+            levels.clone(),
+        )
         .unwrap();
     assert_eq!(ready(&mut handle).await.full_access, !child);
     levels.set(PermissionLevel::Full);
@@ -953,7 +1003,10 @@ async fn managed_reviews(child: bool) {
     levels.set(PermissionLevel::Manual);
     submit(&handle, 3, input("manual profile"), Target::BindingOnly);
     until(&mut handle, |p| has(p, 3, is_idle)).await;
-    assert_eq!(dir.writes("turn/start"), 3);
+    levels.set(PermissionLevel::Full);
+    submit(&handle, 4, input("full again"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 4, is_idle)).await;
+    assert_eq!(dir.writes("turn/start"), 4);
     clean(handle).await;
 }
 
@@ -1033,7 +1086,9 @@ async fn reverse_during_stop() {
 
 async fn definitive_rejections() {
     let dir = Workspace::new("reject-foreground");
-    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    let mut handle = fixture()
+        .open_dispatch_managed(launch(&dir), CodexPermissions::new(PermissionLevel::Full))
+        .unwrap();
     ready(&mut handle).await;
     submit(&handle, 1, input("rejected prompt"), Target::BindingOnly);
     path_exists(&dir, "awaiting-reject").await;
@@ -1050,7 +1105,11 @@ async fn definitive_rejections() {
                 "rejection must not invent admission or settlement: {p:?}"
             );
             match (p.key.unwrap().operation.0, p.fact) {
-                (1, Fact::Refused(Refusal::Failed(_))) => denied[0] = true,
+                (1, Fact::Refused(Refusal::Failed(error))) => {
+                    assert_eq!(error.kind, RuntimeErrorKind::Rejected);
+                    assert_eq!(error.message, "Codex rejected turn/start (code -32602)");
+                    denied[0] = true;
+                }
                 (
                     2,
                     Fact::Refused(Refusal::Unavailable {
@@ -1280,26 +1339,52 @@ fn peer() {
             "initialized" => (),
             "config/read" if mode == "child-reviews" => reply(
                 id,
+                json!({"config":{"approval_policy":"on-request"}, "origins":{}}),
+            ),
+            "config/read" if mode == "pinned-never" => reply(
+                id,
                 json!({"config":{"approval_policy":"never"}, "origins":{}}),
             ),
             "config/read" => reply(id, json!({"config": {}, "origins": {}})),
             "configRequirements/read" => reply(id, json!({"requirements":null})),
-            "thread/start" => {
+            "thread/start" | "thread/resume" => {
+                let pinned = restricted || mode == "pinned-never";
+                let read_only = pinned || mode == "child-reviews";
+                if mode == "parent-reviews" || mode == "wrong-approval" {
+                    assert_eq!(method, "thread/resume");
+                    assert_eq!(p["threadId"], THREAD);
+                }
+                if pinned
+                    || managed_reviews
+                    || matches!(mode.as_str(), "wrong-approval" | "wrong-reviewer")
+                {
+                    assert_eq!(
+                        p["sandbox"],
+                        if read_only {
+                            "read-only"
+                        } else {
+                            "danger-full-access"
+                        }
+                    );
+                    assert_eq!(
+                        p["approvalPolicy"],
+                        if pinned { "never" } else { "on-request" }
+                    );
+                    assert_eq!(p["approvalsReviewer"], "user");
+                }
                 if restricted {
-                    assert_eq!(p["sandbox"], "read-only");
-                    assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["ephemeral"], true);
                 }
                 if mode == "child-reviews" {
-                    assert_eq!(p["sandbox"], "read-only");
-                    assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["config"]["agents.enabled"], false);
                     assert_eq!(p["config"]["features.multi_agent_v2"], false);
                 }
                 reply(
                     id,
                     json!({"thread":thread,"cwd":cwd,"model":MODEL,"modelProvider":"fixture","reasoningEffort":"high",
-                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":if restricted || mode == "child-reviews" {"readOnly"} else {"dangerFullAccess"}}}),
+                    "approvalPolicy":if pinned || mode == "wrong-approval" {"never"} else {"on-request"},
+                    "approvalsReviewer":if mode == "wrong-reviewer" {"auto_review"} else {"user"},
+                    "sandbox":{"type":if read_only {"readOnly"} else {"dangerFullAccess"}}}),
                 );
             }
             "model/list" => reply(id, json!({"data":models})),
@@ -1369,6 +1454,9 @@ fn peer() {
                     return;
                 }
                 if mode == "reject-foreground" && turns == 1 {
+                    assert_eq!(p["sandboxPolicy"]["type"], "dangerFullAccess");
+                    assert_eq!(p["approvalPolicy"], "on-request");
+                    assert_eq!(p["approvalsReviewer"], "user");
                     fs::write("awaiting-reject", "1").unwrap();
                     wait("release-reject");
                     send(json!({"id":id,"error":{"code":-32602,"message":"fixture refusal"}}));
@@ -1377,13 +1465,10 @@ fn peer() {
                 if managed_reviews {
                     let reviewer = if turns == 2 { "auto_review" } else { "user" };
                     assert_eq!(p["approvalsReviewer"], reviewer);
-                    assert_eq!(
-                        p["approvalPolicy"],
-                        if turns == 1 { "never" } else { "on-request" }
-                    );
+                    assert_eq!(p["approvalPolicy"], "on-request");
                     assert_eq!(
                         p["sandboxPolicy"],
-                        if turns == 1 {
+                        if matches!(turns, 1 | 4) {
                             json!({"type":"dangerFullAccess"})
                         } else {
                             json!({"type":"readOnly","networkAccess":false})
@@ -1391,6 +1476,11 @@ fn peer() {
                     );
                 }
                 reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                if mode == "pinned-never" {
+                    assert!(p.get("approvalPolicy").is_none() && p.get("sandboxPolicy").is_none());
+                    review(2, &cwd);
+                    continue;
+                }
                 if mode == "retry-clock" {
                     let flags: &[&str] = if turns == 1 {
                         &[
@@ -1489,6 +1579,11 @@ fn peer() {
             "reverse reply" if mode == "controls" => {
                 assert_eq!(id, &json!("e-op-2-1"));
                 assert_eq!(msg["error"]["code"], -32601);
+            }
+            "reverse reply" if mode == "pinned-never" => {
+                assert_eq!(id, &json!(2));
+                assert_eq!(msg["result"], json!({"decision":"decline"}));
+                turn_notice("turn/completed", "turn-1", "completed", vec![]);
             }
             "reverse reply" if restricted => {
                 assert_eq!(id, &json!(2));

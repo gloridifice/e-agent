@@ -153,6 +153,7 @@ impl Actor {
             if let Some((policy, _)) = &managed {
                 policy.configure(&mut params);
             } else if full_access {
+                // Standalone FullAccess has no service broker to consume reviews.
                 params["sandbox"] = json!("danger-full-access");
                 params["approvalPolicy"] = json!("never");
             }
@@ -562,7 +563,7 @@ fn configure_turn(
     if let Some(sandbox) = sandbox {
         sandbox.configure_turn(params);
     } else if let Some(level) = level {
-        params["approvalPolicy"] = json!(if level == Full { "never" } else { "on-request" });
+        params["approvalPolicy"] = json!(super::policy::MANAGED_APPROVAL);
         params["approvalsReviewer"] = json!(if level == Automatic {
             "auto_review"
         } else {

@@ -20,12 +20,12 @@ pub fn run() {
             "thread/start" => {
                 managed = params["config"].get("mcp_servers.e-agent").is_some();
                 let restricted = params["sandbox"] == "read-only";
-                if restricted {
+                if managed || restricted {
                     assert_eq!(params["approvalPolicy"], "on-request");
                 }
                 reply(json!({
                     "cwd":cwd,"model":"fixture-model","modelProvider":"test",
-                    "approvalPolicy":if restricted {"on-request"} else {"never"},"approvalsReviewer":"user","sandbox":{"type":if restricted {"readOnly"} else {"dangerFullAccess"}},
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":if restricted {"readOnly"} else {"dangerFullAccess"}},
                     "thread":{"id":thread,"cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}
                 }));
             }

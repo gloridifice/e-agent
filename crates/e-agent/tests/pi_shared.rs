@@ -2612,11 +2612,12 @@ fn codex_fixture() {
                     json!({"type":"readOnly","networkAccess":false})
                 } else {
                     assert_eq!(params["sandbox"], "danger-full-access");
+                    assert_eq!(params["approvalPolicy"], "on-request");
                     json!({"type":"dangerFullAccess"})
                 };
                 reply(
                     json!({"cwd":cwd,"model":"fixture-model","modelProvider":"test",
-                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":sandbox,
+                    "approvalPolicy":params["approvalPolicy"],"approvalsReviewer":"user","sandbox":sandbox,
                     "thread":{"id":"child","cwd":cwd,"preview":"","createdAt":0,"status":{"type":"idle"}}}),
                 );
             }
