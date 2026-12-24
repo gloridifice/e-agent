@@ -10,7 +10,7 @@ import { launchAcceptance } from '../.agents/skills/desktop-hidden-test/scripts/
 import { isolated, loopback } from './acceptance/desktop-loopback.mjs';
 import { offline } from './acceptance/desktop-plan.mjs';
 import { inside, probeMcp, serveGame, startMcp } from './acceptance/voxel-browser.mjs';
-import { batchFor, hash, planDigest, planVersion, round2, round2Directory, verifyPlan, withRound2Gate } from './acceptance/voxel-round.mjs';
+import { batchFor, currentRound, hash, planDigest, planVersion, roundDirectory, verifyPlan, withRoundGate } from './acceptance/voxel-round.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
 const parent = resolve(repo, '../e-agent-tui_worktrees/waf-live-audit');
@@ -550,7 +550,7 @@ async function idle(dir, deps, row, candidate, freshCli) {
   return result;
 }
 
-const clean = () => check(!exec('git', ['status', '--porcelain']), 'round 2 requires a clean checkout');
+const clean = () => check(!exec('git', ['status', '--porcelain']), 'hosted audit requires a clean checkout');
 
 async function preflight(dir, deps, scope, point, freshTrust, batch, hostedOut, gate) {
   clean();
@@ -596,13 +596,13 @@ async function preflight(dir, deps, scope, point, freshTrust, batch, hostedOut, 
   }
   clean();
   check(JSON.stringify(identity) === JSON.stringify(identify(deps)), 'checkout, build, runner or dependencies changed during preflight');
-  const plan = { version: planVersion, round: round2, batch, hostedOut, historic: gate.historic, identity,
+  const plan = { version: planVersion, round: currentRound, batch, hostedOut, historic: gate.historic, identity,
     created: new Date().toISOString(), inventory: inventory.id, limits: limitsFor(scope.length, freshTrust),
     rows: results, point, prompt: hash(prompt('<row-loopback-origin>')), evidence: preflightHashes(dir, results),
     ...(freshTrust ? { cursorPreflight: { detached: detachedAuto(inventory.agents.cursor), officialMcpSetup: setup } } : {}) };
   const digest = planDigest(plan);
   save(join(dir, 'plan.json'), { ...plan, digest });
-  index(dir, 'Voxel Desktop round 2 preflight — no inference', results);
+  index(dir, `Voxel Desktop round ${currentRound} preflight — no inference`, results);
   console.log(`Plan: ${join(dir, 'plan.json')}\nDigest: ${digest}\nBound hosted output: ${hostedOut}`);
   if (results.some(r => !['ready', cursorGate].includes(r.status))) process.exitCode = 1;
 }
@@ -626,22 +626,22 @@ function cursorPlanRow(row, detached, setup) {
 }
 
 async function run(file, out, only, live, point) {
-  check(lstatSync(file).isFile() && basename(file) === 'plan.json', 'use the original round 2 preflight plan');
+  check(lstatSync(file).isFile() && basename(file) === 'plan.json', 'use the original preflight plan');
   const { digest, ...plan } = json(file);
   const freshTrust = verifyPlan(plan, digest, live, only, out);
   const deps = plan.identity.deps;
   checkRoot(deps);
-  await withRound2Gate(parent, `${out} ${digest}`, async gate => {
+  await withRoundGate(parent, `${out} ${digest}`, async gate => {
     clean();
-    check(JSON.stringify(gate.historic) === JSON.stringify(plan.historic), 'first-round claims changed since preflight');
+    check(JSON.stringify(gate.historic) === JSON.stringify(plan.historic), 'historical claims changed since preflight');
     check(Date.now() - Date.parse(plan.created) >= 0 && Date.now() - Date.parse(plan.created) < 86_400_000, 'preflight expired');
     check(JSON.stringify(identify(deps)) === JSON.stringify(plan.identity), 'build, revision, runner or pinned dependencies changed');
     const scope = rows.filter(row => only.includes(row.id));
     check(JSON.stringify(plan.limits) === JSON.stringify(limitsFor(scope.length, freshTrust)) &&
       JSON.stringify(plan.point) === JSON.stringify(point) && plan.prompt === hash(prompt('<row-loopback-origin>')), 'limits, folder control or prompt changed');
-    check(JSON.stringify(preflightHashes(dirname(file), plan.rows)) === JSON.stringify(plan.evidence), 'round 2 preflight evidence changed');
+    check(JSON.stringify(preflightHashes(dirname(file), plan.rows)) === JSON.stringify(plan.evidence), 'preflight evidence changed');
     const dir = newDir(out), deadline = performance.now() + plan.limits.totalMs, results = [];
-    save(join(dir, 'run.json'), { round: round2, batch: plan.batch, plan: file, digest, identity: plan.identity, limits: plan.limits });
+    save(join(dir, 'run.json'), { round: currentRound, batch: plan.batch, plan: file, digest, identity: plan.identity, limits: plan.limits });
     for (const [i, r] of plan.rows.entries()) {
       const row = scope[i];
       const folder = newDir(join(dir, r.id));
@@ -659,7 +659,7 @@ async function run(file, out, only, live, point) {
         desktopCase(folder, { ...row, model: r.route.model.model }, deps, { deadline, point, cursorPreflight: freshTrust ? r : null }));
       if (!existsSync(join(folder, 'result.json'))) save(join(folder, 'result.json'), observed);
       results.push({ id: r.id, ...observed });
-      index(dir, 'Hosted voxel Desktop audit — round 2', results);
+      index(dir, `Hosted voxel Desktop audit — round ${currentRound}`, results);
       console.log(`${r.id}: ${observed.status} ${observed.reason ?? ''}`);
     }
     if (results.some(r => r.status !== 'needs-visual-review')) process.exitCode = 1;
@@ -669,39 +669,39 @@ async function run(file, out, only, live, point) {
 async function main() {
   const { positionals: [cmd, ...extra], values: o } = parseArgs({ allowPositionals: true, options: {
     ...Object.fromEntries(['out', 'hosted-out', 'deps', 'plan', 'live', 'point', 'only'].map(k => [k, { type: 'string' }])),
-    round2: { type: 'boolean' }, 'cursor-fresh-trust': { type: 'boolean' }, 'failed-tool': { type: 'boolean' },
+    round3: { type: 'boolean' }, 'cursor-fresh-trust': { type: 'boolean' }, 'failed-tool': { type: 'boolean' },
   } });
   if (!cmd || cmd === 'help') {
     console.log('desktop-voxel-accept.mjs <setup|rehearse> --out NEW_DIR [--deps DIR] [--failed-tool for loopback rehearsal]\n' +
-      'desktop-voxel-accept.mjs preflight --round2 --only EXACT_BATCH --out NEW_DIR --hosted-out NEW_HOSTED_DIR [--cursor-fresh-trust]\n' +
-      'desktop-voxel-accept.mjs run --round2 --only EXACT_BATCH --plan FILE --live DIGEST --out BOUND_HOSTED_DIR\n' +
-      'Use 01-pi,02-codex,03-antigravity,04-dsh,05-claude or 06-cursor (requires --cursor-fresh-trust at preflight). Round 1 is spent.');
+      'desktop-voxel-accept.mjs preflight --round3 --only EXACT_BATCH --out NEW_DIR --hosted-out NEW_HOSTED_DIR [--cursor-fresh-trust]\n' +
+      'desktop-voxel-accept.mjs run --round3 --only EXACT_BATCH --plan FILE --live DIGEST --out BOUND_HOSTED_DIR\n' +
+      'Use 01-pi,02-codex,03-antigravity,04-dsh,05-claude or 06-cursor (requires --cursor-fresh-trust at preflight). Rounds 1 and 2 are spent. Use only an isolated Windows QA environment.');
     return;
   }
   check(!extra.length && ['setup','preflight','run','rehearse'].includes(cmd), 'unknown voxel command or arguments');
   check(process.platform === 'win32' && o.out, 'requires Windows and a fresh private output directory');
-  check((cmd === 'preflight' || cmd === 'run') === !!o.round2, 'preflight and run require explicit --round2; round 1 is closed');
+  check((cmd === 'preflight' || cmd === 'run') === !!o.round3, 'preflight and run require explicit --round3; rounds 1 and 2 are closed');
   const freshTrust = !!o['cursor-fresh-trust'];
   check(!freshTrust || cmd === 'preflight', '--cursor-fresh-trust is preflight-only');
   check(!o['failed-tool'] || cmd === 'rehearse', '--failed-tool is loopback rehearsal-only');
   const only = o.only?.split(',');
-  const out = o.round2 ? round2Directory(parent, o.out) : resolve(o.out);
+  const out = o.round3 ? roundDirectory(parent, o.out) : resolve(o.out);
   checkRoot(dirname(out));
   const point = (o.point ?? '201,102').split(',').map(Number);
   check(point.length === 2 && point.every(n => Number.isInteger(n) && n >= 0 && n <= 1200), 'invalid GPUI folder button coordinate');
   if (cmd === 'run') {
     check(o.plan && o.live, 'live run requires an authorized plan and digest');
     const file = resolve(o.plan);
-    round2Directory(parent, dirname(file));
+    roundDirectory(parent, dirname(file));
     return run(file, out, only, o.live, point);
   }
   const deps = resolve(o.deps ?? join(parent, 'deps')); checkRoot(deps);
   if (cmd === 'preflight') {
     const batch = batchFor(only, freshTrust);
-    check(o['hosted-out'], 'round 2 requires a bound --hosted-out directory');
-    const hostedOut = round2Directory(parent, o['hosted-out']);
+    check(o['hosted-out'], 'preflight requires a bound --hosted-out directory');
+    const hostedOut = roundDirectory(parent, o['hosted-out']);
     check(hostedOut.toLowerCase() !== out.toLowerCase() && !existsSync(hostedOut), '--hosted-out must be distinct and not exist');
-    return withRound2Gate(parent, out, gate => preflight(newDir(out), deps, rows.filter(r => only.includes(r.id)), point, freshTrust, batch, hostedOut, gate));
+    return withRoundGate(parent, out, gate => preflight(newDir(out), deps, rows.filter(r => only.includes(r.id)), point, freshTrust, batch, hostedOut, gate));
   }
   const dir = newDir(out);
   if (cmd === 'setup') { identify(deps); await browserSetup(dir, deps); }
