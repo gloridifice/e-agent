@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { launchAcceptance } from '../.agents/skills/desktop-hidden-test/scripts/desktop.mjs';
@@ -22,6 +22,7 @@ const rows = [
   ['claude', 'claude', 'claude-opus-4-8[1m]', null, 'l'], ['cursor', 'cursor', null, null, 'u'],
 ].map(([agent, provider, model, effort, mark], i) => ({ agent, id: `0${i + 1}-${agent}`, provider, model, effort, mark }));
 const msLimit = 1_200_000;
+const cursorId = '06-cursor', cursorGate = 'awaiting-product-trust-and-native-mcp';
 const claims = join(parent, 'hosted-claims');
 const attempt = id => join(claims, `${id}.hosted-attempt`);
 const interrupted = new AbortController();
@@ -52,6 +53,51 @@ function cliEvidence(agent) {
     return version ? { version, launcherSha256: hashFile(path) } : null;
   } catch { return null; }
 }
+function cursorCliEvidence() {
+  // Identify the same absolute locator and Windows package the adapter will use.
+  // Do not run the installer shim: it can promote a staged update.
+  try {
+    const path = process.env.EAGENT_CURSOR_EXECUTABLE ?? (process.env.PATH ?? '').split(delimiter)
+      .filter(isAbsolute).flatMap(dir => ['cursor-agent.exe', 'cursor-agent.cmd'].map(name => join(dir, name)))
+      .find(file => statSync(file, { throwIfNoEntry: false })?.isFile());
+    if (!path || !isAbsolute(path) || !/\.(?:cmd|exe)$/i.test(path)) return null;
+    const fileId = file => ({ path: realpathSync(file), sha256: hashFile(file) });
+    let program = path, entry, packageLauncher;
+    if (/\.cmd$/i.test(path)) {
+      const adjacent = dirname(path), versions = join(adjacent, 'versions');
+      const packageFiles = dir => ['cursor-agent.cmd', 'node.exe', 'index.js'].map(name => join(dir, name));
+      const complete = files => files.every(file => statSync(file, { throwIfNoEntry: false })?.isFile());
+      let files = packageFiles(adjacent);
+      if (!complete(files)) {
+        // Fail closed on ambiguity instead of implementing another version selector.
+        const dirs = readdirSync(versions).filter(name => /^\d{1,4}\.\d{1,4}\.\d{1,4}-(?:\d{1,4}-\d{1,4}-\d{1,4}-)?[a-f0-9]+$/i.test(name));
+        if (dirs.length !== 1) return null;
+        files = packageFiles(join(versions, dirs[0]));
+        if (!complete(files)) return null;
+      }
+      [packageLauncher, program, entry] = files;
+    }
+    const version = exec(program, [...(entry ? [entry] : []), '--version']);
+    if (!/^\d{1,4}\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) return null;
+    return { version, locator: path, launcher: fileId(path), program: fileId(program),
+      packageLauncher: packageLauncher ? fileId(packageLauncher) : null, entry: entry ? fileId(entry) : null };
+  } catch { return null; }
+}
+function cursorConfig(config) {
+  mkdirSync(config);
+  writeFileSync(join(config, 'config.toml'), `[agents]\ndisabled = ${JSON.stringify(rows.filter(r => r.id !== cursorId).map(r => r.agent))}\n`, { flag: 'wx' });
+}
+const singleCursor = scope => scope.length === 1 && scope[0].id === cursorId;
+const limitsFor = (count, freshTrust) => ({ rowMs: msLimit, totalMs: count * msLimit, sendsPerAgent: 1, managed: 0,
+  ...(freshTrust ? { desktopWindows: 1, workspaces: 1, nativeParentStarts: 2, productTrustRetries: 1 } : {}) });
+const exactCursor = candidate => sameRoute(candidate, route({ ...rows.at(-1), model: 'default' })) && candidate.model.reasoning_effort === null;
+function detachedAuto(agent) {
+  const seen = agent?.discovered?.filter(m => m.model === 'default' || /^auto$/i.test(m.name ?? ''));
+  return agent?.status === 'ready' && seen?.length === 1 && seen[0].provider === 'cursor' && seen[0].name === 'Auto'
+    && seen[0].model === 'default' && seen[0].efforts?.length === 0
+    && agent.models?.filter(m => m.model === 'default').length === 1
+    && agent.models.some(m => m.provider === 'cursor' && m.model === 'default' && m.efforts?.length === 0) ? seen[0] : null;
+}
 function checkRoot(path) {
   check(inside(realpathSync(parent), realpathSync(path)), 'use an audit directory inside waf-live-audit');
 }
@@ -76,7 +122,7 @@ function auditLog(dir, name, start = performance.now()) {
 function folders(dir) {
   for (const path of ['events', 'desktop', 'desktop/original', 'browser', 'browser/original', 'app', 'scratch']) mkdirSync(join(dir, path));
   const scratch = join(dir, 'scratch');
-  const home = newDir(join(scratch, `e-desktop-case-${Date.now()}`));
+  const home = newDir(join(scratch, `e-desktop-case-${randomUUID()}`));
   const workspace = newDir(join(home, 'work'));
   const driver = newDir(join(home, 'driver'));
   return { home, workspace, driver, scratch, events: join(dir, 'events'), browser: join(dir, 'browser', 'original') };
@@ -155,7 +201,7 @@ function copyApp(workspace, app) {
   return listing;
 }
 
-async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point }) {
+async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point, cursorPreflight }) {
   const start = performance.now(), paths = folders(dir), { workspace, home, events, scratch } = paths;
   const rec = auditLog(events, 'driver', start), frame = capture(dir, start);
   const result = { requested: route(row), mode: rehearsal ? 'REHEARSAL_LOOPBACK_ONLY' : 'HOSTED', status: 'fail', sends: 0, errors: [] };
@@ -167,6 +213,11 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
   let game, mcp, desk, stopLocal, selected, toolFrame = false, mcpFrame = false;
   const policy = { sends: [result.requested], children: [], sessions: [], commands: [] };
   try {
+    if (row.id === cursorId) {
+      check(cursorPreflight && !existsSync(cursorPreflight.probeWorkspace) && workspace !== cursorPreflight.probeWorkspace && readdirSync(workspace).length === 0,
+        'Cursor requires a new empty hosted workspace distinct from the removed idle probe');
+      rec('fresh_workspace_allocated', { workspace, idleProbe: cursorPreflight.probeWorkspace });
+    }
     if (!rehearsal) {
       game = await serveGame(workspace, deps);
       mcp = await startMcp({ deps, workspace, output: paths.browser, origin: game.origin, signal,
@@ -174,6 +225,10 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
       if (row.agent === 'pi') piMcp(home, mcp.url);
     }
     const env = runtimeEnv(paths, result.requested, mcp, rehearsal ? isolated(home) : undefined);
+    if (cursorPreflight) {
+      cursorConfig(env.EAGENT_CONFIG_DIR);
+      env.EAGENT_CURSOR_EXECUTABLE = cursorPreflight.cli.locator;
+    }
     if (rehearsal) stopLocal = await loopback({ kind: 'chat', policy }, env);
     desk = await launchAcceptance({ exe, cwd: paths.driver, env, signal });
     rec('desktop_ready', desk.ready);
@@ -371,15 +426,23 @@ async function browserSetup(dir, deps) {
     check(mcp.calls.some(c => c.screenshot && c.success), 'setup browser screenshot missing');
     save(join(workspace, 'result.json'), observed);
     return observed;
-  } finally { await mcp?.close(); await game.close(); }
+  } finally {
+    check((await Promise.allSettled([mcp?.close(), game.close()])).every(c => c.status === 'fulfilled') &&
+      (await waitExited([mcp?.pid])).remaining.length === 0, 'official MCP setup cleanup unconfirmed');
+  }
 }
 
-async function idle(dir, deps, row, candidate) {
+async function idle(dir, deps, row, candidate, freshCli) {
   const paths = folders(dir), {home, workspace, events, scratch} = paths;
   const rec = auditLog(events, 'preflight'), signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(65000)]);
   let mcp, game;
   const result = { id: row.id, status: 'blocked', route: candidate, inference: 'NOT_SENT' };
   try {
+    if (freshCli) {
+      result.probeWorkspace = workspace;
+      result.emptyBeforeProbe = readdirSync(workspace).length === 0;
+      check(result.emptyBeforeProbe, 'Cursor disposable idle workspace is not empty');
+    }
     game = await serveGame(workspace, deps);
     const log = auditLog(events, 'mcp');
     mcp = await startMcp({ workspace, output: paths.browser, deps, origin: game.origin, signal,
@@ -392,6 +455,10 @@ async function idle(dir, deps, row, candidate) {
     const requested = candidate;
     const env = runtimeEnv(paths, requested, mcp);
     env.EAGENT_VOXEL_IDLE_DIR = home;
+    if (freshCli) {
+      cursorConfig(env.EAGENT_CONFIG_DIR);
+      env.EAGENT_CURSOR_EXECUTABLE = freshCli.locator;
+    }
     if (row.agent === 'pi') piMcp(home, mcp.url);
     const raw = await new Promise((resolve, reject) => {
       const child = execFile(exe, ['--inspect-model'], { env, cwd: workspace, signal, timeout: 60000, maxBuffer: 8 << 20, windowsHide: true },
@@ -407,8 +474,15 @@ async function idle(dir, deps, row, candidate) {
     result.initialized = mcp.calls.some(c => c.method === 'initialize' && c.success);
     result.listed = mcp.calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate'));
     if (existsSync(join(home, 'startup.json'))) result.startup = json(join(home, 'startup.json'));
-    if (row.agent === 'cursor' && observed.error === 'workspace trust required') {
-      throw new AuditFailure('Cursor refused the fresh disposable workspace; e can authorize trust only for an actual owned Full access submission, and no idle Playwright listing is proven. No pre-trust.');
+    if (row.id === cursorId && observed.error === 'workspace trust required') {
+      const launches = lines(join(home, 'launch.jsonl'));
+      result.refusal = observed.error;
+      result.untrustedLaunches = launches.filter(l => l.event === 'owned_process_spawned' && l.trusted === false && Number.isSafeInteger(l.pid) && l.pid > 0).length;
+      check(freshCli && exactCursor(requested) && result.untrustedLaunches === 1 && launches.length === 1 && !mcp.calls.length,
+        'Cursor idle refusal alone does not qualify; need explicit fresh-trust scope, a single untrusted start and zero idle MCP requests');
+      result.status = cursorGate;
+      result.reason = 'Only the disposable idle refusal is proven; formal Desktop must prove product auto-trust and native Playwright initialize/list and calls.';
+      return result;
     }
     check(!observed.error, observed.error ?? 'idle adapter refused');
     check(row.agent !== 'cursor', 'Cursor idle session did not refuse the disposable workspace; an already trusted context is not fresh trust evidence');
@@ -425,6 +499,7 @@ async function idle(dir, deps, row, candidate) {
     result.cleanup &&= result.exitCheck.remaining.length === 0;
     keepFile(join(home, 'launch.jsonl'), join(events, 'launch.jsonl'));
     await rm(scratch, { recursive: true, force: true, maxRetries: 6 }).catch(() => { result.cleanup = false; });
+    if (freshCli) result.cleanup &&= !existsSync(scratch);
     if (!result.cleanup) { result.status = 'blocked'; result.reason = 'setup cleanup unconfirmed'; }
     rec('idle_complete', { status: result.status });
     save(join(dir, 'result.json'), result);
@@ -432,17 +507,27 @@ async function idle(dir, deps, row, candidate) {
   return result;
 }
 
-async function preflight(dir, deps, scope, skip, point) {
-  const identity = identify(deps);
-  await browserSetup(dir, deps);
-  await childExec(process.execPath, [stock, 'discover', '--out', join(dir, 'discovery')], { cwd: repo, timeout: 180000, signal: interrupted.signal, windowsHide: true });
+async function preflight(dir, deps, scope, skip, point, freshTrust) {
+  if (freshTrust) check(!exec('git', ['status', '--porcelain']), 'fresh-trust plan requires a clean checkout');
+  const identity = identify(deps), setup = await browserSetup(dir, deps);
+  let env, cursorCli;
+  if (freshTrust) {
+    check(!existsSync(attempt(cursorId)), 'Cursor hosted attempt already claimed; no fresh-trust preflight');
+    check(json(exec(exe, ['--installed'])).cursor?.enabled, 'Cursor is disabled in the selected application registrations');
+    cursorCli = cursorCliEvidence();
+    check(cursorCli, 'could not pin the native Cursor CLI and resolved Windows package');
+    const config = join(dir, 'discovery-config');
+    cursorConfig(config);
+    env = { ...process.env, EAGENT_CONFIG_DIR: config, EAGENT_CURSOR_EXECUTABLE: cursorCli.locator };
+  }
+  await childExec(process.execPath, [stock, 'discover', '--out', join(dir, 'discovery')], { cwd: repo, env, timeout: 180000, signal: interrupted.signal, windowsHide: true });
   const inventory = json(join(dir, 'discovery', 'inventory.json'));
   const results = [];
   for (const row of scope) {
     const folder = newDir(join(dir, row.id)), agent = inventory.agents[row.agent];
-    const cli = agent?.installed ? cliEvidence(row.agent) : null;
-    const all = row.agent === 'cursor' ? agent?.discovered : agent?.models;
-    const model = all?.find(m => m.provider === row.provider && (row.agent === 'cursor' ? m.model === 'default' && /^auto$/i.test(m.name ?? '') : m.model === row.model) && (!row.effort || m.efforts.includes(row.effort)));
+    const cli = agent?.installed ? (freshTrust ? cursorCli : cliEvidence(row.agent)) : null;
+    const model = row.id === cursorId ? detachedAuto(agent) : agent?.models?.find(m => m.provider === row.provider &&
+      m.model === row.model && (!row.effort || m.efforts.includes(row.effort)));
     const candidate = model ? route({ ...row, model: model.model }) : ['dsh', 'claude'].includes(row.agent) ? route(row) : null;
     let reason;
     if (existsSync(attempt(row.id))) reason = 'hosted attempt already claimed; no idle launch';
@@ -455,28 +540,48 @@ async function preflight(dir, deps, scope, skip, point) {
       results.push(result);
       save(join(folder, 'result.json'), result);
     } else {
-      const result = { ...await idle(folder, deps, row, candidate), cli };
+      const result = { ...await idle(folder, deps, row, candidate, freshTrust ? cli : null), cli };
+      if (freshTrust && !cursorPlanRow(result, model, setup)) {
+        if (result.status === cursorGate) result.reason = 'fresh trust proof incomplete; inspect detached inventory, idle refusal, cleanup and official MCP setup';
+        result.status = 'blocked';
+      }
       save(join(folder, 'result.json'), result);
       results.push(result);
     }
     console.log(`${row.id}: ${results.at(-1).status} ${results.at(-1).reason ?? ''}`);
   }
   const created = new Date().toISOString();
-  const plan = { version: 2, identity, created, inventory: inventory.id, limits: { rowMs: msLimit, totalMs: scope.length * msLimit, sendsPerAgent: 1, managed: 0 },
-    rows: results, point, prompt: hash(prompt('<row-loopback-origin>')) };
+  const plan = { version: freshTrust ? 3 : 2, identity, created, inventory: inventory.id, limits: limitsFor(scope.length, freshTrust),
+    rows: results, point, prompt: hash(prompt('<row-loopback-origin>')),
+    ...(freshTrust ? { cursorPreflight: { detached: detachedAuto(inventory.agents.cursor), officialMcpSetup: setup } } : {}) };
   const digest = hash(JSON.stringify(plan));
   save(join(dir, 'plan.json'), { ...plan, digest });
   index(dir, 'Voxel Desktop preflight — no inference', results);
   console.log(`Plan: ${join(dir, 'plan.json')}\nDigest: ${digest}`);
 }
 
+function cursorPlanRow(row, detached, setup) {
+  return row.id === cursorId && row.status === cursorGate && exactCursor(row.route) && row.inference === 'NOT_SENT'
+    && row.refusal === 'workspace trust required' && row.nativeRoute === null && row.emptyBeforeProbe === true
+    && row.initialized === false && row.listed === false && row.untrustedLaunches === 1
+    && row.cleanup === true && row.exitCheck?.owned.length === 2 && row.exitCheck.remaining.length === 0
+    && typeof row.probeWorkspace === 'string' && isAbsolute(row.probeWorkspace) && !existsSync(row.probeWorkspace)
+    && detached?.provider === 'cursor' && detached.name === 'Auto' && detached.model === 'default' && detached.efforts?.length === 0
+    && setup?.server?.name === 'Playwright'
+    && ['browser_navigate','browser_press_key','browser_click','browser_take_screenshot','browser_console_messages'].every(t => setup.tools?.includes(t));
+}
+
 async function main() {
-  const { positionals: [cmd], values: o } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
-    ['out', 'deps', 'plan', 'live', 'skip', 'point', 'only'].map(k => [k, { type: 'string' }])) });
+  const { positionals: [cmd], values: o } = parseArgs({ allowPositionals: true, options: {
+    ...Object.fromEntries(['out', 'deps', 'plan', 'live', 'skip', 'point', 'only'].map(k => [k, { type: 'string' }])),
+    'cursor-fresh-trust': { type: 'boolean' },
+  } });
+  check(!o['cursor-fresh-trust'] || (cmd === 'preflight' && o.only === cursorId), 'fresh-trust preflight requires --only 06-cursor');
   const only = o.only?.split(',');
   check(!only || (new Set(only).size === only.length && only.every(id => rows.some(r => r.id === id))), 'unknown or duplicate exact row ID');
   if (!cmd || cmd === 'help') {
     console.log(`desktop-voxel-accept.mjs <setup|rehearse|preflight> --out NEW_DIR [--deps DIR] [--skip AGENTS] [--point X,Y] [--only EXACT_ROW_IDS]\n` +
+      'Cursor requires preflight --only 06-cursor --cursor-fresh-trust. Native trust and MCP proof are deferred to that hosted row.\n' +
       'desktop-voxel-accept.mjs run --plan FILE --live DIGEST --out NEW_DIR [--only EXACT_ROW_IDS]\n' +
       'All paths under the private waf-live-audit root. Only run mode can send hosted input. An unauthorized, blocked or already attempted row cannot send.');
     return;
@@ -490,13 +595,15 @@ async function main() {
     check(o.plan && o.live, 'live run requires an authorized plan and digest');
     const file = resolve(o.plan); checkRoot(dirname(file));
     const { digest, ...plan } = json(file), deps = plan.identity.deps;
-    check(digest === o.live && digest === hash(JSON.stringify(plan)) && plan.version === 2 && plan.prompt === hash(prompt('<row-loopback-origin>')), 'live digest or prompt changed');
+    check(digest === o.live && digest === hash(JSON.stringify(plan)) && [2, 3].includes(plan.version) && plan.prompt === hash(prompt('<row-loopback-origin>')), 'live digest or prompt changed');
     check(Date.now() - Date.parse(plan.created) >= 0 && Date.now() - Date.parse(plan.created) < 86_400_000, 'preflight expired');
     checkRoot(deps);
     check(JSON.stringify(identify(deps)) === JSON.stringify(plan.identity), 'build, revision, runner or pinned dependencies changed');
-    const scope = rows.filter(row => plan.rows.some(r => r.id === row.id));
+    const scope = rows.filter(row => plan.rows.some(r => r.id === row.id)), freshTrust = plan.version === 3;
+    if (freshTrust) check(!exec('git', ['status', '--porcelain']), 'fresh-trust run requires a clean checkout');
     check(scope.length && JSON.stringify(scope.map(r => r.id)) === JSON.stringify(plan.rows.map(r => r.id)) &&
-      plan.limits.totalMs === scope.length * msLimit && JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope or folder control changed');
+      (!freshTrust || singleCursor(scope) && o.only === cursorId) && JSON.stringify(plan.limits) === JSON.stringify(limitsFor(scope.length, freshTrust)) &&
+      JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope, limits or folder control changed');
     check(!only || only.every(id => scope.some(r => r.id === id)), 'row ID not in preflight plan');
     const dir = newDir(out), deadline = performance.now() + plan.limits.totalMs, results = [];
     mkdirSync(claims, { recursive: true }); checkRoot(claims);
@@ -509,17 +616,18 @@ async function main() {
         const folder = newDir(join(dir, r.id));
         let observed;
         if (only && !only.includes(r.id)) observed = { status: 'omitted', reason: 'not selected' };
-        else if (r.status !== 'ready') observed = { status: 'blocked', reason: r.reason };
+        else if (row.id === cursorId ? !freshTrust || !cursorPlanRow(r, plan.cursorPreflight?.detached, plan.cursorPreflight?.officialMcpSetup) : r.status !== 'ready')
+          observed = { status: 'blocked', reason: r.reason ?? 'missing qualified fresh-trust preflight' };
         else if (!r.route?.model || !sameRoute(r.route, route({ ...row, model: row.model ?? 'default' })))
           observed = { status: 'blocked', reason: 'route differs from authorized exact selection' };
         else if (interrupted.signal.aborted || performance.now() >= deadline || cleanupUnconfirmed)
           observed = { status: 'blocked', reason: 'interruption, deadline or preceding cleanup unconfirmed' };
-        else if (!r.cli || JSON.stringify(cliEvidence(row.agent)) !== JSON.stringify(r.cli))
+        else if (!r.cli || JSON.stringify(freshTrust ? cursorCliEvidence() : cliEvidence(row.agent)) !== JSON.stringify(r.cli))
           observed = { status: 'blocked', reason: 'native CLI identity changed' };
         else {
           try { writeFileSync(attempt(r.id), `${new Date().toISOString()} ${digest}\n`, { flag: 'wx' }); }
           catch { observed = { status: 'blocked', reason: 'attempt already claimed or claim unavailable' }; }
-          if (!observed) observed = await desktopCase(folder, { ...row, model: r.route.model.model }, deps, { deadline, point });
+          if (!observed) observed = await desktopCase(folder, { ...row, model: r.route.model.model }, deps, { deadline, point, cursorPreflight: freshTrust ? r : null });
         }
         if (!existsSync(join(folder, 'result.json'))) save(join(folder, 'result.json'), observed);
         cleanupUnconfirmed ||= observed.cleanup === false;
@@ -537,7 +645,7 @@ async function main() {
   const deps = resolve(o.deps ?? join(parent, 'deps')); checkRoot(deps);
   const dir = newDir(out);
   if (cmd === 'setup') { identify(deps); await browserSetup(dir, deps); }
-  if (cmd === 'preflight') await preflight(dir, deps, rows.filter(r => !only || only.includes(r.id)), (o.skip ?? '').split(','), point);
+  if (cmd === 'preflight') await preflight(dir, deps, rows.filter(r => !only || only.includes(r.id)), (o.skip ?? '').split(','), point, o['cursor-fresh-trust']);
   if (cmd === 'rehearse') {
     const row = { ...rows[0], ...offline.pi, agent: 'pi', id: 'REHEARSAL-pi', effort: 'off' };
     const result = await desktopCase(dir, row, deps, { rehearsal: true, deadline: performance.now() + 65_000, point });
