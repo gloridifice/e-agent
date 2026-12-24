@@ -117,6 +117,10 @@ pub(super) fn review(
             super::identity(allow) && deny.as_deref().is_none_or(super::identity)
         })
         .ok_or("Cursor did not offer an unambiguous one-time permission")?;
+    // Cursor's AskQuestion fallback encodes each answer as an allow_once option.
+    if deny.as_deref() == Some("__ask_question_skip__") {
+        return Err("unsupported Cursor interaction");
+    }
     let display = (!conflict)
         .then(|| details(key.clone(), tool))
         .flatten()

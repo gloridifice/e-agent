@@ -1763,7 +1763,7 @@ fn fixture(trust: bool) {
                             json!({"toolCallId":"pending-tool", "kind":"execute", "title":"`echo synthetic`"}),
                             json!([{"optionId":"one", "kind":"allow_once"}]),
                         );
-                        full_replies.insert("full-later-conflict", true);
+                        full_replies.insert("full-later-conflict", Some("one"));
                         permission_call(
                             "full-later-conflict",
                             SESSION,
@@ -1863,6 +1863,32 @@ fn fixture(trust: bool) {
             }
             None if id == "pending-upgrade" => {
                 assert_eq!(msg["result"]["outcome"]["optionId"], "one");
+                full_replies.insert("full-mcp", Some("allow-once"));
+                full_replies.insert("full-question", None);
+                update(
+                    json!({"sessionUpdate":"tool_call", "toolCallId":"mcp", "kind":"other", "status":"pending",
+                    "rawInput":{"providerIdentifier":"e-agent", "toolName":"e_capabilities", "args":{}}}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call_update", "toolCallId":"mcp", "status":"in_progress"}),
+                );
+                permission_call(
+                    "full-mcp",
+                    SESSION,
+                    json!({"toolCallId":"mcp", "kind":"other", "status":"pending", "title":"e-agent: e_capabilities",
+                        "content":[{"type":"content", "content":{"type":"text", "text":"```json\n{}\n```"}}]}),
+                    json!([{"optionId":"allow-once", "kind":"allow_once", "name":"Allow once"},
+                        {"optionId":"allow-always", "kind":"allow_always", "name":"Allow always"},
+                        {"optionId":"reject-once", "kind":"reject_once", "name":"Reject"}]),
+                );
+                permission_call(
+                    "full-question",
+                    SESSION,
+                    json!({"toolCallId":"ask_1_q0", "kind":"other", "status":"pending", "title":"Which option?",
+                        "content":[{"type":"content", "content":{"type":"text", "text":"Which option?"}}]}),
+                    json!([{"optionId":"answer", "kind":"allow_once", "name":"Option"},
+                        {"optionId":"__ask_question_skip__", "kind":"reject_once", "name":"Skip"}]),
+                );
                 let once = json!([{"optionId":"always", "kind":"allow_always"}, {"optionId":"one", "kind":"allow_once"}]);
                 update(
                     json!({"sessionUpdate":"tool_call", "toolCallId":"unfamiliar", "kind":"other", "status":"pending", "rawInput":{"command":"prior announcement", "cwd":cwd}}),
@@ -1930,25 +1956,27 @@ fn fixture(trust: bool) {
                             json!({"sessionUpdate":"tool_call", "toolCallId":"already-ended", "kind":"other", "status":"completed"}),
                         );
                     }
-                    full_replies.insert(id, allow);
+                    full_replies.insert(id, allow.then_some("one"));
                     permission_call(id, session, tool, options);
                 }
             }
             None if id.as_str().is_some_and(|id| id.starts_with("full-")) => {
                 let outcome = &msg["result"]["outcome"];
-                if full_replies
-                    .remove(id.as_str().unwrap())
+                let id = id.as_str().unwrap();
+                if let Some(option) = full_replies
+                    .remove(id)
                     .expect("owned callback answered once")
                 {
                     assert_eq!(
                         outcome,
-                        &json!({"outcome":"selected", "optionId":"one"}),
+                        &json!({"outcome":"selected", "optionId":option}),
                         "{id}"
                     );
                 } else {
                     assert_eq!(outcome, &json!({"outcome":"cancelled"}), "{id}");
                 }
-                let closed = match id.as_str().unwrap() {
+                let closed = match id {
+                    "full-mcp" => Some("mcp"),
                     "full-command" => Some("unfamiliar"),
                     "full-later-conflict" => Some("later-conflict"),
                     _ => None,
