@@ -687,6 +687,10 @@ impl Chat {
         self.session.decision.is_some() || self.session.status == Status::Blocked
     }
 
+    pub(crate) fn blocked_or_recovering(&self) -> bool {
+        self.session.status == Status::Blocked || self.session.recovery != Default::default()
+    }
+
     pub(crate) fn can_force_end(&self) -> Option<crate::port::EndFence> {
         self.session.force_end.filter(|fence| {
             self.session.connected

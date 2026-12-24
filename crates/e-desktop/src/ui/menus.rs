@@ -593,7 +593,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn request_force_end(&mut self, key: Key, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn request_force_end(&mut self, key: Key, w: &mut Window, cx: &mut Cx) {
         if let Some(fence) = self.chats.get(&key).and_then(|chat| chat.can_force_end()) {
             self.popup(Menu::ConfirmForceEnd(key, fence), w, cx);
         }

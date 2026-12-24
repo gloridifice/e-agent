@@ -24,20 +24,14 @@ use e_runtime::{
 };
 
 async fn same_workspace(requested: &Path, reported: &Path) -> bool {
-    if !requested.is_absolute() || !reported.is_absolute() {
-        return false;
-    }
-    if requested == reported {
+    if requested.is_absolute() && requested == reported {
         return true;
     }
     let requested = requested.to_owned();
     let reported = reported.to_owned();
-    tokio::task::spawn_blocking(
-        move || match (requested.canonicalize(), reported.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        },
-    )
+    tokio::task::spawn_blocking(move || {
+        e_agent_adapter::path::same_workspace(&requested, &reported)
+    })
     .await
     .unwrap_or(false)
 }

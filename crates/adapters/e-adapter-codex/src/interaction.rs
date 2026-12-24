@@ -44,7 +44,7 @@ struct NativeOption {
 fn command_kind(params: &Value) -> Option<&str> {
     let kind = optional_text(params, "kind")?.unwrap_or("command");
     if !super::protocol::valid_id(kind)
-        || optional_text(params, "cwd")?.is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute())
+        || optional_text(params, "cwd")?.is_some_and(|cwd| !e_agent_adapter::path::is_absolute(cwd))
         || optional_text(params, "command")?.is_some_and(|line| line.trim().is_empty())
         || !params["commandActions"].is_null() && !params["commandActions"].is_array()
         || !params["proposedExecpolicyAmendment"].is_null()
@@ -135,25 +135,11 @@ pub(crate) fn one_time_callback(
     }) {
         return None;
     }
-    // Opaque callbacks are never offered for a controller to approve blindly.
-    // The existing broker accepts this evidence only at Full, or sends a denial.
-    let mut fields = Vec::new();
-    let mut bytes = 0;
-    for name in ["reason", "command", "cwd"] {
-        if let Some(text) = optional_text(params, name)? {
-            bytes += text.len();
-            if bytes > 64 * 1024 {
-                return None;
-            }
-            fields.push(field(name, text));
-        }
-    }
+    optional_text(params, "reason")?;
     if method == mcp::METHOD {
-        let meta = &params["_meta"];
-        fields.push(field("Server", params["serverName"].as_str()?));
-        fields.push(field("Tool", meta["tool_name"].as_str()?));
-        fields.push(field("Arguments", &meta["tool_params"].to_string()));
-        fields.push(field("Message", params["message"].as_str()?));
+        params["serverName"].as_str()?;
+        params["_meta"]["tool_name"].as_str()?;
+        params["message"].as_str()?;
     }
     if supplied("networkApprovalContext") {
         let network = &params["networkApprovalContext"];
@@ -168,30 +154,13 @@ pub(crate) fn one_time_callback(
         {
             return None;
         }
-        fields.push(field("Network host", host));
     }
     if supplied("additionalPermissions") {
         // Accept the current command, never the proposed rule or a grant for
         // later commands. Unknown permission overlays are not qualified.
-        permission_fields(&params["additionalPermissions"], &mut fields)?;
+        permission_fields(&params["additionalPermissions"], &mut Vec::new())?;
     }
-    let mut review = ApprovalReview {
-        automation: Some(e_runtime::ToolOperation::CurrentRequestOnly),
-        key,
-        action,
-        scope: ApprovalScope::Once,
-        fields,
-        reason: None,
-        policy_reason: None,
-        child_task: None,
-    };
-    if !review.fields.is_empty() && !review.is_reviewable(label) {
-        return None;
-    }
-    review.fields = vec![field(
-        "Request",
-        "One-time native request; detailed review unavailable",
-    )];
+    let review = e_agent_adapter::permission::full_only(key, action);
     Some((
         Kind::Approval(if method == mcp::METHOD {
             Approval::Mcp
@@ -298,7 +267,7 @@ pub(crate) fn present(
                 }
                 _ => {
                     let cwd = params.get("cwd")?.as_str()?;
-                    if !std::path::Path::new(cwd).is_absolute() {
+                    if !e_agent_adapter::path::is_absolute(cwd) {
                         return None;
                     }
                     let permissions = params.get("permissions")?;
@@ -439,7 +408,9 @@ pub(crate) fn file_fields(item: &Value) -> Option<Vec<ApprovalField>> {
         if path.trim().is_empty()
             || (diff.is_empty() && to.is_none())
             || to.is_some_and(|dest| {
-                dest.trim().is_empty() || dest == path || kind["type"] != "update"
+                dest.trim().is_empty()
+                    || e_agent_adapter::path::equivalent(dest, path)
+                    || kind["type"] != "update"
             })
         {
             return None;
@@ -488,7 +459,7 @@ fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Op
                             };
                             for path in value.as_array()? {
                                 let path = path.as_str()?;
-                                if !std::path::Path::new(path).is_absolute() || fields.len() >= 128
+                                if !e_agent_adapter::path::is_absolute(path) || fields.len() >= 128
                                 {
                                     return None;
                                 }
@@ -533,9 +504,7 @@ fn describe_path(path: &Value) -> Option<(&'static str, String)> {
     match path.get("type")?.as_str()? {
         "path" => {
             let path = path.get("path")?.as_str()?;
-            std::path::Path::new(path)
-                .is_absolute()
-                .then(|| ("path", path.into()))
+            e_agent_adapter::path::is_absolute(path).then(|| ("path", path.into()))
         }
         "glob_pattern" => {
             let glob = path.get("pattern")?.as_str()?;

@@ -680,12 +680,12 @@ fn server() {
                         (
                             "conflicting-target",
                             json!({"Path":"C:/a.html","Content":body}),
-                            json!([{"type":"diff","path":"/C:/a.html","newText":body}]),
+                            json!([{"type":"diff","path":"/C:/different.html","newText":body}]),
                         ),
                         (
                             "full-file",
-                            json!({"Path":"a.html","Content":body}),
-                            json!([{"type":"diff","path":"a.html","newText":body}]),
+                            json!({"Path":if cfg!(windows) { r"C:\src\a.html" } else { "a.html" },"Content":body}),
+                            json!([{"type":"diff","path":if cfg!(windows) { "/C:/src/a.html" } else { "a.html" },"newText":body}]),
                         ),
                     ] {
                         emit(

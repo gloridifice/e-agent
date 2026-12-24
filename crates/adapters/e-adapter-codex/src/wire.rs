@@ -15,7 +15,7 @@ use super::process::Process;
 
 pub const MAX_OUTBOUND_FRAME: usize = 2 * 1024 * 1024;
 const MAX_INBOUND_FRAME: usize = 64 * 1024 * 1024;
-pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const RPC_TIMEOUT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(untagged)]

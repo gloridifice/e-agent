@@ -83,13 +83,7 @@ impl Reviews {
         Ok(self.serial)
     }
 
-    fn claim_item(&mut self, method: &str, params: &Value, full: bool) -> Option<String> {
-        if !params["startedAtMs"].is_null() && !params["startedAtMs"].is_u64() {
-            return None;
-        }
-        if method == interaction::mcp::METHOD {
-            return full.then(|| self.mcp.claim(params)).flatten();
-        }
+    fn claim_item(&mut self, method: &str, params: &Value) -> Option<String> {
         let item = params["itemId"]
             .as_str()
             .filter(|s| protocol::valid_id(s))?;
@@ -303,6 +297,7 @@ pub(super) fn receive(
     };
     let token = runs.reviews.reserve_call(id)?;
     let active = runs.reverse_owner(session, view, params);
+    let mut refusal = "incomplete, unsafe or unsupported Codex action or grant scope";
     if let Some((owner, native_auto)) = active.filter(|_| {
         !view.stopping()
             && session.sandbox.is_none()
@@ -311,7 +306,25 @@ pub(super) fn receive(
             && value_size(params) <= MAX_REVIEW_PAYLOAD
     }) {
         let full = session.level() == Some(PermissionLevel::Full);
-        let item = runs.reviews.claim_item(method, params, full);
+        let item = if !params["startedAtMs"].is_null() && !params["startedAtMs"].is_u64() {
+            None
+        } else if method != interaction::mcp::METHOD {
+            runs.reviews.claim_item(method, params)
+        } else if !full {
+            refusal = "Codex MCP approval requires Full access";
+            None
+        } else {
+            match runs.reviews.mcp.claim(params) {
+                Ok(id) => {
+                    refusal = "Codex MCP approval has an unsupported environment or request scope";
+                    Some(id)
+                }
+                Err(reason) => {
+                    refusal = reason;
+                    None
+                }
+            }
+        };
         if let Some(item) = item.filter(|id| !runs.completed_item(id)) {
             let request = format!("codex-{token}");
             let key = ApprovalKey {
@@ -391,8 +404,12 @@ pub(super) fn receive(
             "the Codex turn is being interrupted"
         } else if session.sandbox.is_some() || !session.command_approvals {
             "this Codex binding does not permit escalation"
+        } else if runs.reviews.pending.len() >= MAX_REVIEWS {
+            "the Codex review queue is full"
+        } else if value_size(params) > MAX_REVIEW_PAYLOAD {
+            "the Codex reverse request exceeds the protocol budget"
         } else {
-            "incomplete, unsafe or unsupported Codex action or grant scope"
+            refusal
         };
         effects.push(Effect::Project(
             key,

@@ -11,7 +11,7 @@ pub(super) const EFFORT: &str = "reasoning_effort";
 
 pub(super) struct Catalog {
     pub current: ModelSelection,
-    providers: Vec<ModelProvider>,
+    pub(super) providers: Vec<ModelProvider>,
     values: HashMap<(String, String), String>,
     efforts: HashSet<String>,
 }

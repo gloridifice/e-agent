@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use e_runtime::{
     agent::{ActivityState, ToolActivity},
-    tool_observation::{Targets, ToolCall},
+    tool_observation::{Shell, Targets, ToolCall},
     ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope,
 };
 use serde_json::Value;
@@ -55,7 +55,8 @@ fn file_target(cwd: &Path, file: &str) -> Option<PathBuf> {
     if file.is_empty() || file.len() > 4096 || file.contains(['\0', '\n', '\r']) {
         return None;
     }
-    let path = dunce::simplified(Path::new(file));
+    let key = e_agent_adapter::path::key(file);
+    let path = Path::new(key.as_ref());
     if path.file_name().is_none() {
         return None;
     }
@@ -64,7 +65,7 @@ fn file_target(cwd: &Path, file: &str) -> Option<PathBuf> {
     } else if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
         None
     } else {
-        Some(dunce::simplified(cwd).join(path))
+        Some(e_agent_adapter::path::native(cwd).join(path))
     }
 }
 
@@ -74,6 +75,8 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
     };
     let mut targets = Targets::one(path("file_path"));
     let call = match tool {
+        "PowerShell" => ToolCall::command(Shell::PowerShell, text(input, "command"), None),
+        "Bash" => ToolCall::command(Shell::Bash, text(input, "command"), None),
         "Read" => {
             targets.lines = input["offset"].as_u64().filter(|n| *n > 0).map(|start| {
                 e_runtime::tool_data::LineSelection {
@@ -105,7 +108,7 @@ pub(super) fn activity(id: String, tool: &str, input: &Value) -> Option<ToolActi
 }
 
 #[test]
-fn tool_contract_preserves_eligible_file_evidence_without_private_bodies() {
+fn tool_contract_preserves_typed_operands_without_private_bodies() {
     use e_runtime::tool_data::LineSelection;
     use serde_json::json;
 
@@ -115,6 +118,16 @@ fn tool_contract_preserves_eligible_file_evidence_without_private_bodies() {
         end: Some(6),
     });
     for (name, input, expected) in [
+        (
+            "PowerShell",
+            json!({"command":"Get-Location","description":"Show directory"}),
+            ToolCall::command(Shell::PowerShell, Some("Get-Location"), None),
+        ),
+        (
+            "Bash",
+            json!({"command":"pwd"}),
+            ToolCall::command(Shell::Bash, Some("pwd"), None),
+        ),
         (
             "Read",
             json!({"file_path":"a.rs","offset":4,"limit":3}),
@@ -166,7 +179,7 @@ pub(super) fn review(
         Some(name) => field("Application tool", name),
         None => field("Tool", tool),
     };
-    let mut review = ApprovalReview {
+    let review = ApprovalReview {
         automation: Some(e_runtime::ToolOperation::Native),
         key,
         action: ApprovalAction::Permission,
@@ -177,11 +190,10 @@ pub(super) fn review(
         child_task: None,
     };
     if !review.is_reviewable(tool) {
-        review.fields = vec![
-            field("Tool", tool),
-            field("Arguments", "Cannot display complete arguments"),
-        ];
-        review.automation = Some(e_runtime::ToolOperation::CurrentRequestOnly);
+        return Ok(e_agent_adapter::permission::full_only(
+            review.key,
+            review.action,
+        ));
     }
     Ok(review)
 }

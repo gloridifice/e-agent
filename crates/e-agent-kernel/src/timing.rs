@@ -40,22 +40,15 @@ pub fn startup_budget(backend: BackendId, now: Instant) -> Budget {
     )
 }
 
+pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub fn startup_stage(
-    backend: BackendId,
-    stage: StartupStage,
+    _backend: BackendId,
+    _stage: StartupStage,
     budget: Budget,
     now: Instant,
 ) -> Duration {
-    use BackendId::*;
-    use StartupStage::*;
-    let seconds = match (backend, stage) {
-        (Cursor | Dsh, Initialize) | (Dsh, Session) => 60,
-        (Cursor | Dsh, _) => 20,
-        (Pi | Codex, _) => 30,
-        (Antigravity, _) => 12,
-        (Claude, _) => 8,
-    };
-    budget.stage(now, Duration::from_secs(seconds))
+    budget.stage(now, CONTROL_TIMEOUT)
 }
 
 pub enum Readiness {
@@ -140,15 +133,8 @@ pub fn stop_observation_budget(backend: BackendId, now: Instant) -> Budget {
     Budget::new(now, limit)
 }
 
-pub fn route_confirmation_budget(backend: BackendId, now: Instant) -> Budget {
-    Budget::new(
-        now,
-        Duration::from_secs(match backend {
-            BackendId::Cursor | BackendId::Dsh => 45,
-            BackendId::Codex => 35,
-            _ => 30,
-        }),
-    )
+pub fn route_confirmation_budget(_backend: BackendId, now: Instant) -> Budget {
+    Budget::new(now, CONTROL_TIMEOUT)
 }
 
 pub struct PromptClock {

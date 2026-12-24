@@ -15,7 +15,6 @@ acceptance = ["e-agent-adapter/acceptance"]
 e-agent-kernel.workspace = true
 e-runtime.workspace = true
 e-agent-adapter.workspace = true
-dunce = "1"
 getrandom = "0.4"
 serde_json = "1"
 sha2 = "0.11"

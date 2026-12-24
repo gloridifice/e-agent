@@ -9,7 +9,7 @@ pub(super) use crate::protocol::MCP_GET as GET;
 pub(super) use crate::protocol::MCP_OPEN as OPEN;
 pub(super) use crate::protocol::MCP_SAVE as SAVE;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
-const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(12);
+const EXCHANGE_TIMEOUT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 pub(super) const CATALOG: Handler<Pi, McpGet> = Handler {
     start: get,
     register: |hooks| {

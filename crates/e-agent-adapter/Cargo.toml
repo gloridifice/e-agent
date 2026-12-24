@@ -15,6 +15,7 @@ acceptance = []
 e-runtime.workspace = true
 e-agent-kernel.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+dunce = "1"
 serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "process", "rt", "signal", "sync", "time"] }

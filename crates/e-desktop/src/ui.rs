@@ -1272,6 +1272,11 @@ impl Desktop {
                     {
                         use crate::desktop::RowAction;
                         let (icon, label, ink) = match op {
+                            RowAction::ForceEnd => (
+                                Glyph::Square,
+                                tr("强制结束会话任务…", "Force End session work…"),
+                                colors.error,
+                            ),
                             RowAction::Stop => (
                                 Glyph::Square,
                                 tr(

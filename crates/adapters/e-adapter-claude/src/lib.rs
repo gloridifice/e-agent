@@ -22,7 +22,7 @@ fn has_sdk_catalog(version: &str) -> bool {
     matches!(version, "2.1.330" | "2.1.354")
 }
 const PROVIDER: &str = "claude";
-const CONTROL_LIMIT: Duration = Duration::from_secs(8);
+const CONTROL_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 
 fn allowed_tools(execution: e_runtime::ExecutionBoundary) -> &'static str {
     if execution == e_runtime::ExecutionBoundary::Native {

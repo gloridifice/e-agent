@@ -27,7 +27,7 @@ use super::{
     valid_id, valid_route, CONTROL_LIMIT, PROVIDER,
 };
 
-const ADMISSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
+const ADMISSION_LIMIT: std::time::Duration = CONTROL_LIMIT;
 const MAX_TURN_TEXT: usize = 512 * 1024;
 const MAX_TOOLS: usize = 128;
 const MAX_BLOCKS: u64 = 512;
@@ -777,16 +777,6 @@ impl Stream {
                 }
                 active.initialized = true;
             }
-            Some(
-                "status"
-                | "compact_boundary"
-                | "task_started"
-                | "task_progress"
-                | "task_notification"
-                | "files_persisted"
-                | "local_command_output"
-                | "ui_invalidate",
-            ) => {}
             Some("api_retry") => {
                 if let Some(active) = self
                     .active
@@ -798,9 +788,10 @@ impl Stream {
                         .observe(Instant::now().into_std(), Some(Phase::Retrying));
                 }
             }
-            Some("thinking_tokens")
-                if frame.get("parent_tool_use_id").is_none_or(Value::is_null) =>
-            {
+            Some("thinking_tokens") => {
+                if !frame["parent_tool_use_id"].is_null() {
+                    return Err(invalid());
+                }
                 let active = self
                     .active
                     .as_mut()
@@ -812,6 +803,7 @@ impl Stream {
                         .observe(Instant::now().into_std(), Some(Phase::Thinking));
                 }
             }
+            Some(kind) if !kind.trim().is_empty() => {}
             _ => return Err(invalid()),
         }
         Ok(())
@@ -986,7 +978,9 @@ impl NativeEffect {
 
 async fn reported_workspace(frame: &Value) -> Option<PathBuf> {
     if text(frame, "type") == Some("system") && text(frame, "subtype") == Some("init") {
-        tokio::fs::canonicalize(text(frame, "cwd")?).await.ok()
+        tokio::fs::canonicalize(e_agent_adapter::path::key(text(frame, "cwd")?).as_ref())
+            .await
+            .ok()
     } else {
         None
     }
@@ -1049,7 +1043,7 @@ fn stream(effects: &mut Vec<NativeEffect>, active: &mut Active, event: &Value) -
                 }
             }
         }
-        Some("content_block_stop" | "message_delta" | "ping") => {}
+        Some(kind) if !kind.trim().is_empty() => {}
         _ => return Err(invalid()),
     }
     Ok(())
@@ -1146,7 +1140,7 @@ fn assistant(
                     ))));
                 }
             }
-            Some("text" | "thinking" | "redacted_thinking") => {}
+            Some(kind) if !kind.trim().is_empty() => {}
             _ => return Err(invalid()),
         }
     }

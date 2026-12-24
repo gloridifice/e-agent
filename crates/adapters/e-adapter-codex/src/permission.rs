@@ -11,7 +11,7 @@ impl e_agent_adapter::permission::Handler for Handler {
         Some(match request {
             CodexRequest::Command { line, cwd } => Op::Command {
                 line: line.into(),
-                exact: cwd.is_some_and(|p| std::path::Path::new(p).is_absolute()),
+                exact: cwd.is_some_and(e_agent_adapter::path::is_absolute),
             },
             CodexRequest::Patch => Op::Change,
             CodexRequest::TurnGrant => Op::Grant,

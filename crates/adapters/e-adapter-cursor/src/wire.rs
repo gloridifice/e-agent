@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::{catalog, error, tools, AUTH};
 use e_agent_acp::{rpc_error, RpcError, Transport};
 
-pub(super) const CONTROL: Duration = Duration::from_secs(20);
+pub(super) const CONTROL: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 
 pub(super) async fn initialize(
     transport: &mut Transport,

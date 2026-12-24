@@ -369,8 +369,8 @@ pub(super) fn run_with_tools(
                     process::exit(2);
                 }
                 let mid = format!("msg_e_{turn}");
-                let thinking = input == "continue after interrupt"
-                    || matches!(scenario, "unknown-system" | "foreign-thinking");
+                let thinking =
+                    input == "continue after interrupt" || scenario == "foreign-thinking";
                 if thinking {
                     emit(json!({"type":"system","subtype":"status","status":null}));
                     emit(json!({"type":"system","subtype":"api_retry","attempt":1}));
@@ -380,10 +380,12 @@ pub(super) fn run_with_tools(
                     );
                     let mut progress =
                         json!({"type":"system","subtype":"thinking_tokens","tokens":3});
-                    match scenario {
-                        "unknown-system" => progress["subtype"] = json!("unknown_progress"),
-                        "foreign-thinking" => progress["session_id"] = json!("foreign-session"),
-                        _ => {}
+                    if scenario == "foreign-thinking" {
+                        progress["session_id"] = json!("foreign-session");
+                    } else {
+                        emit(json!({"type":"unknown_notice"}));
+                        emit(json!({"type":"system","subtype":"unknown_progress"}));
+                        stream(json!({"type":"unknown_event"}));
                     }
                     emit(progress);
                     stream(
@@ -429,13 +431,13 @@ pub(super) fn run_with_tools(
                 }
                 if thinking {
                     emit(
-                        json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"thinking","thinking":super::PRIVATE_THINKING,"signature":super::PRIVATE_THINKING}]}}),
+                        json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":mid,"content":[{"type":"thinking","thinking":super::PRIVATE_THINKING,"signature":super::PRIVATE_THINKING},{"type":"unknown_block","text":super::PRIVATE_THINKING}]}}),
                     );
                     stream(json!({"type":"content_block_stop","index":0}));
                 } else {
                     stream(json!({"type":"message_start","message":{"id":mid}}));
                 }
-                let index = u64::from(thinking);
+                let index = if thinking { 2 } else { 0 };
                 stream(
                     json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
                 );

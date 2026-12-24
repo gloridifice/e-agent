@@ -453,7 +453,7 @@ impl RuntimeState {
                 }
                 ProjectionEffect::Ignore => {
                     if !self.replaying {
-                        self.session.response_wait.observe_completion(&event.fact);
+                        self.session.response_wait.observe_lifecycle(&event.fact);
                     }
                 }
             }

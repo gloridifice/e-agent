@@ -279,6 +279,22 @@ pub(crate) fn manifest() -> Result<Arc<d::Features<Claude>>> {
             start: prompt,
             register: |h| {
                 transfer(h);
+                h.on_timeout(|domain, _, _| {
+                    let (state, _, _) = domain.turn()?;
+                    if state
+                        .session
+                        .active
+                        .as_ref()
+                        .is_some_and(|turn| !turn.admitted && Instant::now() >= turn.admission)
+                    {
+                        return Err(uncertain(
+                            "Claude Code timed out waiting for the native user-message receipt",
+                        ));
+                    }
+                    Err(uncertain(
+                        "Claude Code did not confirm prompt or tool settlement before the deadline",
+                    ))
+                });
                 h.handle(Select::Run, native);
                 h.handle(Select::Tick, display_tick);
                 h.handle(Select::Reverse, reverse);
@@ -290,6 +306,7 @@ pub(crate) fn manifest() -> Result<Arc<d::Features<Claude>>> {
             start: interrupt,
             register: |h| {
                 transfer(h);
+                h.on_timeout(|_, _, _| Ok(vec![]));
                 h.handle(Select::InterruptAck, interrupt_ack);
                 h.observe(settle_interrupt);
             },
@@ -347,7 +364,6 @@ pub(crate) fn manifest() -> Result<Arc<d::Features<Claude>>> {
 fn transfer(h: &mut d::Hooks<Claude>) {
     h.transferable(|_, _, _| Ok(vec![]));
     h.on_cleanup(|_, _, _| Ok(vec![]));
-    h.on_timeout(|_, _, _| Ok(vec![]));
 }
 
 pub(super) async fn drive(
@@ -408,10 +424,15 @@ pub(super) async fn drive(
                         Some("user") if transport::model_notice(&frame).is_some()
                             && !text(&frame, "uuid").is_some_and(|id| id.starts_with(&namespace)) =>
                             d::Incoming::Notification(vec![Select::ModelNotice], Message::Wire(frame, None)),
-                        _ => {
+                        Some("system" | "command_lifecycle" | "tool_progress" | "tool_use_summary"
+                            | "rate_limit_event" | "user" | "stream_event" | "assistant" | "result") => {
                             let workspace = reported_workspace(&frame).await;
                             d::Incoming::Notification(vec![Select::Run], Message::Wire(frame, workspace))
                         }
+                        Some(kind) if !kind.trim().is_empty() && !kind.starts_with("control_")
+                            && frame.get("request_id").is_none()
+                            && frame.get("session_id").is_none_or(|id| id == &session_id) => continue,
+                        _ => return Err(invalid()),
                     };
                     msg
                 }

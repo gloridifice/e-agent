@@ -561,11 +561,10 @@ impl Actor {
     }
 
     pub(super) async fn cancel_child(&mut self, task: &str) -> anyhow::Result<()> {
-        let task = self.owned_task(&self.task_parent()?, task).await?;
-        self.tasks
-            .coordinator
-            .cancel(self.lease.as_ref().expect("committed lease"), &task)
-            .await?;
+        // Controller cancellation follows the conversation, not the parent worker's lifetime.
+        let lease = self.lease.as_ref().context("No saved application tasks")?;
+        let task = delegation::lookup(lease, task).await?;
+        self.tasks.coordinator.cancel(lease, &task).await?;
         self.sync_child_decisions()
     }
 

@@ -1,4 +1,5 @@
 //! ACP fields only. Adapters choose what evidence is eligible for capture.
+use e_agent_adapter::path;
 use e_runtime::tool_observation::{Shell, Targets, ToolCall};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -17,7 +18,28 @@ pub struct Evidence {
     locations: Vec<([u8; 32], Option<u64>)>,
     diffs: Option<[u8; 32]>,
     conflict: bool,
+    mcp: bool,
     pub consent: bool,
+}
+
+pub const CWD: &[&str] = &[
+    "Cwd",
+    "cwd",
+    "WorkingDirectory",
+    "workingDirectory",
+    "working_directory",
+];
+pub const TARGET: &[&str] = &["Path", "path", "AbsolutePath", "file_path", "TargetFile"];
+pub const DESTINATION: &[&str] = &["Destination", "destination", "NewPath", "newPath"];
+
+fn path_value(value: &Value) -> std::borrow::Cow<'_, Value> {
+    if let Some(raw) = value.as_str() {
+        let key = path::key(raw);
+        if key != raw {
+            return std::borrow::Cow::Owned(Value::String(key.into_owned()));
+        }
+    }
+    std::borrow::Cow::Borrowed(value)
 }
 
 impl Evidence {
@@ -32,6 +54,7 @@ impl Evidence {
         path: Option<&str>,
     ) -> bool {
         let input = &tool["rawInput"];
+        self.mcp |= is_mcp(tool, None);
         self.consent |= input.as_object().is_some_and(|fields| {
             fields.keys().any(|name| {
                 matches!(
@@ -60,12 +83,19 @@ impl Evidence {
             bind(&mut self.command, command);
         }
         if let Some(path) = path {
-            bind(&mut self.path, path);
+            bind(&mut self.path, &path::key(path));
         }
         if let Some(content) = tool["content"].as_array() {
             let diffs: Vec<_> = content
                 .iter()
                 .filter(|item| item["type"] == "diff")
+                .map(|item| {
+                    let mut diff = std::borrow::Cow::Borrowed(item);
+                    if let std::borrow::Cow::Owned(key) = path_value(&item["path"]) {
+                        diff.to_mut()["path"] = key;
+                    }
+                    diff
+                })
                 .collect();
             if !diffs.is_empty() {
                 bind(&mut self.diffs, &serde_json::to_string(&diffs).unwrap());
@@ -82,7 +112,7 @@ impl Evidence {
                 return false;
             }
             for (index, location) in locations.iter().enumerate() {
-                let path = Sha256::digest(location["path"].to_string()).into();
+                let path = Sha256::digest(path_value(&location["path"]).to_string()).into();
                 let line = location["line"].as_u64();
                 if let Some((prior_path, prior_line)) = self.locations.get_mut(index) {
                     self.conflict |= *prior_path != path;
@@ -115,39 +145,42 @@ impl Evidence {
         ] {
             bind(&mut self.command, &input[key]);
         }
-        for key in [
-            "Cwd",
-            "cwd",
-            "WorkingDirectory",
-            "workingDirectory",
-            "working_directory",
-        ] {
-            bind(&mut self.cwd, &input[key]);
-        }
         bind(&mut self.name, &tool["name"]);
-        for key in ["Path", "path", "AbsolutePath", "file_path", "TargetFile"] {
-            bind(&mut self.path, &input[key]);
+        for (keys, slot) in [
+            (CWD, &mut self.cwd),
+            (TARGET, &mut self.path),
+            (DESTINATION, &mut self.destination),
+        ] {
+            for &key in keys {
+                bind(slot, &path_value(&input[key]));
+            }
         }
         for key in ["Content", "content", "newText", "FileContent"] {
             bind(&mut self.body, &input[key]);
         }
-        for key in ["Destination", "destination", "NewPath", "newPath"] {
-            bind(&mut self.destination, &input[key]);
-        }
         if let Some([location]) = tool["locations"].as_array().map(Vec::as_slice) {
             if tool["kind"] == "read" || tool["kind"] == "edit" {
-                bind(&mut self.path, &location["path"]);
+                bind(&mut self.path, &path_value(&location["path"]));
             }
         }
         if let Some([diff]) = tool["content"].as_array().map(Vec::as_slice) {
             if diff["type"] == "diff" {
-                bind(&mut self.path, &diff["path"]);
+                bind(&mut self.path, &path_value(&diff["path"]));
                 bind(&mut self.body, &diff["newText"]);
             }
         }
         // ACP updates may add arguments incrementally. Compare only supplied keys.
         if let Some(args) = input.as_object() {
             for (key, value) in args {
+                let value = if !self.mcp
+                    && [CWD, TARGET, DESTINATION]
+                        .iter()
+                        .any(|keys| keys.contains(&key.as_str()))
+                {
+                    path_value(value)
+                } else {
+                    std::borrow::Cow::Borrowed(value)
+                };
                 let key = Sha256::digest(key.as_bytes()).into();
                 if self.arguments.len() >= 128 && !self.arguments.contains_key(&key) {
                     self.conflict = true;
@@ -182,6 +215,61 @@ pub fn exit_code(update: &Value, previous: Option<i64>) -> Option<i64> {
         .as_i64()
         .or(raw["exit_code"].as_i64())
         .or(previous)
+}
+
+pub fn observe_result(
+    result: &mut e_runtime::tool_observation::ToolResult,
+    update: &Value,
+    limit: usize,
+) {
+    let raw = &update["rawOutput"];
+    result.exit_code = exit_code(update, result.exit_code);
+    result.duration_ms = raw["durationMs"].as_u64().or(result.duration_ms);
+    result.truncated |= raw["truncated"] == true;
+    let combined = raw
+        .as_str()
+        .or_else(|| raw["combinedOutput"].as_str())
+        .or_else(|| raw["combined_output"].as_str());
+    let blocks = update["content"]
+        .as_array()
+        .filter(|_| combined.is_none())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| crate::session::text(&entry["content"]));
+    let mut output = String::new();
+    for text in combined.into_iter().chain(blocks) {
+        if !output.is_empty() {
+            if output.len() == limit {
+                result.truncated = true;
+                break;
+            }
+            output.push('\n');
+        }
+        let remaining = limit - output.len();
+        if text.len() > remaining {
+            output.push_str(&text[..text.floor_char_boundary(remaining)]);
+            output.push('…');
+            result.truncated = true;
+            break;
+        }
+        output.push_str(text);
+    }
+    if !output.is_empty() {
+        result.output = Some(output);
+    }
+}
+
+pub fn qualified_mcp(name: &str) -> Option<ToolCall> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    Some(ToolCall::custom(
+        Some("mcp"),
+        Some(tool),
+        Some(server),
+        Some("mcp"),
+    ))
 }
 
 fn kind_only(kind: Option<&str>) -> ToolCall {
@@ -220,15 +308,27 @@ pub fn classification(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
     }
 }
 
-fn display_key(path: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(windows) {
-        let drive = path.strip_prefix('/').unwrap_or(path);
-        if matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
-        {
-            return drive.replace('/', "\\").into();
-        }
+#[cfg(all(test, windows))]
+#[test]
+fn edit_evidence_accepts_windows_wire_aliases_but_not_a_different_target_or_body() {
+    use serde_json::json;
+    let edit = |path: &str, body: &str| {
+        json!({
+            "kind":"edit", "rawInput":{"Path":path, "Content":body},
+            "locations":[{"path":path}], "content":[{"type":"diff","path":path,"newText":body}]
+        })
+    };
+    for (path, body, expected) in [
+        ("/D:/src/blocks.js", "a/b", true),
+        ("d:/src/blocks.js", "a/b", true),
+        ("C:/src/blocks.js", "a/b", false),
+        ("D:/src/other.js", "a/b", false),
+        ("D:/src/blocks.js", r"a\b", false),
+    ] {
+        let mut evidence = Evidence::default();
+        assert!(evidence.observe(&edit(r"D:\src\blocks.js", "a/b")));
+        assert_eq!(evidence.observe(&edit(path, body)), expected);
     }
-    path.into()
 }
 
 #[test]
@@ -255,12 +355,18 @@ pub fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolC
     let name = update["name"].as_str();
     let mcp = is_mcp(update, previous);
     let kind = update["kind"].as_str();
-    let base = if mcp {
+    let base = if let Some(call) = name
+        .and_then(qualified_mcp)
+        .filter(|_| update["server"].is_null())
+    {
+        call
+    } else if mcp {
         ToolCall::custom(
             Some("mcp"),
             name,
             update["server"].as_str(),
-            Some("MCP tool call"),
+            (!matches!(previous, Some(ToolCall::Custom { namespace: Some(ns), .. }) if ns == "mcp"))
+                .then_some("MCP tool call"),
         )
     } else if let Some(call) = previous.filter(|_| matches!(kind, None | Some("other"))) {
         call.clone()
@@ -307,7 +413,7 @@ pub fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolC
     if let ToolCall::Read { targets, .. } | ToolCall::Edit { targets, .. } = &mut call {
         let mut seen: std::collections::HashSet<String> = targets
             .paths()
-            .map(|path| display_key(path).into_owned())
+            .map(|path| path::key(path).into_owned())
             .collect();
         let locations = update["locations"].as_array().into_iter().flatten();
         let diffs = update["content"]
@@ -323,12 +429,12 @@ pub fn call(update: &Value, input: &Value, previous: Option<&ToolCall>) -> ToolC
             }
             if let Some(path) = entry["path"]
                 .as_str()
-                .filter(|p| seen.insert(display_key(p).into_owned()))
+                .filter(|p| seen.insert(path::key(p).into_owned()))
             {
                 targets.add(path, None, 32);
             }
         }
-        if let Some(path) = argument.filter(|p| !seen.contains(display_key(p).as_ref())) {
+        if let Some(path) = argument.filter(|p| !seen.contains(path::key(p).as_ref())) {
             targets.add(path, None, 32);
         }
     }

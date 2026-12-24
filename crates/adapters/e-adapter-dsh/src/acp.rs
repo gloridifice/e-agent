@@ -21,10 +21,11 @@ use e_agent_acp::{rpc_error, session as acp, Frame, ProcessError, Transport};
 use super::catalog::{Catalog, EFFORT, MODEL};
 
 mod dispatch;
+mod display;
 pub use dispatch::open_dispatch;
 
 const BACKEND: BackendId = BackendId::Dsh;
-const CONFIG_LIMIT: Duration = Duration::from_secs(20);
+const CONFIG_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 const MAX_TOOLS: usize = 128;
 pub const MAX_TEXT: usize = 256 * 1024;
 
@@ -95,7 +96,7 @@ struct Prompt {
 
 struct Tool {
     invocation: ToolInvocation,
-    exit_code: Option<i64>,
+    result: ToolResult,
     label: String,
     input: Option<Value>,
     kind: Option<String>,
@@ -115,22 +116,9 @@ fn merged_input(previous: Option<&Value>, raw: &Value) -> Option<Value> {
 fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
     use e_agent_acp::tool;
     let raw = &update["rawInput"];
-    // DSH 0.2.2-rc.5 emits generic calls. Display recognition is not approval evidence.
-    let generic = previous.is_none()
-        && update["kind"] == "other"
-        && update["name"].is_null()
-        && update["_meta"].is_null();
-    if generic && update["title"] == "read" {
-        if let Some(path) = raw["file_path"].as_str().filter(|s| !s.trim().is_empty()) {
-            return ToolCall::Read {
-                targets: e_runtime::tool_observation::Targets::one(Some(path)),
-                view: false,
-            };
-        }
-    }
-    if generic && update["title"] == "pwsh" {
-        if let Some(line) = raw["command"].as_str().filter(|s| !s.trim().is_empty()) {
-            return ToolCall::command(Shell::Pwsh, Some(line), None);
+    if previous.is_none() {
+        if let Some(call) = display::generic(update) {
+            return call;
         }
     }
     // Raw arguments belong to the permission review, not to the transcript or Preview.
@@ -159,6 +147,34 @@ struct Pending {
     deny: Option<String>,
 }
 
+pub(super) async fn initialize(io: &mut Transport, limit: Duration) -> Result<Value, RuntimeError> {
+    let initialized = setup(
+        io,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+        limit,
+    )
+    .await?;
+    if initialized["protocolVersion"] != 1 || !initialized["agentCapabilities"].is_object() {
+        return Err(install_hint(dsh_notice::INCOMPATIBLE));
+    }
+    Ok(initialized)
+}
+
+pub(super) async fn new_session(
+    io: &mut Transport,
+    params: Value,
+    limit: Duration,
+) -> Result<(String, Option<Catalog>), RuntimeError> {
+    let created = setup(io, "session/new", params, limit).await?;
+    let session = identifier(&created["sessionId"])
+        .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?
+        .to_owned();
+    let catalog =
+        Catalog::parse(&created).ok_or_else(|| err("DSH returned malformed ACP model options"))?;
+    Ok((session, catalog))
+}
+
 async fn prepare(
     io: &mut Transport,
     cwd: &std::path::Path,
@@ -168,16 +184,7 @@ async fn prepare(
     events: &e_runtime::RuntimeEventSender,
 ) -> Result<(String, Option<Catalog>, Vec<String>), RuntimeError> {
     let budget = startup_budget(BACKEND, Instant::now().into_std());
-    let initialized = setup(
-        io,
-        "initialize",
-        json!({"protocolVersion":1,"clientCapabilities":{}}),
-        startup_limit(budget, StartupStage::Initialize),
-    )
-    .await?;
-    if initialized["protocolVersion"] != 1 || !initialized["agentCapabilities"].is_object() {
-        return Err(install_hint(dsh_notice::INCOMPATIBLE));
-    }
+    let initialized = initialize(io, startup_limit(budget, StartupStage::Initialize)).await?;
     let mcp = match &host_mcp {
         Some(mcp) if initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
             vec![e_agent_acp::http_mcp(mcp)]
@@ -197,23 +204,13 @@ async fn prepare(
             .expect("ACP MCP list")
             .push(server);
     }
-    let created = setup(
-        io,
-        "session/new",
-        params,
-        startup_limit(budget, StartupStage::Session),
-    )
-    .await?;
+    let (session, mut catalog) =
+        new_session(io, params, startup_limit(budget, StartupStage::Session)).await?;
     let instructions = guidance
         .map(|compose| compose(host_mcp.is_some()))
         .transpose()
         .map_err(err)?
         .unwrap_or_default();
-    let session = identifier(&created["sessionId"])
-        .ok_or_else(|| err("DSH ACP did not return a valid session ID"))?
-        .to_owned();
-    let mut catalog =
-        Catalog::parse(&created).ok_or_else(|| err("DSH returned malformed ACP model options"))?;
     if let Some(target) = initial_route {
         select_route(io, &session, &mut catalog, &target, Some(budget)).await?;
     }
@@ -453,7 +450,7 @@ fn project_update<'a>(
                     Tool {
                         invocation: public_call(update, None).invoke(id, ActivityState::Running),
                         evidence: Default::default(),
-                        exit_code: None,
+                        result: ToolResult::default(),
                         label: label.into(),
                         kind: update["kind"].as_str().map(str::to_owned),
                         native_command: update["kind"] == "execute"
@@ -481,9 +478,9 @@ fn project_update<'a>(
                 tool.native_command = false;
                 tool.input = None;
             }
-            tool.exit_code = e_agent_acp::tool::exit_code(update, tool.exit_code);
+            e_agent_acp::tool::observe_result(&mut tool.result, update, display::PREVIEW_BYTES);
             let changed = if initial {
-                Some(tool.invocation.clone().fact())
+                Some(display::initial(&tool.invocation, update))
             } else if conflict {
                 None
             } else {
@@ -505,11 +502,7 @@ fn project_update<'a>(
             }
             p.settled.insert(id.to_owned());
             let tool = p.tools.remove(id).expect("owned tool");
-            ToolResult {
-                exit_code: tool.exit_code,
-                ..Default::default()
-            }
-            .project(id.into(), state, false)
+            tool.result.project(id.into(), state, false)
         }
         _ => return Ok(None),
     };
@@ -532,18 +525,18 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
     let (allow, deny) = Acp::choices(&params["options"])?;
     use e_agent_acp::permission::{AcpCall, Handler};
     let kind = call["kind"].as_str().or(tool.kind.as_deref());
-    let mut current = e_agent_acp::tool::Evidence::default();
-    let internally_consistent = current.observe(call);
-    tool.evidence.consent |= current.consent;
+    let conflict = !tool.evidence.observe(call);
     if tool.evidence.consent
         || (!call["rawInput"].is_null() && !call["rawInput"].is_object())
-        || (!internally_consistent
-            && matches!(kind, Some("execute" | "read" | "edit" | "move" | "delete")))
+        || (conflict
+            && matches!(kind, Some("execute" | "read" | "edit" | "move" | "delete"))
+            && !e_agent_acp::tool::Evidence::default()
+                .observe(&json!({"rawInput":call["rawInput"]})))
     {
         return None;
     }
-    let label = call["title"].as_str().unwrap_or(&tool.label).to_owned();
-    let conflict = !tool.evidence.observe(call)
+    let mut label = call["title"].as_str().unwrap_or(&tool.label).to_owned();
+    let conflict = conflict
         || call["kind"]
             .as_str()
             .is_some_and(|kind| Some(kind) != tool.kind.as_deref())
@@ -551,7 +544,8 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
     // Prior arguments may fill omissions only when the callback agrees with the announcement.
     let prior = tool.input.as_ref().filter(|_| !conflict);
     let raw = merged_input(prior, &call["rawInput"]);
-    let input = raw.as_ref().and_then(Value::as_object)?;
+    let empty = serde_json::Map::new();
+    let input = raw.as_ref().and_then(Value::as_object).unwrap_or(&empty);
     p.decisions += 1;
     let key = ApprovalKey {
         binding,
@@ -579,9 +573,6 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
             .and_then(Value::as_str)
             .map(str::to_owned),
     };
-    if !review.is_reviewable(&label) {
-        return None;
-    }
     let command = tool.native_command
         && call.as_object().is_some_and(|c| c.len() == 1)
         && params["_meta"].is_null()
@@ -592,7 +583,7 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
         && input
             .get("cwd")
             .and_then(Value::as_str)
-            .is_some_and(|s| std::path::Path::new(s).is_absolute())
+            .is_some_and(e_agent_adapter::path::is_absolute)
         && input
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "cwd" | "shell" | "justification"));
@@ -608,6 +599,10 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
         conflict,
     )
     .ok()?;
+    if !review.is_reviewable(&label) {
+        label = "DSH native tool".into();
+        review = e_agent_adapter::permission::full_only(key.clone(), ApprovalAction::Permission);
+    }
     Some(Pending {
         id,
         tool: tool_id.into(),

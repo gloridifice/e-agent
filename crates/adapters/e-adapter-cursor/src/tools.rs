@@ -1,4 +1,4 @@
-use std::path::Path;
+use e_agent_adapter::path;
 
 use e_agent_acp::permission::{Acp, AcpCall, Handler};
 use e_runtime::{
@@ -31,7 +31,7 @@ impl Review {
         let tool = &params["toolCall"];
         let exact = tool["rawInput"]["cwd"]
             .as_str()
-            .is_some_and(|cwd| Path::new(cwd).is_absolute())
+            .is_some_and(|cwd| path::is_absolute(cwd))
             && tool["rawInput"]["command"].is_string()
             && tool["_meta"].is_null()
             && tool["name"].is_null()
@@ -67,19 +67,7 @@ impl Review {
 }
 
 fn full_only_fields(key: ApprovalKey) -> ApprovalReview {
-    ApprovalReview {
-        automation: Some(ToolOperation::CurrentRequestOnly),
-        key,
-        action: ApprovalAction::Permission,
-        scope: ApprovalScope::Once,
-        fields: vec![ApprovalField {
-            label: "Native tool".into(),
-            value: "Complete review details unavailable".into(),
-        }],
-        reason: None,
-        policy_reason: None,
-        child_task: None,
-    }
+    e_agent_adapter::permission::full_only(key, ApprovalAction::Permission)
 }
 
 pub(super) fn call_id(value: &Value) -> Option<&str> {
@@ -195,7 +183,7 @@ fn details(
                 for (key, value) in input.as_object()? {
                     match key.as_str() {
                         "command" if value.as_str()? == command => (),
-                        "cwd" if std::path::Path::new(value.as_str()?).is_absolute() => {
+                        "cwd" if path::is_absolute(value.as_str()?) => {
                             fields.push(field("Working directory", value.as_str()?))
                         }
                         _ => return None,
@@ -228,7 +216,7 @@ fn details(
                 let path = diff["path"].as_str().filter(|s| !s.trim().is_empty())?;
                 if title.contains('`') {
                     let (_, quoted) = title.split_once('`')?;
-                    if quoted.strip_suffix('`')? != path {
+                    if !path::equivalent(quoted.strip_suffix('`')?, path) {
                         return None;
                     }
                 }
@@ -264,10 +252,11 @@ fn details(
         let locations = locations.as_array()?;
         if !locations.is_empty() {
             let target = fields.iter().find(|field| field.label == "Path")?;
-            if locations
-                .iter()
-                .any(|location| location["path"].as_str() != Some(&target.value))
-            {
+            if locations.iter().any(|location| {
+                location["path"]
+                    .as_str()
+                    .is_none_or(|p| !path::equivalent(p, &target.value))
+            }) {
                 return None;
             }
         }

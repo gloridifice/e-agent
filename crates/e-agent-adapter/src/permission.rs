@@ -1,4 +1,24 @@
-use e_runtime::ToolOperation as Op;
+use e_runtime::{
+    ApprovalAction, ApprovalField, ApprovalKey, ApprovalReview, ApprovalScope, ToolOperation as Op,
+};
+
+/// A verified one-time callback with no reliable controller-facing review.
+/// The live broker grants it only at Full and denies it at every other level.
+pub fn full_only(key: ApprovalKey, action: ApprovalAction) -> ApprovalReview {
+    ApprovalReview {
+        key,
+        automation: Some(Op::CurrentRequestOnly),
+        action,
+        scope: ApprovalScope::Once,
+        fields: vec![ApprovalField {
+            label: "Request".into(),
+            value: "One-time native request; detailed review unavailable".into(),
+        }],
+        reason: None,
+        policy_reason: None,
+        child_task: None,
+    }
+}
 
 /// Adapters bind requests to live native calls before passing their evidence here.
 /// Only use a native override if a subsequent turn can narrow it without killing work.

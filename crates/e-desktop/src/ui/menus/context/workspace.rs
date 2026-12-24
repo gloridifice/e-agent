@@ -138,6 +138,7 @@ impl Desktop {
                     "删除临时会话及工作区",
                     "Delete temporary conversation and workspace",
                 ),
+                RowAction::ForceEnd => tr("强制结束会话任务…", "Force End session work…"),
                 RowAction::Stop => tr("停止会话及子任务", "Stop conversation and child tasks"),
             };
             let entry = Entry::new(label, move |s, w, cx| s.run_row_action(key, action, w, cx));

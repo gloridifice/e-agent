@@ -339,7 +339,10 @@ pub(super) fn list(ctx: Context, mut lease: Lease<ListSessions>, _: ListSessions
             let sessions = page
                 .data
                 .into_iter()
-                .filter(|thread| thread.cwd == cwd && protocol::valid_id(&thread.id))
+                .filter(|thread| {
+                    e_agent_adapter::path::equivalent(&thread.cwd, &cwd)
+                        && protocol::valid_id(&thread.id)
+                })
                 .map(|thread| SessionSummary {
                     id: thread.id,
                     title: protocol::label(

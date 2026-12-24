@@ -654,8 +654,10 @@ pub(super) async fn interrupt(lease: &mut OpLease<Pi, Interrupt>) -> Result<()> 
         })
         .await?;
     let frame = lease.transition(|d| {
-        d.wire
-            .frame(RpcCommand::GetState { id: None }, Duration::from_secs(12))
+        d.wire.frame(
+            RpcCommand::GetState { id: None },
+            e_agent_kernel::timing::CONTROL_TIMEOUT,
+        )
     })??;
     lease.exchange(frame).await?;
     Ok(())

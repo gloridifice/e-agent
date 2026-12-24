@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) use crate::protocol::STEER_COMMAND as COMMAND;
 pub(super) const CUSTOM: &str = "pie-shared-steer";
-const LIMIT: Duration = Duration::from_secs(15);
+const LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 
 pub(super) const STEER: Handler<Pi, Steer> = Handler {
     start: steer,

@@ -5,6 +5,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use e_agent_adapter::path::{self, equivalent};
 use e_agent_kernel::timing::startup_budget;
 use e_runtime::{
     agent::{
@@ -30,7 +31,7 @@ use super::{
 
 pub(super) mod dispatch;
 
-const CONTROL_LIMIT: Duration = Duration::from_secs(12);
+const CONTROL_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 const BACKEND: BackendId = BackendId::Antigravity;
 pub const MAX_TEXT: usize = 256 * 1024;
 const MAX_OPEN_TOOLS: usize = 256;
@@ -423,13 +424,7 @@ async fn setup(
 }
 
 fn same_workspace(requested: &std::path::Path, reported: &str) -> bool {
-    let reported = std::path::Path::new(reported);
-    reported.is_absolute()
-        && (requested == reported
-            || requested
-                .canonicalize()
-                .ok()
-                .is_some_and(|cwd| reported.canonicalize().ok().as_ref() == Some(&cwd)))
+    path::same_workspace(requested, reported.as_ref())
 }
 
 async fn verify_workspace(
@@ -540,7 +535,7 @@ impl Session {
             history_export: Support::Unavailable("No qualified Antigravity export with finalized branch coverage".into()),
             handoff: Support::Unavailable("No qualified Antigravity history/artifact read channel".into()),
             steering: Support::Unavailable("Overlapping ACP prompts are not qualified; cancel is not steering".into()),
-            approvals: if self.permission_review { Support::Available { constraints: vec!["Complete tool context and one allow_once option; owned active prompt only".into()] } } else { Support::Unavailable("Complete permission review disabled".into()) },
+            approvals: if self.permission_review { Support::Available { constraints: vec!["One allow_once option on an owned active prompt; complete details required for manual review".into()] } } else { Support::Unavailable("Complete permission review disabled".into()) },
             questions: Support::Unavailable("Antigravity ACP question mapping is not qualified".into()),
             native_child_observation: Support::Unavailable("Only tool-call/batch labels are projected; child identity and settlement are not qualified".into()),
             native_child_control: Support::Unsupported,
@@ -755,15 +750,7 @@ impl Session {
         {
             facts.push((invocation.clone().fact(), update.get("rawInput")));
         }
-        let output = tool_output(update);
-        if !output.is_empty() {
-            result.truncated |= output.len() > 8192;
-            result.output = Some(bounded(&output, 8192));
-        }
-        let raw = &update["rawOutput"];
-        result.exit_code = e_agent_acp::tool::exit_code(update, result.exit_code);
-        result.duration_ms = raw["durationMs"].as_u64().or(result.duration_ms);
-        result.truncated |= raw["truncated"] == true;
+        e_agent_acp::tool::observe_result(&mut result, update, 8192);
         if let Some(state) = terminal {
             if self.settled.len() == MAX_SETTLED_TOOLS {
                 return Err(error(
@@ -824,14 +811,37 @@ impl Session {
         })
     }
 
+    fn access_full(&self) -> bool {
+        self.standalone_full_access
+            || self
+                .permissions_source
+                .as_ref()
+                .is_some_and(|p| p.level() == e_runtime::PermissionLevel::Full)
+    }
+
     fn classify_permission<'a>(
         &self,
         request: &'a Permission,
         key: &ApprovalKey,
         context: PermissionContext,
     ) -> Result<(ApprovalReview, &'a PermissionOption), &'static str> {
-        let (mut review, allowed) = self.review(request, key)?;
+        let allowed = self.one_time_option(request)?;
         let tool = &request.tool_call;
+        let display = approval_review(request, key.clone()).filter(|r| {
+            reviewable(&allowed.name, 512)
+                && r.is_reviewable(tool.title.as_deref().unwrap_or_default())
+        });
+        let Some(mut review) = display else {
+            if self.access_full() {
+                return Ok((
+                    e_agent_adapter::permission::full_only(key.clone(), ApprovalAction::Permission),
+                    allowed,
+                ));
+            }
+            return Err(
+                "Antigravity review is incomplete, unsafe or contains conflicting evidence",
+            );
+        };
         if (self.uncertain && !self.tools.contains_key(&tool.tool_call_id))
             || (self.permissions_source.is_none() && !self.standalone_full_access)
         {
@@ -876,11 +886,10 @@ impl Session {
         Ok((review, allowed))
     }
 
-    fn review<'a>(
+    fn one_time_option<'a>(
         &self,
         request: &'a Permission,
-        key: &ApprovalKey,
-    ) -> Result<(ApprovalReview, &'a PermissionOption), &'static str> {
+    ) -> Result<&'a PermissionOption, &'static str> {
         let tool = &request.tool_call;
         if request.session_id != self.id
             || self.settled.contains(&tool.tool_call_id)
@@ -892,6 +901,7 @@ impl Session {
             return Err("the Antigravity tool is no longer pending");
         }
         if request.is_question()
+            || tool.raw_input.as_ref().is_some_and(|v| !v.is_object())
             || self
                 .evidence
                 .get(&tool.tool_call_id)
@@ -900,15 +910,9 @@ impl Session {
         {
             return Err("unsupported Antigravity interaction or permission queue full");
         }
-        let allowed = single_option(request, "allow_once")
+        single_option(request, "allow_once")
             .filter(|_| request.valid_options())
-            .ok_or("Antigravity did not offer an unambiguous one-time permission")?;
-        let review = approval_review(request, key.clone())
-            .ok_or("Antigravity review is incomplete or contains conflicting evidence")?;
-        if !review.is_reviewable(tool.title.as_deref().unwrap_or_default()) {
-            return Err("Antigravity review exceeds the display limit or contains unsafe text");
-        }
-        Ok((review, allowed))
+            .ok_or("Antigravity did not offer an unambiguous one-time permission")
     }
 }
 
@@ -930,7 +934,11 @@ fn pending_permission(
         event: InteractionEvent::Approval {
             id: review.key.request_id.clone(),
             capability: capability(request.tool_call.kind.as_deref()),
-            label: request.tool_call.title.clone().unwrap_or_default(),
+            label: if review.automation == Some(e_runtime::ToolOperation::CurrentRequestOnly) {
+                "Antigravity native tool".into()
+            } else {
+                request.tool_call.title.clone().unwrap_or_default()
+            },
             reason: String::new(),
             review: Some(review),
         },
@@ -946,7 +954,7 @@ fn pending_permission(
 fn single_option<'a>(request: &'a Permission, kind: &str) -> Option<&'a PermissionOption> {
     let mut choices = request.options.iter().filter(|option| option.kind == kind);
     let first = choices.next()?;
-    (choices.next().is_none() && reviewable(&first.name, 512)).then_some(first)
+    choices.next().is_none().then_some(first)
 }
 
 fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalReview> {
@@ -1000,10 +1008,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
             ApprovalAction::Command
         }
         kind @ ("edit" | "delete" | "move") => {
-            let path = consistent_text(
-                input,
-                &["Path", "path", "file_path", "AbsolutePath", "TargetFile"],
-            )?;
+            let path = consistent_path(input, e_agent_acp::tool::TARGET)?;
             let body = consistent_text(input, &["Content", "content", "newText", "FileContent"])?;
             if path.is_some_and(|p| p.trim().is_empty()) {
                 return None;
@@ -1013,7 +1018,7 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
                 let target = change["path"].as_str().filter(|p| !p.trim().is_empty())?;
                 let after = change["newText"].as_str()?;
                 if kind != "edit"
-                    || path.is_some_and(|p| p != target)
+                    || path.is_some_and(|p| !equivalent(p, target))
                     || body.is_some_and(|b| b != after)
                 {
                     return None;
@@ -1021,15 +1026,17 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
                 diff = true;
             }
             repeated_body = diff && path.is_some() && body.is_some();
-            let to = consistent_text(input, &["Destination", "destination", "NewPath", "newPath"])?;
+            let to = consistent_path(input, e_agent_acp::tool::DESTINATION)?;
             for location in &tool.locations {
                 let affected = location["path"].as_str()?;
-                if Some(affected) != path
-                    && Some(affected) != to
-                    && !tool
-                        .content
-                        .iter()
-                        .any(|entry| entry["type"] == "diff" && entry["path"] == affected)
+                if !path.is_some_and(|p| equivalent(p, affected))
+                    && !to.is_some_and(|p| equivalent(p, affected))
+                    && !tool.content.iter().any(|entry| {
+                        entry["type"] == "diff"
+                            && entry["path"]
+                                .as_str()
+                                .is_some_and(|p| equivalent(p, affected))
+                    })
                 {
                     return None;
                 }
@@ -1039,7 +1046,9 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
                 "delete" => to.is_none() && path.is_some() && body.is_none(),
                 "move" => {
                     let destination = to?;
-                    body.is_none() && !destination.trim().is_empty() && destination != path?
+                    body.is_none()
+                        && !destination.trim().is_empty()
+                        && !equivalent(destination, path?)
                 }
                 _ => false,
             };
@@ -1049,11 +1058,13 @@ fn approval_review(request: &Permission, key: ApprovalKey) -> Option<ApprovalRev
             ApprovalAction::FileChange
         }
         "read" => {
-            if let Some(path) = consistent_text(
-                input,
-                &["Path", "path", "file_path", "AbsolutePath", "TargetFile"],
-            )? {
-                if path.trim().is_empty() || tool.locations.iter().any(|l| l["path"] != path) {
+            if let Some(path) = consistent_path(input, e_agent_acp::tool::TARGET)? {
+                if path.trim().is_empty()
+                    || tool
+                        .locations
+                        .iter()
+                        .any(|l| l["path"].as_str().is_none_or(|p| !equivalent(p, path)))
+                {
                     return None;
                 }
             } else if tool.locations.is_empty()
@@ -1123,10 +1134,22 @@ fn reviewable(text: &str, max: usize) -> bool {
 }
 
 fn consistent_text<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str>> {
+    consistent(input, keys, |a, b| a == b)
+}
+
+fn consistent_path<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str>> {
+    consistent(input, keys, equivalent)
+}
+
+fn consistent<'a>(
+    input: &'a Value,
+    keys: &[&str],
+    same: fn(&str, &str) -> bool,
+) -> Option<Option<&'a str>> {
     let mut value = None;
     for field in keys.iter().filter_map(|key| input.get(key)) {
         let text = field.as_str()?;
-        if value.is_some_and(|v| v != text) {
+        if value.is_some_and(|v| !same(v, text)) {
             return None;
         }
         value = Some(text);
@@ -1135,19 +1158,7 @@ fn consistent_text<'a>(input: &'a Value, keys: &[&str]) -> Option<Option<&'a str
 }
 
 fn working_directory(input: &Value) -> Option<Option<&str>> {
-    Some(
-        consistent_text(
-            input,
-            &[
-                "cwd",
-                "Cwd",
-                "WorkingDirectory",
-                "workingDirectory",
-                "working_directory",
-            ],
-        )?
-        .filter(|cwd| std::path::Path::new(cwd).is_absolute()),
-    )
+    Some(consistent_path(input, e_agent_acp::tool::CWD)?.filter(|cwd| path::is_absolute(cwd)))
 }
 
 fn command_line(input: &Value) -> Option<Option<&str>> {
@@ -1172,36 +1183,6 @@ fn capability(kind: Option<&str>) -> ToolCapability {
         Some("fetch") => ToolCapability::View,
         _ => ToolCapability::Generic,
     }
-}
-
-fn tool_output(update: &Value) -> String {
-    let raw = update.get("rawOutput");
-    if let Some(text) = raw.and_then(|raw| {
-        raw.as_str().or_else(|| {
-            raw.get("combinedOutput")
-                .or_else(|| raw.get("combined_output"))
-                .and_then(Value::as_str)
-        })
-    }) {
-        return bounded(text, 8200);
-    }
-    let mut output = String::new();
-    for text in update
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.get("content").and_then(acp::text))
-    {
-        if output.len() >= 8200 {
-            break;
-        }
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        output.push_str(&bounded(text, 8200 - output.len()));
-    }
-    output
 }
 
 fn build_prompt(prompt: PromptInput, images: bool) -> Result<(Vec<Value>, String), RuntimeError> {

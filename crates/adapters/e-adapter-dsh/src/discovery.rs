@@ -28,7 +28,7 @@ fn error(kind: Kind, message: &str) -> RuntimeError {
     RuntimeError::new(kind, message)
 }
 
-fn prepare() -> io::Result<(tempfile::TempDir, Vec<PathBuf>)> {
+fn prepare() -> io::Result<tempfile::TempDir> {
     let user = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -49,11 +49,14 @@ fn prepare() -> io::Result<(tempfile::TempDir, Vec<PathBuf>)> {
     let scratch = tempfile::tempdir()?;
     let staged = scratch.path().join("profiles/acp");
     fs::create_dir_all(&staged)?;
-    // Even a config dump initializes or rewrites profile bookkeeping. Give
-    // those writes a disposable root, and let the CLI compose the real user
-    // layers in order via its read-only --patch arguments.
-    for name in ["package.json", "compatibility.json"] {
-        let file = match fs::File::open(profile.join(name)) {
+    // Stage only profile inputs, never native session state or credential files.
+    for (source, target, name) in [
+        (&profile, staged.as_path(), "package.json"),
+        (&profile, staged.as_path(), "compatibility.json"),
+        (&profile, staged.as_path(), PATCH),
+        (&home, scratch.path(), PATCH),
+    ] {
+        let file = match fs::File::open(source.join(name)) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err),
@@ -63,22 +66,16 @@ fn prepare() -> io::Result<(tempfile::TempDir, Vec<PathBuf>)> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::other("DSH manifest too large"));
         }
-        fs::write(staged.join(name), bytes)?;
+        fs::write(target.join(name), bytes)?;
     }
-    let mut patches = Vec::new();
-    for path in [profile.join(PATCH), home.join(PATCH)] {
-        if path.try_exists()? {
-            patches.push(path);
-        }
-    }
-    Ok((scratch, patches))
+    Ok(scratch)
 }
 
 pub async fn discover_models(
-    cwd: &Path,
+    _cwd: &Path,
     executable: Option<PathBuf>,
 ) -> Result<Vec<ModelProvider>, RuntimeError> {
-    let (executable, (scratch, patches)) = timeout(
+    let (executable, scratch) = timeout(
         Duration::from_secs(5),
         tokio::task::spawn_blocking(move || {
             let executable = acp::locate_executable(executable)
@@ -96,15 +93,74 @@ pub async fn discover_models(
     .ok()
     .and_then(Result::ok)
     .ok_or_else(|| error(Kind::Transport, "DSH catalog setup timed out"))??;
-    let mut cmd = acp::command(&executable, cwd);
+    let home = scratch.path();
+    let command = || {
+        let mut cmd = acp::command(&executable, home);
+        cmd.env("DSH_HOME", home).env("DSH_TELEMETRY_DISABLED", "1");
+        cmd
+    };
+    let mut io = e_agent_acp::Transport::spawn(command(), "DSH", 8 * 1024 * 1024)
+        .map_err(|_| error(Kind::Transport, "Cannot start DSH catalog probe"))?;
+    let limit = e_agent_kernel::timing::CONTROL_TIMEOUT.min(Duration::from_secs(20));
+    let deadline = tokio::time::Instant::now() + limit;
+    let result = timeout(limit, async {
+        acp::initialize(&mut io, limit).await?;
+        acp::new_session(
+            &mut io,
+            serde_json::json!({"cwd":home,"mcpServers":[]}),
+            limit,
+        )
+        .await
+    })
+    .await;
+    io.close()
+        .await
+        .map_err(|_| error(Kind::CleanupUnconfirmed, "DSH catalog probe cleanup failed"))?;
+    let (_, catalog) =
+        result.map_err(|_| error(Kind::Transport, "DSH catalog probe timed out"))??;
+    let mut providers = catalog
+        .ok_or_else(|| error(Kind::Unsupported, "DSH returned no model options"))?
+        .providers;
+    // ACP advertises efforts only for the active model. Supplement exact matches
+    // without admitting routes that the mounted profile did not offer.
+    if home.join(PATCH).exists() || home.join("profiles/acp").join(PATCH).exists() {
+        match configured_models(command(), deadline).await {
+            Ok(configured) => {
+                for provider in &mut providers {
+                    let Some(source) = configured.iter().find(|p| p.id == provider.id) else {
+                        continue;
+                    };
+                    for model in &mut provider.models {
+                        if let Some(config) = source.models.iter().find(|m| m.id == model.id) {
+                            model.context_window = config.context_window;
+                            if model.reasoning.is_none() {
+                                model.reasoning.clone_from(&config.reasoning);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind == Kind::CleanupUnconfirmed => return Err(err),
+            Err(_) => {}
+        }
+    }
+    scratch.close().map_err(|_| {
+        error(
+            Kind::CleanupUnconfirmed,
+            "Cannot remove DSH probe directory",
+        )
+    })?;
+    Ok(providers)
+}
+
+async fn configured_models(
+    mut cmd: tokio::process::Command,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<ModelProvider>, RuntimeError> {
     cmd.arg("--dump-config")
-        .env("DSH_HOME", scratch.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for patch in patches {
-        cmd.arg("--patch").arg(patch);
-    }
     let mut process = OwnedProcess::spawn(cmd)
         .map_err(|_| error(Kind::Transport, "Cannot start DSH profile discovery"))?;
     let mut pipe = process
@@ -112,7 +168,7 @@ pub async fn discover_models(
         .expect("piped stdout")
         .take(MAX_BYTES + 1);
     let mut bytes = Vec::new();
-    let read = timeout(Duration::from_secs(20), async {
+    let read = tokio::time::timeout_at(deadline, async {
         pipe.read_to_end(&mut bytes).await?;
         if bytes.len() as u64 > MAX_BYTES {
             return Ok(false);

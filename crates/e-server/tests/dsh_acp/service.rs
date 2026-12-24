@@ -532,8 +532,13 @@ async fn model_selection() {
         ["default", "family/selected"]
     );
     assert_eq!(provider.models[1].name, "Selected Model");
+    assert_eq!(provider.models[1].context_window, Some(64000));
     assert_eq!(
-        provider.models[1]
+        provider.models[1].reasoning.as_ref().unwrap().efforts.len(),
+        1
+    );
+    assert_eq!(
+        provider.models[0]
             .reasoning
             .as_ref()
             .unwrap()
@@ -550,7 +555,7 @@ async fn model_selection() {
     let trace = cwd.join("acp-fixture.log");
     assert!(
         !trace.exists(),
-        "model discovery must not create an ACP session"
+        "model discovery must not launch in the real workspace"
     );
 
     for (text, effort) in [
@@ -1326,17 +1331,52 @@ async fn tool_replay() {
     let cwd = root.path();
     fs::write(cwd.join("tool-wire-replay"), []).unwrap();
     let (mut client, mut server) = Client::start(cwd, cwd, None).await;
-    observed_tool_turns(&mut client).await;
+    observed_tool_turns(&mut client, cwd).await;
+    let request = client.submit("preview-tools").await;
+    for (id, operand, detail) in [
+        ("write", "sample.js", "const before = 1;"),
+        ("edit", "sample.js", "const after = 2;"),
+        ("glob", "**/*.js", "**/*.js"),
+        ("grep", "needle", "needle"),
+        ("todo_write", "1/2", "verify changes"),
+        ("alias", "resolve_model_alias", "e-agent"),
+    ] {
+        let msg = client
+            .receive_until(|msg| {
+                matches!(fact(msg),
+            Some(TimelineFact::ToolSnapshot { fact, .. }) if matches!(fact.as_ref(),
+                TimelineFact::ToolCall(call) if call.id == id))
+            })
+            .await;
+        let Some(TimelineFact::ToolSnapshot { fact, snapshot }) = fact(&msg) else {
+            unreachable!()
+        };
+        let TimelineFact::ToolCall(call) = fact.as_ref() else {
+            unreachable!()
+        };
+        assert!(call.summary.contains(operand), "{call:?}");
+        assert!(!call.label.contains("mcp__"));
+        let preview = snapshot
+            .load(&cwd.join("state"), &client.conversation)
+            .unwrap();
+        let body = serde_json::to_string(&preview).unwrap();
+        assert!(
+            body.contains(detail) && !body.contains("review-only"),
+            "{body}"
+        );
+    }
+    assert_eq!(client.reply(request).await, None);
+    client.finish("end_turn").await;
     assert_eq!(
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
-        "launch\nprobe-first\nprobe-second\n"
+        "launch\nprobe-first\nprobe-second\npreview-tools\n"
     );
     stop_server(&mut server).await;
 }
 
 // Shared outcome: observe tool identity, result, answer and settlement in order
 // through the real service, whether the stdio peer replays or runs DSH itself.
-async fn observed_tool_turns(client: &mut Client) {
+async fn observed_tool_turns(client: &mut Client, root: &Path) {
     use e_runtime::agent::ActivityState;
     let request = client.submit("probe-first").await;
     let mut tool = None;
@@ -1368,6 +1408,15 @@ async fn observed_tool_turns(client: &mut Client) {
             }) => {
                 assert_eq!(Some(activity_id), tool.as_ref());
                 assert_eq!(*state, ActivityState::Success);
+                let Some(TimelineFact::ToolSnapshot { snapshot, .. }) = fact(&msg) else {
+                    panic!("missing read preview");
+                };
+                let preview = snapshot
+                    .load(&root.join("state"), &client.conversation)
+                    .unwrap();
+                assert!(preview.iter().any(|fact| matches!(fact,
+                    TimelineFact::ToolResult { output, .. } if output.contains("synthetic replay sample")
+                )));
                 assert!(!finished, "duplicate tool result");
                 finished = true;
             }
@@ -1424,7 +1473,7 @@ async fn native(flag: &str) {
     if tools {
         fs::write(cwd.join("sample.txt"), "synthetic replay sample\n").unwrap();
         let (mut client, mut server) = Client::start(root.path(), cwd, Some(&config)).await;
-        observed_tool_turns(&mut client).await;
+        observed_tool_turns(&mut client, root.path()).await;
         stop_server(&mut server).await;
         drop(fixture.stdin.take());
         assert!(fixture.wait().await.unwrap().success());
@@ -1455,7 +1504,7 @@ async fn native(flag: &str) {
                     .models
                     .iter()
                     .any(|model| model.id == "route-beta" && model.name == "Route Beta")),
-            "the real CLI dump did not produce the configured route"
+            "the isolated ACP session did not produce the configured route"
         );
         assert!(
             !cwd.join("home/profiles").exists(),
@@ -1854,29 +1903,10 @@ fn route_options(model: &str, effort: &str) -> Value {
 
 fn peer() {
     if std::env::args().nth(3).as_deref() == Some("--dump-config") {
-        let staged =
-            std::path::PathBuf::from(std::env::var_os("DSH_HOME").unwrap()).join("profiles/acp");
-        fs::write(staged.join("cordis.yml"), "generated by CLI").unwrap();
-        assert!(
-            matches!(std::env::args().skip(4).collect::<Vec<_>>().as_slice(), [flag, patch] if flag == "--patch" && Path::new(patch).ends_with("profiles/acp/cordis.patch.yml"))
+        println!(
+            "{}",
+            json!([{"name":"@deepseek-ai/dsh-llm-pi-ai","config":{"providers":{"fixture":{"models":[{"id":"family/selected","contextWindow":64000,"reasoningEfforts":{"low":"low"}}]}}}}])
         );
-        let yaml = "\
-- id: other
-  name: unused
-  config: !!js irrelevant
-- id: llm-pi-ai
-  name: '@deepseek-ai/dsh-llm-pi-ai'
-  config:
-    providers:
-      fixture:
-        models:
-        - id: default
-          name: Default Model
-        - id: family/selected
-          name: Selected Model
-          contextWindow: 64000
-          reasoningEfforts: {low: low, high: high, max: max}";
-        println!("{yaml}");
         return;
     }
     let agy = std::env::args().nth(1).as_deref() == Some("acp");
@@ -1895,7 +1925,12 @@ fn peer() {
     writeln!(trace, "launch").unwrap();
     let mut session = None;
     let hold_session = cwd.join("hold-session-new").exists();
-    let routed = cwd.join("model-selection").exists();
+    let probe = cwd.join("profiles/acp/cordis.patch.yml").exists();
+    if probe {
+        assert_eq!(cwd, Path::new(&std::env::var_os("DSH_HOME").unwrap()));
+        fs::write(cwd.join("profiles/acp/cordis.yml"), "generated by CLI").unwrap();
+    }
+    let routed = probe || cwd.join("model-selection").exists();
     let cursor = cwd.join("cursor-fixture").exists();
     let mut model = "default";
     let mut effort = "";
@@ -1952,6 +1987,9 @@ fn peer() {
                 );
                 let servers = params["mcpServers"].as_array().unwrap();
                 assert!(matches!(servers.as_slice(), [] | [_]));
+                if probe {
+                    assert!(servers.is_empty());
+                }
                 if hold_session {
                     fs::write(cwd.join("session-new-held"), "ready").unwrap();
                     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -2063,6 +2101,41 @@ fn peer() {
                 };
                 writeln!(trace, "{input}").unwrap();
                 if cwd.join("tool-wire-replay").exists() {
+                    if input == "preview-tools" {
+                        for (tool, mut args) in [
+                            (
+                                "write",
+                                json!({"file_path":"sample.js","content":"const before = 1;"}),
+                            ),
+                            (
+                                "edit",
+                                json!({"file_path":"sample.js","old_string":"const before = 1;","new_string":"const after = 2;"}),
+                            ),
+                            ("glob", json!({"pattern":"**/*.js"})),
+                            ("grep", json!({"pattern":"needle","path":"src"})),
+                            (
+                                "todo_write",
+                                json!({"todos":[{"content":"implement","status":"completed"},{"content":"verify changes","status":"pending"}]}),
+                            ),
+                            ("alias", json!({"letter":"a"})),
+                        ] {
+                            args["justification"] = json!("review-only");
+                            let title = if tool == "alias" {
+                                "mcp__e-agent__resolve_model_alias"
+                            } else {
+                                tool
+                            };
+                            update(
+                                json!({"sessionUpdate":"tool_call","toolCallId":tool,"kind":"other","status":"in_progress","title":title,"rawInput":args}),
+                            );
+                            update(
+                                json!({"sessionUpdate":"tool_call_update","toolCallId":tool,"status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}}]}),
+                            );
+                        }
+                        message("done");
+                        reply(id, json!({"stopReason":"end_turn"}));
+                        continue;
+                    }
                     // DSH 0.2.2-rc.5 loopback capture. Only opaque identities
                     // and the temporary absolute file path were scrubbed.
                     let turns: Vec<Vec<Value>> =

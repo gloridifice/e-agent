@@ -6,7 +6,7 @@ Install a DSH CLI with the `acp` profile. The reference version is `@deepseek-ai
 npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 ```
 
-Configure authentication through DSH, outside e. Select DSH in the Desktop or terminal model picker, or start `e --agent dsh`. Desktop lists models configured for the local **ACP** profile, which may differ from the Web profile. Choose a model and, if offered, a separate reasoning effort. If the models are only configured for Web, make them available to ACP in DSH itself, then retry discovery. Models that require mounted plugins for discovery may not appear until after the first send.
+Configure authentication through DSH, outside e. Select DSH in the Desktop or terminal model picker, or start `e --agent dsh`. Desktop lists models configured for the local **ACP** profile, which may differ from the Web profile. Choose a model and, if offered, a separate reasoning effort. If the models are only configured for Web, make them available to ACP in DSH itself, then retry discovery. Desktop starts a temporary ACP session to discover plugin models before the first send. It sends no prompt and discards the session. The temporary profile does not copy native credential files, so account-specific models may still appear only after the first send.
 
 On the first send, e starts `dsh --profile acp` in the workspace and verifies any exact selection before sending the prompt. Use **Native default** to let DSH choose. e preserves native permissions and does not install the CLI, start the Web service, or change your DSH preferences.
 

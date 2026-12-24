@@ -2082,12 +2082,17 @@ impl Client {
     async fn agent_event(&mut self, event: AgentEvent) -> Result<()> {
         match event {
             AgentEvent::Session(SessionEvent::Attached(session)) => {
+                if session.status == AgentStatus::Running {
+                    self.transcript.running();
+                }
                 self.agent = session.status;
                 self.decisions.session = Some(session.id);
             }
             AgentEvent::Session(SessionEvent::Status(status)) => {
-                if matches!(status, AgentStatus::Idle | AgentStatus::Error) {
-                    self.transcript.idle();
+                match status {
+                    AgentStatus::Running => self.transcript.running(),
+                    AgentStatus::Idle | AgentStatus::Error => self.transcript.idle(),
+                    _ => {}
                 }
                 self.agent = status;
             }

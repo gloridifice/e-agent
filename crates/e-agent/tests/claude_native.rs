@@ -1130,7 +1130,6 @@ async fn failure_cases() {
         "version-mismatch",
         "wrong-echo",
         "foreign-tool-result",
-        "unknown-system",
         "foreign-thinking",
         "bad-frame",
         "process-loss",
@@ -1226,7 +1225,6 @@ async fn failure_cases() {
             "version-mismatch"
                 | "wrong-echo"
                 | "foreign-tool-result"
-                | "unknown-system"
                 | "foreign-thinking"
                 | "bad-frame"
                 | "process-loss"

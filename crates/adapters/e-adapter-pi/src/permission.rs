@@ -11,7 +11,9 @@ pub(crate) struct Handler;
 pub(crate) struct Call {
     pub(super) id: String,
     pub(super) tool: String,
-    input: Value,
+    input: Option<Value>,
+    #[serde(default)]
+    omitted: bool,
     pub(super) nonce: Option<String>,
     pub(super) background: Option<String>,
 }
@@ -19,7 +21,7 @@ pub(crate) struct Call {
 impl PermissionHandler for Handler {
     type Request<'a> = &'a Call;
     fn operation(&self, call: &Call) -> Option<ToolOperation> {
-        let input = call.input.as_object()?;
+        let input = call.input.as_ref()?.as_object()?;
         Some(match call.tool.as_str() {
             "bash" => match input.get("command").and_then(Value::as_str) {
                 Some(line) => ToolOperation::Command {
@@ -44,10 +46,23 @@ impl Handler {
         let identity = |text: &str| {
             !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
         };
-        (identity(&call.id) && identity(&call.tool) && call.input.is_object()).then_some(call)
+        let valid_input = match &call.input {
+            Some(input) => !call.omitted && input.is_object(),
+            None => call.omitted,
+        };
+        (identity(&call.id) && identity(&call.tool) && valid_input).then_some(call)
     }
 
     pub(super) fn review(key: ApprovalKey, call: Call) -> Option<(String, ApprovalReview)> {
+        let full_only = |key| {
+            (
+                "Pi native tool".into(),
+                e_agent_adapter::permission::full_only(key, ApprovalAction::Permission),
+            )
+        };
+        if call.omitted {
+            return Some(full_only(key));
+        }
         let operation = Self.operation(&call)?;
         let action = match operation {
             ToolOperation::Command { .. } => ApprovalAction::Command,
@@ -67,14 +82,18 @@ impl Handler {
                 },
                 ApprovalField {
                     label: "Arguments".into(),
-                    value: call.input.to_string(),
+                    value: call.input?.to_string(),
                 },
             ],
             reason: None,
             policy_reason: None,
             child_task: None,
         };
-        review.is_reviewable(&label).then_some((label, review))
+        Some(if review.is_reviewable(&label) {
+            (label, review)
+        } else {
+            full_only(review.key)
+        })
     }
 }
 

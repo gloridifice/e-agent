@@ -124,14 +124,6 @@ pub(super) fn eligible<'a>(
     })
 }
 
-fn access_full(session: &Session) -> bool {
-    session.standalone_full_access
-        || session
-            .permissions_source
-            .as_ref()
-            .is_some_and(|p| p.level() == PermissionLevel::Full)
-}
-
 pub(super) fn settlement_dependencies(
     session: &Session,
     reviews: &State,
@@ -164,7 +156,7 @@ pub(super) fn permitted(s: &super::State, key: Attempt) -> bool {
     s.reviews.answers.iter().any(|(decision, a)| {
         a.owner == key
             && eligible(&s.session, &s.foreground, decision).is_some()
-            && (!a.requires_full || access_full(&s.session))
+            && (!a.requires_full || s.session.access_full())
     })
 }
 
@@ -331,7 +323,7 @@ pub(super) fn decide(
                         .ok_or_else(stale)?;
                     let conflict = Acp::declined(&review.event, ApprovalDecision::Deny);
                     let declined =
-                        conflict && (choice == ApprovalDecision::Deny || !access_full(session));
+                        conflict && (choice == ApprovalDecision::Deny || !session.access_full());
                     let option = if declined {
                         None
                     } else if choice == ApprovalDecision::Approve {

@@ -7,6 +7,7 @@ use std::{
 
 use e_runtime::{
     agent::{
+        response::ResponsePhase,
         timeline::{LifecycleOutcome, ToolExecutionMetrics},
         ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
     },
@@ -96,7 +97,7 @@ pub struct Transcript {
     tool_failure: Option<(ActivityState, String)>,
     pub result: crate::conversation::Status,
     pub replaying: bool,
-    awaiting_model: bool,
+    response: ResponsePhase,
     pub restoring: bool,
     compacting: Option<String>,
     extensions: BTreeMap<String, String>,
@@ -432,6 +433,7 @@ impl Transcript {
                 let progress = match display.progress {
                     SubmissionProgress::Starting => tr("正在启动", "Starting"),
                     SubmissionProgress::Switching => tr("正在切换", "Switching"),
+                    SubmissionProgress::Sending if self.responding() => continue,
                     SubmissionProgress::Sending => tr("正在发送", "Sending"),
                 };
                 items.push((
@@ -514,8 +516,7 @@ impl Transcript {
     }
 
     pub fn responding(&self) -> bool {
-        self.turn
-            && self.awaiting_model
+        self.response.available()
             && !self.compacting()
             && !self.rows.iter().rev().any(|row| {
                 matches!(&row.item, Item::Status(s) if s.phase == Phase::Active)
@@ -523,13 +524,21 @@ impl Transcript {
             })
     }
 
+    pub fn running(&mut self) {
+        if self.response == ResponsePhase::Idle {
+            self.response.running();
+            self.dirty();
+        }
+    }
+
     pub fn idle(&mut self) {
         self.tool_failure = None;
         self.finish_step();
+        self.response = ResponsePhase::Idle;
     }
 
     fn finish_step(&mut self) {
-        let mut changed = self.awaiting_model;
+        let mut changed = self.response.available();
         if std::mem::take(&mut self.pending_answer)
             && let Some(row) = self.rows.iter_mut().rev().find(|row| {
                 !matches!(
@@ -552,7 +561,6 @@ impl Transcript {
             changed = true;
         }
         self.turn = false;
-        self.awaiting_model = false;
         for row in &mut self.rows {
             if matches!(&row.item, Item::Tool { timing, .. } if timing.active())
                 && let Item::Tool { timing, .. } = row.change()
@@ -811,6 +819,15 @@ impl Transcript {
                 },
             ) = (&mut *old, &mut item)
             {
+                if timing.active()
+                    && (!previous.active()
+                        || matches!(
+                            (*previous, *timing),
+                            (ToolTiming::Preparing, ToolTiming::Running(_))
+                        ))
+                {
+                    self.response.tool_started();
+                }
                 if new.is_none() {
                     *new = kept.take();
                 }
@@ -825,6 +842,9 @@ impl Transcript {
             *old = item;
             row.correlation = if done { Id::Fixed } else { id };
         } else {
+            if matches!(&item, Item::Tool { timing, .. } if timing.active()) {
+                self.response.tool_started();
+            }
             self.push(id, item, done);
         }
     }
@@ -1122,39 +1142,18 @@ impl Transcript {
                 self.tool_failure = None;
                 self.cancellation = None;
             }
-            TurnStart | AwaitingModel | CommandStarted { .. } | SubagentStarted { .. } => {
-                self.awaiting_model = true
-            }
-            ToolCall(tool)
-                if matches!(tool.state, ActivityState::Running | ActivityState::Waiting) =>
+            ToolPreparation { state, .. }
+                if !matches!(state, ActivityState::Running | ActivityState::Waiting)
+                    && self.response == ResponsePhase::Tools =>
             {
-                self.awaiting_model = true
+                self.response = ResponsePhase::Output;
             }
-            ToolPreparation { state, .. } => {
-                self.awaiting_model =
-                    matches!(state, ActivityState::Running | ActivityState::Waiting)
-            }
-            AssistantChunk {
-                text, reasoning, ..
-            } if !text.is_empty() || !reasoning.is_empty() => self.awaiting_model = false,
-            AssistantMessage {
-                text, reasoning, ..
-            } if !text.is_empty() || !reasoning.is_empty() || self.responding() => {
-                self.awaiting_model = false
-            }
-            RunFinished
-            | RetryScheduled { .. }
-            | RetryStarted { .. }
-            | RetryProgress { .. }
-            | ToolResult {
-                state: ActivityState::Cancelled,
-                ..
-            }
-            | ResponseMetrics {
-                outcome: Some(LifecycleOutcome::Failure | LifecycleOutcome::Cancelled),
-                ..
-            } => self.awaiting_model = false,
             _ => {}
+        }
+        let before = self.response;
+        self.response.observe(&fact);
+        if self.response != before {
+            self.dirty();
         }
         match fact {
             ToolSnapshot { fact, snapshot } => {
@@ -2044,9 +2043,10 @@ mod tests {
     }
 
     #[test]
-    fn parallel_commands_replace_response_wait_until_the_last_result() {
+    fn parallel_commands_replace_response_wait_without_a_turn_start() {
         let mut t = Transcript::default();
-        t.fact(TimelineFact::TurnStart);
+        assert!(!t.responding());
+        t.running();
         assert!(t.responding());
         for id in ["a", "b"] {
             t.fact(TimelineFact::CommandStarted {
@@ -2084,7 +2084,14 @@ mod tests {
             step: None,
             usage: None,
         });
+        t.running();
         assert!(!t.responding());
+        t.fact(TimelineFact::RunFinished);
+        t.running();
+        assert!(!t.responding());
+        t.idle();
+        t.running();
+        assert!(t.responding());
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod acceptance;
 pub mod dispatch;
 pub mod jsonl;
 pub mod mcp;
+pub mod path;
 pub mod permission;
 pub mod process;
 pub mod usage;

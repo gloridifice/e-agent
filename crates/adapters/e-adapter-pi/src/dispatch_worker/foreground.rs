@@ -393,7 +393,10 @@ async fn create_session(lease: &mut OpLease<Pi, NewInput>) -> Result<()> {
 }
 
 async fn setup_call(lease: &mut OpLease<Pi, NewInput>, command: RpcCommand) -> Result<RpcRecord> {
-    let frame = lease.transition(|d| d.wire.frame(command, Duration::from_secs(12)))??;
+    let frame = lease.transition(|d| {
+        d.wire
+            .frame(command, e_agent_kernel::timing::CONTROL_TIMEOUT)
+    })??;
     lease.exchange(frame).await?;
     lease.transition(|d| {
         let DomainState::Foreground(domain) = d.feature else {
@@ -440,7 +443,7 @@ async fn start<Q>(
                 message: text.clone(),
                 streaming_behavior: None,
             },
-            Duration::from_secs(30),
+            e_agent_kernel::timing::CONTROL_TIMEOUT,
         )?;
         let display_session = domain
             .projector
@@ -500,8 +503,10 @@ async fn start<Q>(
         },
         Ok(Some(Admission::Local)) => {
             let frame = lease.transition(|d| {
-                d.wire
-                    .frame(RpcCommand::GetState { id: None }, Duration::from_secs(15))
+                d.wire.frame(
+                    RpcCommand::GetState { id: None },
+                    e_agent_kernel::timing::CONTROL_TIMEOUT,
+                )
             });
             let frame = match frame.and_then(|frame| frame) {
                 Ok(frame) => frame,
@@ -573,7 +578,7 @@ async fn qualify_end<Q>(lease: &mut OpLease<Pi, Q>) -> Result<()> {
     let frame = lease.transition(|d| {
         d.wire.frame(
             RpcCommand::GetSessionStats { id: None },
-            Duration::from_secs(12),
+            e_agent_kernel::timing::CONTROL_TIMEOUT,
         )
     })??;
     lease.exchange(frame).await

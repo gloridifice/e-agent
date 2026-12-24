@@ -723,6 +723,14 @@ pub(super) fn fixture(cwd: &str) {
                         json!({"toolCallId":"edit","kind":"edit","title":"Edit file","content":[{"type":"diff","path":"a.txt","oldText":"a","newText":"b"}]}),
                         "selected",
                     ),
+                    (
+                        json!({"toolCallId":"write-file","kind":"edit","title":"write_file","rawInput":{"Path":r"D:\src\blocks.js","Content":"body","Overwrite":true},"locations":[{"path":"D:/src/blocks.js"}],"content":[{"type":"diff","path":"/D:/src/blocks.js","newText":"body"}]}),
+                        "selected",
+                    ),
+                    (
+                        json!({"toolCallId":"large-edit","kind":"edit","title":"write_file","rawInput":{"Path":"new.js","Content":"x".repeat(70_000)}}),
+                        "selected",
+                    ),
                 ] {
                     super::emit(
                         json!({"jsonrpc":"2.0","id":tool["toolCallId"],"method":"session/request_permission","params":{"sessionId":NATIVE,"toolCall":tool,"options":[{"optionId":"one","kind":"allow_once","name":"Allow once"}]}}),

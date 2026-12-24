@@ -17,14 +17,13 @@ export default function registerPermissions(pi) {
         : ctx.signal;
       if (signal?.aborted || !ctx.hasUI) return denied;
       const nonce = randomUUID();
-      const message = JSON.stringify({
-        id: event.toolCallId,
-        tool: event.toolName,
-        input: event.input,
-        nonce,
-        background: background?.task_id,
-      });
-      if (Buffer.byteLength(message) > 60000) return denied;
+      const identity = { id: event.toolCallId, tool: event.toolName, nonce, background: background?.task_id };
+      if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return denied;
+      let message = JSON.stringify({ ...identity, input: event.input });
+      if (Buffer.byteLength(message) > 60000) {
+        message = JSON.stringify({ ...identity, omitted: true });
+        if (Buffer.byteLength(message) > 60000) return denied;
+      }
       let allowed = false;
       try {
         const title = "__PIE_PERMISSION_TAG__" + (background ? "-background" : "");

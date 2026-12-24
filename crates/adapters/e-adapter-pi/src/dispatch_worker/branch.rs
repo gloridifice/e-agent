@@ -156,8 +156,10 @@ fn prepare(
             })??;
             // A preparation receipt alone is not a current source idle fence.
             let frame = lease.transition(|d| {
-                d.wire
-                    .frame(RpcCommand::GetState { id: None }, Duration::from_secs(12))
+                d.wire.frame(
+                    RpcCommand::GetState { id: None },
+                    e_agent_kernel::timing::CONTROL_TIMEOUT,
+                )
             })??;
             lease.exchange(frame).await?;
             let reply = take_reply(&lease)?;

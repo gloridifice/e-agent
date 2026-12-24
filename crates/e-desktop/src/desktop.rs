@@ -55,6 +55,7 @@ fn hidden_timestamp(latest: Option<i64>) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowAction {
     Stop,
+    ForceEnd,
     Hide,
     Delete,
 }
@@ -1525,6 +1526,19 @@ impl Desktop {
         if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return None;
         }
+        if c.blocked_or_recovering() && !c.session.info.temporary {
+            use e_runtime::shared_session::RecoveryState;
+            let running = c.session.status.session_working()
+                || !c.session.children.is_empty()
+                || c.session.recovery == RecoveryState::NeedsEnd;
+            if running && c.can_force_end().is_some() {
+                return Some(RowAction::ForceEnd);
+            }
+            if !c.session.connected || !c.session.controller || (!running && !c.session.stopping) {
+                return Some(RowAction::Hide);
+            }
+            return Some(RowAction::Stop);
+        }
         if c.session.recovery != Default::default() {
             use e_runtime::shared_session::RecoveryState;
             return (c.session.connected
@@ -1548,7 +1562,7 @@ impl Desktop {
 
     pub(crate) fn shortcut_row_action(&self, k: Key) -> Option<RowAction> {
         self.row_action(k)
-            .filter(|action| *action != RowAction::Stop)
+            .filter(|action| matches!(action, RowAction::Hide | RowAction::Delete))
     }
 
     pub(crate) fn close_shortcut(&mut self, k: Key, w: &mut Window, cx: &mut Context<Self>) {
@@ -1570,6 +1584,10 @@ impl Desktop {
             return;
         }
         let c = &self.chats[&k];
+        if action == RowAction::ForceEnd {
+            self.request_force_end(k, w, cx);
+            return;
+        }
         if action == RowAction::Stop {
             if c.session.stopping {
                 return;
@@ -1624,7 +1642,7 @@ impl Desktop {
             }
             return;
         }
-        if self.voice.active(k) {
+        if c.blocked_or_recovering() || self.voice.active(k) {
             self.mark_hidden(k);
             self.publish_visibility();
             return;
@@ -1763,12 +1781,14 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let leave = how == ChatClose::Close
-            && !confirmed
-            && self
-                .chats
-                .get(&k)
-                .is_some_and(|c| c.blocks_shortcuts() || c.session.recovery != Default::default());
+        let leave = !confirmed
+            && self.chats.get(&k).is_some_and(|c| {
+                (how == ChatClose::Close && (c.blocks_shortcuts() || c.blocked_or_recovering()))
+                    || (how == ChatClose::Dismiss
+                        && c.remote.is_none()
+                        && !c.session.info.temporary
+                        && c.blocked_or_recovering())
+            });
         if !self.is_open_chat(k)
             || (!leave
                 && (self.editing_queue(k) || self.confirm_chat_panels(k, how, confirmed, w, cx)))

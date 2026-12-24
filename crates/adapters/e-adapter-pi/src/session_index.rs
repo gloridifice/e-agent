@@ -86,12 +86,13 @@ pub fn read_saved_session(path: &Path) -> Result<SavedSession, String> {
     Ok(SavedSession {
         id: id.to_owned(),
         path: std::path::absolute(path).map_err(|error| error.to_string())?,
-        cwd: PathBuf::from(cwd),
+        cwd: PathBuf::from(e_agent_adapter::path::key(cwd).as_ref()),
     })
 }
 
 pub fn verify_local_session(directory: &Path, cwd: &Path, reference: &str) -> Option<SavedSession> {
-    let path = Path::new(reference);
+    let reference = e_agent_adapter::path::key(reference);
+    let path = Path::new(reference.as_ref());
     let root = directory.canonicalize().ok()?;
     let actual = path.canonicalize().ok()?;
     if !path.is_absolute()
@@ -230,7 +231,8 @@ impl SessionIndex {
                     .map(str::to_owned)
             });
             if let Some(parent) = parent {
-                let parent_path = Path::new(&parent);
+                let native_parent = e_agent_adapter::path::key(&parent);
+                let parent_path = Path::new(native_parent.as_ref());
                 let parent_path = if parent_path.is_absolute() {
                     parent_path.to_path_buf()
                 } else {
@@ -414,19 +416,20 @@ pub(crate) fn clean_title(value: &str) -> String {
 
 fn path_key(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let value = path.to_string_lossy().replace('\\', "/");
+    let path = e_agent_adapter::path::native(&path);
+    let value = path.to_string_lossy();
     if cfg!(windows) {
         value.to_lowercase()
     } else {
-        value
+        value.into_owned()
     }
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
-    let left = left.to_string_lossy().replace('\\', "/");
-    let right = right.to_string_lossy().replace('\\', "/");
+    let left = e_agent_adapter::path::native(left);
+    let right = e_agent_adapter::path::native(right);
     if cfg!(windows) {
-        left.eq_ignore_ascii_case(&right)
+        left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
     } else {
         left == right
     }

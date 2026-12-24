@@ -110,7 +110,7 @@ pub(super) fn route_domain(domain: super::Domain<'_>) -> Result<Domain<'_>> {
 }
 
 pub(super) async fn call<Q>(lease: &mut OpLease<Pi, Q>, command: RpcCommand) -> Result<RpcRecord> {
-    call_until(lease, command, Duration::from_secs(12)).await
+    call_until(lease, command, e_agent_kernel::timing::CONTROL_TIMEOUT).await
 }
 
 pub(super) async fn call_until<Q>(

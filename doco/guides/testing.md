@@ -199,7 +199,7 @@ cargo test --locked -p e-server --test dsh_acp -- --native-models
 
 `--slow-start` delays the first ACP initialization reply by 32 seconds and verifies that the original prompt reaches the worker and settles. This local regression exercises both the per-request and outer launch deadlines; it does not measure the installed CLI.
 
-`--native-models` reads a disposable two-model ACP profile without mounting it, selects exact models and separate efforts through the service, and verifies which route reaches the loopback Messages fixture. The deterministic service test also checks native-default restoration and that an unconfirmed effort does not reach a prompt. Neither check contacts a hosted inference service.
+`--native-models` discovers a two-model ACP profile through an isolated, prompt-free session, selects exact models and separate efforts through the service, and verifies which route reaches the loopback Messages fixture. The deterministic service test also checks native-default restoration and that an unconfirmed effort does not reach a prompt. Neither check contacts a hosted inference service.
 
 `--native-parity` uses a separate local-only scenario. It checks the inspect-only side prompt without parent tools, the fresh prompt after local compaction and actual DSH MCP search/read results against omitted history. It does not grant interactive permission.
 

@@ -2365,7 +2365,6 @@ dependencies = [
 name = "e-adapter-claude"
 version = "0.4.0"
 dependencies = [
- "dunce",
  "e-agent-adapter",
  "e-agent-kernel",
  "e-runtime",
@@ -2489,6 +2488,7 @@ name = "e-agent-adapter"
 version = "0.4.0"
 dependencies = [
  "chrono",
+ "dunce",
  "e-agent-kernel",
  "e-runtime",
  "libc",
