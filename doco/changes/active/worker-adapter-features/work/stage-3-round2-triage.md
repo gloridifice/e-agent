@@ -1,0 +1,43 @@
+# Stage 3: round 2 evidence and offline capture repair
+
+**0/6 passed, both machine and independent review.** Candidate `3ade967d`, 24 Dec 2026 UTC. The private `waf-live-audit/round2/index.md` and the six verdicts under `hosted-main/` and `hosted-cursor/` remain authoritative. Each confirmed route had one send, dispatch, admission and settlement. Seven native parent starts include Cursor's one trust retry. Cleanup was verified. Both rounds are spent. No third round, claim reset, account launch, inference, installation, login or modification of prior evidence in this follow-up.
+
+## Evidence inventory
+
+Counts from the per-row `events/service.jsonl`, `events/mcp.jsonl`, `desktop/original/` and `result.json`, checked against the independent summaries. The shot column counts named screenshot requests matched by ordinal to HTTP 200 `unusable_result`, not successful RPCs. Broker counts are automatic answer **submissions**, not native write receipts.
+
+| Row | Desktop originals | Workspace PNGs | Unusable shots | Broker | Startup host tools | Independent observation |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Pi | 9 | 3 | 8 | 54 | No | Motion, placement, removal and reset corroborated; repeated captures. |
+| Codex | 8 | 0 | 0 | 0 | No | Windows denied shell creation. No game or report. |
+| Antigravity | 9 | 3 | 4 | 16 | Yes | Click #12 failed. Placement/removal supported, camera motion and personal OAuth profile unverified. |
+| DSH | 9 | 3 | 11 | 0 | No | Motion, placement, carving and reset corroborated; repeated captures. |
+| Claude Code | 9 | 3 | 3 | 37 | Yes | Removal hit another voxel. A failed native tool remains unidentified. |
+| Cursor | 8 | 0 | 0 | 0 | No | Automatic fresh trust succeeded; plan/billing diagnostic, no game or report. |
+
+**52 Desktop originals, zero call-bound browser originals, 12 supplemental workspace copies, 26 unusable shots.** Reused filenames can overwrite earlier contents. No workspace copy was promoted to evidence for a specific call. All six initialized and listed Playwright; only Pi, Antigravity, DSH and Claude used its tools and had an `e_capabilities` admission. No manual decision was observed. A listing, settlement or HTTP status does not establish tool success.
+
+## Reproduced QA defect
+
+Microsoft `@playwright/mcp` 0.0.86 (`playwright-core/lib/coreBundle.js`, `resolveClientOutputFile` and screenshot handler, around 68112 and 70258) resolves explicit names relative to the client workspace, writes the PNG and returns a link. Only an unnamed capture registers inline image bytes. With `--ignore-roots`, the server cwd was the game workspace. The proxy instead looked in the separate browser output directory. Both the setup probe and the old scope test used a single directory, hiding the defect. The split-root test failed on the baseline with zero retained frames after the first successful named call.
+
+Repair `f0da4124`: `tools/desktop-voxel-accept.mjs` separates the game, MCP output and numbered originals. `tools/acceptance/voxel-browser.mjs` uses the private MCP output as cwd and `--output-dir`. After validation it prefixes the allowed basename with a fresh per-call directory. It reads only that exact regular, single-link, bounded PNG, checks the resolved path and opened file identity, and awaits retention before forwarding the reply. It never follows a response link or searches the game workspace. A missing file leaves the upstream reply intact but fails the evidence check. Each retained frame keeps the logical name and call ordinal; the runner still requires exactly the three ordered successful shots, original frames and all other checks. Repeats remain failures. The MCP files are not published into the game workspace; workspace-relative Markdown links are not proof of capture.
+
+## What the six false flags mean
+
+`crates/e-server/src/acceptance.rs` records `Ready.capabilities.full_access` once, not the Desktop selection, broker state or turn policy. The Boolean defaults to false in `e-runtime/src/lifecycle.rs`. Pi (`dispatch_worker/transport.rs`), DSH (`acp.rs`), Antigravity, Claude and Cursor (`session.rs`) leave that field at its default. For those five rows it means **no affirmative startup attestation**, not denial. `hostToolsAvailable` separately tests `Support::Available` and is not a Playwright inventory check. Pi and DSH demonstrate that a false startup host-tools flag does not exclude later application-tool admission.
+
+**Codex 0.178.0.** The voxel build starts with global Manual, then the runner selects session Full via the UI. `02-codex/events/driver.jsonl` retains Full on selected key 2 through settlement. The two service permission broadcasts (Full and null) lack conversation IDs; `shared_session/actor.rs` refreshes subscribed actors individually. They cannot establish a downgrade. `shared_session/codex.rs` passes `ExecutionBoundary::Native` and the conversation's live snapshot to `open_dispatch_managed`; `worker/dispatch.rs` installs it as a managed policy. The QA hook adds the MCP entry, not a sandbox override. The Windows acceptance job sets kill-on-close for cleanup, not an explicit read-only policy.
+
+Unlike the other five, Codex publishes `managed_full` after `ManagedPolicy::confirm` checks the thread's sandbox, approval policy and reviewer. Here **the managed thread did not start unrestricted**. The non-Full path permits read-only or workspace-write. The log does not distinguish native configuration/requirements from a non-Full level at resolution, or record the exact profile. Only an eligible binding applies the live Full override on `turn/start` (`worker/dispatch/turn.rs`); the startup flag is not that readback. Tile 08 shows `CreateProcessAsUserW failed: 5` before `pwsh Get-ChildItem` ran, not a denied write. Neither a product defect nor a QA setting nor a specific Windows cause is established. Attribution requires sanitized policy eligibility, effective launch/turn settings and Windows token, job and launcher diagnostics. Do not bypass native limits.
+
+**Cursor Auto.** The fresh path, binding `(2,1)` and submission `1` match across refusal and automatic authorization. `actor/workspace_trust.rs` rechecks the selecting controller, directory and Full level. The trusted retry led to one original turn, not a second send. Tile 08's plan/billing message is the shared mapping for upgrade or payment-method diagnostics in `e-adapter-cursor/src/session.rs`; `session/live.rs` can settle a failed turn. It does not identify the exact account condition or explain the reported shell hook. No application bridge was confirmed at readiness (`bridge.filter(...listed())`), no helper admission and no Playwright call followed. Do not infer why from billing alone.
+
+The same tile shows stated intent to inspect/copy from a sibling and Search/Read activity, not proof of which files were accessed or copied. A fresh folder and Full policy are not a sandbox. Require OS-level separation from sibling workspaces, audit evidence and personal data before considering any separately authorized future live work. No product permissions, trust rules or account settings changed.
+
+## Offline verification on Windows
+
+- Node 24.21.0, `VOXEL_TEST_DEPS=<private waf-live-audit/deps> node --test tools/acceptance/{voxel-browser,voxel-round,desktop-plan}.test.mjs`: **11/11**, no skips. Official loopback retained both `01-before.png` calls (1280 then 640 pixels wide), left a workspace sentinel untouched, rejected invalid paths/tools/types and recorded a real tool error. Removing the newly written file or substituting a hard link or directory junction before reading failed closed despite a valid workspace PNG. Round tests used disposable ledgers only: round 3 rejected, failed claims not reusable, cleanup hold enforced.
+- `node tools/desktop-voxel-accept.mjs setup --out <fresh private directory>`: WebGL, named capture and shutdown passed. `waf-live-audit/offline-capture-49b53024/` contains the **non-hosted** setup log and copy. Call 6's original and setup PNG both hash to `3eab349ebf404dae5a2a20d041325042a032d46aeab4b9730d8f8962686fb9b0` (SHA-256).
+- `cargo test --locked --offline -j4 -p e-adapter-codex` with `--lib permissions_require_native_evidence_and_respect_restrictions` and separately `--test dispatch_native` passed. The latter used its own executable as a controlled peer, not installed Codex. These checks do not reproduce the hosted Windows failure.
+- `node --check` passed for the modified runner, proxy and test. `git diff --check` and `doco check worker-adapter-features` passed mechanically. No hosted requalification; tasks 3.4 and 4.1 remain blocked.
