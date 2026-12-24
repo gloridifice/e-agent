@@ -556,7 +556,7 @@ async function preflight(dir, deps, scope, skip, point, freshTrust) {
   let env, cursorCli;
   if (freshTrust) {
     check(!existsSync(attempt(cursorId)), 'Cursor hosted attempt already claimed; no fresh-trust preflight');
-    check(json(exec(exe, ['--installed'])).cursor?.enabled, 'Cursor is disabled in the selected application registrations');
+    check(JSON.parse(exec(exe, ['--installed'])).cursor?.enabled, 'Cursor is disabled in the selected application registrations');
     cursorCli = cursorCliEvidence();
     check(cursorCli, 'could not pin the native Cursor CLI and resolved Windows package');
     const config = join(dir, 'discovery-config');
