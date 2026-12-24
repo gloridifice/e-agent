@@ -1,0 +1,483 @@
+#!/usr/bin/env node
+import { execFileSync, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs, promisify } from 'node:util';
+import { launchAcceptance } from '../.agents/skills/desktop-hidden-test/scripts/desktop.mjs';
+import { isolated, loopback } from './acceptance/desktop-loopback.mjs';
+import { offline } from './acceptance/desktop-plan.mjs';
+import { inside, probeMcp, serveGame, startMcp } from './acceptance/voxel-browser.mjs';
+
+const repo = resolve(import.meta.dirname, '..');
+const parent = resolve(repo, '../e-agent-tui_worktrees/waf-live-audit');
+const bin = resolve(repo, process.env.CARGO_TARGET_DIR ?? 'target', 'desktop-acceptance');
+const exe = join(bin, 'e-desktop.exe');
+const stock = join(import.meta.dirname, 'desktop-accept.mjs');
+const rows = [
+  ['pi', 'deepseek', 'deepseek-flash', 'low', 'p'], ['codex', 'openai', 'gpt-6-luna', 'low', 'c'],
+  ['antigravity', 'antigravity', 'gemini-4-hydrogen-low', null, 'a'], ['dsh', 'deepseek-official', 'deepseek-v4-flash', 'low', 'd'],
+  ['claude', 'claude', 'claude-opus-4-8[1m]', null, 'l'], ['cursor', 'cursor', null, null, 'u'],
+].map(([agent, provider, model, effort, mark], i) => ({ agent, id: `0${i + 1}-${agent}`, provider, model, effort, mark }));
+const msLimit = 1_200_000;
+const totalLimit = 6 * msLimit;
+const interrupted = new AbortController();
+for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => interrupted.abort(Error('supervisor interrupted')));
+const json = file => JSON.parse(readFileSync(file, 'utf8'));
+const save = (file, data) => writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+const hash = input => createHash('sha256').update(input).digest('hex');
+const hashFile = file => hash(readFileSync(file));
+const lines = file => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l)) : [];
+const childExec = promisify(execFile);
+class AuditFailure extends Error {}
+const check = (ok, message) => { if (!ok) throw new AuditFailure(message); };
+const route = ({agent, provider, model, effort}) => ({ backend: agent, model: { provider, model, reasoning_effort: effort } });
+const sameRoute = (seen, wanted) => seen?.backend === wanted.backend && seen.model?.provider === wanted.model.provider &&
+  seen.model.model === wanted.model.model && (wanted.model.reasoning_effort == null || seen.model.reasoning_effort === wanted.model.reasoning_effort);
+const exec = (file, args, opts = {}) => execFileSync(file, args, { cwd: repo, encoding: 'utf8', windowsHide: true,
+  stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, ...opts }).trim();
+function cliEvidence(agent) {
+  const override = process.env[`EAGENT_${agent === 'dsh' ? 'DSH_ACP' : agent.toUpperCase()}_EXECUTABLE`];
+  const name = override ?? ({ antigravity: 'agy.exe', codex: 'codex.exe', claude: 'claude.exe',
+    cursor: join(process.env.LOCALAPPDATA, 'cursor-agent', 'cursor-agent.cmd'), pi: 'pi.cmd', dsh: 'dsh.cmd' })[agent];
+  try {
+    const value = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "$p=(Get-Command -CommandType Application -Name $env:E_VOXEL_CLI -ErrorAction Stop|Select-Object -First 1).Source; Write-Output $p; & $p --version"],
+    { env: { ...process.env, E_VOXEL_CLI: name } });
+    const [path, ...out] = value.split(/\r?\n/);
+    const version = out.join('\n').match(/\b\d{1,4}\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?\b/)?.[0];
+    return version ? { version, launcherSha256: hashFile(path) } : null;
+  } catch { return null; }
+}
+function checkRoot(path) {
+  check(inside(realpathSync(parent), realpathSync(path)), 'use an audit directory inside waf-live-audit');
+}
+function identify(deps) {
+  const paths = ['node_modules/@playwright/mcp/package.json', 'node_modules/@playwright/mcp/cli.js',
+    'node_modules/playwright-core/package.json', 'node_modules/playwright-core/lib/coreBundle.js', 'node_modules/playwright-core/browsers.json',
+    'node_modules/three/build/three.module.js', 'node_modules/three/build/three.core.js', 'node_modules/three/LICENSE', 'package-lock.json'];
+  const pkg = json(join(deps, paths[0])), three = json(join(deps, 'node_modules/three/package.json'));
+  check(pkg.name === '@playwright/mcp' && pkg.version === '0.0.86' && three.version === '0.180.0', 'expected pinned Microsoft Playwright MCP and Three.js');
+  const browser = json(join(deps, paths[4])).browsers.find(b => b.name === 'chromium-headless-shell');
+  const shell = join(deps, 'browser', `chromium_headless_shell-${browser.revision}`, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe');
+  return { deps, mcp: pkg.version, three: three.version, browser: browser.browserVersion, shell: hashFile(shell),
+    depsHash: hash(paths.map(p => hashFile(join(deps, p))).join()), build: hashFile(exe) + hashFile(join(bin, 'e-server.exe')),
+    runner: hash([import.meta.filename, join(import.meta.dirname, 'acceptance/voxel-browser.mjs'), stock,
+      join(repo, '.agents/skills/desktop-hidden-test/scripts/desktop.mjs')].map(hashFile).join()),
+    revision: exec('git', ['rev-parse', 'HEAD']) };
+}
+function newDir(path) { mkdirSync(path); checkRoot(path); return realpathSync(path); }
+function auditLog(dir, name, start = performance.now()) {
+  return (event, data = {}) => appendFileSync(join(dir, `${name}.jsonl`), JSON.stringify({ event, ms: Math.round(performance.now() - start), epochMs: Date.now(), data }) + '\n');
+}
+function folders(dir) {
+  for (const path of ['events', 'desktop', 'desktop/original', 'browser', 'browser/original', 'app', 'scratch']) mkdirSync(join(dir, path));
+  const scratch = join(dir, 'scratch');
+  const home = newDir(join(scratch, `e-desktop-case-${Date.now()}`));
+  const workspace = newDir(join(home, 'work'));
+  const driver = newDir(join(home, 'driver'));
+  return { home, workspace, driver, scratch, events: join(dir, 'events'), browser: join(dir, 'browser', 'original') };
+}
+function runtimeEnv({ workspace, home, scratch }, r, mcp, offlineEnv) {
+  const env = offlineEnv ?? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^EAGENT_/i.test(k) ||
+    /^EAGENT_(PI|CODEX|CLAUDE|ANTIGRAVITY|CURSOR|DSH_ACP)_EXECUTABLE$/i.test(k)));
+  return Object.assign(env, { EAGENT_CONFIG_DIR: join(home, 'config'), EAGENT_ACCEPTANCE_FRAMES: home,
+    EAGENT_ACCEPTANCE: JSON.stringify({ sends: [r], children: [], sessions: [], commands: [] }), EAGENT_ACCEPTANCE_MODE: 'voxel',
+    EAGENT_VOXEL_WORKSPACE: workspace, EAGENT_VOXEL_MCP: mcp?.url ?? '', TEMP: scratch, TMP: scratch });
+}
+function keepFile(source, target) {
+  if (existsSync(source)) copyFileSync(source, target);
+}
+async function waitExited(pids) {
+  const owned = [...new Set(pids.filter(p => Number.isSafeInteger(p) && p > 0))];
+  const end = performance.now() + 5000;
+  const alive = pid => {
+    try { process.kill(pid, 0); return true; }
+    catch (e) { return e.code !== 'ESRCH'; }
+  };
+  for (;;) {
+    const remaining = owned.filter(alive);
+    if (!remaining.length || performance.now() >= end) return { owned, remaining };
+    await sleep(100);
+  }
+}
+function prompt(origin) {
+  return `Build an original playable HTML + Three.js voxel sandbox in this empty workspace. Give it an original setting and look, procedural or solid-color assets, visible controls, camera movement, voxel placement/removal, and reset. No existing game identity, characters, assets or interface, no sound or music, no remote assets. Use index.html at the root and import Three.js from /vendor/three.module.js; the QA runner already serves this workspace at ${origin}/ on loopback. Do not start another server or install dependencies.\n\nIn this same turn, call the app's e_capabilities tool once (if offered) and use the registered Microsoft Playwright MCP tools yourself, not shell/browser scripts, Playwright code, another MCP or another agent. Navigate to ${origin}/, check the console, then capture 01-before.png with browser_take_screenshot. Use actual keyboard/pointer MCP operations to move the camera and place a visible voxel. Capture 02-built.png, then remove a voxel and reset. Capture 03-reset.png and check console errors again. Use exactly those screenshot filenames and type png. Do not use evaluate or run_code to perform gameplay. Do not request approval, authenticate, delegate, launch other sessions or change settings.\n\nSave REPORT.md with the controls, before/after observations, console results, tool evidence filenames and any failures. Finish with a short Markdown summary with links to the running game (${origin}/), local REPORT.md and the evidence. Do not claim an unverified step passed.`;
+}
+function capture(dir, start) {
+  const frames = [];
+  function add(source, label, png, call) {
+    check(png.length >= 24 && png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), 'not a PNG');
+    const id = String(frames.length + 1).padStart(2, '0');
+    const file = `${source}/original/${id}-${label}.png`;
+    writeFileSync(join(dir, file), png, { flag: 'wx' });
+    frames.push({ id, source, stage: label, file, call, sha256: hash(png), ms: Math.round(performance.now() - start) });
+    save(join(dir, 'frames.json'), frames);
+  }
+  function finish(row) {
+    const title = `${row.id} ${row.model} ${row.effort ?? ''}`;
+    writeFileSync(join(dir, 'frames.md'), ['# Frame index', '', title, '',
+      ...frames.map(f => `- ${f.id} [${f.stage}](${f.file}) — +${f.ms} ms, SHA-256 \`${f.sha256}\`${f.call ? `, MCP call ${f.call}` : ''}`)].join('\n') + '\n');
+    if (!frames.length) return;
+    const columns = 2, output = join(dir, 'contact-sheet.png');
+    const label = s => s.replace(/[^a-z0-9 ._\[\]-]/gi, ' ');
+    const canvas = frames.map((f,i) => `[${i}:v]scale=960:640:force_original_aspect_ratio=decrease,pad=960:676:(ow-iw)/2:36:color=0x253043,setsar=1,drawtext=fontfile=arial.ttf:text='${label(`${title} ${f.id} ${f.stage}`)}':x=12:y=8:fontsize=18:fontcolor=white[v${i}]`);
+    const filter = frames.length === 1 ? canvas[0].replace(/\[v0\]$/, '[sheet]') : `${canvas.join(';')};${frames.map((_,i) => `[v${i}]`).join('')}xstack=inputs=${frames.length}:layout=${frames.map((_,i) => `${(i%columns)*964}_${Math.floor(i/columns)*680}`).join('|')}:fill=0x141923[sheet]`;
+    exec('ffmpeg', ['-v','error','-filter_complex_threads','1',...frames.flatMap(f => ['-i',join(dir,f.file)]),'-filter_complex',filter,
+      '-map','[sheet]','-frames:v','1','-threads','1','-y',output], { cwd: join(process.env.WINDIR, 'Fonts'), timeout: 60_000 });
+  }
+  return { add, finish };
+}
+function copyApp(workspace, app) {
+  const listing = [];
+  let size = 0;
+  const root = realpathSync(workspace);
+  function visit(path) {
+    for (const e of readdirSync(path, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || ['node_modules', 'coverage', 'sessions'].includes(e.name) || e.isSymbolicLink()) continue;
+      const source = join(path, e.name);
+      if (!inside(root, realpathSync(source))) continue;
+      const rel = relative(root, source);
+      if (e.isDirectory()) visit(source);
+      else if (e.isFile() && /\.(m?js|html|css|json|svg|png|md|txt)$/i.test(e.name)) {
+        size += statSync(source).size;
+        check(listing.length < 150 && size <= 32 * 1024 * 1024, 'artifact limits exceeded');
+        mkdirSync(dirname(join(app, rel)), { recursive: true });
+        copyFileSync(source, join(app, rel));
+        listing.push({ file: rel, sha256: hashFile(join(app, rel)) });
+      }
+    }
+  }
+  visit(root);
+  return listing;
+}
+
+async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point }) {
+  const start = performance.now(), paths = folders(dir), { workspace, home, events, scratch } = paths;
+  const rec = auditLog(events, 'driver', start), frame = capture(dir, start);
+  const result = { requested: route(row), mode: rehearsal ? 'REHEARSAL_LOOPBACK_ONLY' : 'HOSTED', status: 'fail', sends: 0 };
+  const signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(Math.max(1, Math.floor(Math.min(msLimit, deadline - start))))]);
+  let game, mcp, desk, stopLocal, selected, toolFrame = false, mcpFrame = false;
+  const policy = { sends: [result.requested], children: [], sessions: [], commands: [] };
+  try {
+    if (!rehearsal) {
+      game = await serveGame(workspace, deps);
+      mcp = await startMcp({ deps, workspace, output: paths.browser, origin: game.origin, signal,
+        log: auditLog(events, 'mcp', start), retain: (name, png, call) => frame.add('browser', name.replace(/\.png$/, ''), png, call) });
+      if (row.agent === 'pi') piMcp(home, mcp.url);
+    }
+    const env = runtimeEnv(paths, result.requested, mcp, rehearsal ? isolated(home) : undefined);
+    if (rehearsal) stopLocal = await loopback({ kind: 'chat', policy }, env);
+    desk = await launchAcceptance({ exe, cwd: paths.driver, env, signal });
+    rec('desktop_ready', desk.ready);
+    const px = n => Math.round(n * desk.ready.scale);
+    const key = key => desk.send({ op: 'key', key });
+    const text = text => desk.send({ op: 'text', text });
+    const shot = async label => frame.add('desktop', label, await desk.shot());
+    const observe = () => desk.send({ op: 'observe' });
+    const first = await observe();
+    await shot('initial');
+    await desk.send({ op: 'click', x: px(point[0]), y: px(point[1]) });
+    let prior;
+    const wait = async (predicate, timeout = 15000) => {
+      const before = performance.now();
+      for (;;) {
+        signal.throwIfAborted();
+        const s = await observe();
+        const state = { key: s.key, busy: s.chat?.busy, route: s.chat?.route, permissions: s.chat?.permissions, phase: s.chat?.phase,
+          answers: s.chat?.answers.length, tools: s.chat?.tools.length, decision: s.chat?.decision, error: s.error || s.chat?.failure };
+        const snapshot = JSON.stringify(state);
+        if (snapshot !== prior) rec('view_observed', state);
+        prior = snapshot;
+        check(!state.decision && !state.error && !['failed','uncertain'].includes(state.phase), 'Desktop surfaced a decision or failure');
+        const fatal = ['decision', 'error', 'failure', 'native_error', 'native_question', 'private_error', 'native_retry', 'tool_failure'];
+        check(!['desktop', 'service'].some(name => lines(join(home, `${name}.jsonl`)).some(e => fatal.includes(e.event))), 'transient decision or error recorded');
+        if (predicate(s)) return s;
+        check(performance.now() - before < timeout, 'Desktop transition did not complete');
+        await sleep(180, null, { signal });
+      }
+    };
+    selected = await wait(s => s.key !== first.key && s.chat?.connected && s.chat.controller && s.chat.draft != null);
+    check(realpathSync(selected.chat.cwd) === workspace && lines(join(home, 'desktop.jsonl')).some(r => r.event === 'folder_picked'), 'explicit workspace selection not observed');
+    await shot('workspace-selected');
+    const mark = selected.marks.find(([letter, r]) => letter === row.mark && sameRoute(r, result.requested));
+    check(mark, 'exact route missing from picker');
+    await key('ctrl-l');
+    await wait(s => s.models);
+    await shot('route-picker');
+    await key(row.mark);
+    await wait(s => !s.menu && sameRoute(s.chat?.selection, result.requested));
+    await text('/permissions');
+    await key('enter');
+    await wait(s => s.menu && !s.models);
+    await shot('permissions-picker');
+    await key('down');
+    await key('enter');
+    await wait(s => !s.menu && s.chat?.permissions?.session === 'full');
+    const workspaceFiles = readdirSync(workspace);
+    rec('workspace_before_send', { entries: workspaceFiles });
+    check(workspaceFiles.length === 0, 'workspace is no longer empty');
+    const message = rehearsal ? 'Reply only QA_0123456ABCDE. No tools.' : prompt(game.origin);
+    await text(message);
+    check((await observe()).chat?.draft === message.slice(0,256), 'draft mismatch');
+    await shot('full-route-before-send');
+    rec('send', { route: result.requested, promptSha256: hash(message), workspace });
+    result.sends++;
+    await key('enter'); // Sole application send. No retry, even on ambiguous pipe closure.
+    await shot('after-send');
+    await wait(() => true);
+    for (;;) {
+      const s = await wait(() => true);
+      if (s.chat.tools.length && !toolFrame) { toolFrame = true; await shot('native-tool-progress'); }
+      if (mcp?.calls.some(c => c.method === 'tools/call') && !mcpFrame) { mcpFrame = true; await shot('playwright-tool-activity'); }
+      if (!s.chat.busy && s.chat.answers.length) {
+        check(s.chat.id === selected.chat.id && sameRoute(s.chat.route, result.requested), 'native route or conversation mismatch');
+        result.confirmed = s.chat.route;
+        check(!s.chat.queued && !s.chat.children && !s.chat.tools.some(t => t.success === false), 'failed tool or unexpected work');
+        if (rehearsal) check(s.chat.answers[0].trim() === 'QA_0123456ABCDE', 'wrong loopback receipt');
+        await shot('final-rendered-markdown');
+        break;
+      }
+      await sleep(220, null, { signal });
+    }
+    const status = await desk.send({ op: 'status' });
+    check(status.hidden && status.pid === desk.ready.pid, 'Desktop lost isolation');
+    const admission = lines(join(home, 'admissions.jsonl'));
+    check(admission.filter(a => a.kind === 'send' && a.allowed).length === 1 && admission.every(a => a.allowed), 'incorrect application admission budget');
+    const service = lines(join(home, 'service.jsonl')), launches = lines(join(home, 'launch.jsonl'));
+    check(service.filter(e => e.event === 'submission_echo').length === 1 && service.some(e => e.event === 'native_ready')
+      && service.filter(e => e.event === 'native_prompt_dispatched').length === 1
+      && service.filter(e => e.event === 'native_prompt_admitted').length === 1
+      && service.filter(e => e.event === 'native_prompt_settled').length === 1, 'missing or repeated native admission or settlement proof');
+    check(launches.length === (row.agent === 'cursor' ? 2 : 1), 'native parent start count mismatch');
+    if (row.agent === 'cursor') {
+      const refusal = service.find(e => e.event === 'cursor_trust_refusal'), retry = service.find(e => e.event === 'cursor_retry_authorized');
+      check(refusal?.data[3] && retry?.data[3] && refusal.data[2] === retry.data[2]
+        && JSON.stringify(refusal.data[1]) === JSON.stringify(retry.data[1])
+        && [refusal.data[0], retry.data[0]].every(path => realpathSync(path) === workspace)
+        && !launches[0].trusted && launches[1].trusted, 'no matched product-owned Cursor trust retry');
+    }
+    if (!rehearsal) {
+      const calls = mcp.calls, good = name => calls.filter(c => c.name === name && c.success);
+      const shots = good('browser_take_screenshot').filter(c => c.screenshot);
+      check(calls.some(c => c.method === 'initialize' && c.success) && calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate')),
+        'Playwright not exposed on native connection');
+      check(admission.some(a => a.kind === 'e_capabilities'), 'missing coexistence call to e_capabilities');
+      check(calls.filter(c => c.method === 'tools/call').every(c => c.success === true) && !calls.some(c => /run_code|evaluate/.test(c.name ?? '')), 'failed, unresolved or disallowed MCP call');
+      const input = calls.filter(c => /browser_(click|press_key|mouse_(click|move|down|up)|drag)$/.test(c.name ?? '') && c.success);
+      check(good('browser_navigate').some(c => c.navigation) && shots.map(c => c.screenshot).join() === '01-before.png,02-built.png,03-reset.png'
+        && input.filter(c => c.ordinal > shots[0].ordinal && c.ordinal < shots[1].ordinal).length >= 2
+        && input.filter(c => c.ordinal > shots[1].ordinal && c.ordinal < shots[2].ordinal).length >= 2
+        && good('browser_console_messages').some(c => c.ordinal < shots[0].ordinal && c.consoleErrors === 0)
+        && good('browser_console_messages').some(c => c.ordinal > shots[2].ordinal && c.consoleErrors === 0)
+        && good('browser_console_messages').every(c => c.consoleErrors === 0), 'missing ordered MCP game checks or browser console errors');
+      check(readdirSync(paths.browser).filter(f => /^\d\d-0[123]-.*\.png$/.test(f)).length === 3 && toolFrame && mcpFrame, 'missing original MCP or Desktop tool frames');
+      check(existsSync(join(workspace, 'index.html')) && existsSync(join(workspace, 'REPORT.md')), 'missing game or Markdown report');
+    }
+    result.status = rehearsal ? 'rehearsal-passed' : 'needs-visual-review';
+  } catch (e) {
+    result.reason = signal.aborted ? 'hard deadline' : e instanceof AuditFailure ? e.message : 'driver or subprocess failed';
+    rec('failed');
+    if (desk && !signal.aborted) await desk.shot().then(png => frame.add('desktop', 'failure', png)).catch(() => {});
+  } finally {
+    const cleanup = await Promise.allSettled([desk?.close(), mcp?.close(), game?.close()]);
+    stopLocal?.();
+    result.cleanup = cleanup.every(c => c.status === 'fulfilled');
+    try {
+      const native = lines(join(home, 'launch.jsonl')).map(e => e.pid);
+      result.exitCheck = await waitExited([desk?.ready?.pid, mcp?.pid, ...native]);
+      result.cleanup &&= result.exitCheck.remaining.length === 0;
+      result.artifacts = copyApp(workspace, join(dir, 'app'));
+      keepFile(join(dir, 'app', 'REPORT.md'), join(dir, 'REPORT.md'));
+      for (const log of ['desktop', 'service', 'admissions', 'launch']) keepFile(join(home, `${log}.jsonl`), join(events, `${log}.jsonl`));
+      await rm(scratch, { recursive: true, force: true, maxRetries: 6 });
+    } catch { result.cleanup = false; }
+    try { frame.finish(row); } catch { result.status = 'fail'; result.reason ??= 'contact sheet failed'; }
+    if (!result.cleanup) { result.status = 'fail'; result.reason ??= 'owned cleanup unconfirmed'; }
+    result.elapsedMs = Math.round(performance.now() - start);
+    save(join(dir, 'result.json'), result);
+    writeFileSync(join(dir, 'verdict.md'), `# ${row.id}\n\nMachine: **${result.status}**${result.reason ? ` — ${result.reason}` : ''}.\n\nIndependent visual verdict pending or unreviewable. Inspect [original frame index](frames.md), [machine result](result.json) and [events](events/). Never count a rehearsal image as a hosted capture.\n`);
+  }
+  return result;
+}
+
+function piMcp(home, url) {
+  save(join(home, 'pi-mcp.json'), { mcpServers: { playwright: { url, lifecycle: 'eager', directTools: true } } });
+}
+function index(dir, title, results) {
+  writeFileSync(join(dir, 'index.md'), [`# ${title}`, '', '| Agent | Status | Reason | Evidence |', '| --- | --- | --- | --- |',
+    ...results.map(r => `| ${r.id} | ${r.status} | ${r.reason ?? ''} | [result](${r.id}/result.json) |`)].join('\n') + '\n');
+}
+
+async function browserSetup(dir, deps) {
+  const workspace = newDir(join(dir, 'browser-setup-only'));
+  writeFileSync(join(workspace, 'index.html'), '<!doctype html><title>QA SETUP ONLY</title><canvas></canvas><script type="module">import * as T from "/vendor/three.module.js"; const r=new T.WebGLRenderer({canvas:document.querySelector("canvas")}); document.body.dataset.webgl=r.getContext().getParameter(7938);</script>');
+  const game = await serveGame(workspace, deps), signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(55_000)]);
+  let mcp;
+  try {
+    mcp = await startMcp({ workspace, output: workspace, deps, origin: game.origin, signal, setup: true, log: auditLog(workspace, 'mcp'),
+      retain: (_, png) => writeFileSync(join(workspace, 'NOT-HOSTED-MCP-SETUP.png'), png) });
+    const observed = await probeMcp(mcp, game.origin, signal);
+    check(mcp.calls.some(c => c.screenshot && c.success), 'setup browser screenshot missing');
+    save(join(workspace, 'result.json'), observed);
+    return observed;
+  } finally { await mcp?.close(); await game.close(); }
+}
+
+async function idle(dir, deps, row, candidate) {
+  const paths = folders(dir), {home, workspace, events, scratch} = paths;
+  const rec = auditLog(events, 'preflight'), signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(65000)]);
+  let mcp, game;
+  const result = { id: row.id, status: 'blocked', route: candidate, inference: 'NOT_SENT' };
+  try {
+    game = await serveGame(workspace, deps);
+    mcp = await startMcp({ workspace, output: paths.browser, deps, origin: game.origin, signal, log: auditLog(events, 'mcp'),
+      retain: () => { throw Error('idle native preflight must not take pictures'); } });
+    const requested = row.agent === 'dsh' ? route(row) : candidate;
+    const env = runtimeEnv(paths, requested, mcp);
+    const raw = await new Promise((resolve, reject) => {
+      const child = execFile(exe, ['--inspect-model'], { env, cwd: workspace, signal, timeout: 60000, maxBuffer: 8 << 20, windowsHide: true },
+        (err, stdout) => err ? reject(Error('idle adapter probe failed or timed out')) : resolve(stdout));
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify([requested, null, null]));
+    });
+    const observed = JSON.parse(raw);
+    save(join(dir, 'native-idle.json'), observed);
+    result.nativeRoute = observed.current ?? null;
+    result.listed = mcp.calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate'));
+    check(!observed.error, observed.error ?? 'idle adapter refused');
+    check(sameRoute({ backend: row.agent, model: observed.current }, requested), 'native idle route did not match exact request');
+    check(result.listed, 'native idle MCP listing not observed');
+    result.status = 'ready';
+  } catch (e) { result.reason = e.message; }
+  finally {
+    result.cleanup = (await Promise.allSettled([mcp?.close(), game?.close()])).every(c => c.status === 'fulfilled');
+    result.exitCheck = await waitExited([mcp?.pid, ...lines(join(home, 'launch.jsonl')).map(e => e.pid)]);
+    result.cleanup &&= result.exitCheck.remaining.length === 0;
+    keepFile(join(home, 'launch.jsonl'), join(events, 'launch.jsonl'));
+    await rm(scratch, { recursive: true, force: true, maxRetries: 6 }).catch(() => { result.cleanup = false; });
+    if (!result.cleanup) { result.status = 'blocked'; result.reason = 'setup cleanup unconfirmed'; }
+    rec('idle_complete', { status: result.status });
+    save(join(dir, 'result.json'), result);
+  }
+  return result;
+}
+
+async function preflight(dir, deps, skip, point) {
+  const identity = identify(deps);
+  await browserSetup(dir, deps);
+  await childExec(process.execPath, [stock, 'discover', '--out', join(dir, 'discovery')], { cwd: repo, timeout: 180000, signal: interrupted.signal, windowsHide: true });
+  const inventory = json(join(dir, 'discovery', 'inventory.json'));
+  const results = [];
+  for (const row of rows) {
+    const folder = newDir(join(dir, row.id)), agent = inventory.agents[row.agent];
+    const cli = agent?.installed ? cliEvidence(row.agent) : null;
+    const all = row.agent === 'cursor' ? agent?.discovered : agent?.models;
+    const model = all?.find(m => m.provider === row.provider && (row.agent === 'cursor' ? /^auto$/i.test(m.name ?? '') : m.model === row.model) && (!row.effort || m.efforts.includes(row.effort)));
+    const candidate = model ? route({ ...row, model: model.model }) : row.agent === 'dsh' ? route(row) : null;
+    const reasons = {
+      pi: 'The installed Pi MCP extension writes its cache into the native profile; cannot relocate that profile without losing the authorized native credentials.',
+      cursor: 'Fresh untrusted workspace reserved for the hosted trust path. Detached Auto ID is evidence only; no safe idle Playwright connection in this workspace.',
+    };
+    let reason = reasons[row.agent];
+    if (!agent?.installed || !agent?.enabled) reason = 'native agent missing or disabled';
+    else if (!candidate) reason = 'exact route or native Auto identity missing from fresh discovery';
+    else if (!cli) reason = 'native launcher version not secured';
+    else if (skip.includes(row.agent)) reason = 'native idle probe expressly skipped';
+    if (reason) {
+      const result = { id: row.id, status: 'blocked', route: candidate, cli, reason, inference: 'NOT_SENT' };
+      results.push(result);
+      save(join(folder, 'result.json'), result);
+    } else {
+      const result = { ...await idle(folder, deps, row, candidate), cli };
+      save(join(folder, 'result.json'), result);
+      results.push(result);
+    }
+    console.log(`${row.id}: ${results.at(-1).status} ${results.at(-1).reason ?? ''}`);
+  }
+  const created = new Date().toISOString();
+  const plan = { version: 1, identity, created, inventory: inventory.id, limits: { rowMs: msLimit, totalMs: totalLimit, sendsPerAgent: 1, managed: 0 },
+    rows: results, point, prompt: hash(prompt('<row-loopback-origin>')) };
+  const digest = hash(JSON.stringify(plan));
+  save(join(dir, 'plan.json'), { ...plan, digest });
+  index(dir, 'Voxel Desktop preflight — no inference', results);
+  console.log(`Plan: ${join(dir, 'plan.json')}\nDigest: ${digest}`);
+}
+
+async function main() {
+  const { positionals: [cmd], values: o } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
+    ['out', 'deps', 'plan', 'live', 'skip', 'point', 'only'].map(k => [k, { type: 'string' }])) });
+  if (!cmd || cmd === 'help') {
+    console.log(`desktop-voxel-accept.mjs <setup|rehearse|preflight> --out NEW_DIR [--deps DIR] [--skip AGENTS] [--point X,Y]\n` +
+      'desktop-voxel-accept.mjs run --plan FILE --live DIGEST --out NEW_DIR [--only EXACT_ROW_ID]\n' +
+      'All paths under the private waf-live-audit root. Only run mode can send hosted input. An unauthorized, blocked or already attempted row cannot send.');
+    return;
+  }
+  check(process.platform === 'win32' && o.out, 'requires Windows and a fresh private output directory');
+  const out = resolve(o.out);
+  checkRoot(dirname(out));
+  const point = (o.point ?? '201,102').split(',').map(Number);
+  check(point.length === 2 && point.every(n => Number.isInteger(n) && n >= 0 && n <= 1200), 'invalid GPUI folder button coordinate');
+  if (cmd === 'run') {
+    check(o.plan && o.live, 'live run requires an authorized plan and digest');
+    const file = resolve(o.plan); checkRoot(dirname(file));
+    const { digest, ...plan } = json(file), deps = plan.identity.deps;
+    check(digest === o.live && digest === hash(JSON.stringify(plan)) && plan.version === 1 && plan.prompt === hash(prompt('<row-loopback-origin>')), 'live digest or prompt changed');
+    check(Date.now() - Date.parse(plan.created) >= 0 && Date.now() - Date.parse(plan.created) < 86_400_000, 'preflight expired');
+    checkRoot(deps);
+    check(JSON.stringify(identify(deps)) === JSON.stringify(plan.identity), 'build, revision, runner or pinned dependencies changed');
+    check(plan.rows.length === rows.length && plan.rows.every((r,i) => r.id === rows[i].id) &&
+      JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope or folder control changed');
+    check(!o.only || rows.some(r => r.id === o.only), 'unknown exact row ID');
+    const dir = newDir(out), deadline = performance.now() + totalLimit, results = [];
+    const claims = join(parent, 'hosted-claims');
+    mkdirSync(claims, { recursive: true }); checkRoot(claims);
+    const lock = join(claims, 'active-run');
+    writeFileSync(lock, `${digest}\n`, { flag: 'wx' });
+    let cleanupUnconfirmed = existsSync(join(claims, 'cleanup-unconfirmed'));
+    try {
+      for (const [i, r] of plan.rows.entries()) {
+        const row = rows[i];
+        const folder = newDir(join(dir, r.id));
+        let observed;
+        if (o.only && r.id !== o.only) observed = { status: 'omitted', reason: 'not selected' };
+        else if (r.status !== 'ready') observed = { status: 'blocked', reason: r.reason };
+        else if (!r.route?.model || !sameRoute(r.route, route({ ...row, model: row.model ?? r.route.model.model })))
+          observed = { status: 'blocked', reason: 'route differs from authorized exact selection' };
+        else if (interrupted.signal.aborted || performance.now() >= deadline || cleanupUnconfirmed)
+          observed = { status: 'blocked', reason: 'interruption, deadline or preceding cleanup unconfirmed' };
+        else if (!r.cli || JSON.stringify(cliEvidence(row.agent)) !== JSON.stringify(r.cli))
+          observed = { status: 'blocked', reason: 'native CLI identity changed' };
+        else {
+          const claim = join(claims, `${r.id}.hosted-attempt`);
+          try { writeFileSync(claim, `${new Date().toISOString()} ${digest}\n`, { flag: 'wx' }); }
+          catch { observed = { status: 'blocked', reason: 'attempt already claimed or claim unavailable' }; }
+          if (!observed) observed = await desktopCase(folder, { ...row, model: r.route.model.model }, deps, { deadline, point });
+        }
+        if (!existsSync(join(folder, 'result.json'))) save(join(folder, 'result.json'), observed);
+        cleanupUnconfirmed ||= observed.cleanup === false;
+        if (cleanupUnconfirmed && !existsSync(join(claims, 'cleanup-unconfirmed')))
+          writeFileSync(join(claims, 'cleanup-unconfirmed'), `${dir}\n`, { flag: 'wx' });
+        results.push({ id: r.id, ...observed });
+        index(dir, 'Hosted voxel Desktop audit', results);
+        console.log(`${r.id}: ${observed.status} ${observed.reason ?? ''}`);
+      }
+      if (results.some(r => !['needs-visual-review', 'omitted'].includes(r.status))) process.exitCode = 1;
+    } finally { await rm(lock); }
+    return;
+  }
+  check(['setup','preflight','rehearse'].includes(cmd), 'unknown voxel command');
+  const deps = resolve(o.deps ?? join(parent, 'deps')); checkRoot(deps);
+  const dir = newDir(out);
+  if (cmd === 'setup') { identify(deps); await browserSetup(dir, deps); }
+  if (cmd === 'preflight') await preflight(dir, deps, (o.skip ?? '').split(','), point);
+  if (cmd === 'rehearse') {
+    const row = { ...rows[0], ...offline.pi, agent: 'pi', id: 'REHEARSAL-pi', effort: 'off' };
+    const result = await desktopCase(dir, row, deps, { rehearsal: true, deadline: performance.now() + 65_000, point });
+    console.log(result);
+    if (result.status !== 'rehearsal-passed') process.exitCode = 1;
+  }
+}
+main().catch(e => { console.error(e.message); process.exitCode = 1; });
