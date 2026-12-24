@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { constants, lstat, mkdtemp, open, readFile, realpath, stat } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { extname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,11 +53,12 @@ const hostedTools = new Set(['browser_navigate', 'browser_navigate_back', 'brows
   'browser_tabs', 'browser_wait_for', 'browser_console_messages', 'browser_network_requests', 'browser_resize', 'browser_close']);
 const shots = ['01-before.png', '02-built.png', '03-reset.png'];
 
-function allowsHostedCall(call, args, urls) {
+function allowsCall(call, args, urls, setup) {
+  if (setup && call.name === 'browser_evaluate') return true;
   if (!hostedTools.has(call.name) || call.navigation === false) return false;
   if (args?.url !== undefined && !urls.includes(args.url)) return false;
   if (call.name === 'browser_take_screenshot') {
-    return !!call.screenshot && (args.type === undefined || args.type === 'png');
+    return call.id != null && !!call.screenshot && (args.type === undefined || args.type === 'png');
   }
   return args?.filename === undefined;
 }
@@ -79,6 +80,9 @@ function scopeTools(tools, urls) {
 }
 
 export async function startMcp({ deps, workspace, output, origin, log, retain, signal, setup = false }) {
+  const root = await realpath(output), game = await realpath(workspace);
+  if (!(await lstat(output)).isDirectory() || inside(game, root) || inside(root, game))
+    throw Error('MCP output must be a separate real directory outside the game workspace');
   const urls = [origin, `${origin}/`];
   const cli = join(deps, 'node_modules/@playwright/mcp/cli.js');
   const nonce = randomBytes(16).toString('hex');
@@ -90,9 +94,9 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
     // This bounded, one-case server already has an owner and a hard teardown deadline.
     PLAYWRIGHT_MCP_PING_TIMEOUT_MS: '0' });
   const child = spawn(process.execPath, [cli, '--host', host, '--port', '0', '--headless', '--isolated', '--sandbox',
-    '--ignore-roots', '--allowed-origins', origin, '--block-service-workers', '--no-webmcp', '--output-dir', output,
+    '--ignore-roots', '--allowed-origins', origin, '--block-service-workers', '--no-webmcp', '--output-dir', root,
     '--viewport-size', '1280x800', '--timeout-navigation', '20000', '--console-level', 'warning', '--image-responses', 'allow'],
-  { env, cwd: workspace, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  { env, cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   child.on('error', () => log('server_spawn_error'));
   child.stdout.resume();
   let out = '';
@@ -122,7 +126,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
     };
     proxy = await listen(async (req, res) => {
       if (req.url !== path || !['GET', 'POST', 'DELETE'].includes(req.method)) return res.writeHead(404).end();
-      let length = 0, message, call;
+      let length = 0, message, call, shotFile;
       const chunks = [];
       try {
         for await (const block of req) {
@@ -147,7 +151,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               screenshot: name === 'browser_take_screenshot' && shots.includes(args?.filename) ? args.filename : undefined };
             calls.push(call);
             log('request', call);
-            if (message.method === 'tools/call' && (!name || (!setup && !allowsHostedCall(call, args, urls)))) {
+            if (message.method === 'tools/call' && !allowsCall(call, args, urls, setup)) {
               call.success = false;
               log('blocked_tool', call);
               return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Tool or arguments outside QA browser scope' } }));
@@ -155,14 +159,28 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
           }
         }
       } catch { return res.writeHead(400).end(); }
+      if (call?.screenshot) {
+        // Playwright 0.0.86 resolves explicit names against cwd, not --output-dir.
+        // Give even overlapping captures of the same stage their own empty directory.
+        try {
+          const dir = await mkdtemp(join(root, 'shot-'));
+          shotFile = join(dir, call.screenshot);
+          message.params.arguments.filename = relative(root, shotFile);
+        } catch {
+          call.success = false;
+          log('proxy_error', { ordinal: call.ordinal });
+          return res.writeHead(502).end();
+        }
+      }
       const headers = Object.fromEntries(['accept', 'content-type', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']
         .filter(name => req.headers[name] != null).map(name => [name, req.headers[name]]));
       const peer = request({ host, port: upstream, method: req.method, path: '/mcp', headers }, other => {
         if (!call || other.statusCode >= 400) log('http_status', { method: req.method, status: other.statusCode,
           sessionHeader: headers['mcp-session-id'] != null, ordinal: call?.ordinal });
-        // Only the pinned server's finite inventory reply needs buffering before delivery.
         const scopeList = !setup && call?.method === 'tools/list' && call.id != null && other.statusCode === 200;
-        if (!scopeList) res.writeHead(other.statusCode, other.headers);
+        // Do not publish a successful screenshot before its evidence is committed.
+        const buffered = scopeList || !!shotFile;
+        if (!buffered) res.writeHead(other.statusCode, other.headers);
         let size = 0;
         const response = [];
         other.on('data', chunk => {
@@ -181,7 +199,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               : [JSON.parse(payload)];
             const reply = replies.find(value => value.id === call.id);
             if (!reply) throw Error('response identity');
-            call.success = !!reply.result && !reply.error && reply.result.isError !== true;
+            const success = !!reply.result && !reply.error && reply.result.isError !== true;
             if (Number.isSafeInteger(reply.error?.code)) call.rpcError = reply.error.code;
             if (reply.result?.isError === true) call.toolError = true;
             if (call.method === 'initialize') {
@@ -201,24 +219,28 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
               const summary = reply.result?.content?.map(c => c.type === 'text' ? c.text : '').join('\n');
               call.consoleErrors = Number(summary?.match(/Total messages: \d+ \(Errors: (\d+), Warnings: \d+\)/)?.[1] ?? -1);
             }
-            if (call.screenshot && call.success) {
-              const image = reply.result.content?.find(c => c.type === 'image' && c.mimeType === 'image/png');
-              const png = image ? Buffer.from(image.data, 'base64') : await readSavedShot(output, call.screenshot);
-              retain(call.screenshot, png, call.ordinal);
+            if (shotFile && success) {
+              if (other.statusCode !== 200) throw Error('screenshot HTTP failure');
+              await retain(call.screenshot, await readSavedShot(shotFile), call.ordinal);
             }
+            call.success = success;
             log('result', call);
           } catch {
-            if (scopeList && !res.headersSent) res.writeHead(502).end();
             call.success = false;
             log('unusable_result', { ordinal: call.ordinal, id: call.id, status: other.statusCode });
+          } finally {
+            if (buffered && !res.headersSent) {
+              if (scopeList || size > cap) res.writeHead(502).end();
+              else res.writeHead(other.statusCode, other.headers).end(Buffer.concat(response));
+            }
           }
         });
         other.on('error', () => { if (call) call.success = false; log('upstream_error', { ordinal: call?.ordinal }); res.destroy(); });
-        if (!scopeList) other.pipe(res);
+        if (!buffered) other.pipe(res);
       });
       peer.on('error', () => { if (call) call.success = false; log('proxy_error', { ordinal: call?.ordinal }); if (!res.headersSent) res.writeHead(502); res.end(); });
       res.on('close', () => { if (!res.writableFinished) peer.destroy(); });
-      peer.end(Buffer.concat(chunks));
+      peer.end(shotFile ? JSON.stringify(message) : Buffer.concat(chunks));
     });
     return { url: `${proxy.origin}${path}`, calls, pid: child.pid, close: async () => {
       await proxy.close();
@@ -232,11 +254,20 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
   }
 }
 
-async function readSavedShot(workspace, filename) {
-  const root = await realpath(workspace);
-  const file = await realpath(join(root, filename));
-  if (!inside(root, file) || (await stat(file)).size > cap) throw Error('screenshot is outside the workspace or exceeds the evidence cap');
-  return readFile(file);
+async function readSavedShot(file) {
+  const info = await lstat(file, { bigint: true });
+  if (!info.isFile() || info.nlink !== 1n || info.size < 24 || info.size > cap || await realpath(file) !== file)
+    throw Error('invalid screenshot file');
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = await handle.stat({ bigint: true });
+    if (current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size || current.nlink !== 1n)
+      throw Error('screenshot changed before capture');
+    const png = Buffer.alloc(Number(info.size));
+    const { bytesRead } = await handle.read(png);
+    if (bytesRead !== png.length || png.toString('hex', 0, 8) !== '89504e470d0a1a0a') throw Error('invalid screenshot PNG');
+    return png;
+  } finally { await handle.close(); }
 }
 
 export async function probeMcp(mcp, origin, signal) {

@@ -118,12 +118,13 @@ function auditLog(dir, name, start = performance.now()) {
   return (event, data = {}) => appendFileSync(join(dir, `${name}.jsonl`), JSON.stringify({ event, ms: Math.round(performance.now() - start), epochMs: Date.now(), data }) + '\n');
 }
 function folders(dir) {
-  for (const path of ['events', 'desktop', 'desktop/original', 'browser', 'browser/original', 'app', 'scratch']) mkdirSync(join(dir, path));
+  for (const path of ['events', 'desktop', 'desktop/original', 'browser', 'browser/original', 'browser/mcp', 'app', 'scratch']) mkdirSync(join(dir, path));
   const scratch = join(dir, 'scratch');
   const home = newDir(join(scratch, `e-desktop-case-${randomUUID()}`));
   const workspace = newDir(join(home, 'work'));
   const driver = newDir(join(home, 'driver'));
-  return { home, workspace, driver, scratch, events: join(dir, 'events'), browser: join(dir, 'browser', 'original') };
+  return { home, workspace, driver, scratch, events: join(dir, 'events'),
+    browser: join(dir, 'browser', 'original'), mcpOutput: join(dir, 'browser', 'mcp') };
 }
 function runtimeEnv({ workspace, home, scratch }, r, mcp, offlineEnv) {
   const env = offlineEnv ?? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^EAGENT_/i.test(k) ||
@@ -257,7 +258,7 @@ async function desktopCase(dir, row, deps, { rehearsal = false, failedTool = fal
     }
     if (!rehearsal) {
       game = await serveGame(workspace, deps);
-      mcp = await startMcp({ deps, workspace, output: paths.browser, origin: game.origin, signal,
+      mcp = await startMcp({ deps, workspace, output: paths.mcpOutput, origin: game.origin, signal,
         log: auditLog(events, 'mcp', start), retain: (name, png, call) => frame.add('browser', name.replace(/\.png$/, ''), png, call) });
       if (row.agent === 'pi') piMcp(home, mcp.url);
     }
@@ -456,11 +457,12 @@ function index(dir, title, results) {
 
 async function browserSetup(dir, deps) {
   const workspace = newDir(join(dir, 'browser-setup-only'));
+  const output = newDir(join(dir, 'browser-setup-output'));
   writeFileSync(join(workspace, 'index.html'), '<!doctype html><title>QA SETUP ONLY</title><canvas></canvas><script type="module">import * as T from "/vendor/three.module.js"; const r=new T.WebGLRenderer({canvas:document.querySelector("canvas")}); document.body.dataset.webgl=r.getContext().getParameter(7938);</script>');
   const game = await serveGame(workspace, deps), signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(55_000)]);
   let mcp;
   try {
-    mcp = await startMcp({ workspace, output: workspace, deps, origin: game.origin, signal, setup: true, log: auditLog(workspace, 'mcp'),
+    mcp = await startMcp({ workspace, output, deps, origin: game.origin, signal, setup: true, log: auditLog(workspace, 'mcp'),
       retain: (_, png) => writeFileSync(join(workspace, 'NOT-HOSTED-MCP-SETUP.png'), png) });
     const observed = await probeMcp(mcp, game.origin, signal);
     check(mcp.calls.some(c => c.screenshot && c.success), 'setup browser screenshot missing');
@@ -485,7 +487,7 @@ async function idle(dir, deps, row, candidate, freshCli) {
     }
     game = await serveGame(workspace, deps);
     const log = auditLog(events, 'mcp');
-    mcp = await startMcp({ workspace, output: paths.browser, deps, origin: game.origin, signal,
+    mcp = await startMcp({ workspace, output: paths.mcpOutput, deps, origin: game.origin, signal,
       log: (event, data) => {
         log(event, data);
         if (row.agent === 'pi' && event === 'result' && data.method === 'tools/list' && data.success && data.tools?.includes('browser_navigate')) {
