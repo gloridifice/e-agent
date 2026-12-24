@@ -83,7 +83,12 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
     const upstream = await Promise.race([started, sleep(15_000, null, { ref: false, signal }).then(() => { throw Error('official MCP startup timeout'); })]);
     log('server_started', { pid: child.pid, transport: 'streamable-http', heartbeat: 'disabled' });
     let seq = 0;
-    const calls = [];
+    const calls = [], connections = new Map();
+    const connectionNumber = id => {
+      if (typeof id !== 'string' || !id.length) return undefined;
+      if (!connections.has(id)) connections.set(id, connections.size + 1);
+      return connections.get(id);
+    };
     proxy = await listen(async (req, res) => {
       if (req.url !== path || !['GET', 'POST', 'DELETE'].includes(req.method)) return res.writeHead(404).end();
       let length = 0, message, call;
@@ -104,7 +109,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
           } else {
             const name = message.method === 'tools/call' && /^browser_[a-z0-9_]{1,80}$/.test(message.params?.name) ? message.params.name : undefined;
             const args = message.params?.arguments;
-            call = { ordinal: ++seq, id: message.id ?? null, method: message.method, name,
+            call = { ordinal: ++seq, id: message.id ?? null, method: message.method, name, connection: connectionNumber(req.headers['mcp-session-id']),
               // Do not retain arbitrary source, query strings, paths, headers or tool outputs.
               navigation: name === 'browser_navigate' ? args?.url === `${origin}/` || args?.url === origin : undefined,
               screenshot: name === 'browser_take_screenshot' && /^(01-before|02-built|03-reset)\.png$/.test(args?.filename ?? '') ? args.filename : undefined };
@@ -147,7 +152,10 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
             call.success = !!reply.result && !reply.error && reply.result.isError !== true;
             if (Number.isSafeInteger(reply.error?.code)) call.rpcError = reply.error.code;
             if (reply.result?.isError === true) call.toolError = true;
-            if (call.method === 'initialize') call.server = reply.result?.serverInfo?.name;
+            if (call.method === 'initialize') {
+              call.server = reply.result?.serverInfo?.name;
+              call.connection = connectionNumber(other.headers['mcp-session-id']);
+            }
             if (call.method === 'tools/list') call.tools = reply.result?.tools?.map(t => t.name).filter(n => /^browser_[a-z0-9_]+$/.test(n));
             if (call.name === 'browser_console_messages') {
               const summary = reply.result?.content?.map(c => c.type === 'text' ? c.text : '').join('\n');
@@ -155,7 +163,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
             }
             if (call.screenshot && call.success) {
               const image = reply.result.content?.find(c => c.type === 'image' && c.mimeType === 'image/png');
-              const png = image ? Buffer.from(image.data, 'base64') : await readSavedShot(workspace, call.screenshot);
+              const png = image ? Buffer.from(image.data, 'base64') : await readSavedShot(output, call.screenshot);
               retain(call.screenshot, png, call.ordinal);
             }
             log('result', call);

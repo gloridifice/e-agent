@@ -3,7 +3,7 @@ import { execFileSync, execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { launchAcceptance } from '../.agents/skills/desktop-hidden-test/scripts/desktop.mjs';
@@ -201,12 +201,51 @@ function copyApp(workspace, app) {
   return listing;
 }
 
+function cursorHostedEvidence({ workspace, home, events }, mcp, require, cli) {
+  const service = lines(join(home, 'service.jsonl')), starts = lines(join(home, 'launch.jsonl'));
+  const names = ['native_trust_required', 'cursor_trust_refusal', 'cursor_retry_authorized', 'native_ready',
+    'submission_echo', 'native_prompt_dispatched', 'native_prompt_admitted', 'native_prompt_settled'];
+  const entries = Object.fromEntries(names.map(name => [name, service.filter(e => e.event === name)]));
+  const one = name => entries[name].length === 1 ? entries[name][0] : null;
+  const native = one('native_trust_required'), refusal = one('cursor_trust_refusal'), retry = one('cursor_retry_authorized'), ready = one('native_ready');
+  const dispatch = one('native_prompt_dispatched'), admit = one('native_prompt_admitted'), settle = one('native_prompt_settled');
+  const bind = JSON.stringify(native?.data?.[0]);
+  const sameBinding = (e, i) => e && bind != null && JSON.stringify(e.data?.[i]) === bind;
+  const ordered = (...events) => events.every((e, i) => e && (i === 0 || service.indexOf(events[i - 1]) < service.indexOf(e)));
+  const programName = start => Array.isArray(start?.program?.Windows) ? String.fromCharCode(...start.program.Windows) : '';
+  const rightStarts = starts.length === 2 && starts.every((start, i) => start.event === 'owned_process_spawned' && start.trusted === (i === 1)
+    && Number.isSafeInteger(start.pid) && start.pid > 0 && programName(start).toLowerCase() === basename(cli.program.path).toLowerCase())
+    && starts[0].pid !== starts[1].pid && starts[0].epochMs <= starts[1].epochMs;
+  const matchedTrust = ordered(native, refusal, retry, ready) && [refusal, retry].every(e => e.data?.[3] === true && sameBinding(e, 1)
+    && typeof e.data[0] === 'string' && realpathSync(e.data[0]) === workspace)
+    && refusal.data[2] != null && refusal.data[2] === retry.data[2] && sameBinding(ready, 0);
+  const echo = one('submission_echo');
+  const matchedTurn = ordered(ready, dispatch, admit, settle) && echo?.data === refusal?.data[2] && dispatch.data?.[1] != null
+    && [dispatch, admit, settle].every(e => sameBinding(e, 0) && e.data?.[1] === dispatch.data[1]);
+  const calls = mcp?.calls ?? [], init = calls.filter(c => c.method === 'initialize' && c.success && c.server === 'Playwright');
+  const tools = calls.filter(c => c.method === 'tools/call');
+  const listed = init.length === 1 && init[0].connection != null && calls.find(c => c.method === 'tools/list' && c.success
+    && c.tools?.includes('browser_navigate') && c.connection === init[0].connection && c.ordinal > init[0].ordinal);
+  const liveMcp = !!listed && tools.length > 0 && tools.every(c => c.success && c.connection === listed.connection && c.ordinal > listed.ordinal);
+  require(rightStarts, 'Cursor did not start exactly one untrusted parent and one product-owned trusted parent');
+  require(matchedTrust, 'no matched product-owned Cursor trust retry');
+  require(matchedTurn, 'missing correlated Cursor dispatch, admission or settlement');
+  require(liveMcp, 'missing native Playwright initialize/list and successful calls on one connection');
+  const errors = lines(join(events, 'mcp.jsonl')).filter(e => ['blocked_tool','unusable_result','upstream_error','proxy_error','server_spawn_error'].includes(e.event)
+    || e.event === 'http_status' && e.data.status >= 400);
+  require(!errors.length, 'Cursor Playwright MCP transport or tool error recorded');
+  return { starts, events: entries, matchedTrust, matchedTurn, liveMcp, transportErrors: errors.length,
+    initialized: calls.filter(c => c.method === 'initialize' && c.success).length,
+    listed: calls.filter(c => c.method === 'tools/list' && c.success).length, toolCalls: tools.length };
+}
+
 async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point, cursorPreflight }) {
   const start = performance.now(), paths = folders(dir), { workspace, home, events, scratch } = paths;
   const rec = auditLog(events, 'driver', start), frame = capture(dir, start);
   const result = { requested: route(row), mode: rehearsal ? 'REHEARSAL_LOOPBACK_ONLY' : 'HOSTED', status: 'fail', sends: 0, errors: [] };
   const require = (ok, reason) => { if (!ok && !result.errors.includes(reason)) result.errors.push(reason); };
   const fatal = new Set(['decision', 'error', 'failure', 'native_error', 'native_question', 'private_error', 'native_retry', 'tool_failure']);
+  if (cursorPreflight) fatal.add('native_approval_request');
   const eventFailures = () => ['desktop', 'service'].flatMap(source => lines(join(home, `${source}.jsonl`))
     .filter(e => fatal.has(e.event)).map(e => ({ source, ...e })));
   const signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(Math.max(1, Math.floor(Math.min(msLimit, deadline - start))))]);
@@ -225,10 +264,7 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point,
       if (row.agent === 'pi') piMcp(home, mcp.url);
     }
     const env = runtimeEnv(paths, result.requested, mcp, rehearsal ? isolated(home) : undefined);
-    if (cursorPreflight) {
-      cursorConfig(env.EAGENT_CONFIG_DIR);
-      env.EAGENT_CURSOR_EXECUTABLE = cursorPreflight.cli.locator;
-    }
+    if (cursorPreflight) env.EAGENT_CURSOR_EXECUTABLE = cursorPreflight.cli.locator;
     if (rehearsal) stopLocal = await loopback({ kind: 'chat', policy }, env);
     desk = await launchAcceptance({ exe, cwd: paths.driver, env, signal });
     rec('desktop_ready', desk.ready);
@@ -246,7 +282,7 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point,
       for (;;) {
         signal.throwIfAborted();
         const s = await observe();
-        const state = { key: s.key, busy: s.chat?.busy, route: s.chat?.route, permissions: s.chat?.permissions, phase: s.chat?.phase,
+        const state = { key: s.key, busy: s.chat?.busy, route: s.chat?.route, selection: s.chat?.selection, permissions: s.chat?.permissions, phase: s.chat?.phase,
           answers: s.chat?.answers.length, tools: s.chat?.tools.length, decision: s.chat?.decision, error: s.error || s.chat?.failure };
         const snapshot = JSON.stringify(state);
         if (snapshot !== prior) rec('view_observed', state);
@@ -286,6 +322,14 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point,
     await text(message);
     check((await observe()).chat?.draft === message.slice(0,256), 'draft mismatch');
     await shot('full-route-before-send');
+    if (cursorPreflight) {
+      const before = await wait(() => true);
+      check(before.chat?.id === selected.chat.id && before.chat.controller && exactCursor(before.chat.selection) && before.chat.permissions?.session === 'full'
+        && realpathSync(before.chat.cwd) === workspace, 'Cursor selection or Full access changed before send');
+      check(readdirSync(workspace).length === 0 && !lines(join(home, 'launch.jsonl')).length && !mcp.calls.length
+        && lines(join(home, 'desktop.jsonl')).filter(e => e.event === 'folder_picked').length === 1,
+        'Cursor folder not fresh or a native parent/MCP connection already opened');
+    }
     rec('send', { route: result.requested, promptSha256: hash(message), workspace });
     result.sends++;
     await key('enter'); // Sole application send. No retry, even on ambiguous pipe closure.
@@ -319,14 +363,8 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point,
       && service.filter(e => e.event === 'native_prompt_dispatched').length === 1
       && service.filter(e => e.event === 'native_prompt_admitted').length === 1
       && service.filter(e => e.event === 'native_prompt_settled').length === 1, 'missing or repeated native admission or settlement proof');
-    require(launches.length === (row.agent === 'cursor' ? 2 : 1), 'native parent start count mismatch');
-    if (row.agent === 'cursor') {
-      const refusal = service.find(e => e.event === 'cursor_trust_refusal'), retry = service.find(e => e.event === 'cursor_retry_authorized');
-      require(refusal?.data[3] && retry?.data[3] && refusal.data[2] === retry.data[2]
-        && JSON.stringify(refusal.data[1]) === JSON.stringify(retry.data[1])
-        && [refusal.data[0], retry.data[0]].every(path => realpathSync(path) === workspace)
-        && !launches[0].trusted && launches[1].trusted, 'no matched product-owned Cursor trust retry');
-    }
+    if (!cursorPreflight) require(launches.length === 1, 'native parent start count mismatch');
+    else require(exactCursor(result.confirmed), 'Cursor did not confirm Auto/default with no explicit effort');
     if (!rehearsal) {
       const calls = mcp.calls, good = name => calls.filter(c => c.name === name && c.success);
       const shots = good('browser_take_screenshot').filter(c => c.screenshot);
@@ -362,6 +400,10 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point,
       require(!failures.length, 'transient decision or error recorded');
       if (failures.length) save(join(events, 'failures.json'), failures);
     } catch { require(false, 'event failure inventory unavailable'); }
+    if (cursorPreflight) {
+      try { result.cursor = cursorHostedEvidence(paths, mcp, require, cursorPreflight.cli); }
+      catch { require(false, 'could not qualify Cursor trust, native admission or MCP evidence'); }
+    }
     for (const log of ['desktop', 'service', 'admissions', 'launch']) {
       try { keepFile(join(home, `${log}.jsonl`), join(events, `${log}.jsonl`)); }
       catch { require(false, `could not retain ${log} log`); }
@@ -435,7 +477,7 @@ async function browserSetup(dir, deps) {
 async function idle(dir, deps, row, candidate, freshCli) {
   const paths = folders(dir), {home, workspace, events, scratch} = paths;
   const rec = auditLog(events, 'preflight'), signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(65000)]);
-  let mcp, game;
+  let mcp, game, probePid;
   const result = { id: row.id, status: 'blocked', route: candidate, inference: 'NOT_SENT' };
   try {
     if (freshCli) {
@@ -463,6 +505,7 @@ async function idle(dir, deps, row, candidate, freshCli) {
     const raw = await new Promise((resolve, reject) => {
       const child = execFile(exe, ['--inspect-model'], { env, cwd: workspace, signal, timeout: 60000, maxBuffer: 8 << 20, windowsHide: true },
         (err, stdout) => err ? reject(Error('idle adapter probe failed or timed out')) : resolve(stdout));
+      probePid = child.pid;
       child.stdin.on('error', () => {});
       child.stdin.end(JSON.stringify([requested, null, null]));
     });
@@ -495,7 +538,7 @@ async function idle(dir, deps, row, candidate, freshCli) {
   } catch (e) { result.reason = e.message; }
   finally {
     result.cleanup = (await Promise.allSettled([mcp?.close(), game?.close()])).every(c => c.status === 'fulfilled');
-    result.exitCheck = await waitExited([mcp?.pid, ...lines(join(home, 'launch.jsonl')).map(e => e.pid)]);
+    result.exitCheck = await waitExited([...(freshCli ? [probePid] : []), mcp?.pid, ...lines(join(home, 'launch.jsonl')).map(e => e.pid)]);
     result.cleanup &&= result.exitCheck.remaining.length === 0;
     keepFile(join(home, 'launch.jsonl'), join(events, 'launch.jsonl'));
     await rm(scratch, { recursive: true, force: true, maxRetries: 6 }).catch(() => { result.cleanup = false; });
@@ -541,7 +584,7 @@ async function preflight(dir, deps, scope, skip, point, freshTrust) {
       save(join(folder, 'result.json'), result);
     } else {
       const result = { ...await idle(folder, deps, row, candidate, freshTrust ? cli : null), cli };
-      if (freshTrust && !cursorPlanRow(result, model, setup)) {
+      if (freshTrust && (!cursorPlanRow(result, model, setup) || JSON.stringify(cursorCliEvidence()) !== JSON.stringify(cli))) {
         if (result.status === cursorGate) result.reason = 'fresh trust proof incomplete; inspect detached inventory, idle refusal, cleanup and official MCP setup';
         result.status = 'blocked';
       }
@@ -553,18 +596,25 @@ async function preflight(dir, deps, scope, skip, point, freshTrust) {
   const created = new Date().toISOString();
   const plan = { version: freshTrust ? 3 : 2, identity, created, inventory: inventory.id, limits: limitsFor(scope.length, freshTrust),
     rows: results, point, prompt: hash(prompt('<row-loopback-origin>')),
-    ...(freshTrust ? { cursorPreflight: { detached: detachedAuto(inventory.agents.cursor), officialMcpSetup: setup } } : {}) };
+    ...(freshTrust ? { cursorPreflight: { detached: detachedAuto(inventory.agents.cursor), officialMcpSetup: setup,
+      evidence: cursorPreflightHashes(dir) } } : {}) };
   const digest = hash(JSON.stringify(plan));
   save(join(dir, 'plan.json'), { ...plan, digest });
   index(dir, 'Voxel Desktop preflight — no inference', results);
   console.log(`Plan: ${join(dir, 'plan.json')}\nDigest: ${digest}`);
 }
 
+function cursorPreflightHashes(dir) {
+  return Object.fromEntries(['discovery/inventory.json', 'browser-setup-only/result.json', 'browser-setup-only/mcp.jsonl',
+    'browser-setup-only/NOT-HOSTED-MCP-SETUP.png', `${cursorId}/native-idle.json`, `${cursorId}/events/launch.jsonl`,
+    `${cursorId}/events/mcp.jsonl`, `${cursorId}/result.json`].map(file => [file, existsSync(join(dir, file)) ? hashFile(join(dir, file)) : null]));
+}
+
 function cursorPlanRow(row, detached, setup) {
   return row.id === cursorId && row.status === cursorGate && exactCursor(row.route) && row.inference === 'NOT_SENT'
     && row.refusal === 'workspace trust required' && row.nativeRoute === null && row.emptyBeforeProbe === true
     && row.initialized === false && row.listed === false && row.untrustedLaunches === 1
-    && row.cleanup === true && row.exitCheck?.owned.length === 2 && row.exitCheck.remaining.length === 0
+    && row.cleanup === true && row.exitCheck?.owned.length === 3 && row.exitCheck.remaining.length === 0
     && typeof row.probeWorkspace === 'string' && isAbsolute(row.probeWorkspace) && !existsSync(row.probeWorkspace)
     && detached?.provider === 'cursor' && detached.name === 'Auto' && detached.model === 'default' && detached.efforts?.length === 0
     && setup?.server?.name === 'Playwright'
@@ -605,6 +655,11 @@ async function main() {
       (!freshTrust || singleCursor(scope) && o.only === cursorId) && JSON.stringify(plan.limits) === JSON.stringify(limitsFor(scope.length, freshTrust)) &&
       JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope, limits or folder control changed');
     check(!only || only.every(id => scope.some(r => r.id === id)), 'row ID not in preflight plan');
+    if (freshTrust && plan.rows[0].status === cursorGate) {
+      const evidence = cursorPreflightHashes(dirname(file));
+      check(Object.values(evidence).every(Boolean) && JSON.stringify(evidence) === JSON.stringify(plan.cursorPreflight?.evidence),
+        'fresh-trust preflight evidence is missing or changed');
+    }
     const dir = newDir(out), deadline = performance.now() + plan.limits.totalMs, results = [];
     mkdirSync(claims, { recursive: true }); checkRoot(claims);
     const lock = join(claims, 'active-run');
