@@ -408,10 +408,7 @@ async fn run(
             sandbox: startup.sandbox,
             guidance: startup.system_guidance,
             permissions,
-            live_turn_policy: startup
-                .managed
-                .as_ref()
-                .is_some_and(|(_, eligible)| *eligible),
+            live_turn_policy: startup.live_turn_policy,
             local_environment: startup.local_environment,
             command_approvals: startup.command_approvals,
         },

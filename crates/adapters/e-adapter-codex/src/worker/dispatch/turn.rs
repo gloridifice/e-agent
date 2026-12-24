@@ -124,6 +124,7 @@ impl Runs {
 pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -> sdk::Workflow {
     Box::pin(async move {
         let key = lease.key();
+        let trace = crate::policy::trace_enabled();
         let result = prompt_parts(prompt).and_then(|parts| {
             lease
                 .transition(|domain| {
@@ -140,8 +141,18 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                     if session.shared {
                         params["clientUserMessageId"] = json!(client_id(key));
                     }
-                    let level = session.turn_level();
+                    let selected = session.level();
+                    let level = selected.filter(|_| session.live_turn_policy);
                     configure_turn(&mut params, session.sandbox.as_ref(), level);
+                    let evidence = selected.filter(|_| trace).map(|level| {
+                        let profile = |v: &Value| v.as_str().unwrap_or("inherit").to_owned();
+                        (
+                            level,
+                            profile(&params["sandboxPolicy"]["type"]),
+                            profile(&params["approvalPolicy"]),
+                            profile(&params["approvalsReviewer"]),
+                        )
+                    });
                     let frame = native_frame(session.thread.clone(), key, 1, "turn/start", params)?;
                     runs.current = Some(Foreground {
                         key,
@@ -160,12 +171,15 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                     runs.steer = None;
                     runs.stop = None;
                     runs.rejected = None;
-                    Ok(frame)
+                    Ok((frame, evidence))
                 })
                 .and_then(|r| r)
         });
         match result {
-            Ok(frame) => {
+            Ok((frame, evidence)) => {
+                if let Some((level, sandbox, approval, reviewer)) = evidence {
+                    eprintln!("codex policy binding={}:{} operation={} level={} turn_prepared={sandbox}/{approval}/{reviewer}", key.binding.instance, key.binding.epoch, key.operation.0, level.name());
+                }
                 let admission = frame.deadline;
                 lease.stage_prompt_until(frame, Some(admission)).await
             }

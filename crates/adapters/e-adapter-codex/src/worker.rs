@@ -44,11 +44,11 @@ struct Actor {
     current: Option<ModelSelection>,
     models: Vec<ModelProvider>,
     shared_steering: bool,
-    managed_full: bool,
+    live_turn_policy: bool,
     local_environment: bool,
     sandbox: Option<Sandbox>,
     system_guidance: Vec<String>,
-    managed: Option<(e_runtime::LivePermissions, bool)>,
+    managed_full: bool,
     command_approvals: bool,
 }
 
@@ -100,7 +100,7 @@ impl Actor {
             local_environment: false,
             sandbox: None,
             system_guidance: Vec::new(),
-            managed: None,
+            live_turn_policy: false,
             command_approvals,
         }
     }
@@ -139,19 +139,18 @@ impl Actor {
             let requirements = wire
                 .exchange("configRequirements/read", Value::Null)
                 .await?;
-            let eligible =
-                super::policy::ManagedPolicy::from_config(&config, &requirements, true)?.full;
-            self.managed = Some((source.clone(), eligible));
-            Some(super::policy::ManagedPolicy::from_config(
+            let level = source.level();
+            let policy = super::policy::ManagedPolicy::from_config(
                 &config,
                 &requirements,
-                source.level() == e_runtime::PermissionLevel::Full,
-            )?)
+                level == e_runtime::PermissionLevel::Full,
+            )?;
+            Some((policy, level))
         } else {
             None
         };
         if self.sandbox.is_none() {
-            if let Some(policy) = &managed {
+            if let Some((policy, _)) = &managed {
                 policy.configure(&mut params);
             } else if full_access {
                 params["sandbox"] = json!("danger-full-access");
@@ -223,8 +222,11 @@ impl Actor {
         })?;
         if let Some(policy) = &mut self.sandbox {
             policy.confirm_thread(&reply).await?;
-        } else if let Some(policy) = managed {
-            policy.confirm(&reply)?;
+        } else if let Some((policy, level)) = managed {
+            let confirmed = policy.confirm(&reply);
+            policy.trace_start(launch.binding, level, confirmed.is_ok());
+            confirmed?;
+            self.live_turn_policy = policy.restriction.is_none();
             self.managed_full = policy.full;
             self.command_approvals &= policy.reviews_allowed();
         } else if full_access

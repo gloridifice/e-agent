@@ -868,7 +868,11 @@ async fn managed_reviews(child: bool) {
     } else {
         "parent-reviews"
     });
-    let levels = CodexPermissions::new(PermissionLevel::Full);
+    let levels = CodexPermissions::new(if child {
+        PermissionLevel::Manual
+    } else {
+        PermissionLevel::Full
+    });
     let factory = if child {
         CodexFactory::new(std::env::current_exe().unwrap())
             .with_approval_review()
@@ -879,7 +883,8 @@ async fn managed_reviews(child: bool) {
     let mut handle = factory
         .open_dispatch_managed(launch(&dir), levels.clone())
         .unwrap();
-    assert!(ready(&mut handle).await.full_access);
+    assert_eq!(ready(&mut handle).await.full_access, !child);
+    levels.set(PermissionLevel::Full);
     submit(&handle, 1, input("reviews"), Target::BindingOnly);
     for (index, expected) in [
         ToolOperation::CurrentRequestOnly,
@@ -1273,6 +1278,10 @@ fn peer() {
         match method {
             "initialize" => reply(id, json!({"userAgent":"codex-test-fixture"})),
             "initialized" => (),
+            "config/read" if mode == "child-reviews" => reply(
+                id,
+                json!({"config":{"approval_policy":"never"}, "origins":{}}),
+            ),
             "config/read" => reply(id, json!({"config": {}, "origins": {}})),
             "configRequirements/read" => reply(id, json!({"requirements":null})),
             "thread/start" => {
@@ -1282,13 +1291,15 @@ fn peer() {
                     assert_eq!(p["ephemeral"], true);
                 }
                 if mode == "child-reviews" {
+                    assert_eq!(p["sandbox"], "read-only");
+                    assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(p["config"]["agents.enabled"], false);
                     assert_eq!(p["config"]["features.multi_agent_v2"], false);
                 }
                 reply(
                     id,
                     json!({"thread":thread,"cwd":cwd,"model":MODEL,"modelProvider":"fixture","reasoningEffort":"high",
-                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":if restricted {"readOnly"} else {"dangerFullAccess"}}}),
+                    "approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":if restricted || mode == "child-reviews" {"readOnly"} else {"dangerFullAccess"}}}),
                 );
             }
             "model/list" => reply(id, json!({"data":models})),

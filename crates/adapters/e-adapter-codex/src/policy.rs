@@ -63,6 +63,7 @@ pub(crate) fn validate(launch: &LaunchRequest) -> Result<(), RuntimeError> {
 /// sandbox and review settings win over E's unattended default.
 pub(super) struct ManagedPolicy {
     pub full: bool,
+    pub restriction: Option<&'static str>,
     sandbox: &'static str,
     approval: &'static str,
 }
@@ -71,7 +72,7 @@ impl ManagedPolicy {
     pub fn from_config(
         reply: &Value,
         requirements: &Value,
-        automatic: bool,
+        request_full: bool,
     ) -> Result<Self, RuntimeError> {
         let invalid = || {
             RuntimeError::new(
@@ -101,28 +102,40 @@ impl ManagedPolicy {
             }
             _ => return Err(invalid()),
         };
-        let restricted = managed
-            || [
-                "permissions",
-                "default_permissions",
-                "sandbox_workspace_write",
-                "approvals_reviewer",
-                "profile",
-            ]
-            .iter()
-            .any(|key| {
-                !config[*key].is_null() || origins.keys().any(|k| k.split('.').next() == Some(*key))
-            });
-        let full = automatic
-            && !restricted
-            && !["sandbox_mode", "approval_policy"]
-                .iter()
-                .any(|key| config[*key].is_null() && origins.contains_key(*key))
-            && (config["sandbox_mode"].is_null() || config["sandbox_mode"] == "danger-full-access")
-            && (config["approval_policy"].is_null() || config["approval_policy"] == "never");
+        let configured = [
+            "permissions",
+            "default_permissions",
+            "sandbox_workspace_write",
+            "approvals_reviewer",
+            "profile",
+        ]
+        .iter()
+        .any(|key| {
+            !config[*key].is_null() || origins.keys().any(|k| k.split('.').next() == Some(*key))
+        });
+        let explicit_limit = |key: &str, unrestricted: &str| {
+            if config[key].is_null() {
+                origins.contains_key(key)
+            } else {
+                config[key] != unrestricted
+            }
+        };
+        let restriction = if managed {
+            Some("native-requirements")
+        } else if configured {
+            Some("native-profile")
+        } else if explicit_limit("sandbox_mode", "danger-full-access") {
+            Some("native-sandbox")
+        } else if explicit_limit("approval_policy", "never") {
+            Some("native-approval")
+        } else {
+            None
+        };
+        let full = request_full && restriction.is_none();
         if full {
             return Ok(Self {
                 full,
+                restriction,
                 sandbox: "danger-full-access",
                 approval: "never",
             });
@@ -152,13 +165,27 @@ impl ManagedPolicy {
         }
         Ok(Self {
             full,
+            restriction,
             sandbox,
             approval,
         })
     }
 
     pub fn reviews_allowed(&self) -> bool {
-        self.full || self.approval != "never"
+        // A live binding may enter Full after a read-only startup. Only a
+        // pinned non-interactive native profile rules out future callbacks.
+        self.restriction.is_none() || self.approval != "never"
+    }
+
+    pub fn trace_start(
+        &self,
+        binding: e_runtime::Binding,
+        level: PermissionLevel,
+        confirmed: bool,
+    ) {
+        if trace_enabled() {
+            eprintln!("codex policy binding={}:{} level={} limit={} thread_request={}/{}/user confirmed={confirmed}", binding.instance, binding.epoch, level.name(), self.restriction.unwrap_or("none"), self.sandbox, self.approval);
+        }
     }
 
     pub fn configure(&self, params: &mut Value) {
@@ -184,6 +211,11 @@ impl ManagedPolicy {
         }
         Ok(())
     }
+}
+
+pub(super) fn trace_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("EAGENT_CODEX_POLICY_TRACE").is_some_and(|v| v == "1")
 }
 
 #[cfg(test)]
