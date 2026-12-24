@@ -54,7 +54,10 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
   const path = `/mcp/${nonce}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SystemRoot|WINDIR|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|SYSTEMDRIVE)$/i.test(key)));
-  Object.assign(env, { PLAYWRIGHT_BROWSERS_PATH: join(deps, 'browser') });
+  Object.assign(env, { PLAYWRIGHT_BROWSERS_PATH: join(deps, 'browser'),
+    // 0.0.86's optional SSE heartbeat closes the HTTP session on an unanswered ping.
+    // This bounded, one-case server already has an owner and a hard teardown deadline.
+    PLAYWRIGHT_MCP_PING_TIMEOUT_MS: '0' });
   const child = spawn(process.execPath, [cli, '--host', host, '--port', '0', '--headless', '--isolated', '--sandbox',
     '--ignore-roots', '--allowed-origins', origin, '--block-service-workers', '--no-webmcp', '--output-dir', output,
     '--viewport-size', '1280x800', '--timeout-navigation', '20000', '--console-level', 'warning', '--image-responses', 'allow'],
@@ -78,7 +81,7 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
   let proxy;
   try {
     const upstream = await Promise.race([started, sleep(15_000, null, { ref: false, signal }).then(() => { throw Error('official MCP startup timeout'); })]);
-    log('server_started', { pid: child.pid, transport: 'streamable-http' });
+    log('server_started', { pid: child.pid, transport: 'streamable-http', heartbeat: 'disabled' });
     let seq = 0;
     const calls = [];
     proxy = await listen(async (req, res) => {
@@ -93,28 +96,36 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
         }
         if (req.method === 'POST') {
           message = JSON.parse(Buffer.concat(chunks));
-          if (!message || typeof message.method !== 'string') return res.writeHead(400).end();
-          const name = message.method === 'tools/call' && /^browser_[a-z0-9_]{1,80}$/.test(message.params?.name) ? message.params.name : undefined;
-          const args = message.params?.arguments;
-          call = { ordinal: ++seq, id: message.id ?? null, method: message.method, name,
-            // Do not retain arbitrary source, query strings, paths, headers or tool outputs.
-            navigation: name === 'browser_navigate' ? args?.url === `${origin}/` || args?.url === origin : undefined,
-            screenshot: name === 'browser_take_screenshot' && /^(01-before|02-built|03-reset)\.png$/.test(args?.filename ?? '') ? args.filename : undefined };
-          calls.push(call);
-          log('request', call);
-          if (message.method === 'tools/call' && (!name || (!setup &&
-            (!/^browser_(navigate|navigate_back|snapshot|take_screenshot|click|press_key|drag|hover|tabs|wait_for|console_messages|network_requests|resize|close)$/.test(name)
-              || (name === 'browser_navigate' && !call.navigation)
-              || (name === 'browser_take_screenshot' && !call.screenshot))))) {
-            call.success = false;
-            log('blocked_tool', call);
-            return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Tool or arguments outside QA browser scope' } }));
+          if (message?.jsonrpc !== '2.0') return res.writeHead(400).end();
+          if (typeof message.method !== 'string') {
+            if (!req.headers['mcp-session-id'] || !['string', 'number'].includes(typeof message.id) ||
+              Object.hasOwn(message, 'result') === Object.hasOwn(message, 'error')) return res.writeHead(400).end();
+            log('client_response', { error: Object.hasOwn(message, 'error') });
+          } else {
+            const name = message.method === 'tools/call' && /^browser_[a-z0-9_]{1,80}$/.test(message.params?.name) ? message.params.name : undefined;
+            const args = message.params?.arguments;
+            call = { ordinal: ++seq, id: message.id ?? null, method: message.method, name,
+              // Do not retain arbitrary source, query strings, paths, headers or tool outputs.
+              navigation: name === 'browser_navigate' ? args?.url === `${origin}/` || args?.url === origin : undefined,
+              screenshot: name === 'browser_take_screenshot' && /^(01-before|02-built|03-reset)\.png$/.test(args?.filename ?? '') ? args.filename : undefined };
+            calls.push(call);
+            log('request', call);
+            if (message.method === 'tools/call' && (!name || (!setup &&
+              (!/^browser_(navigate|navigate_back|snapshot|take_screenshot|click|press_key|drag|hover|tabs|wait_for|console_messages|network_requests|resize|close)$/.test(name)
+                || (name === 'browser_navigate' && !call.navigation)
+                || (name === 'browser_take_screenshot' && !call.screenshot))))) {
+              call.success = false;
+              log('blocked_tool', call);
+              return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Tool or arguments outside QA browser scope' } }));
+            }
           }
         }
       } catch { return res.writeHead(400).end(); }
       const headers = Object.fromEntries(['accept', 'content-type', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']
         .filter(name => req.headers[name] != null).map(name => [name, req.headers[name]]));
       const peer = request({ host, port: upstream, method: req.method, path: '/mcp', headers }, other => {
+        if (!call || other.statusCode >= 400) log('http_status', { method: req.method, status: other.statusCode,
+          sessionHeader: headers['mcp-session-id'] != null, ordinal: call?.ordinal });
         res.writeHead(other.statusCode, other.headers);
         let size = 0;
         const response = [];
@@ -134,6 +145,8 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
             const reply = replies.find(value => value.id === call.id);
             if (!reply) throw Error('response identity');
             call.success = !!reply.result && !reply.error && reply.result.isError !== true;
+            if (Number.isSafeInteger(reply.error?.code)) call.rpcError = reply.error.code;
+            if (reply.result?.isError === true) call.toolError = true;
             if (call.method === 'initialize') call.server = reply.result?.serverInfo?.name;
             if (call.method === 'tools/list') call.tools = reply.result?.tools?.map(t => t.name).filter(n => /^browser_[a-z0-9_]+$/.test(n));
             if (call.name === 'browser_console_messages') {
@@ -148,10 +161,10 @@ export async function startMcp({ deps, workspace, output, origin, log, retain, s
             log('result', call);
           } catch { call.success = false; log('unusable_result', { ordinal: call.ordinal, id: call.id, status: other.statusCode }); }
         });
-        other.on('error', () => res.destroy());
+        other.on('error', () => { if (call) call.success = false; log('upstream_error', { ordinal: call?.ordinal }); res.destroy(); });
         other.pipe(res);
       });
-      peer.on('error', () => { log('proxy_error', { ordinal: call?.ordinal }); if (!res.headersSent) res.writeHead(502); res.end(); });
+      peer.on('error', () => { if (call) call.success = false; log('proxy_error', { ordinal: call?.ordinal }); if (!res.headersSent) res.writeHead(502); res.end(); });
       res.on('close', () => { if (!res.writableFinished) peer.destroy(); });
       peer.end(Buffer.concat(chunks));
     });

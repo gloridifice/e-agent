@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -157,7 +157,11 @@ function copyApp(workspace, app) {
 async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point }) {
   const start = performance.now(), paths = folders(dir), { workspace, home, events, scratch } = paths;
   const rec = auditLog(events, 'driver', start), frame = capture(dir, start);
-  const result = { requested: route(row), mode: rehearsal ? 'REHEARSAL_LOOPBACK_ONLY' : 'HOSTED', status: 'fail', sends: 0 };
+  const result = { requested: route(row), mode: rehearsal ? 'REHEARSAL_LOOPBACK_ONLY' : 'HOSTED', status: 'fail', sends: 0, errors: [] };
+  const require = (ok, reason) => { if (!ok && !result.errors.includes(reason)) result.errors.push(reason); };
+  const fatal = new Set(['decision', 'error', 'failure', 'native_error', 'native_question', 'private_error', 'native_retry', 'tool_failure']);
+  const eventFailures = () => ['desktop', 'service'].flatMap(source => lines(join(home, `${source}.jsonl`))
+    .filter(e => fatal.has(e.event)).map(e => ({ source, ...e })));
   const signal = AbortSignal.any([interrupted.signal, AbortSignal.timeout(Math.max(1, Math.floor(Math.min(msLimit, deadline - start))))]);
   let game, mcp, desk, stopLocal, selected, toolFrame = false, mcpFrame = false;
   const policy = { sends: [result.requested], children: [], sessions: [], commands: [] };
@@ -191,9 +195,12 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
         const snapshot = JSON.stringify(state);
         if (snapshot !== prior) rec('view_observed', state);
         prior = snapshot;
-        check(!state.decision && !state.error && !['failed','uncertain'].includes(state.phase), 'Desktop surfaced a decision or failure');
-        const fatal = ['decision', 'error', 'failure', 'native_error', 'native_question', 'private_error', 'native_retry', 'tool_failure'];
-        check(!['desktop', 'service'].some(name => lines(join(home, `${name}.jsonl`)).some(e => fatal.includes(e.event))), 'transient decision or error recorded');
+        if (result.sends === 0) {
+          check(!state.decision && !state.error && !['failed','uncertain'].includes(state.phase), 'Desktop surfaced a decision or failure');
+          check(!eventFailures().length, 'transient decision or error recorded');
+        } else {
+          require(!state.decision && !state.error && !['failed','uncertain'].includes(state.phase), 'Desktop surfaced a decision or failure');
+        }
         if (predicate(s)) return s;
         check(performance.now() - before < timeout, 'Desktop transition did not complete');
         await sleep(180, null, { signal });
@@ -227,36 +234,39 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
     result.sends++;
     await key('enter'); // Sole application send. No retry, even on ambiguous pipe closure.
     await shot('after-send');
-    await wait(() => true);
     for (;;) {
       const s = await wait(() => true);
-      if (s.chat.tools.length && !toolFrame) { toolFrame = true; await shot('native-tool-progress'); }
-      if (mcp?.calls.some(c => c.method === 'tools/call') && !mcpFrame) { mcpFrame = true; await shot('playwright-tool-activity'); }
       if (!s.chat.busy && s.chat.answers.length) {
-        check(s.chat.id === selected.chat.id && sameRoute(s.chat.route, result.requested), 'native route or conversation mismatch');
+        // Preserve the rendered final even when the settled turn failed QA.
+        await shot('final-rendered-markdown', 900).catch(() => require(false, 'final Markdown capture failed'));
+        const settled = await wait(() => true);
         result.confirmed = s.chat.route;
-        check(!s.chat.queued && !s.chat.children && !s.chat.tools.some(t => t.success === false), 'failed tool or unexpected work');
-        if (rehearsal) check(s.chat.answers[0].trim() === 'QA_0123456ABCDE', 'wrong loopback receipt');
-        await shot('final-rendered-markdown', 900);
-        const settled = await wait(view => !view.chat.busy && view.chat.answers.length);
-        check(settled.chat.id === selected.chat.id && sameRoute(settled.chat.route, result.requested), 'final frame lost settled conversation');
+        require(s.chat.id === selected.chat.id && sameRoute(s.chat.route, result.requested), 'native route or conversation mismatch');
+        require(!settled.chat.busy && settled.chat.answers.length > 0 && settled.chat.id === selected.chat.id && sameRoute(settled.chat.route, result.requested), 'final frame lost settled conversation');
+        require(!s.chat.queued && !settled.chat.queued && !s.chat.children && !settled.chat.children, 'unexpected queued or child work');
+        require(![...s.chat.tools, ...settled.chat.tools].some(t => t.success === false), 'failed native tool');
+        if (rehearsal) require(s.chat.answers[0].trim() === 'QA_0123456ABCDE', 'wrong loopback receipt');
         break;
       }
+      check(!s.chat.decision, 'Desktop requires a decision; no answer was sent');
+      check(s.chat.busy || !s.chat.failure && !['failed', 'uncertain'].includes(s.chat.phase), 'Desktop failed without a settled answer');
+      if (s.chat.tools.length && !toolFrame) { toolFrame = true; await shot('native-tool-progress'); }
+      if (mcp?.calls.some(c => c.method === 'tools/call') && !mcpFrame) { mcpFrame = true; await shot('playwright-tool-activity'); }
       await sleep(220, null, { signal });
     }
     const status = await desk.send({ op: 'status' });
-    check(status.hidden && status.pid === desk.ready.pid, 'Desktop lost isolation');
+    require(status.hidden && status.pid === desk.ready.pid, 'Desktop lost isolation');
     const admission = lines(join(home, 'admissions.jsonl'));
-    check(admission.filter(a => a.kind === 'send' && a.allowed).length === 1 && admission.every(a => a.allowed), 'incorrect application admission budget');
+    require(admission.filter(a => a.kind === 'send' && a.allowed).length === 1 && admission.every(a => a.allowed), 'incorrect application admission budget');
     const service = lines(join(home, 'service.jsonl')), launches = lines(join(home, 'launch.jsonl'));
-    check(service.filter(e => e.event === 'submission_echo').length === 1 && service.some(e => e.event === 'native_ready')
+    require(service.filter(e => e.event === 'submission_echo').length === 1 && service.some(e => e.event === 'native_ready')
       && service.filter(e => e.event === 'native_prompt_dispatched').length === 1
       && service.filter(e => e.event === 'native_prompt_admitted').length === 1
       && service.filter(e => e.event === 'native_prompt_settled').length === 1, 'missing or repeated native admission or settlement proof');
-    check(launches.length === (row.agent === 'cursor' ? 2 : 1), 'native parent start count mismatch');
+    require(launches.length === (row.agent === 'cursor' ? 2 : 1), 'native parent start count mismatch');
     if (row.agent === 'cursor') {
       const refusal = service.find(e => e.event === 'cursor_trust_refusal'), retry = service.find(e => e.event === 'cursor_retry_authorized');
-      check(refusal?.data[3] && retry?.data[3] && refusal.data[2] === retry.data[2]
+      require(refusal?.data[3] && retry?.data[3] && refusal.data[2] === retry.data[2]
         && JSON.stringify(refusal.data[1]) === JSON.stringify(retry.data[1])
         && [refusal.data[0], retry.data[0]].every(path => realpathSync(path) === workspace)
         && !launches[0].trusted && launches[1].trusted, 'no matched product-owned Cursor trust retry');
@@ -264,40 +274,64 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
     if (!rehearsal) {
       const calls = mcp.calls, good = name => calls.filter(c => c.name === name && c.success);
       const shots = good('browser_take_screenshot').filter(c => c.screenshot);
-      check(calls.some(c => c.method === 'initialize' && c.success) && calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate')),
+      require(calls.some(c => c.method === 'initialize' && c.success) && calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate')),
         'Playwright not exposed on native connection');
-      check(admission.some(a => a.kind === 'e_capabilities'), 'missing coexistence call to e_capabilities');
-      check(calls.filter(c => c.method === 'tools/call').every(c => c.success === true) && !calls.some(c => /run_code|evaluate/.test(c.name ?? '')), 'failed, unresolved or disallowed MCP call');
+      require(admission.some(a => a.kind === 'e_capabilities'), 'missing coexistence call to e_capabilities');
+      require(calls.filter(c => c.method === 'tools/call').every(c => c.success === true) && !calls.some(c => /run_code|evaluate/.test(c.name ?? '')), 'failed, unresolved or disallowed MCP call');
       const input = calls.filter(c => /browser_(click|press_key|mouse_(click|move|down|up)|drag)$/.test(c.name ?? '') && c.success);
-      check(good('browser_navigate').some(c => c.navigation) && shots.map(c => c.screenshot).join() === '01-before.png,02-built.png,03-reset.png'
-        && input.filter(c => c.ordinal > shots[0].ordinal && c.ordinal < shots[1].ordinal).length >= 2
-        && input.filter(c => c.ordinal > shots[1].ordinal && c.ordinal < shots[2].ordinal).length >= 2
-        && good('browser_console_messages').some(c => c.ordinal < shots[0].ordinal && c.consoleErrors === 0)
-        && good('browser_console_messages').some(c => c.ordinal > shots[2].ordinal && c.consoleErrors === 0)
-        && good('browser_console_messages').every(c => c.consoleErrors === 0), 'missing ordered MCP game checks or browser console errors');
-      check(readdirSync(paths.browser).filter(f => /^\d\d-0[123]-.*\.png$/.test(f)).length === 3 && toolFrame && mcpFrame, 'missing original MCP or Desktop tool frames');
-      check(existsSync(join(workspace, 'index.html')) && existsSync(join(workspace, 'REPORT.md')), 'missing game or Markdown report');
+      require(good('browser_navigate').some(c => c.navigation), 'missing successful game navigation');
+      require(shots.map(c => c.screenshot).join() === '01-before.png,02-built.png,03-reset.png', 'missing or unordered MCP screenshots');
+      const between = (a, b) => input.filter(c => c.ordinal > shots[a]?.ordinal && c.ordinal < shots[b]?.ordinal).length;
+      require(between(0, 1) >= 2 && between(1, 2) >= 2, 'missing ordered MCP gameplay input');
+      const consoleChecks = good('browser_console_messages');
+      require(consoleChecks.some(c => c.ordinal < shots[0]?.ordinal && c.consoleErrors === 0)
+        && consoleChecks.some(c => c.ordinal > shots[2]?.ordinal && c.consoleErrors === 0)
+        && consoleChecks.every(c => c.consoleErrors === 0), 'missing ordered console checks or browser console errors');
+      require(readdirSync(paths.browser).filter(f => /^\d\d-0[123]-.*\.png$/.test(f)).length === 3 && toolFrame && mcpFrame, 'missing original MCP or Desktop tool frames');
+      require(existsSync(join(workspace, 'index.html')), 'missing game');
+      require(existsSync(join(workspace, 'REPORT.md')), 'missing Markdown report');
     }
     result.status = rehearsal ? 'rehearsal-passed' : 'needs-visual-review';
   } catch (e) {
-    result.reason = signal.aborted ? 'hard deadline' : e instanceof AuditFailure ? e.message : 'driver or subprocess failed';
-    rec('failed');
-    if (desk && !signal.aborted) await desk.shot().then(png => frame.add('desktop', 'failure', png)).catch(() => {});
+    require(false, signal.aborted ? (interrupted.signal.aborted ? 'supervisor interrupted' : 'hard deadline')
+      : e instanceof AuditFailure ? e.message : `driver or subprocess failed (${e.code ?? e.name})`);
+    if (desk && !signal.aborted) await desk.shot().then(png => frame.add('desktop', 'failure', png)).catch(() => require(false, 'failure capture unavailable'));
   } finally {
     const cleanup = await Promise.allSettled([desk?.close(), mcp?.close(), game?.close()]);
-    stopLocal?.();
     result.cleanup = cleanup.every(c => c.status === 'fulfilled');
+    cleanup.forEach((c, i) => require(c.status === 'fulfilled', `${['Desktop', 'MCP', 'game server'][i]} shutdown failed`));
+    try { stopLocal?.(); } catch { result.cleanup = false; require(false, 'loopback shutdown failed'); }
+    try {
+      const failures = eventFailures();
+      require(!failures.length, 'transient decision or error recorded');
+      if (failures.length) save(join(events, 'failures.json'), failures);
+    } catch { require(false, 'event failure inventory unavailable'); }
+    for (const log of ['desktop', 'service', 'admissions', 'launch']) {
+      try { keepFile(join(home, `${log}.jsonl`), join(events, `${log}.jsonl`)); }
+      catch { require(false, `could not retain ${log} log`); }
+    }
     try {
       const native = lines(join(home, 'launch.jsonl')).map(e => e.pid);
       result.exitCheck = await waitExited([desk?.ready?.pid, mcp?.pid, ...native]);
       result.cleanup &&= result.exitCheck.remaining.length === 0;
-      result.artifacts = copyApp(workspace, join(dir, 'app'));
-      keepFile(join(dir, 'app', 'REPORT.md'), join(dir, 'REPORT.md'));
-      for (const log of ['desktop', 'service', 'admissions', 'launch']) keepFile(join(home, `${log}.jsonl`), join(events, `${log}.jsonl`));
-      await rm(scratch, { recursive: true, force: true, maxRetries: 6 });
     } catch { result.cleanup = false; }
-    try { frame.finish(row); } catch { result.status = 'fail'; result.reason ??= 'contact sheet failed'; }
-    if (!result.cleanup) { result.status = 'fail'; result.reason ??= 'owned cleanup unconfirmed'; }
+    try {
+      const report = join(workspace, 'REPORT.md'), info = lstatSync(report, { throwIfNoEntry: false });
+      if (info) {
+        require(info.isFile() && info.size <= 32 * 1024 * 1024, 'Markdown report outside artifact policy');
+        if (info.isFile() && info.size <= 32 * 1024 * 1024) keepFile(report, join(dir, 'REPORT.md'));
+      }
+    } catch { require(false, 'could not retain Markdown report'); }
+    try { result.artifacts = copyApp(workspace, join(dir, 'app')); }
+    catch (e) { require(false, e instanceof AuditFailure ? e.message : 'could not retain all app artifacts'); }
+    await rm(scratch, { recursive: true, force: true, maxRetries: 6 }).catch(() => { result.cleanup = false; require(false, 'scratch cleanup failed'); });
+    try { frame.finish(row); } catch { require(false, 'contact sheet failed'); }
+    require(result.cleanup, 'owned cleanup unconfirmed');
+    if (result.errors.length) {
+      result.status = 'fail';
+      [result.reason] = result.errors;
+      rec('failed', { errors: result.errors });
+    }
     result.elapsedMs = Math.round(performance.now() - start);
     save(join(dir, 'result.json'), result);
     writeFileSync(join(dir, 'verdict.md'), `# ${row.id}\n\nMachine: **${result.status}**${result.reason ? ` — ${result.reason}` : ''}.\n\nIndependent visual verdict pending or unreviewable. Inspect [original frame index](frames.md), [machine result](result.json) and [events](events/). Never count a rehearsal image as a hosted capture.\n`);
