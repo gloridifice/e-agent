@@ -202,7 +202,17 @@ pub(crate) fn native_fact(
         return;
     }
     let kind = match event {
-        Ready(_) => "native_ready",
+        Ready(capabilities) => {
+            voxel(
+                "native_startup_evidence",
+                json!({
+                    "binding": binding,
+                    "fullAccessConfirmed": capabilities.full_access,
+                    "hostToolsAvailable": matches!(capabilities.host_tools, e_runtime::Support::Available { .. }),
+                }),
+            );
+            "native_ready"
+        }
         WorkspaceTrustRequired => "native_trust_required",
         Error(_) => "native_error",
         Agent(AgentEvent::Session(SessionEvent::Attached(_))) => "native_attached",
@@ -213,6 +223,15 @@ pub(crate) fn native_fact(
         Agent(AgentEvent::Interaction(I::PromptSettlement {
             confirmed: true, ..
         })) => "native_prompt_settled",
+        Agent(AgentEvent::Interaction(I::Error { code, .. }))
+            if code == crate::backends::REVIEW_DECLINED =>
+        {
+            voxel(
+                "native_review_declined",
+                (binding, operation.map(|id| id.0)),
+            );
+            "native_error"
+        }
         Agent(AgentEvent::Interaction(I::PromptRejected { .. } | I::Error { .. })) => {
             "native_error"
         }

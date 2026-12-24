@@ -234,6 +234,11 @@ impl Actor {
                 return Ok(());
             }
         }
+        #[cfg(feature = "acceptance")]
+        let tool_decision = match &request {
+            AgentRequest::DecideApproval { decision, .. } => Some(*decision),
+            _ => None,
+        };
         self.bindings
             .worker()
             .context("Missing decision worker")?
@@ -247,6 +252,19 @@ impl Actor {
                 Some(auth),
                 None,
             )?;
+        #[cfg(feature = "acceptance")]
+        if let Some(decision) = tool_decision {
+            crate::acceptance::voxel(
+                "broker_answer_submitted",
+                (
+                    k.owner.binding,
+                    k.owner.operation.0,
+                    operation.0,
+                    automatic,
+                    decision,
+                ),
+            );
+        }
         review.answer = Some(Answer {
             operation,
             revoke,
