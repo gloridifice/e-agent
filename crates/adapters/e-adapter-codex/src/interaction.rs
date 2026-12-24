@@ -9,8 +9,16 @@ use e_runtime::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(crate) mod mcp;
+
+pub(crate) enum Approval {
+    Once,
+    Turn(Value),
+    Mcp,
+}
+
 pub(crate) enum Kind {
-    Approval(Option<Value>),
+    Approval(Approval),
     Questions(Vec<NativeQuestion>),
 }
 
@@ -33,6 +41,36 @@ struct NativeOption {
     description: String,
 }
 
+fn command_kind(params: &Value) -> Option<&str> {
+    let kind = optional_text(params, "kind")?.unwrap_or("command");
+    if !super::protocol::valid_id(kind)
+        || optional_text(params, "cwd")?.is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute())
+        || optional_text(params, "command")?.is_some_and(|line| line.trim().is_empty())
+        || !params["commandActions"].is_null() && !params["commandActions"].is_array()
+        || !params["proposedExecpolicyAmendment"].is_null()
+            && !params["proposedExecpolicyAmendment"]
+                .as_array()?
+                .iter()
+                .all(Value::is_string)
+        || !params["proposedNetworkPolicyAmendments"].is_null()
+            && !params["proposedNetworkPolicyAmendments"].is_array()
+    {
+        return None;
+    }
+    // Unknown kinds require an explicit one-time choice. Never select a rule.
+    let decisions = &params["availableDecisions"];
+    if decisions.is_null() {
+        return matches!(kind, "command" | "humanCommand" | "writeStdin").then_some(kind);
+    }
+    (decisions
+        .as_array()?
+        .iter()
+        .filter(|v| *v == "accept")
+        .count()
+        == 1)
+        .then_some(kind)
+}
+
 pub(crate) fn one_time_callback(
     method: &str,
     params: &Value,
@@ -46,38 +84,7 @@ pub(crate) fn one_time_callback(
     }
     let (action, capability, label, allowed_extras): (_, _, _, &[_]) = match method {
         "item/commandExecution/requestApproval" => {
-            let kind = optional_text(params, "kind")?.unwrap_or("command");
-            if !super::protocol::valid_id(kind)
-                || optional_text(params, "approvalId")?
-                    .is_some_and(|id| !super::protocol::valid_id(id))
-                || optional_text(params, "cwd")?
-                    .is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute())
-                || optional_text(params, "command")?.is_some_and(|line| line.trim().is_empty())
-                || supplied("commandActions") && !params["commandActions"].is_array()
-                || supplied("proposedExecpolicyAmendment")
-                    && !params["proposedExecpolicyAmendment"]
-                        .as_array()?
-                        .iter()
-                        .all(Value::is_string)
-                || supplied("proposedNetworkPolicyAmendments")
-                    && !params["proposedNetworkPolicyAmendments"].is_array()
-            {
-                return None;
-            }
-            // Unknown operation kinds qualify only with Codex's explicit one-time choice.
-            if supplied("availableDecisions") {
-                if params["availableDecisions"]
-                    .as_array()?
-                    .iter()
-                    .filter(|v| v.as_str() == Some("accept"))
-                    .count()
-                    != 1
-                {
-                    return None;
-                }
-            } else if kind != "command" {
-                return None;
-            }
+            command_kind(params)?;
             (
                 ApprovalAction::Command,
                 ToolCapability::Command,
@@ -91,11 +98,25 @@ pub(crate) fn one_time_callback(
                     "commandActions",
                     "availableDecisions",
                     "additionalPermissions",
+                    "networkApprovalContext",
                     "proposedExecpolicyAmendment",
                     "proposedNetworkPolicyAmendments",
                 ],
             )
         }
+        mcp::METHOD => (
+            ApprovalAction::Permission,
+            ToolCapability::Generic,
+            "Codex one-time MCP tool request",
+            &[
+                "mode",
+                "serverName",
+                "environmentId",
+                "message",
+                "_meta",
+                "requestedSchema",
+            ],
+        ),
         "item/fileChange/requestApproval" if !supplied("grantRoot") => (
             ApprovalAction::FileChange,
             ToolCapability::Edit,
@@ -114,12 +135,6 @@ pub(crate) fn one_time_callback(
     }) {
         return None;
     }
-    if params
-        .get("startedAtMs")
-        .is_some_and(|v| !v.is_null() && !v.is_u64())
-    {
-        return None;
-    }
     // Opaque callbacks are never offered for a controller to approve blindly.
     // The existing broker accepts this evidence only at Full, or sends a denial.
     let mut fields = Vec::new();
@@ -132,6 +147,28 @@ pub(crate) fn one_time_callback(
             }
             fields.push(field(name, text));
         }
+    }
+    if method == mcp::METHOD {
+        let meta = &params["_meta"];
+        fields.push(field("Server", params["serverName"].as_str()?));
+        fields.push(field("Tool", meta["tool_name"].as_str()?));
+        fields.push(field("Arguments", &meta["tool_params"].to_string()));
+        fields.push(field("Message", params["message"].as_str()?));
+    }
+    if supplied("networkApprovalContext") {
+        let network = &params["networkApprovalContext"];
+        let host = network["host"].as_str()?;
+        if network.as_object()?.len() != 2
+            || host.trim().is_empty()
+            || host.chars().any(char::is_whitespace)
+            || !matches!(
+                network["protocol"].as_str()?,
+                "http" | "https" | "socks5Tcp" | "socks5Udp"
+            )
+        {
+            return None;
+        }
+        fields.push(field("Network host", host));
     }
     if supplied("additionalPermissions") {
         // Accept the current command, never the proposed rule or a grant for
@@ -156,7 +193,11 @@ pub(crate) fn one_time_callback(
         "One-time native request; detailed review unavailable",
     )];
     Some((
-        Kind::Approval(None),
+        Kind::Approval(if method == mcp::METHOD {
+            Approval::Mcp
+        } else {
+            Approval::Once
+        }),
         InteractionEvent::Approval {
             id: local_id.into(),
             capability,
@@ -212,35 +253,18 @@ pub(crate) fn present(
             {
                 return None;
             }
-            let mut grant = None;
+            let mut grant = Approval::Once;
             use super::permission::CodexRequest;
             use e_agent_adapter::permission::Handler;
             let (request, action, capability, scope, label, fields) = match method {
                 "item/commandExecution/requestApproval" => {
                     let command = params.get("command")?.as_str()?;
                     let cwd = optional_text(params, "cwd")?;
-                    if optional_text(params, "kind")?.unwrap_or("command") != "command"
-                        || optional_text(params, "approvalId")?
-                            .is_some_and(|id| !super::protocol::valid_id(id))
-                        || (present("proposedExecpolicyAmendment")
-                            && !params["proposedExecpolicyAmendment"]
-                                .as_array()?
-                                .iter()
-                                .all(Value::is_string))
+                    if command_kind(params)? != "command"
                         || (present("proposedNetworkPolicyAmendments")
                             && !params["proposedNetworkPolicyAmendments"]
                                 .as_array()?
                                 .is_empty())
-                        || (present("availableDecisions")
-                            && params
-                                .get("availableDecisions")?
-                                .as_array()?
-                                .iter()
-                                .filter(|v| v.as_str() == Some("accept"))
-                                .count()
-                                != 1)
-                        || command.trim().is_empty()
-                        || cwd.is_some_and(|dir| !std::path::Path::new(dir).is_absolute())
                     {
                         return None;
                     }
@@ -279,8 +303,10 @@ pub(crate) fn present(
                     }
                     let permissions = params.get("permissions")?;
                     let mut fields = vec![field("Working directory", cwd)];
-                    permission_fields(permissions, &mut fields)?;
-                    grant = Some(permissions.clone());
+                    if !permission_fields(permissions, &mut fields)? {
+                        return None;
+                    }
+                    grant = Approval::Turn(permissions.clone());
                     (
                         CodexRequest::TurnGrant,
                         ApprovalAction::Permission,
@@ -433,17 +459,21 @@ pub(crate) fn file_fields(item: &Value) -> Option<Vec<ApprovalField>> {
     Some(fields)
 }
 
-fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Option<()> {
+fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Option<bool> {
     let mut grants_access = false;
     for (key, value) in permissions.as_object()? {
         if value.is_null() {
             continue;
         }
         match key.as_str() {
-            "network" if value.as_object()?.len() == 1 && value.get("enabled")?.as_bool()? => {
-                grants_access = true;
-                fields.push(field("Network", "Enable network access"))
-            }
+            "network" if value.as_object()?.len() == 1 => match value.get("enabled")? {
+                Value::Bool(true) => {
+                    grants_access = true;
+                    fields.push(field("Network", "Enable network access"));
+                }
+                Value::Bool(false) | Value::Null => {}
+                _ => return None,
+            },
             "fileSystem" => {
                 for (key, value) in value.as_object()? {
                     if value.is_null() {
@@ -493,7 +523,7 @@ fn permission_fields(permissions: &Value, fields: &mut Vec<ApprovalField>) -> Op
             _ => return None,
         }
     }
-    grants_access.then_some(())
+    Some(grants_access)
 }
 
 fn describe_path(path: &Value) -> Option<(&'static str, String)> {
@@ -534,13 +564,14 @@ fn describe_path(path: &Value) -> Option<(&'static str, String)> {
     }
 }
 
-pub(crate) fn approval_response(grant: &Option<Value>, decision: ApprovalDecision) -> Value {
+pub(crate) fn approval_response(grant: &Approval, decision: ApprovalDecision) -> Value {
     let allow = decision == ApprovalDecision::Approve;
     match grant {
-        Some(permissions) => {
+        Approval::Turn(permissions) => {
             json!({"permissions": if allow { permissions.clone() } else { json!({}) }, "scope":"turn"})
         }
-        None => json!({"decision":if allow {"accept"} else {"decline"}}),
+        Approval::Once => json!({"decision":if allow {"accept"} else {"decline"}}),
+        Approval::Mcp => mcp::response(allow),
     }
 }
 
@@ -550,6 +581,7 @@ pub(crate) fn refusal_result(method: &str) -> Option<Value> {
             json!({"decision":"decline"})
         }
         "item/permissions/requestApproval" => json!({"permissions":{},"scope":"turn"}),
+        mcp::METHOD => mcp::response(false),
         "item/tool/requestUserInput" => json!({"answers":{}}),
         "item/tool/call" => {
             json!({"contentItems":[{"type":"inputText","text":"Host tool is not registered for this binding"}],"success":false})

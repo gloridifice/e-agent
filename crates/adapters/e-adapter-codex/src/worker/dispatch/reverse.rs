@@ -17,6 +17,8 @@ pub(super) struct Reviews {
     pending: VecDeque<Review>,
     negatives: HashMap<u64, Negative>,
     patches: HashMap<String, Vec<ApprovalField>>,
+    mcp: interaction::mcp::Calls,
+    approval_ids: HashSet<String>,
 }
 
 struct Review {
@@ -79,6 +81,28 @@ impl Reviews {
         }
         self.serial += 1; // bounded by MAX_CALLS; tokens are never reused
         Ok(self.serial)
+    }
+
+    fn claim_item(&mut self, method: &str, params: &Value, full: bool) -> Option<String> {
+        if !params["startedAtMs"].is_null() && !params["startedAtMs"].is_u64() {
+            return None;
+        }
+        if method == interaction::mcp::METHOD {
+            return full.then(|| self.mcp.claim(params)).flatten();
+        }
+        let item = params["itemId"]
+            .as_str()
+            .filter(|s| protocol::valid_id(s))?;
+        if method == "item/commandExecution/requestApproval" && !params["approvalId"].is_null() {
+            // Subcommands and stdin can share an item but not an approval ID.
+            let id = params["approvalId"]
+                .as_str()
+                .filter(|s| protocol::valid_id(s))?;
+            if !self.approval_ids.insert(id.into()) {
+                return None;
+            }
+        }
+        Some(item.into())
     }
 
     fn decline(&mut self, token: u64, id: &Id, method: &str, params: &Value) -> Result<Effect> {
@@ -157,6 +181,9 @@ impl Reviews {
         completed: bool,
         stopping: bool,
     ) -> sdk::Effects {
+        if completed || value_size(&item["arguments"]) <= MAX_REVIEW_PAYLOAD {
+            self.mcp.observe(id, item, completed);
+        }
         if completed {
             self.patches.remove(id);
             self.withdraw("item ended", !stopping, |r| {
@@ -174,6 +201,8 @@ impl Reviews {
 
     pub(super) fn turn_ended(&mut self, owner: Attempt, stopped: bool) -> sdk::Effects {
         self.patches.clear();
+        self.mcp = Default::default();
+        self.approval_ids.clear();
         self.withdraw(
             if stopped { "interrupted" } else { "turn ended" },
             false,
@@ -274,7 +303,6 @@ pub(super) fn receive(
     };
     let token = runs.reviews.reserve_call(id)?;
     let active = runs.reverse_owner(session, view, params);
-    let item = params["itemId"].as_str().filter(|s| protocol::valid_id(s));
     if let Some((owner, native_auto)) = active.filter(|_| {
         !view.stopping()
             && session.sandbox.is_none()
@@ -282,13 +310,15 @@ pub(super) fn receive(
             && runs.reviews.pending.len() < MAX_REVIEWS
             && value_size(params) <= MAX_REVIEW_PAYLOAD
     }) {
+        let full = session.level() == Some(PermissionLevel::Full);
+        let item = runs.reviews.claim_item(method, params, full);
         if let Some(item) = item.filter(|id| !runs.completed_item(id)) {
             let request = format!("codex-{token}");
             let key = ApprovalKey {
                 binding: owner.binding,
                 request_id: request.clone(),
             };
-            let fields = runs.reviews.patches.get(item).map(Vec::as_slice);
+            let fields = runs.reviews.patches.get(&item).map(Vec::as_slice);
             if let Some((kind, mut event)) = interaction::present(
                 method,
                 params,
@@ -299,17 +329,16 @@ pub(super) fn receive(
                 session.local_environment,
             )
             .or_else(|| {
-                (session.level() == Some(PermissionLevel::Full))
-                    .then(|| {
-                        interaction::one_time_callback(
-                            method,
-                            params,
-                            &request,
-                            key,
-                            session.local_environment,
-                        )
-                    })
-                    .flatten()
+                full.then(|| {
+                    interaction::one_time_callback(
+                        method,
+                        params,
+                        &request,
+                        key,
+                        session.local_environment,
+                    )
+                })
+                .flatten()
             }) {
                 let mut full_only = false;
                 if let InteractionEvent::Approval {
@@ -344,7 +373,7 @@ pub(super) fn receive(
                     token,
                     wire_id: id.clone(),
                     decision,
-                    item: item.into(),
+                    item,
                     kind,
                     event,
                     visible,
