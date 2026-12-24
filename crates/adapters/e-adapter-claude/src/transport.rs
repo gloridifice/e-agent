@@ -183,8 +183,9 @@ impl Transport {
             .then(|| e_agent_adapter::acceptance::playwright_url(cwd))
             .flatten()
         {
+            let name = e_agent_adapter::acceptance::PLAYWRIGHT_SERVER;
             cmd.arg("--mcp-config")
-                .arg(json!({"mcpServers":{"playwright":{"type":"http","url":url}}}).to_string());
+                .arg(json!({"mcpServers":{(name):{"type":"http","url":url}}}).to_string());
         }
         if let Some(model) = model {
             cmd.arg(format!("--model={model}"));

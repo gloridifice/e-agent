@@ -215,11 +215,14 @@ pub(crate) async fn launch_command(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
-    if let Some(config) = (options.execution == ExecutionBoundary::Native)
-        .then(|| e_agent_adapter::acceptance::pi_config(&options.cwd))
+    if let Some(extension) = (options.execution == ExecutionBoundary::Native)
+        .then(|| e_agent_adapter::acceptance::pi_mcp_extension(&options.cwd))
         .flatten()
     {
-        command.arg("--mcp-config").arg(config);
+        // Explicit host extensions (including the permission hook) remain loaded.
+        command
+            .args(["--no-extensions", "--extension"])
+            .arg(extension);
     }
     command
         .env_remove(APP_BRIDGE_URL)

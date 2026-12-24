@@ -89,8 +89,10 @@ pub async fn inspect_model() -> Result<()> {
         .flatten();
     if let Some(workspace) = voxel.as_deref() {
         ensure!(
-            backend != BackendId::Cursor && cursor_workspace.is_none(),
-            "do not open a Cursor QA workspace during preflight"
+            cursor_workspace.is_none()
+                && env::var_os("EAGENT_VOXEL_IDLE_DIR").as_deref()
+                    == workspace.parent().map(Path::as_os_str),
+            "inspect only the separately allocated idle QA directory"
         );
         case_root(workspace)?;
         ensure!(
@@ -105,6 +107,10 @@ pub async fn inspect_model() -> Result<()> {
     let result = match e_server::acceptance::inspect_session(cwd, route, switch_to).await {
         Ok(observed) => {
             let mut data = json!({"models":models(&observed.providers),"current":observed.current,"switched":observed.switched});
+            if voxel.is_some() {
+                data["applicationTools"] = json!(observed.application_tools);
+                data["playwrightTools"] = json!(observed.playwright_tools);
+            }
             if backend == BackendId::Dsh && !observed.providers.is_empty() {
                 let state = Some(temp.path().join("state"));
                 CatalogRefresh::new(state.clone())

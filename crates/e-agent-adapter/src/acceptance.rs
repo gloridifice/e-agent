@@ -1,5 +1,7 @@
 //! Loopback-only external MCP registration for the opt-in Windows QA build.
 use serde_json::{json, Value};
+
+pub const PLAYWRIGHT_SERVER: &str = "e_voxel_playwright";
 use std::{
     env,
     path::{Path, PathBuf},
@@ -32,12 +34,12 @@ pub fn playwright_url(cwd: &Path) -> Option<String> {
 }
 
 pub fn playwright_acp(cwd: &Path) -> Option<Value> {
-    Some(json!({"type":"http", "name":"playwright", "url":playwright_url(cwd)?, "headers":[]}))
+    Some(json!({"type":"http", "name":PLAYWRIGHT_SERVER, "url":playwright_url(cwd)?, "headers":[]}))
 }
 
-pub fn pi_config(cwd: &Path) -> Option<PathBuf> {
+pub fn pi_mcp_extension(cwd: &Path) -> Option<PathBuf> {
     playwright_url(cwd)?;
-    let file = workspace(cwd)?.parent()?.join("pi-mcp.json");
+    let file = workspace(cwd)?.parent()?.join("pi-voxel-mcp.mjs");
     file.is_file().then_some(file)
 }
 

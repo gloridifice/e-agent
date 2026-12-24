@@ -165,8 +165,11 @@ impl Actor {
             }
             #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
             if let Some(url) = e_agent_adapter::acceptance::playwright_url(&launch.cwd) {
-                params["config"]["mcp_servers.playwright"] =
-                    json!({"url":url,"tool_timeout_sec":60});
+                let key = format!(
+                    "mcp_servers.{}",
+                    e_agent_adapter::acceptance::PLAYWRIGHT_SERVER
+                );
+                params["config"][key] = json!({"url":url,"tool_timeout_sec":60});
             }
             if let Some(mcp) = &launch.host_mcp {
                 params["config"]["mcp_servers.e-agent"] = json!({

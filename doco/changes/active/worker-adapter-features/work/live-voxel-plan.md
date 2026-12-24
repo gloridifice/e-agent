@@ -1,6 +1,6 @@
 # Proposed live Desktop and Playwright MCP audit
 
-**Scope authorized; hosted sends not started.** This plan is separate from the no-cost S01–S25 audit. The dedicated debug runner now has a prompt-free setup and a no-cost Desktop rehearsal; see [runner handoff](live-voxel-preflight.md). Neither a detached MCP listing nor a rehearsal is hosted acceptance. Test only the six requested routes; no default or alternative on mismatch.
+This plan is separate from the no-cost S01–S25 audit. Antigravity and DSH used their one hosted attempt each; both failed. Keep those claims and evidence unchanged. The other four rows are tracked separately in the [runner handoff](live-voxel-preflight.md). Neither a detached MCP listing nor a rehearsal is hosted acceptance. Test only the requested routes; no default or alternative on mismatch.
 
 ## Scope to authorize
 
@@ -27,12 +27,12 @@ Use **Microsoft Playwright MCP**, with a pinned local executable and verified br
 
 | Agent | Candidate injection outside the game workspace | What must be demonstrated before enabling a paid row |
 | --- | --- | --- |
-| Pi | Native RPC `--mcp-config` scoped to the installed MCP extension and audit workspace. | The active extension writes a metadata cache in the authenticated profile. Do not run it there; require a genuinely disposable authenticated profile or a supported cache-location override. |
-| Codex | An additional streamable HTTP entry in the App Server thread's configuration, preserving the e endpoint and managed policy. | Require the exact native route and Playwright server; no change to native requirements or sandbox. |
+| Pi | Native RPC with explicit e extensions and Pi's built-in MCP implementation. A disposable registration uses the official extension API, with no daily MCP configuration or third-party cache. | Require the exact route, native permission hook attachment and official MCP listing. Keep provider credentials under native ownership. |
+| Codex | A uniquely named streamable HTTP entry in the App Server thread's configuration, preserving the e endpoint and managed policy. Do not merge into the daily `playwright` entry. | Require the exact native route and Playwright server; no change to native requirements or sandbox. |
 | Antigravity | Additional HTTP MCP descriptor in ACP `session/new` when advertised. | Require exact combined ID and a successful listing; live parent must still prove personal OAuth, both tool servers and settlement. |
 | DSH | Additional HTTP descriptor in the installed CLI's ACP session when advertised. | Require the mounted model and effort, an actual MCP listing, then both servers in the live parent. Detached discovery is insufficient. |
-| Claude Code | Native `--mcp-config` on ordinary launches only; no `--strict-mcp-config`. | Require exact context-qualified route and both servers after the application helper registration. An idle route with a different ID is not a substitute. |
-| Cursor | Additional HTTP descriptor in the existing ACP handshake when advertised, on both the ordinary and product-owned trust retry legs. | Confirm native Auto label → ID in detached discovery. No probe may open a session in the final fresh workspace. Do not assume model-facing MCP exposure, grant trust or add a project MCP file. |
+| Claude Code | Native `--model` for the expressly requested ID and `--mcp-config` on scoped QA launches; do not replace native permissions or use `--strict-mcp-config`. | Require exact context-qualified native readback and both servers after the application helper registration. An idle route with a different ID is not a substitute. |
+| Cursor | Additional HTTP descriptor in the existing ACP handshake when advertised, on both the ordinary and product-owned trust retry legs. | Confirm native Auto label → ID in detached discovery. A separate disposable untrusted workspace may test idle refusal, never the final fresh workspace. Do not assume model-facing MCP exposure, grant trust or add a project MCP file. |
 
 For Cursor, allocate a unique canonical directory in an approved root, not below any trusted path, and verify it is empty before selection. Use the Desktop new-conversation UI to select that specific local directory as the same controller, select **Auto** and **Full access**, then submit the first and only prompt. Do not pre-trust, call any native manual trust command or add `--trust` from the runner. Evidence must show ordinary `session/new` was refused for the matching directory, that process cleaned up, e's scope revalidation and its own one trusted retry, exact route confirmation, and one admission of the original input. A ready session with no observed trust challenge cannot pass. Cursor may persist trust in the QA profile; confirm permission for that narrowly scoped effect. Never reuse a directory for a fresh trust attempt.
 

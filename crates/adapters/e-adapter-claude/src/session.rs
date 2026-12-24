@@ -141,15 +141,20 @@ pub(super) async fn run<T>(
         return Ok(());
     }
     let session = request_id()?;
+    // On the SDK catalog release, --model removes the user's custom default from initialize.
+    let explicit_model = !has_sdk_catalog(version);
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    let explicit_model = explicit_model
+        || (launch.execution == e_runtime::ExecutionBoundary::Native
+            && e_agent_adapter::acceptance::playwright_url(&launch.cwd).is_some());
     let mut pipe = Transport::open(
         &exe,
         &launch.cwd,
         &session,
-        // On the SDK catalog release, --model removes the user's custom default from initialize.
         launch
             .initial_route
             .as_ref()
-            .filter(|_| !has_sdk_catalog(version))
+            .filter(|_| explicit_model)
             .map(|m| m.model.as_str()),
         allowed_tools(launch.execution),
     )?;
@@ -202,6 +207,7 @@ async fn register<T>(
     session: &str,
     bridge: &e_agent_adapter::mcp::McpCandidate<T>,
     helper: super::StdioHelper,
+    _cwd: &std::path::Path,
 ) -> Result<HashSet<String>> {
     let rejected = || {
         error(
@@ -240,11 +246,23 @@ async fn register<T>(
         return Err(rejected());
     }
     let status = control(pipe, session, json!({"subtype":"mcp_status"})).await?;
-    let mut matches = status["mcpServers"]
-        .as_array()
-        .ok_or_else(rejected)?
-        .iter()
-        .filter(|s| s["name"] == host.name);
+    let servers = status["mcpServers"].as_array().ok_or_else(rejected)?;
+    #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
+    if e_agent_adapter::acceptance::playwright_url(_cwd).is_some()
+        && !servers.iter().any(|s| {
+            s["name"] == e_agent_adapter::acceptance::PLAYWRIGHT_SERVER
+                && s["status"] == "connected"
+                && s["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|t| t["name"] == "browser_navigate"))
+        })
+    {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Claude Code did not confirm concurrent Playwright MCP",
+        ));
+    }
+    let mut matches = servers.iter().filter(|s| s["name"] == host.name);
     let server = matches.next().ok_or_else(rejected)?;
     if matches.next().is_some() {
         return Err(rejected());
@@ -311,7 +329,7 @@ async fn ready<T>(
     if let Some((parent, descriptor)) = parent {
         let bridge = if managed {
             let bridge = parent.candidate().await?;
-            application = register(pipe, &session, &bridge, descriptor).await?;
+            application = register(pipe, &session, &bridge, descriptor, &launch.cwd).await?;
             Some(bridge)
         } else {
             None

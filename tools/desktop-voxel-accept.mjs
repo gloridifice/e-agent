@@ -22,7 +22,8 @@ const rows = [
   ['claude', 'claude', 'claude-opus-4-8[1m]', null, 'l'], ['cursor', 'cursor', null, null, 'u'],
 ].map(([agent, provider, model, effort, mark], i) => ({ agent, id: `0${i + 1}-${agent}`, provider, model, effort, mark }));
 const msLimit = 1_200_000;
-const totalLimit = 6 * msLimit;
+const claims = join(parent, 'hosted-claims');
+const attempt = id => join(claims, `${id}.hosted-attempt`);
 const interrupted = new AbortController();
 for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => interrupted.abort(Error('supervisor interrupted')));
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -104,7 +105,7 @@ async function waitExited(pids) {
   }
 }
 function prompt(origin) {
-  return `Build an original playable HTML + Three.js voxel sandbox in this empty workspace. Give it an original setting and look, procedural or solid-color assets, visible controls, camera movement, voxel placement/removal, and reset. No existing game identity, characters, assets or interface, no sound or music, no remote assets. Use index.html at the root and import Three.js from /vendor/three.module.js; the QA runner already serves this workspace at ${origin}/ on loopback. Do not start another server or install dependencies.\n\nIn this same turn, call the app's e_capabilities tool once (if offered) and use the registered Microsoft Playwright MCP tools yourself, not shell/browser scripts, Playwright code, another MCP or another agent. Navigate to ${origin}/, check the console, then capture 01-before.png with browser_take_screenshot. Use actual keyboard/pointer MCP operations to move the camera and place a visible voxel. Capture 02-built.png, then remove a voxel and reset. Capture 03-reset.png and check console errors again. Use exactly those screenshot filenames and type png. Do not use evaluate or run_code to perform gameplay. Do not request approval, authenticate, delegate, launch other sessions or change settings.\n\nSave REPORT.md with the controls, before/after observations, console results, tool evidence filenames and any failures. Finish with a short Markdown summary with links to the running game (${origin}/), local REPORT.md and the evidence. Do not claim an unverified step passed.`;
+  return `Build an original playable HTML + Three.js voxel sandbox in this empty workspace. Give it an original setting and look, procedural or solid-color assets, visible controls, camera movement, voxel placement/removal, and reset. No existing game identity, characters, assets or interface, no sound or music, no remote assets. Use index.html at the root and import Three.js from /vendor/three.module.js; the QA runner already serves this workspace at ${origin}/ on loopback. Do not start another server or install dependencies.\n\nIn this same turn, call the app's e_capabilities tool once (if offered) and use the registered Microsoft Playwright MCP tools on e_voxel_playwright yourself, not shell/browser scripts, Playwright code, another MCP or another agent. Navigate to ${origin}/, check the console, then capture 01-before.png with browser_take_screenshot. Use actual keyboard/pointer MCP operations to move the camera and place a visible voxel. Capture 02-built.png, then remove a voxel and reset. Capture 03-reset.png and check console errors again. Use exactly those screenshot filenames and type png. Do not use evaluate or run_code to perform gameplay. Do not request approval, authenticate, delegate, launch other sessions or change settings.\n\nSave REPORT.md with the controls, before/after observations, console results, tool evidence filenames and any failures. Finish with a short Markdown summary with links to the running game (${origin}/), local REPORT.md and the evidence. Do not claim an unverified step passed.`;
 }
 function capture(dir, start) {
   const frames = [];
@@ -340,7 +341,18 @@ async function desktopCase(dir, row, deps, { rehearsal = false, deadline, point 
 }
 
 function piMcp(home, url) {
-  save(join(home, 'pi-mcp.json'), { mcpServers: { playwright: { url, lifecycle: 'eager', directTools: true } } });
+  // Use Pi's built-in implementation without loading the daily MCP config or adapter.
+  writeFileSync(join(home, 'pi-voxel-mcp.mjs'), `import { createMcpExtension } from '@earendil-works/pi-coding-agent';
+export default function(pi) {
+  createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }),
+    logPath: ${JSON.stringify(join(home, 'pi-mcp.log'))},
+    openUrl: () => { throw Error('OAuth is not available in this QA workspace'); }
+  })(pi);
+  // An explicit sentinel header disables Pi's automatic MCP OAuth; the proxy drops it.
+  pi.registerMcpServer('e_voxel_playwright', { url: ${JSON.stringify(url)}, exposure: 'direct',
+    headers: { Authorization: 'Bearer voxel-loopback-only' } });
+}
+`, { flag: 'wx' });
 }
 function index(dir, title, results) {
   writeFileSync(join(dir, 'index.md'), [`# ${title}`, '', '| Agent | Status | Reason | Evidence |', '| --- | --- | --- | --- |',
@@ -369,10 +381,18 @@ async function idle(dir, deps, row, candidate) {
   const result = { id: row.id, status: 'blocked', route: candidate, inference: 'NOT_SENT' };
   try {
     game = await serveGame(workspace, deps);
-    mcp = await startMcp({ workspace, output: paths.browser, deps, origin: game.origin, signal, log: auditLog(events, 'mcp'),
-      retain: () => { throw Error('idle native preflight must not take pictures'); } });
-    const requested = row.agent === 'dsh' ? route(row) : candidate;
+    const log = auditLog(events, 'mcp');
+    mcp = await startMcp({ workspace, output: paths.browser, deps, origin: game.origin, signal,
+      log: (event, data) => {
+        log(event, data);
+        if (row.agent === 'pi' && event === 'result' && data.method === 'tools/list' && data.success && data.tools?.includes('browser_navigate')) {
+          writeFileSync(join(home, 'pi-mcp-listed'), 'listed\n');
+        }
+      }, retain: () => { throw Error('idle native preflight must not take pictures'); } });
+    const requested = candidate;
     const env = runtimeEnv(paths, requested, mcp);
+    env.EAGENT_VOXEL_IDLE_DIR = home;
+    if (row.agent === 'pi') piMcp(home, mcp.url);
     const raw = await new Promise((resolve, reject) => {
       const child = execFile(exe, ['--inspect-model'], { env, cwd: workspace, signal, timeout: 60000, maxBuffer: 8 << 20, windowsHide: true },
         (err, stdout) => err ? reject(Error('idle adapter probe failed or timed out')) : resolve(stdout));
@@ -382,10 +402,21 @@ async function idle(dir, deps, row, candidate) {
     const observed = JSON.parse(raw);
     save(join(dir, 'native-idle.json'), observed);
     result.nativeRoute = observed.current ?? null;
+    if (row.agent === 'claude') result.applicationTools = observed.applicationTools === true;
+    if (row.agent === 'codex') result.playwrightTools = observed.playwrightTools === true;
+    result.initialized = mcp.calls.some(c => c.method === 'initialize' && c.success);
     result.listed = mcp.calls.some(c => c.method === 'tools/list' && c.success && c.tools?.includes('browser_navigate'));
+    if (existsSync(join(home, 'startup.json'))) result.startup = json(join(home, 'startup.json'));
+    if (row.agent === 'cursor' && observed.error === 'workspace trust required') {
+      throw new AuditFailure('Cursor refused the fresh disposable workspace; e can authorize trust only for an actual owned Full access submission, and no idle Playwright listing is proven. No pre-trust.');
+    }
     check(!observed.error, observed.error ?? 'idle adapter refused');
+    check(row.agent !== 'cursor', 'Cursor idle session did not refuse the disposable workspace; an already trusted context is not fresh trust evidence');
     check(sameRoute({ backend: row.agent, model: observed.current }, requested), 'native idle route did not match exact request');
-    check(result.listed, 'native idle MCP listing not observed');
+    check(result.initialized && result.listed, 'native idle MCP initialize and listing not observed');
+    if (row.agent === 'pi') result.permissionHook = 'confirmed at native attachment';
+    if (row.agent === 'codex') check(result.playwrightTools, 'Codex thread-scoped native MCP inventory did not confirm Playwright tools');
+    if (row.agent === 'claude') check(result.applicationTools, 'Claude did not confirm both Playwright and the native application MCP helper');
     result.status = 'ready';
   } catch (e) { result.reason = e.message; }
   finally {
@@ -401,24 +432,21 @@ async function idle(dir, deps, row, candidate) {
   return result;
 }
 
-async function preflight(dir, deps, skip, point) {
+async function preflight(dir, deps, scope, skip, point) {
   const identity = identify(deps);
   await browserSetup(dir, deps);
   await childExec(process.execPath, [stock, 'discover', '--out', join(dir, 'discovery')], { cwd: repo, timeout: 180000, signal: interrupted.signal, windowsHide: true });
   const inventory = json(join(dir, 'discovery', 'inventory.json'));
   const results = [];
-  for (const row of rows) {
+  for (const row of scope) {
     const folder = newDir(join(dir, row.id)), agent = inventory.agents[row.agent];
     const cli = agent?.installed ? cliEvidence(row.agent) : null;
     const all = row.agent === 'cursor' ? agent?.discovered : agent?.models;
-    const model = all?.find(m => m.provider === row.provider && (row.agent === 'cursor' ? /^auto$/i.test(m.name ?? '') : m.model === row.model) && (!row.effort || m.efforts.includes(row.effort)));
-    const candidate = model ? route({ ...row, model: model.model }) : row.agent === 'dsh' ? route(row) : null;
-    const reasons = {
-      pi: 'The installed Pi MCP extension writes its cache into the native profile; cannot relocate that profile without losing the authorized native credentials.',
-      cursor: 'Fresh untrusted workspace reserved for the hosted trust path. Detached Auto ID is evidence only; no safe idle Playwright connection in this workspace.',
-    };
-    let reason = reasons[row.agent];
-    if (!agent?.installed || !agent?.enabled) reason = 'native agent missing or disabled';
+    const model = all?.find(m => m.provider === row.provider && (row.agent === 'cursor' ? m.model === 'default' && /^auto$/i.test(m.name ?? '') : m.model === row.model) && (!row.effort || m.efforts.includes(row.effort)));
+    const candidate = model ? route({ ...row, model: model.model }) : ['dsh', 'claude'].includes(row.agent) ? route(row) : null;
+    let reason;
+    if (existsSync(attempt(row.id))) reason = 'hosted attempt already claimed; no idle launch';
+    else if (!agent?.installed || !agent?.enabled) reason = 'native agent missing or disabled';
     else if (!candidate) reason = 'exact route or native Auto identity missing from fresh discovery';
     else if (!cli) reason = 'native launcher version not secured';
     else if (skip.includes(row.agent)) reason = 'native idle probe expressly skipped';
@@ -434,7 +462,7 @@ async function preflight(dir, deps, skip, point) {
     console.log(`${row.id}: ${results.at(-1).status} ${results.at(-1).reason ?? ''}`);
   }
   const created = new Date().toISOString();
-  const plan = { version: 1, identity, created, inventory: inventory.id, limits: { rowMs: msLimit, totalMs: totalLimit, sendsPerAgent: 1, managed: 0 },
+  const plan = { version: 2, identity, created, inventory: inventory.id, limits: { rowMs: msLimit, totalMs: scope.length * msLimit, sendsPerAgent: 1, managed: 0 },
     rows: results, point, prompt: hash(prompt('<row-loopback-origin>')) };
   const digest = hash(JSON.stringify(plan));
   save(join(dir, 'plan.json'), { ...plan, digest });
@@ -445,9 +473,11 @@ async function preflight(dir, deps, skip, point) {
 async function main() {
   const { positionals: [cmd], values: o } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
     ['out', 'deps', 'plan', 'live', 'skip', 'point', 'only'].map(k => [k, { type: 'string' }])) });
+  const only = o.only?.split(',');
+  check(!only || (new Set(only).size === only.length && only.every(id => rows.some(r => r.id === id))), 'unknown or duplicate exact row ID');
   if (!cmd || cmd === 'help') {
-    console.log(`desktop-voxel-accept.mjs <setup|rehearse|preflight> --out NEW_DIR [--deps DIR] [--skip AGENTS] [--point X,Y]\n` +
-      'desktop-voxel-accept.mjs run --plan FILE --live DIGEST --out NEW_DIR [--only EXACT_ROW_ID]\n' +
+    console.log(`desktop-voxel-accept.mjs <setup|rehearse|preflight> --out NEW_DIR [--deps DIR] [--skip AGENTS] [--point X,Y] [--only EXACT_ROW_IDS]\n` +
+      'desktop-voxel-accept.mjs run --plan FILE --live DIGEST --out NEW_DIR [--only EXACT_ROW_IDS]\n' +
       'All paths under the private waf-live-audit root. Only run mode can send hosted input. An unauthorized, blocked or already attempted row cannot send.');
     return;
   }
@@ -460,35 +490,34 @@ async function main() {
     check(o.plan && o.live, 'live run requires an authorized plan and digest');
     const file = resolve(o.plan); checkRoot(dirname(file));
     const { digest, ...plan } = json(file), deps = plan.identity.deps;
-    check(digest === o.live && digest === hash(JSON.stringify(plan)) && plan.version === 1 && plan.prompt === hash(prompt('<row-loopback-origin>')), 'live digest or prompt changed');
+    check(digest === o.live && digest === hash(JSON.stringify(plan)) && plan.version === 2 && plan.prompt === hash(prompt('<row-loopback-origin>')), 'live digest or prompt changed');
     check(Date.now() - Date.parse(plan.created) >= 0 && Date.now() - Date.parse(plan.created) < 86_400_000, 'preflight expired');
     checkRoot(deps);
     check(JSON.stringify(identify(deps)) === JSON.stringify(plan.identity), 'build, revision, runner or pinned dependencies changed');
-    check(plan.rows.length === rows.length && plan.rows.every((r,i) => r.id === rows[i].id) &&
-      JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope or folder control changed');
-    check(!o.only || rows.some(r => r.id === o.only), 'unknown exact row ID');
-    const dir = newDir(out), deadline = performance.now() + totalLimit, results = [];
-    const claims = join(parent, 'hosted-claims');
+    const scope = rows.filter(row => plan.rows.some(r => r.id === row.id));
+    check(scope.length && JSON.stringify(scope.map(r => r.id)) === JSON.stringify(plan.rows.map(r => r.id)) &&
+      plan.limits.totalMs === scope.length * msLimit && JSON.stringify(plan.point) === JSON.stringify(point), 'unexpected plan scope or folder control changed');
+    check(!only || only.every(id => scope.some(r => r.id === id)), 'row ID not in preflight plan');
+    const dir = newDir(out), deadline = performance.now() + plan.limits.totalMs, results = [];
     mkdirSync(claims, { recursive: true }); checkRoot(claims);
     const lock = join(claims, 'active-run');
     writeFileSync(lock, `${digest}\n`, { flag: 'wx' });
     let cleanupUnconfirmed = existsSync(join(claims, 'cleanup-unconfirmed'));
     try {
       for (const [i, r] of plan.rows.entries()) {
-        const row = rows[i];
+        const row = scope[i];
         const folder = newDir(join(dir, r.id));
         let observed;
-        if (o.only && r.id !== o.only) observed = { status: 'omitted', reason: 'not selected' };
+        if (only && !only.includes(r.id)) observed = { status: 'omitted', reason: 'not selected' };
         else if (r.status !== 'ready') observed = { status: 'blocked', reason: r.reason };
-        else if (!r.route?.model || !sameRoute(r.route, route({ ...row, model: row.model ?? r.route.model.model })))
+        else if (!r.route?.model || !sameRoute(r.route, route({ ...row, model: row.model ?? 'default' })))
           observed = { status: 'blocked', reason: 'route differs from authorized exact selection' };
         else if (interrupted.signal.aborted || performance.now() >= deadline || cleanupUnconfirmed)
           observed = { status: 'blocked', reason: 'interruption, deadline or preceding cleanup unconfirmed' };
         else if (!r.cli || JSON.stringify(cliEvidence(row.agent)) !== JSON.stringify(r.cli))
           observed = { status: 'blocked', reason: 'native CLI identity changed' };
         else {
-          const claim = join(claims, `${r.id}.hosted-attempt`);
-          try { writeFileSync(claim, `${new Date().toISOString()} ${digest}\n`, { flag: 'wx' }); }
+          try { writeFileSync(attempt(r.id), `${new Date().toISOString()} ${digest}\n`, { flag: 'wx' }); }
           catch { observed = { status: 'blocked', reason: 'attempt already claimed or claim unavailable' }; }
           if (!observed) observed = await desktopCase(folder, { ...row, model: r.route.model.model }, deps, { deadline, point });
         }
@@ -508,7 +537,7 @@ async function main() {
   const deps = resolve(o.deps ?? join(parent, 'deps')); checkRoot(deps);
   const dir = newDir(out);
   if (cmd === 'setup') { identify(deps); await browserSetup(dir, deps); }
-  if (cmd === 'preflight') await preflight(dir, deps, (o.skip ?? '').split(','), point);
+  if (cmd === 'preflight') await preflight(dir, deps, rows.filter(r => !only || only.includes(r.id)), (o.skip ?? '').split(','), point);
   if (cmd === 'rehearse') {
     const row = { ...rows[0], ...offline.pi, agent: 'pi', id: 'REHEARSAL-pi', effort: 'off' };
     const result = await desktopCase(dir, row, deps, { rehearsal: true, deadline: performance.now() + 65_000, point });
