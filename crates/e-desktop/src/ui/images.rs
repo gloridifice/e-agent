@@ -1,4 +1,5 @@
 use super::*;
+use e_native_ui::components::motion::scalar_when;
 pub(super) mod deck;
 mod gallery;
 mod remote;
@@ -185,7 +186,90 @@ pub(crate) struct Viewer {
     name: String,
     picture: Entity<Picture>,
     zoom: Option<f32>,
+    animate_zoom: bool,
+    // Offset from the viewport center in unscaled image units.
+    pan: Point<Pixels>,
+    drag_at: Option<Point<Pixels>>,
     previous: Option<FocusHandle>,
+}
+
+#[derive(Clone, Copy)]
+struct ImageViewport {
+    image: Size<Pixels>,
+    viewport: Size<Pixels>,
+    fit: f32,
+}
+
+impl ImageViewport {
+    fn new(image: Size<Pixels>, viewport: Size<Pixels>) -> Self {
+        let fit = (viewport.width / image.width)
+            .min(viewport.height / image.height)
+            .min(1.);
+        Self {
+            image,
+            viewport,
+            fit,
+        }
+    }
+
+    fn pan_limit(self, scale: f32) -> Point<Pixels> {
+        point(
+            ((self.image.width - self.viewport.width / scale) / 2.).max(px(0.)),
+            ((self.image.height - self.viewport.height / scale) / 2.).max(px(0.)),
+        )
+    }
+
+    fn clamp_pan(self, pan: Point<Pixels>, scale: f32) -> Point<Pixels> {
+        let limit = self.pan_limit(scale);
+        point(
+            pan.x.clamp(-limit.x, limit.x),
+            pan.y.clamp(-limit.y, limit.y),
+        )
+    }
+}
+
+impl Viewer {
+    fn input_scale(&self, view: ImageViewport, painted_scale: f32) -> f32 {
+        if self.animate_zoom {
+            painted_scale
+        } else {
+            self.zoom.unwrap_or(view.fit)
+        }
+    }
+
+    fn set_zoom(
+        &mut self,
+        view: ImageViewport,
+        painted_scale: f32,
+        level: Option<f32>,
+        animate: bool,
+    ) {
+        let current = self.input_scale(view, painted_scale);
+        self.zoom = level.map(|level| level.clamp(view.fit.min(0.05), 8.));
+        self.pan = self.zoom.map_or(Point::default(), |target| {
+            view.clamp_pan(
+                self.pan,
+                if animate {
+                    current
+                } else {
+                    current.min(target)
+                },
+            )
+        });
+        self.animate_zoom = animate;
+    }
+
+    fn pan_by(&mut self, view: ImageViewport, painted_scale: f32, delta: Point<Pixels>) -> bool {
+        let scale = self.input_scale(view, painted_scale);
+        let old = view.clamp_pan(self.pan, scale);
+        self.pan = view.clamp_pan(old + delta / scale, scale);
+        if self.pan == old {
+            return false;
+        }
+        self.zoom = Some(scale);
+        self.animate_zoom = false;
+        true
+    }
 }
 
 fn encode_png(image: DynamicImage) -> Option<Vec<u8>> {
@@ -380,6 +464,9 @@ impl Desktop {
             name,
             picture,
             zoom: None,
+            animate_zoom: false,
+            pan: Point::default(),
+            drag_at: None,
             previous: w.focused(cx),
         });
         w.focus(&self.focus, cx);
@@ -391,6 +478,12 @@ impl Desktop {
             w.focus(&previous, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn cancel_image_drag(&mut self) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.drag_at = None;
+        }
     }
 
     pub(super) fn image_overlay(&self, w: &mut Window, cx: &Cx) -> Option<Div> {
@@ -422,26 +515,43 @@ impl Desktop {
             );
         let body = div()
             .id("image-viewport")
+            .relative()
             .min_h_0()
             .flex_1()
+            .overflow_hidden()
             .when(active, |v| {
-                v.overflow_scroll().on_click(click(cx, Self::close_image))
-            })
-            .when(!active, |v| v.overflow_hidden());
+                v.on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
+                    if let ClickEvent::Mouse(event) = event
+                        && (event.up.position - event.down.position).magnitude() <= 4.
+                    {
+                        s.close_image(w, cx);
+                    }
+                }))
+            });
         let body = if let Picture::Ready(image) = picture {
             let viewport = w.viewport_size();
-            let size = image.size(0).map(|d| px(d.0 as f32 / w.scale_factor()));
-            let fit = (viewport.width / size.width)
-                .min((viewport.height - px(BAR_HEIGHT)).max(px(1.)) / size.height)
-                .min(1.);
-            let zoom = viewer.zoom.unwrap_or(fit);
+            let view = ImageViewport::new(
+                image.size(0).map(|d| px(d.0 as f32 / w.scale_factor())),
+                size(
+                    viewport.width,
+                    (viewport.height - px(BAR_HEIGHT)).max(px(1.)),
+                ),
+            );
+            let zoom = viewer.zoom.unwrap_or(view.fit);
             let scale = w.with_element_namespace(format!("image-zoom:{viewport:?}"), |w| {
-                effects::scalar(("scale", viewer.picture.entity_id()), zoom, 150., w, cx)
+                scalar_when(
+                    ("scale", viewer.picture.entity_id()),
+                    zoom,
+                    150.,
+                    viewer.animate_zoom,
+                    w,
+                    cx,
+                )
             });
             let set_zoom = |level| {
                 click(cx, move |s, _, _| {
                     if let Some(viewer) = &mut s.viewer {
-                        viewer.zoom = level;
+                        viewer.set_zoom(view, scale, level, true);
                     }
                 })
             };
@@ -451,7 +561,7 @@ impl Desktop {
                         ghost_button(w, cx, "image-out")
                             .aria_label(tr("缩小", "Zoom out"))
                             .child(glyph(Glyph::Minus, 15.))
-                            .on_click(set_zoom(Some((zoom / 1.25).max(fit.min(0.05))))),
+                            .on_click(set_zoom(Some(zoom / 1.25))),
                     )
                     .child(
                         row()
@@ -462,10 +572,9 @@ impl Desktop {
                     )
                     .child(
                         ghost_button(w, cx, "image-in")
-                            .debug_selector(|| "image-in".into())
                             .aria_label(tr("放大", "Zoom in"))
                             .child(glyph(Glyph::Plus, 15.))
-                            .on_click(set_zoom(Some((zoom * 1.25).min(8.)))),
+                            .on_click(set_zoom(Some(zoom * 1.25))),
                     )
                     .child(
                         ghost_button(w, cx, "image-fit")
@@ -478,47 +587,104 @@ impl Desktop {
                             .on_click(set_zoom(Some(1.))),
                     );
             }
-            #[cfg(target_os = "macos")]
             let body = body.when(active, |body| {
-                body.on_pinch(cx.listener(move |s, e: &PinchEvent, _, cx| {
+                let on_move = cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                    if let Some(viewer) = &mut s.viewer
+                        && let Some(last) = viewer.drag_at.take()
+                        && e.dragging()
+                    {
+                        viewer.drag_at = Some(e.position);
+                        if viewer.pan_by(view, scale, e.position - last) {
+                            cx.notify();
+                        }
+                    }
+                });
+                let on_up = cx.listener(|s, _: &MouseUpEvent, _, _| s.cancel_image_drag());
+                body.on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                    cx.stop_propagation();
                     if let Some(viewer) = &mut s.viewer {
-                        let level = viewer.zoom.unwrap_or(fit) * (1. + e.delta);
-                        viewer.zoom = Some(level.clamp(fit.min(0.05), 8.));
-                        cx.stop_propagation();
+                        match e.delta {
+                            ScrollDelta::Lines(delta) if delta.y != 0. => {
+                                let level =
+                                    viewer.input_scale(view, scale) * 1.25_f32.powf(delta.y / 3.);
+                                viewer.set_zoom(view, scale, Some(level), false);
+                                cx.notify();
+                            }
+                            ScrollDelta::Pixels(delta) if viewer.pan_by(view, scale, delta) => {
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }
+                }))
+                .on_pinch(cx.listener(move |s, e: &PinchEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(viewer) = &mut s.viewer
+                        && e.delta != 0.
+                    {
+                        let level = viewer.input_scale(view, scale) * (1. + e.delta);
+                        viewer.set_zoom(view, scale, Some(level), false);
                         cx.notify();
                     }
                 }))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, w, _| {
+                            // A drag can leave the picture and viewport before its release.
+                            w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                                if phase.capture() {
+                                    on_move(e, w, cx);
+                                }
+                            });
+                            w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                                if phase.capture() && e.button == MouseButton::Left {
+                                    on_up(e, w, cx);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
             });
+            let pan = view.clamp_pan(viewer.pan, scale) * scale;
+            let displayed = view.image.map(|side| side * scale);
+            let can_pan = view.pan_limit(scale) != Point::default();
             body.child(
-                row()
-                    .flex_shrink_0()
-                    .min_w_full()
-                    .min_h_full()
-                    .w(size.width * scale)
-                    .h(size.height * scale)
-                    .justify_center()
+                div()
+                    .id("viewer-picture")
+                    .absolute()
+                    .left((view.viewport.width - displayed.width) / 2. + pan.x)
+                    .top((view.viewport.height - displayed.height) / 2. + pan.y)
+                    .w(displayed.width)
+                    .h(displayed.height)
+                    .when(active, |picture| {
+                        picture
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                                    // The backdrop must not see a click that starts on the picture.
+                                    cx.stop_propagation();
+                                    if let Some(viewer) = &mut s.viewer
+                                        && can_pan
+                                    {
+                                        viewer.drag_at = Some(e.position);
+                                    }
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.viewer_context(w, cx);
+                                }),
+                            )
+                    })
                     .child(
-                        div()
-                            .id("viewer-picture")
-                            .when(active, |picture| {
-                                picture
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|s, _, w, cx| {
-                                            cx.stop_propagation();
-                                            s.viewer_context(w, cx);
-                                        }),
-                                    )
-                                    .on_click(|_, _, cx| cx.stop_propagation())
-                            })
-                            .flex_shrink_0()
-                            .w(size.width * scale)
-                            .h(size.height * scale)
-                            .child(
-                                img(image.clone())
-                                    .debug_selector(|| "viewer-image".into())
-                                    .size_full(),
-                            ),
+                        img(image.clone())
+                            .debug_selector(|| "viewer-image".into())
+                            .size_full(),
                     ),
             )
         } else {

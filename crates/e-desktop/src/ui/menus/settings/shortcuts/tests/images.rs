@@ -83,29 +83,59 @@ fn image_viewer_only_dismisses_on_empty_space_or_escape(cx: &mut TestAppContext)
     assert!(visible(&mut window));
     #[cfg(debug_assertions)]
     {
-        if cfg!(target_os = "macos") {
-            window.simulate_event(gpui::PinchEvent {
-                position: center,
-                delta: 0.25,
+        let wheel = |window: &mut VisualTestContext, wheel_at, lines| {
+            window.simulate_mouse_move(wheel_at, None, Default::default());
+            window.simulate_event(gpui::ScrollEvent {
+                position: wheel_at,
+                delta: gpui::ScrollDelta::Lines(point(0., lines)),
                 ..Default::default()
             });
             window.run_until_parked();
-        } else {
-            let zoom = window.debug_bounds("image-in").unwrap().center();
-            click(&mut window, zoom);
-        }
-        let image = window.debug_bounds("viewer-image").unwrap();
-        assert!(image.size.height > size.height);
+        };
+        let fit = window.debug_bounds("viewer-image").unwrap();
+        wheel(&mut window, point(px(20.), center.y), 3.);
+        let enlarged = window.debug_bounds("viewer-image").unwrap();
+        assert!(enlarged.size.height > fit.size.height, "wheel did not zoom");
+        assert!((enlarged.center().y - center.y).abs() < px(1.));
+
+        let end = point(px(20.), center.y - px(24.));
+        window.simulate_mouse_move(center, None, Default::default());
+        window.simulate_mouse_down(center, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+        window.run_until_parked();
+        window.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+        window.run_until_parked();
+        assert!(
+            visible(&mut window),
+            "drag release on backdrop dismissed viewer"
+        );
+        let dragged = window.debug_bounds("viewer-image").unwrap();
+        assert_eq!(dragged.center().x, enlarged.center().x);
+        assert!((dragged.top() - enlarged.top() + px(24.)).abs() < px(1.));
+
+        let off_center = point(center.x, center.y - px(100.));
+        wheel(&mut window, off_center, 3.);
+        let zoomed = window.debug_bounds("viewer-image").unwrap();
+        assert!(zoomed.size.height > dragged.size.height);
+        let viewed_row =
+            |bounds: gpui::Bounds<Pixels>| (center.y - bounds.top()) / bounds.size.height;
+        assert!((viewed_row(zoomed) - viewed_row(dragged)).abs() < 0.002);
+
         window.simulate_mouse_move(center, None, Default::default());
         window.simulate_event(gpui::ScrollEvent {
             position: center,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), -px(60.))),
-            modifiers: Default::default(),
-            touch_phase: gpui::TouchPhase::Moved,
-            source: gpui::ScrollSource::Pointer,
+            ..Default::default()
         });
         window.run_until_parked();
-        assert!(window.debug_bounds("viewer-image").unwrap().top() < image.top());
+        let panned = window.debug_bounds("viewer-image").unwrap();
+        assert_eq!(panned.size, zoomed.size);
+        assert!(panned.top() < zoomed.top());
+
+        wheel(&mut window, off_center, -6.);
+        let zoomed_out = window.debug_bounds("viewer-image").unwrap();
+        assert!((zoomed_out.size.height - fit.size.height).abs() < px(1.));
+        assert!((zoomed_out.center().y - center.y).abs() < px(1.));
         assert!(visible(&mut window));
     }
     click(&mut window, point(px(20.), size.height / 2.));

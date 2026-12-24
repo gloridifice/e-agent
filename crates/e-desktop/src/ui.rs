@@ -1794,7 +1794,7 @@ impl Render for Desktop {
                 cx.notify();
             }
             s.paging = None;
-            if e.modifiers.secondary(cx) {
+            if s.viewer.is_none() && e.modifiers.secondary(cx) {
                 s.zoom_wheel(e, w, cx);
             }
         });

@@ -336,6 +336,7 @@ impl Desktop {
                 s.branches.invalidate();
             } else {
                 s.cancel();
+                s.cancel_image_drag();
                 s.voice.disarm_space();
                 s.voice.clear_key(w, cx);
                 s.pressed.clear();
