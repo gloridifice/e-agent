@@ -35,6 +35,8 @@ const MAX_HANDSHAKE_BYTES: usize = 1024;
 pub struct Connection {
     reader: Reader,
     writer: Writer,
+    #[cfg(feature = "local")]
+    peer_pid: Option<u32>,
 }
 
 impl Connection {
@@ -49,6 +51,8 @@ impl Connection {
     pub(super) fn with_owner(stream: Stream, owner: Owner) -> Self {
         let (read, write) = aio::split(stream);
         Self {
+            #[cfg(feature = "local")]
+            peer_pid: None,
             reader: Reader {
                 stream: read,
                 frame: FrameDecoder::default(),
@@ -76,10 +80,17 @@ impl Connection {
     }
 
     #[cfg(feature = "local")]
-    pub(super) fn keep_alive(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+    pub(super) fn accepted(mut self, guard: Arc<dyn Send + Sync>, pid: Option<u32>) -> Self {
+        self.peer_pid = pid;
         self.reader.guard = Some(guard.clone());
         self.writer.guard = Some(guard);
         self
+    }
+
+    /// OS-reported client PID on an accepted local connection, when available.
+    #[cfg(feature = "local")]
+    pub fn peer_pid(&self) -> Option<u32> {
+        self.peer_pid
     }
 
     #[cfg(feature = "local")]

@@ -383,6 +383,64 @@ async fn scoped_release_and_old_leave_cannot_displace_another_lease() -> anyhow:
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn update_shutdown_checks_work_and_peers_on_local_ipc() -> anyhow::Result<()> {
+    async fn request<T: serde::de::DeserializeOwned>(
+        host: &mut Host,
+        message: ClientMessage,
+    ) -> anyhow::Result<T> {
+        let (mut connection, server) = tokio::try_join!(host.endpoint.connect(), async {
+            host.listener.accept().await?.negotiate().await
+        })?;
+        let (reply, ()) = tokio::try_join!(
+            async {
+                connection.send(&message).await?;
+                connection.recv::<T>().await
+            },
+            host.service.serve(server),
+        )?;
+        reply.ok_or_else(|| anyhow::anyhow!("missing update reply"))
+    }
+
+    let mut host = Host::open().await?;
+    let _maintenance = host.endpoint.lock_maintenance()?;
+    let same_process = host
+        .service
+        .0
+        .lifecycle
+        .reserve(Some(std::process::id()))
+        .unwrap();
+    let actor = host.service.0.lifecycle.actor(0).unwrap();
+    actor.report(true, None);
+    assert!(actor.begin());
+    let status: ServiceStatus = request(&mut host, ClientMessage::InspectService).await?;
+    assert_eq!(status.executable, std::env::current_exe()?);
+    assert_eq!(status.pid, std::process::id());
+    assert_eq!((status.active_work, status.other_clients), (1, 0));
+    let reply = request(&mut host, ClientMessage::ShutdownForUpdate).await?;
+    assert!(matches!(reply, ShutdownReply::Blocked { .. }));
+    drop(actor);
+
+    let other_pid = Some(std::process::id() + 1);
+    let another_process = host.service.0.lifecycle.observe(other_pid).unwrap();
+    let same_observer = host.service.0.lifecycle.reserve(other_pid).unwrap();
+    let remote = host.service.hold_remote("connected")?;
+    let status: ServiceStatus = request(&mut host, ClientMessage::InspectService).await?;
+    assert_eq!((status.active_work, status.other_clients), (0, 2));
+    let reply = request(&mut host, ClientMessage::ShutdownForUpdate).await?;
+    assert!(matches!(reply, ShutdownReply::Blocked { .. }));
+    drop((another_process, same_observer, remote));
+
+    let reply = request(&mut host, ClientMessage::ShutdownForUpdate).await?;
+    assert!(matches!(reply, ShutdownReply::Accepted));
+    timeout(WRITE_TIMEOUT, host.service.wait_stopped()).await?;
+    assert!(host.service.hold_remote("late").is_err());
+    drop(same_process);
+    host.service.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn authenticated_empty_link_holds_shutdown_through_recovery() -> anyhow::Result<()> {
     let host = Host::open().await?;

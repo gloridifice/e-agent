@@ -71,7 +71,11 @@ impl Drop for Presence<'_> {
 
 impl Service {
     pub(super) async fn manage_host(&self, connection: Connection) -> io::Result<()> {
-        let attachment = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
+        let attachment = self
+            .0
+            .lifecycle
+            .reserve(connection.peer_pid())
+            .ok_or_else(closed_service)?;
         attachment.confirm();
         let gateway = self
             .0

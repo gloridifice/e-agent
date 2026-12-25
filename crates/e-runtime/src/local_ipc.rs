@@ -22,12 +22,13 @@ mod tests;
 
 pub use crate::session_frame::{Connection, Reader, Writer, MAX_FRAME_BYTES};
 
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY: Duration = Duration::from_millis(40);
 const SERVICE_LOCK: &str = ".e-session-server.lock";
 const LAUNCH_LOCK: &str = ".e-session-launch.lock";
+const MAINTENANCE_LOCK: &str = ".e-session-maintenance.lock";
 #[cfg(unix)]
 const SERVICE_EXE: &str = "e-server";
 #[cfg(windows)]
@@ -61,10 +62,21 @@ impl Endpoint {
         &self.state_dir
     }
 
-    /// Acquire the service lock and bind. `WouldBlock` means another service
-    /// owns the state directory. Keep the listener until service shutdown finishes.
+    /// Prevent new launches and binds without disconnecting the current service.
+    pub fn lock_maintenance(&self) -> io::Result<fs::File> {
+        self.try_lock(MAINTENANCE_LOCK, fs::File::try_lock)
+    }
+
+    /// Probe for service shutdown while holding the maintenance guard.
+    pub fn try_lock_service(&self) -> io::Result<fs::File> {
+        self.try_lock(SERVICE_LOCK, fs::File::try_lock)
+    }
+
+    /// Acquire the service lock and bind. `WouldBlock` means a service or
+    /// maintenance owns the state directory. Keep the listener through shutdown.
     pub fn listen(&self) -> io::Result<Listener> {
-        let lock = self.try_lock(SERVICE_LOCK)?;
+        let _startup = self.startup_guard()?;
+        let lock = self.try_lock_service()?;
         let inner = self.platform.listen()?;
         Ok(Listener {
             inner,
@@ -122,7 +134,7 @@ impl Endpoint {
             if let Some((_, child)) = &mut launched {
                 if let Some(status) = child.try_wait()? {
                     // An independently started service may have won the bind race.
-                    match self.try_lock(SERVICE_LOCK) {
+                    match self.try_lock_service() {
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
                         Err(error) => return Err(error),
                         Ok(_) => {
@@ -133,15 +145,8 @@ impl Endpoint {
                     }
                 }
             } else {
-                match self.try_lock(LAUNCH_LOCK) {
-                    Ok(launch_guard) => match self.try_lock(SERVICE_LOCK) {
-                        Ok(lease_probe) => {
-                            drop(lease_probe);
-                            launched = Some((launch_guard, self.spawn_sibling()?));
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
-                        Err(error) => return Err(error),
-                    },
+                match self.launch() {
+                    Ok(child) => launched = Some(child),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
                     Err(error) => return Err(error),
                 }
@@ -150,10 +155,33 @@ impl Endpoint {
         }
     }
 
-    fn try_lock(&self, name: &str) -> io::Result<fs::File> {
+    fn launch(&self) -> io::Result<(fs::File, platform::Child)> {
+        let launched = self.try_lock(LAUNCH_LOCK, fs::File::try_lock)?;
+        let _startup = self.startup_guard()?;
+        drop(self.try_lock_service()?);
+        Ok((launched, self.spawn_sibling()?))
+    }
+
+    fn startup_guard(&self) -> io::Result<fs::File> {
+        // The child can bind before the parent's spawn call returns.
+        self.try_lock(MAINTENANCE_LOCK, fs::File::try_lock_shared)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    io::Error::new(error.kind(), "session service is under maintenance")
+                } else {
+                    error
+                }
+            })
+    }
+
+    fn try_lock(
+        &self,
+        name: &str,
+        lock: impl FnOnce(&fs::File) -> Result<(), fs::TryLockError>,
+    ) -> io::Result<fs::File> {
         let path = self.state_dir.join(name);
         let file = self.platform.open_lock(&path)?;
-        file.try_lock().map_err(|error| match error {
+        lock(&file).map_err(|error| match error {
             fs::TryLockError::WouldBlock => {
                 io::Error::new(io::ErrorKind::WouldBlock, "session endpoint lock is held")
             }
@@ -184,8 +212,10 @@ impl Listener {
     /// Accept an OS-authorized peer. Each handshake can run in a separate
     /// bounded handler so a silent peer cannot stall the accept loop.
     pub async fn accept(&mut self) -> io::Result<Incoming> {
+        let (stream, peer_pid) = self.inner.accept().await?;
         Ok(Incoming {
-            stream: self.inner.accept().await?,
+            stream,
+            peer_pid,
             deadline: Instant::now() + HANDSHAKE_TIMEOUT,
             lock: self.lock.clone(),
         })
@@ -194,6 +224,7 @@ impl Listener {
 
 pub struct Incoming {
     stream: Stream,
+    peer_pid: Option<u32>,
     deadline: Instant,
     lock: Arc<fs::File>,
 }
@@ -214,7 +245,7 @@ impl Incoming {
                             version: PROTOCOL_VERSION,
                         })
                         .await?;
-                    Ok(connection.negotiated().keep_alive(self.lock))
+                    Ok(connection.negotiated().accepted(self.lock, self.peer_pid))
                 }
                 Some(Handshake::Hello { version }) => {
                     connection

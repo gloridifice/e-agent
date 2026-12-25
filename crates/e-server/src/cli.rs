@@ -68,6 +68,7 @@ async fn run() -> io::Result<()> {
         tokio::select! {
             result = &mut shutdown => break result,
             _ = &mut idle => break Ok(()),
+            _ = service.wait_stopped() => break Ok(()),
             _ = handlers.join_next(), if !handlers.is_empty() => (),
             incoming = listener.accept(), if handlers.len() < MAX_CLIENTS => {
                 match incoming {

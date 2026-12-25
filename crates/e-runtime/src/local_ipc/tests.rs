@@ -39,6 +39,8 @@ async fn local_ipc_uses_one_listener_for_canonical_aliases_and_multiple_connecti
     .unwrap();
     assert_eq!(a.as_deref(), Some("first"));
     assert_eq!(b.as_deref(), Some("second"));
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    assert_eq!(first.peer_pid(), Some(std::process::id()));
     drop(listener);
     assert_eq!(alias.listen().err().unwrap().kind(), ErrorKind::WouldBlock);
     drop((first, second));
@@ -62,8 +64,38 @@ async fn local_ipc_uses_one_listener_for_canonical_aliases_and_multiple_connecti
 }
 
 #[tokio::test]
+async fn local_ipc_fences_bind_and_launch_during_maintenance() {
+    let root = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::new(root.path().join("state")).unwrap();
+    let maintenance = endpoint.lock_maintenance().unwrap();
+    assert_eq!(
+        endpoint.listen().err().unwrap().kind(),
+        ErrorKind::WouldBlock
+    );
+    let connecting = endpoint.connect_or_launch();
+    tokio::pin!(connecting);
+    assert!(timeout(Duration::from_millis(150), &mut connecting)
+        .await
+        .is_err());
+    drop(maintenance);
+    let mut listener = endpoint.listen().unwrap();
+    timeout(Duration::from_secs(2), async {
+        let accept = async { listener.accept().await?.negotiate().await };
+        tokio::try_join!(connecting, accept)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
 async fn local_ipc_rejects_old_and_future_clients_before_dispatch() {
-    for version in [51, 52, super::PROTOCOL_VERSION + 1] {
+    for version in [
+        51,
+        52,
+        super::PROTOCOL_VERSION - 1,
+        super::PROTOCOL_VERSION + 1,
+    ] {
         assert_client_rejected(version).await;
     }
 }

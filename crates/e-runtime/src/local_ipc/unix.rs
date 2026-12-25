@@ -15,7 +15,7 @@ use rustix::{
     process::{geteuid, setsid},
 };
 use sha2::{Digest, Sha256};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{unix::UCred, UnixListener, UnixStream};
 
 use super::{denied, Stream};
 
@@ -129,14 +129,15 @@ fn check_socket(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn check_peer(stream: &UnixStream, uid: u32) -> io::Result<()> {
-    if stream.peer_cred()?.uid() != uid {
+fn check_peer(stream: &UnixStream, uid: u32) -> io::Result<UCred> {
+    let credentials = stream.peer_cred()?;
+    if credentials.uid() != uid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "session IPC peer is not the current user",
         ));
     }
-    Ok(())
+    Ok(credentials)
 }
 
 pub(super) struct Listener {
@@ -146,10 +147,12 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+    pub(super) async fn accept(&mut self) -> io::Result<(Stream, Option<u32>)> {
         let (stream, _) = self.socket.accept().await?;
-        check_peer(&stream, self.uid)?;
-        Ok(Box::new(stream))
+        let pid = check_peer(&stream, self.uid)?
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok());
+        Ok((Box::new(stream), pid))
     }
 }
 

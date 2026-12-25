@@ -9,7 +9,9 @@ use std::{
 
 use e_runtime::{
     local_ipc::{Connection, MAX_FRAME_BYTES},
-    shared_session::{AttachTarget, ClientMessage, Cursor, ServerMessage},
+    shared_session::{
+        AttachTarget, ClientMessage, Cursor, ServerMessage, ServiceStatus, ShutdownReply,
+    },
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -225,6 +227,7 @@ impl Registry {
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("Conversation instances exhausted"))?;
         let instance = sessions.next_actor;
+        let activity = self.lifecycle.actor(instance).ok_or_else(closed_service)?;
         let (tx, rx) = mpsc::channel(QUEUE);
         let (publisher, presence) = presence::channel(self.presence_changed.clone());
         let task = tokio::spawn(actor::run(
@@ -236,7 +239,7 @@ impl Registry {
             Arc::downgrade(self),
             rx,
             publisher,
-            self.lifecycle.actor(instance),
+            activity,
         ));
         sessions.entries.insert(
             id,
@@ -472,21 +475,51 @@ impl Service {
     }
 
     pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
-        let prompts = self.prompts().await?;
-        let (target, frontend) = match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
-            Some(ClientMessage::Attach { target }) => (target, None),
+        let lifecycle = &self.0.lifecycle;
+        let pid = connection.peer_pid();
+        let (target, frontend, attachment) = match timeout(WRITE_TIMEOUT, connection.recv())
+            .await??
+        {
+            Some(ClientMessage::InspectService) => {
+                let (active_work, other_clients) = lifecycle.inspect(pid);
+                let status = ServiceStatus {
+                    executable: std::env::current_exe()?,
+                    pid: std::process::id(),
+                    active_work,
+                    other_clients,
+                };
+                return timeout(WRITE_TIMEOUT, connection.send(&status)).await?;
+            }
+            Some(ClientMessage::ShutdownForUpdate) => {
+                let reply = match lifecycle.try_stop_for_update(pid) {
+                    Ok(()) => ShutdownReply::Accepted,
+                    Err(reason) => ShutdownReply::Blocked { reason },
+                };
+                let result = timeout(WRITE_TIMEOUT, connection.send(&reply)).await;
+                if matches!(reply, ShutdownReply::Accepted) {
+                    lifecycle.stop();
+                }
+                return result?;
+            }
+            Some(ClientMessage::Attach { target }) => {
+                let attachment = lifecycle.reserve(pid).ok_or_else(closed_service)?;
+                self.prompts().await?;
+                (target, None, attachment)
+            }
             Some(ClientMessage::ReadPrompts { frontend }) => {
+                let prompts = self.prompts().await?;
                 return timeout(WRITE_TIMEOUT, connection.send(&prompts.settings(frontend)))
                     .await?;
             }
             Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
-                let (revision, settings) = prompts.registration(frontend);
+                let attachment = lifecycle.reserve(pid).ok_or_else(closed_service)?;
+                let (revision, settings) = self.prompts().await?.registration(frontend);
                 timeout(WRITE_TIMEOUT, connection.send(&settings)).await??;
                 let sections = timeout(WRITE_TIMEOUT, connection.recv())
                     .await??
                     .ok_or_else(closed_service)?;
                 match crate::prompts::Registration::new(frontend, revision, &settings, sections) {
-                    Ok(registration) => (target, Some(registration)),
+                    Ok(registration) => (target, Some(registration), attachment),
                     Err(e) => {
                         return connection
                             .send(&ServerMessage::Error {
@@ -504,12 +537,13 @@ impl Service {
             }
             #[cfg(feature = "lan")]
             Some(ClientMessage::VisitStream) => {
+                let _observer = lifecycle.observe(pid).ok_or_else(closed_service)?;
                 return self
                     .0
                     .outgoing
                     .stream(connection)
                     .await
-                    .map_err(io::Error::other)
+                    .map_err(io::Error::other);
             }
             Some(ClientMessage::LocalCatalog { request }) => {
                 return self.catalog(connection, request).await;
@@ -522,6 +556,7 @@ impl Service {
                 return timeout(WRITE_TIMEOUT, connection.send(&value)).await?;
             }
             Some(ClientMessage::WatchCatalog) => {
+                let _observer = lifecycle.observe(pid).ok_or_else(closed_service)?;
                 let mut changes = self.0.catalog_changed.subscribe();
                 let (mut reader, mut writer) = connection.split();
                 tokio::select! {
@@ -535,11 +570,12 @@ impl Service {
                 }
             }
             Some(ClientMessage::WatchPresence { conversations }) => {
+                let _observer = lifecycle.observe(pid).ok_or_else(closed_service)?;
                 return presence::watch(&self.0, connection, conversations).await;
             }
             _ => return Ok(()),
         };
-        self.subscribe(connection.split(), target, frontend, None)
+        self.subscribe(connection.split(), target, frontend, None, attachment)
             .await
     }
 
@@ -549,8 +585,8 @@ impl Service {
         target: AttachTarget,
         frontend: Option<crate::prompts::Registration>,
         remote: Option<Remote>,
+        attachment: lifecycle::Attachment,
     ) -> io::Result<()> {
-        let attachment = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
         let visitor = remote.is_some();
         let error_message = |message: String| ServerMessage::Error {
             message: if visitor {
@@ -679,6 +715,10 @@ impl Service {
 
     pub(crate) async fn stop_when_idle(&self) {
         self.0.lifecycle.stop_when_idle().await;
+    }
+
+    pub(crate) async fn wait_stopped(&self) {
+        self.0.lifecycle.wait_stopped().await;
     }
 
     pub async fn shutdown(&self) {

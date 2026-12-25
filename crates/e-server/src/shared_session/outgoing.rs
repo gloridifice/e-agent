@@ -76,7 +76,11 @@ impl Service {
     pub(super) async fn visit_host(&self, mut ipc: local_ipc::Connection) -> Result<()> {
         let outgoing = &self.0.outgoing;
         let _slot = outgoing.owners.try_acquire()?;
-        let attachment = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
+        let attachment = self
+            .0
+            .lifecycle
+            .reserve(ipc.peer_pid())
+            .ok_or_else(closed_service)?;
         attachment.confirm();
         let dial = timeout(WRITE_TIMEOUT, ipc.recv::<Dial>())
             .await??

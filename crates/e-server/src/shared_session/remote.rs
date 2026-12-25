@@ -41,7 +41,7 @@ pub(super) struct Remote {
 impl Service {
     /// Keep this guard through transport recovery, not just while streams are open.
     pub(crate) fn hold_remote(&self, link: &str) -> io::Result<RemoteHold> {
-        let attachment = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
+        let attachment = self.0.lifecycle.reserve(None).ok_or_else(closed_service)?;
         let mut sessions = self.0.sessions.lock().unwrap();
         if link.is_empty() || sessions.links.contains_key(link) {
             return Err(io::Error::new(
@@ -103,6 +103,7 @@ impl Service {
             } if *path == scope.workspace => true,
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         };
+        let attachment = self.0.lifecycle.reserve(None).ok_or_else(closed_service)?;
         self.prompts().await?;
         let evict = Arc::new(tokio::sync::Notify::new());
         let remote = Remote {
@@ -117,7 +118,7 @@ impl Service {
             biased;
             _ = active.changed() => Ok(()),
             _ = evict.notified() => Ok(()),
-            result = self.subscribe(stream, target, None, Some(remote)) => result,
+            result = self.subscribe(stream, target, None, Some(remote), attachment) => result,
         }
     }
 

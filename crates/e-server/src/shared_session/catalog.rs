@@ -15,7 +15,11 @@ impl Service {
         mut connection: Connection,
         request: Request,
     ) -> io::Result<()> {
-        let hold = self.0.lifecycle.reserve().ok_or_else(closed_service)?;
+        let hold = self
+            .0
+            .lifecycle
+            .reserve(connection.peer_pid())
+            .ok_or_else(closed_service)?;
         hold.confirm();
         let mut stop = self.0.lifecycle.stop_signal();
         // Each probe owns its connection. Disabling a registration drops it and

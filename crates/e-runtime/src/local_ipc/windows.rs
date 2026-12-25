@@ -41,6 +41,7 @@ use windows_sys::Win32::{
         READ_CONTROL, SECURITY_IDENTIFICATION,
     },
     System::{
+        Pipes::GetNamedPipeClientProcessId,
         Threading::{
             CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
             WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION,
@@ -237,10 +238,14 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) async fn accept(&mut self) -> io::Result<Stream> {
+    pub(super) async fn accept(&mut self) -> io::Result<(Stream, Option<u32>)> {
         self.pending.connect().await?;
         let next = self.address.instance(false)?;
-        Ok(Box::new(std::mem::replace(&mut self.pending, next)))
+        let pipe = std::mem::replace(&mut self.pending, next);
+        let mut pid = 0;
+        // SAFETY: pipe owns the handle and pid is a writable output.
+        let known = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) };
+        Ok((Box::new(pipe), (known != 0).then_some(pid)))
     }
 }
 

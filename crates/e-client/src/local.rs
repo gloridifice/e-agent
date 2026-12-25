@@ -7,7 +7,7 @@ use e_runtime::{
     local_ipc::Endpoint,
     prompt::{Frontend, Publish, Settings},
     session_client::{self, Advertisement, Attachment, ResumePoint, SessionClient},
-    shared_session::AttachTarget,
+    shared_session::{AttachTarget, ClientMessage, ServiceStatus},
 };
 
 /// Only the local host may launch a sibling service or advertise local prompt sections.
@@ -54,6 +54,28 @@ impl LocalHost {
         Ok(connection)
     }
 
+    /// Query the running service without starting one. No listener is not an error.
+    pub async fn inspect_service(&self) -> io::Result<Option<ServiceStatus>> {
+        let mut connection = match self.endpoint.connect().await {
+            Ok(connection) => connection,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        connection.send(&ClientMessage::InspectService).await?;
+        connection
+            .recv()
+            .await?
+            .map(Some)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+    }
+
     pub async fn prompt_settings(&self) -> io::Result<Settings> {
         session_client::prompt_settings(&self.endpoint, self.frontend).await
     }
@@ -74,5 +96,18 @@ impl LocalHost {
 
     fn advertisement(&self) -> Advertisement {
         Advertisement::Prompts(self.frontend, self.publish)
+    }
+}
+
+#[cfg(all(test, feature = "local-catalog"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn inspect_service_does_not_launch_for_an_offline_state_root() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(root.path().join("state")).unwrap();
+        let client = LocalHost::new(endpoint, Frontend::Desktop, |_| Ok(Vec::new()));
+        assert!(client.inspect_service().await.unwrap().is_none());
     }
 }

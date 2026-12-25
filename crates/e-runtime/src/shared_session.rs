@@ -48,6 +48,10 @@ pub enum ClientMessage {
     },
     ReadPermissionLevel,
     #[cfg(feature = "local")]
+    InspectService,
+    #[cfg(feature = "local")]
+    ShutdownForUpdate,
+    #[cfg(feature = "local")]
     LocalCatalog {
         request: crate::local_catalog::Request,
     },
@@ -72,6 +76,24 @@ pub enum ClientMessage {
         before: u64,
     },
     Detach,
+}
+
+#[cfg(feature = "local")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceStatus {
+    pub executable: PathBuf,
+    pub pid: u32,
+    pub active_work: usize,
+    pub other_clients: usize,
+}
+
+#[cfg(feature = "local")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShutdownReply {
+    Accepted,
+    Blocked { reason: String },
 }
 
 #[derive(Serialize, Deserialize)]
