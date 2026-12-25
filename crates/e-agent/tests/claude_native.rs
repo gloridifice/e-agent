@@ -695,7 +695,7 @@ async fn owned_turns() {
         matches!(next(&mut client.connection).await, ServerMessage::History { entries, .. } if entries.is_empty())
     );
     assert!(!cwd.join("starts").exists());
-    let id = client.action(submit("/resume synthetic-id")).await;
+    let id = client.action(submit("!resume synthetic-id")).await;
     assert!(client
         .reply(id)
         .await

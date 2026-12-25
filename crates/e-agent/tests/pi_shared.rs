@@ -1378,7 +1378,7 @@ async fn queue_after_turn() {
         control.generation,
         2,
         binding,
-        queue("//temporary route"),
+        queue("!temporary route"),
         "Send a bounded ordinary",
     )
     .await;

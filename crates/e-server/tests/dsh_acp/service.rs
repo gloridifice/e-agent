@@ -627,29 +627,29 @@ async fn queued_after_refusal() {
     for text in ["queue-removed", "queue-asap"] {
         let id = client.submit(text).await;
         assert_eq!(client.reply(id).await, None);
-        let mut submission = None;
-        for phase in [SubmissionPhase::Steering, SubmissionPhase::Waiting] {
-            let message = client
-                .receive_until(|msg| {
-                    matches!(msg, ServerMessage::Update { update: Update::Submissions(entries), .. }
-                    if entries.first().is_some_and(|s| s.text == text && s.phase == phase))
-                })
-                .await;
-            let ServerMessage::Update {
-                update: Update::Submissions(entries),
-                ..
-            } = message
-            else {
-                unreachable!()
-            };
-            if let Some(previous) = submission.replace(entries[0].id) {
-                assert_eq!(previous, entries[0].id);
-            }
-        }
+        let message = client
+            .receive_until(|msg| {
+                matches!(msg, ServerMessage::Update { update: Update::Submissions(entries), .. }
+                if entries.first().is_some_and(|s| s.text == text && s.phase == SubmissionPhase::Waiting))
+            })
+            .await;
+        let ServerMessage::Update {
+            update: Update::Submissions(entries),
+            ..
+        } = message
+        else {
+            unreachable!()
+        };
+        assert!(
+            !client.inbox.iter().any(|msg| matches!(msg, ServerMessage::Update { update: Update::Submissions(entries), .. }
+                if entries.iter().any(|s| s.text == text && s.phase == SubmissionPhase::Steering))),
+            "reported unsupported steering"
+        );
+        let submission = entries[0].id;
         if text == "queue-removed" {
             let remove = client
                 .act(Action::WithdrawAsap {
-                    submission: submission.unwrap(),
+                    submission,
                     confirmation: None,
                 })
                 .await;
