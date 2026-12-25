@@ -271,6 +271,12 @@ impl Client {
                     text: "Chart guidance".into(),
                 });
             }
+            if settings.component {
+                sections.push(Section {
+                    id: "desktop.component".into(),
+                    text: "Component guidance".into(),
+                });
+            }
         }
         connection.send(&sections).await.unwrap();
         let response = connection.recv::<ServerMessage>().await.unwrap().unwrap();

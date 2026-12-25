@@ -24,6 +24,8 @@ struct Resources {
     cwd: Option<Arc<Path>>,
     images: Option<crate::ui::ReplyImages>,
     layout: Option<PendingLayout>,
+    #[cfg(windows)]
+    components: bool,
 }
 
 impl rich::Host for Resources {
@@ -31,6 +33,19 @@ impl rich::Host for Resources {
         let cwd = self.cwd.clone();
         view.link_tooltip(links::tooltip)
             .on_link_click(move |url, event, w, cx| links::click(url, event, cwd.as_deref(), w, cx))
+    }
+
+    #[cfg(windows)]
+    fn html_component(
+        &self,
+        id: ElementId,
+        source: SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        self.components
+            .then(|| super::html_component::element(id, source, window, cx))
+            .flatten()
     }
 
     fn table_pending(&self) {
@@ -80,6 +95,8 @@ impl MarkdownWorkspace {
             cwd: cwd.clone(),
             images: None,
             layout: None,
+            #[cfg(windows)]
+            components: false,
         });
         let no_links = markdown.clone().plugin(Icons::default());
         Self {
@@ -100,7 +117,14 @@ impl MarkdownWorkspace {
         images: Option<crate::ui::ReplyImages>,
         cx: &App,
     ) -> base::TextView {
-        self.reply(view, icons, images, None, cx)
+        let markdown = if let Some(images) = images {
+            self.markdown.clone().plugin(icons).plugin(images)
+        } else if icons.is_empty() {
+            self.no_links.clone()
+        } else {
+            self.markdown.clone().plugin(icons)
+        };
+        markdown.view(view, cx)
     }
 
     pub(super) fn reply(
@@ -111,21 +135,17 @@ impl MarkdownWorkspace {
         layout: Option<PendingLayout>,
         cx: &App,
     ) -> base::TextView {
-        let markdown = if images.is_some() || layout.is_some() {
-            let markdown = rich::Markdown::new(Resources {
-                cwd: self.cwd.clone(),
-                images: images.clone(),
-                layout,
-            })
-            .plugin(icons);
-            match images {
-                Some(images) => markdown.plugin(images),
-                None => markdown,
-            }
-        } else if icons.is_empty() {
-            self.no_links.clone()
-        } else {
-            self.markdown.clone().plugin(icons)
+        let markdown = rich::Markdown::new(Resources {
+            cwd: self.cwd.clone(),
+            images: images.clone(),
+            layout,
+            #[cfg(windows)]
+            components: true,
+        })
+        .plugin(icons);
+        let markdown = match images {
+            Some(images) => markdown.plugin(images),
+            None => markdown,
         };
         markdown.view(view, cx)
     }

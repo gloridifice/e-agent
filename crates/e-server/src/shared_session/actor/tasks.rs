@@ -690,7 +690,10 @@ impl Actor {
         let ordinary_run = (!self.tasks.delivering() || self.scheduler.callback_steer.is_some())
             && log.ordinary_admitted();
         let allowed = match &action {
-            Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
+            Action::Capabilities
+            | Action::ComponentGuide {}
+            | Action::Receipt { .. }
+            | Action::RefreshAliases => true,
             Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
                 ordinary_run || self.tasks.active_callback().is_some()
             }
@@ -880,6 +883,11 @@ impl Actor {
                     .refresh()
                     .await?;
                 Ok(json!({}))
+            }
+            Action::ComponentGuide {} => {
+                let registry = self.registry.upgrade().context("Session service stopped")?;
+                let theme = registry.component_theme.read().unwrap();
+                Ok(e_runtime::component_theme::render_guide(&theme))
             }
             Action::Capabilities => {
                 let lease = self.lease.as_ref().expect("committed lease");

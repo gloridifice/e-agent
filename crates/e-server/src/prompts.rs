@@ -117,6 +117,9 @@ fn validate_bundle(kind: Frontend, settings: &Settings, sections: &[Section]) ->
             if settings.chart {
                 expected.push("desktop.chart");
             }
+            if settings.component {
+                expected.push("desktop.component");
+            }
             ("desktop.custom", &settings.desktop)
         }
         Frontend::Tui => ("tui.custom", &settings.tui),
@@ -215,19 +218,25 @@ impl Authority {
             "Wrong prompt scope"
         );
         let local = match kind {
-            Frontend::Desktop => before.desktop != after.desktop || before.chart != after.chart,
+            Frontend::Desktop => {
+                before.desktop != after.desktop
+                    || before.chart != after.chart
+                    || before.component != after.component
+            }
             Frontend::Tui => {
                 ensure!(
                     (
                         before.enabled,
                         before.delegation,
                         before.background,
-                        before.chart
+                        before.chart,
+                        before.component,
                     ) == (
                         after.enabled,
                         after.delegation,
                         after.background,
-                        after.chart
+                        after.chart,
+                        after.component,
                     ),
                     "Terminal can edit prompt text only"
                 );
@@ -249,7 +258,7 @@ impl Authority {
                 table.insert(stringify!($field), value(current.$field.clone()));
             })+ };
         }
-        update!(enabled, delegation, background, chart, common, desktop, tui);
+        update!(enabled, delegation, background, chart, component, common, desktop, tui);
         if local {
             validate_bundle(kind, &current, &sections)?;
         }
@@ -421,6 +430,10 @@ mod tests {
         };
         service.save_at(&path, Tui, common.clone())?;
         service.save_at(&path, Tui, local.clone())?;
+        assert!(read(&path)?.1.component);
+        let mut forbidden = local.clone();
+        forbidden.after.component = false;
+        assert!(service.save_at(&path, Tui, forbidden).is_err());
         let terminal = service.inputs(Some(Tui), false);
         let desktop = Edit {
             before: Settings::default(),
@@ -431,6 +444,7 @@ mod tests {
             },
             sections: vec![
                 section("desktop.image", "image"),
+                section("desktop.component", "component guide"),
                 section("desktop.custom", "D"),
             ],
         };
@@ -440,7 +454,7 @@ mod tests {
         for (kind, expected) in [
             (None, "通用\nC"),
             (Some(Tui), "通用\nC|T"),
-            (Some(Desktop), "image|通用\nC|D"),
+            (Some(Desktop), "image|component guide|通用\nC|D"),
         ] {
             let body = service
                 .inputs(kind, false)
@@ -466,6 +480,25 @@ mod tests {
         assert_eq!(settings.desktop, "D");
         assert_eq!(settings.tui, "T");
         assert!(doc.to_string().starts_with("# preserve\nother = 42"));
+        let mut toggle = Edit {
+            before: service.settings(Desktop).unwrap(),
+            after: service.settings(Desktop).unwrap(),
+            sections: vec![
+                section("desktop.image", "image"),
+                section("desktop.custom", "D"),
+            ],
+        };
+        toggle.after.component = false;
+        service.save_at(&path, Desktop, toggle)?;
+        assert!(!read(&path)?.1.component);
+        assert!(!service
+            .inputs(Some(Desktop), false)
+            .compose(BackendId::Pi, true)
+            .unwrap()
+            .iter()
+            .any(|s| s == "component guide"));
+        conflict.before.component = false;
+        conflict.after.component = false;
         conflict.after.enabled = false;
         service.save_at(&path, Desktop, conflict)?;
         assert!(terminal.key != service.key(Some(Tui)));

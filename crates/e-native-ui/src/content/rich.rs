@@ -10,6 +10,16 @@ pub trait Host: Clone + Send + Sync + 'static {
         view
     }
 
+    fn html_component(
+        &self,
+        _id: ElementId,
+        _source: SharedString,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     fn table_pending(&self) {}
 
     fn table(
@@ -36,7 +46,11 @@ pub struct Markdown<H> {
 
 impl<H: Host> Markdown<H> {
     pub fn new(host: H) -> Self {
-        let extensions = inner_extensions().plugin(Table(host.clone()));
+        let extensions = block_extensions(Block {
+            host: host.clone(),
+            components: true,
+        })
+        .plugin(Table(host.clone()));
         Self { host, extensions }
     }
 
@@ -74,12 +88,19 @@ fn view(
     })
 }
 
+fn block_extensions(block: Block<impl Host>) -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .plugin(block)
+        .plugin(InlineMath)
+}
+
 fn inner_extensions() -> MarkdownExtensions {
     static INNER: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
-        MarkdownExtensions::default()
-            .raw_html(false)
-            .plugin(Block)
-            .plugin(InlineMath)
+        block_extensions(Block {
+            host: (),
+            components: false,
+        })
     });
     INNER.clone()
 }
@@ -319,8 +340,50 @@ fn formula(node: &MarkdownNode, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-struct Block;
-impl MarkdownPlugin for Block {
+pub(super) fn is_closed_fence(raw: &str) -> bool {
+    let mut lines = raw.lines();
+    let Some(opening) = lines.next().map(str::trim_start) else {
+        return false;
+    };
+    let Some(fence @ (b'`' | b'~')) = opening.bytes().next() else {
+        return false;
+    };
+    let count = opening.bytes().take_while(|&b| b == fence).count();
+    count >= 3
+        && lines
+            .next_back()
+            .map(str::trim)
+            .is_some_and(|end| end.len() >= count && end.bytes().all(|b| b == fence))
+}
+
+fn component_tags(code: &markdown::mdast::Code) -> bool {
+    let mut html = false;
+    let mut component = false;
+    for token in [code.lang.as_deref(), code.meta.as_deref()]
+        .into_iter()
+        .flatten()
+        .flat_map(str::split_ascii_whitespace)
+    {
+        html |= token.eq_ignore_ascii_case("html");
+        component |= token.eq_ignore_ascii_case("component");
+    }
+    html && component
+}
+
+fn eligible_component(raw: &str, body: &str) -> bool {
+    body.len() <= 256 * 1024 && !body.trim().is_empty() && is_closed_fence(raw)
+}
+
+pub fn html_source(id: ElementId, body: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+    fence::fence(id, "html", body, window, cx).into_any_element()
+}
+
+struct HtmlComponent;
+struct Block<H> {
+    host: H,
+    components: bool,
+}
+impl<H: Host> MarkdownPlugin for Block<H> {
     fn name(&self) -> &str {
         "desktop-block"
     }
@@ -339,6 +402,17 @@ impl MarkdownPlugin for Block {
                     .markdown(raw.to_owned()),
             );
         }
+        let raw = cx.node_source(node)?;
+        if let Node::Code(code) = node
+            && component_tags(code)
+        {
+            let parsed = if self.components && eligible_component(raw, &code.value) {
+                MarkdownNode::new(self.name(), HtmlComponent)
+            } else {
+                MarkdownNode::new(self.name(), Some(String::from("html")))
+            };
+            return Some(parsed.text(code.value.clone()).markdown(raw.to_owned()));
+        }
         let (lang, body) = match node {
             Node::Code(code) => (Some(code.lang.clone().unwrap_or_default()), &code.value),
             Node::Math(math) => (None, &math.value),
@@ -347,24 +421,29 @@ impl MarkdownPlugin for Block {
         if lang
             .as_deref()
             .is_some_and(|l| l.eq_ignore_ascii_case("echart"))
+            && let Some(chart) = super::chart::parse(raw, body)
         {
-            let raw = cx.node_source(node)?;
-            if let Some(chart) = super::chart::parse(raw, body) {
-                return Some(
-                    MarkdownNode::new(self.name(), chart)
-                        .text(body.clone())
-                        .markdown(raw.to_owned()),
-                );
-            }
+            return Some(
+                MarkdownNode::new(self.name(), chart)
+                    .text(body.clone())
+                    .markdown(raw.to_owned()),
+            );
         }
         Some(
             MarkdownNode::new(self.name(), lang)
                 .text(body.clone())
-                .markdown(cx.node_source(node)?.to_owned()),
+                .markdown(raw.to_owned()),
         )
     }
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ("fence", node.source_range().map_or(0, |range| range.start));
+        if node.data::<HtmlComponent>().is_some() {
+            let id = ElementId::from(id);
+            return self
+                .host
+                .html_component(id.clone(), node.as_text().to_owned().into(), window, cx)
+                .unwrap_or_else(|| html_source(id, node.as_text(), window, cx));
+        }
         if let Some(chart) = node.data::<super::chart::Chart>() {
             return controls::block_copy(
                 id,
@@ -427,7 +506,40 @@ impl MarkdownPlugin for InlineMath {
 
 #[cfg(test)]
 mod tests {
-    use super::delimiters;
+    use super::{component_tags, delimiters, eligible_component};
+
+    #[test]
+    fn html_component_requires_a_closed_bounded_fence_with_both_tokens() {
+        let body = "  <p>原文</p>  ";
+        for (input, expected) in [
+            (format!("~~~component HTML extra\n{body}\n~~~~"), true),
+            (format!("```hTmL extra CoMpOnEnT\n{body}\n```"), true),
+            (format!("````html component\n{body}\n```"), false),
+            (format!("```html component\n{body}"), false),
+            (format!("```html component-preview\n{body}\n```"), false),
+            ("```html component\n \n```".into(), false),
+            (
+                format!("```html component\n{}\n```", "é".repeat(128 * 1024)),
+                true,
+            ),
+            (
+                format!("```html component\n{}x\n```", "é".repeat(128 * 1024)),
+                false,
+            ),
+        ] {
+            let tree = markdown::to_mdast(&input, &markdown::ParseOptions::gfm()).unwrap();
+            let markdown::mdast::Node::Code(code) = &tree.children().unwrap()[0] else {
+                panic!("expected code")
+            };
+            assert_eq!(
+                component_tags(code) && eligible_component(&input, &code.value),
+                expected
+            );
+            if code.value.contains("原文") && expected {
+                assert_eq!(code.value, body);
+            }
+        }
+    }
 
     #[test]
     fn thinking_line_keeps_link_labels_and_inline_spacing_across_blocks() {

@@ -111,6 +111,7 @@ impl Desktop {
             (tr("子代理指导", "Subagents"), s.delegation),
             (tr("后台工具指导", "Background tools"), s.background),
             (tr("图表指导", "Charts"), s.chart),
+            (tr("HTML 组件指导", "HTML components"), s.component),
         ]
         .into_iter()
         .enumerate()
@@ -126,7 +127,8 @@ impl Desktop {
                             let value = match i {
                                 0 => &mut d.delegation,
                                 1 => &mut d.background,
-                                _ => &mut d.chart,
+                                2 => &mut d.chart,
+                                _ => &mut d.component,
                             };
                             *value = !*value;
                         }),
@@ -186,6 +188,7 @@ impl Desktop {
                 g::COMMAND.into(),
                 g::SPAWN.into(),
                 crate::prompts::CHART.into(),
+                crate::prompts::COMPONENT.into(),
                 crate::prompts::IMAGE.into(),
                 g::LINKS.into(),
             ] {

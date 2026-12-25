@@ -560,6 +560,7 @@ async fn prompt_refresh() {
         .send(&[
             section("desktop.image", "image template"),
             section("desktop.chart", "chart template"),
+            section("desktop.component", "component guide"),
         ])
         .await
         .unwrap();
@@ -601,6 +602,7 @@ async fn prompt_refresh() {
             after: Settings {
                 desktop: "DESKTOP_FIXTURE".into(),
                 chart: false,
+                component: false,
                 ..before.clone()
             },
             sections: vec![

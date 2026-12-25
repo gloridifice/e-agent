@@ -175,6 +175,7 @@ pub struct RemoteBranch {
 }
 
 pub enum Command {
+    PublishTheme(Box<e_runtime::component_theme::ComponentTheme>),
     Device(e_client::devices::DeviceCommand),
     RemoteBranch(
         e_client::directory::WorkspaceKey,

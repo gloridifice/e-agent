@@ -548,6 +548,7 @@ impl Desktop {
         if let Some(error) = this.shortcuts.error.clone() {
             this.local_error(error);
         }
+        this.publish_theme(cx);
         this.dispatch(Command::List);
         this
     }
@@ -611,7 +612,21 @@ impl Desktop {
                 return;
             }
         }
+        self.apply_theme(preset, cx);
+    }
+
+    pub(crate) fn apply_theme(&mut self, preset: crate::theme::Preset, cx: &mut Context<Self>) {
         crate::theme::apply(preset, cx);
+        self.publish_theme(cx);
+        cx.notify();
+    }
+
+    fn publish_theme(&mut self, cx: &App) {
+        if !self.demo {
+            self.dispatch(Command::PublishTheme(Box::new(
+                (*crate::theme::component_theme(cx)).clone(),
+            )));
+        }
     }
     pub(crate) fn save_lan_sharing(&mut self, sharing: crate::settings::LanSharing, cx: &App) {
         if self.demo || !self.loaded || self.devices.sharing.as_ref() == Some(&sharing) {

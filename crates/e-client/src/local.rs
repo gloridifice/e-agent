@@ -4,6 +4,7 @@ mod catalog;
 use std::{io, path::Path, sync::Arc};
 
 use e_runtime::{
+    component_theme::ComponentTheme,
     local_ipc::Endpoint,
     prompt::{Frontend, Publish, Settings},
     session_client::{self, Advertisement, Attachment, ResumePoint, SessionClient},
@@ -16,6 +17,7 @@ pub struct LocalHost {
     endpoint: Arc<Endpoint>,
     frontend: Frontend,
     publish: Publish,
+    theme: Arc<tokio::sync::Mutex<Option<ComponentTheme>>>,
 }
 
 impl LocalHost {
@@ -24,6 +26,7 @@ impl LocalHost {
             endpoint: Arc::new(endpoint),
             frontend,
             publish,
+            theme: Default::default(),
         }
     }
 
@@ -80,17 +83,50 @@ impl LocalHost {
         session_client::prompt_settings(&self.endpoint, self.frontend).await
     }
 
+    /// Publish to the running local service without starting it just for a palette.
+    pub async fn publish_theme(&self, theme: &ComponentTheme) -> io::Result<()> {
+        theme.validate().map_err(io::Error::other)?;
+        let mut current = self.theme.lock().await;
+        *current = Some(theme.clone());
+        self.send_theme(theme).await
+    }
+
+    async fn send_theme(&self, theme: &ComponentTheme) -> io::Result<()> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut connection = self.endpoint.connect().await?;
+            connection
+                .send(&ClientMessage::PublishTheme {
+                    theme: Box::new(theme.clone()),
+                })
+                .await?;
+            connection
+                .recv::<Result<(), String>>()
+                .await?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?
+                .map_err(io::Error::other)
+        })
+        .await?
+    }
+
+    async fn refresh_theme(&self) {
+        if let Some(theme) = self.theme.lock().await.as_ref() {
+            let _ = self.send_theme(theme).await;
+        }
+    }
+
     pub async fn permission_level(&self) -> io::Result<e_runtime::PermissionLevel> {
         session_client::permission_level(&self.endpoint).await
     }
 
     pub async fn attach(&self, target: AttachTarget) -> io::Result<(SessionClient, Attachment)> {
         let connection = self.endpoint.connect_or_launch().await?;
+        self.refresh_theme().await;
         session_client::attach(connection, target, self.advertisement()).await
     }
 
     pub async fn resume(&self, point: &ResumePoint) -> io::Result<(SessionClient, Attachment)> {
         let connection = self.endpoint.connect_or_launch().await?;
+        self.refresh_theme().await;
         point.reconnect(connection, self.advertisement()).await
     }
 

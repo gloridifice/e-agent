@@ -159,7 +159,7 @@ impl Desktop {
                     )
                     .on_click(click(cx, move |s, _, cx| {
                         if s.setup.is_some() {
-                            theme::apply(preset, cx);
+                            s.apply_theme(preset, cx);
                         } else {
                             s.change_theme(preset, cx);
                         }

@@ -124,6 +124,8 @@ struct Fixture {
     #[serde(default, deserialize_with = "fixture_items")]
     items: Vec<Item>,
     #[serde(default)]
+    reply_chunks: Vec<String>,
+    #[serde(default)]
     gallery: bool,
     #[serde(default)]
     observer: bool,
@@ -438,6 +440,7 @@ impl Demo {
                     gallery: false,
                     observer: false,
                     items: vec![],
+                    reply_chunks: vec![],
                     status: Status::Idle,
                     context: None,
                     children: vec![],
@@ -587,7 +590,7 @@ impl Demo {
                 }
                 batch.push(Event::PasteLimit(bytes));
             }
-            Command::RetryDiscovery(_) => {}
+            Command::PublishTheme(_) | Command::RetryDiscovery(_) => {}
             Command::ScanAgents(token) => batch.push(Event::SetupScan(
                 token,
                 vec![BackendId::Codex, BackendId::Claude, BackendId::Pi],
@@ -733,6 +736,7 @@ impl Demo {
                         observer: false,
                         approval: None,
                         items: vec![],
+                        reply_chunks: vec![],
                         status: Status::Idle,
                         context: None,
                         children: vec![],
@@ -1166,14 +1170,19 @@ impl Demo {
             else {
                 return false;
             };
+            let (chunk, count) = if r.reply_chunks.is_empty() {
+                (parts[*step], parts.len())
+            } else {
+                (r.reply_chunks[*step].as_str(), r.reply_chunks.len())
+            };
+            *step += 1;
+            let done = *step == count;
             if let Item::Answer(answer) = &mut r.items[at] {
-                answer.text.push_str(parts[*step]);
-                if *step + 1 == parts.len() {
+                answer.text.push_str(chunk);
+                if done {
                     answer.finish(crate::live::completion_time());
                 }
             }
-            *step += 1;
-            let done = *step == parts.len();
             if done {
                 r.status = Status::Idle;
             }
@@ -1184,12 +1193,14 @@ impl Demo {
                 let view = self.views.get_mut(&key).unwrap();
                 let stamp = &mut view.rows[at];
                 stamp.revision += 1;
+                // The first text makes the previously empty reply a visible row.
                 if !done
+                    && *step > 1
                     && let Some(suffix) = view.publisher.suffix(
                         view.scope.view(),
                         &stamp.key,
                         stamp.revision,
-                        parts[*step - 1].to_owned(),
+                        chunk.to_owned(),
                         false,
                     )
                 {

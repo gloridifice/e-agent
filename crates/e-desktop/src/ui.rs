@@ -1715,6 +1715,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        #[cfg(windows)]
+        crate::content::html_component::begin_frame(w, cx);
         self.retire_viewer(w, cx);
         self.message_clock.begin_frame(cx);
         self.picker_buttons.clear();

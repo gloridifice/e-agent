@@ -38,7 +38,7 @@ async fn lost_second_reply() -> anyhow::Result<()> {
             cursor: None,
         },
         Advertisement::Prompts(e_runtime::prompt::Frontend::Desktop, |_| {
-            Ok(["desktop.image", "desktop.chart"]
+            Ok(["desktop.image", "desktop.chart", "desktop.component"]
                 .map(|id| e_runtime::prompt::Section {
                     id: id.into(),
                     text: "observer-only".into(),

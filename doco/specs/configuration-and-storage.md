@@ -30,7 +30,7 @@ Set `fallback_turns` under `[context]` in `config.toml` to a positive integer (d
 
 ### Prompt injection
 
-The service reads the user `config.toml` table `[prompt_injection]`, not workspace settings. `enabled`, `delegation`, `background` and `chart` default to true. `common`, `desktop` and `tui` default to empty strings. Each text is limited to 4,000 UTF-8 bytes, without NUL. Whitespace-only texts add no section. These are plaintext instructions sent to eligible native agents, not secret storage.
+The service reads the user `config.toml` table `[prompt_injection]`, not workspace settings. `enabled`, `delegation`, `background`, `chart` and `component` default to true. Only Desktop can edit the `chart` and `component` switches. `common`, `desktop` and `tui` default to empty strings. Each text is limited to 4,000 UTF-8 bytes, without NUL. Whitespace-only texts add no section. These are plaintext instructions sent to eligible native agents, not secret storage.
 
 Editors read only their own scope and the common settings. Saves patch changed fields under the config lock, preserve unrelated keys and reject conflicting edits. Publish the new effective settings only after a successful write. Invalid configuration suppresses optional guidance and yields an editor error rather than overwriting the file. Binding snapshots and revision counters are memory-only. See [editing and application](interaction-and-sessions.md#prompt-injection).
 

@@ -14,12 +14,19 @@ pub const CHART: &str = "When a chart helps, use a fenced `echart` block with Ve
      and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
      Provide final single-series data without transforms, aggregation, scales or URLs.";
 
+pub const COMPONENT: &str = "When an interactive widget, diagram, layout mockup, or rich visual preview helps, you may output a fenced `html component` block. Before authoring your first component in a session, call `e_component_guide` for the complete authoring rules, offline sandbox restrictions, and current desktop semantic CSS variables (`--e-*`).";
+
 pub fn publish(settings: &Settings) -> Result<Vec<Section>, &'static str> {
     PromptRegistry::frontend(
         settings,
         &[
             &Provider("desktop.image", |_| true, |_| IMAGE.into()),
             &Provider("desktop.chart", |c| c.config.chart, |_| CHART.into()),
+            &Provider(
+                "desktop.component",
+                |c| c.config.component,
+                |_| COMPONENT.into(),
+            ),
             &Provider(
                 "desktop.custom",
                 |_| true,

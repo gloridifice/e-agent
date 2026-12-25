@@ -156,12 +156,12 @@ impl Desktop {
             setup.agents = defaults;
             setup.compact = true;
             self.preview_language(system_language(), w, cx);
-            theme::apply(Preset::Ferra, cx);
+            self.apply_theme(Preset::Ferra, cx);
             self.save_setup(cx);
         } else {
             let setup = self.setup.take().unwrap();
             self.preview_language(setup.original_language, w, cx);
-            theme::apply(setup.original_theme, cx);
+            self.apply_theme(setup.original_theme, cx);
             self.menu = None;
             self.popup(Menu::Settings, w, cx);
         }

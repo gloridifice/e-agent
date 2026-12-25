@@ -23,6 +23,7 @@ pub mod operation;
 mod submission;
 #[cfg(feature = "local")]
 pub use submission::*;
+pub mod component_theme;
 #[cfg(feature = "local")]
 pub mod platform;
 pub mod prompt;

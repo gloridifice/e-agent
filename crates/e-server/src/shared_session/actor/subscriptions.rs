@@ -613,7 +613,7 @@ fn desktop_guidance_follows_only_the_live_controller() {
     for (client, frontend, out) in [(1, Tui, terminal), (2, Desktop, desktop)] {
         peers.prepare(client, None, None).unwrap();
         let sections = if frontend == Desktop {
-            ["desktop.image", "desktop.chart"]
+            ["desktop.image", "desktop.chart", "desktop.component"]
                 .map(|id| e_runtime::prompt::Section {
                     id: id.into(),
                     text: id.into(),

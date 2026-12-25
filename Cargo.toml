@@ -25,7 +25,7 @@ members = [
     "crates/e-server",
     "crates/e-tui",
 ]
-exclude = ["vendor/yummy-gpui"]
+exclude = ["vendor/gpui-pre", "vendor/yummy-gpui"]
 default-members = ["crates/e-agent"]
 resolver = "2"
 
@@ -56,6 +56,9 @@ e-tui = { path = "crates/e-tui", default-features = false }
 e-native-ui = { path = "crates/e-native-ui" }
 yummy-gpui = { path = "vendor/yummy-gpui" }
 tracy-client = { version = "0.18", default-features = false, features = ["enable", "manual-lifetime", "ondemand"] }
+
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
 
 [workspace.metadata.release]
 allow-branch = ["master"]

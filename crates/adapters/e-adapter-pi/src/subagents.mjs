@@ -161,6 +161,7 @@ function registerApplicationDelegation(pi) {
   tool("e_task_cancel", "cancel", "Request interruption of an application task by ID. The settled outcome arrives as a follow-up.", { task_id: id });
 
   if (sharedParent) {
+    tool("e_component_guide", "component_guide", "Read the HTML component authoring guide, offline sandbox rules and resolved desktop theme CSS variables.", {});
     const text = { type: "string", minLength: 1 };
     const sequence = { type: "integer", minimum: 0 };
     tool("e_history_search", "history_search", "Find this conversation's records by keyword or metadata. Returns IDs, not message bodies. Reuse next bounds with the same filters and order.", {

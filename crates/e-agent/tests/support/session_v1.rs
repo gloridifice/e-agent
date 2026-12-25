@@ -61,6 +61,7 @@ async fn open(
                 .await?
                 .unwrap();
             assert_eq!(sections.iter().any(|s| s.id == "desktop.chart"), charts);
+            assert_eq!(sections.iter().any(|s| s.id == "desktop.component"), charts);
             target
         }
         _ => panic!("wrong attachment advertisement"),

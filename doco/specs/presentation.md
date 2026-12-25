@@ -149,7 +149,17 @@ Show up to four cards as space permits, and reduce the stack over compact dialog
 
 ### Prompt injection feedback
 
-Desktop shows read-only built-in templates and separate multiline common and Desktop editors. The chart switch changes guidance only; it does not disable charts or local image previews. A successful configuration-driven worker replacement shows a localized session notice, separate from save feedback. It is not model input or a persistent transcript entry. Keep configured text out of notices, queue previews and history handoffs.
+Desktop shows read-only built-in templates and separate multiline common and Desktop editors. The Charts and HTML components switches change prompt guidance only; they do not disable local charts, HTML components, or image previews. A successful configuration-driven worker replacement shows a localized session notice, separate from save feedback. It is not model input or a persistent transcript entry. Keep configured text out of notices, queue previews and history handoffs.
+
+### Native desktop HTML components
+
+A fenced code block in a Desktop assistant reply can render as a component when its info string contains both `html` and `component` as separate case-insensitive tokens in either order. The fence must be closed, outside a table, and contain a nonblank body of at most 256 KiB in UTF-8. Streaming, empty and oversized blocks remain HTML code. On non-Windows platforms or without a usable WebView2 runtime, Desktop shows HTML code instead.
+
+The Windows component fills the available message width. It starts at 180 logical pixels and fits its content within 120–640 px. Taller content scrolls internally; components that fit leave wheel scrolling to the transcript. The canvas uses the theme's panel color and large corner radius without an added border or shadow. The preview clips to the transcript viewport and changes to a cached image under overlapping native controls without recreating the page. Offscreen previews detach; each window retains at most four live controllers and can recreate an evicted preview as it scrolls back into view.
+
+Hovering shows **Source** or **Preview** and **Copy source** above the canvas. Source is rendered as highlighted HTML. Block copy returns the HTML body, while reply copy and history keep the original Markdown.
+
+Components accept self-contained HTML, CSS, SVG, Canvas and JavaScript. They cannot load external or local resources, navigate, open windows, download files, request permissions, or call host APIs. Only validated height reports are accepted from the page. The resolved theme's semantic `--e-*` colors, radii and color scheme update in place on theme changes without a page reload. The [component guide](runtime-and-adapters.md#parent-prompt-registration) describes the authoring constraints and current tokens.
 
 ### Native desktop charts
 

@@ -1,6 +1,7 @@
 pub use e_native_ui::theme::*;
-use std::{fs, io::ErrorKind, path::Path};
-use yummy_gpui::kit::App;
+use e_runtime::component_theme::{ComponentColors, ComponentRadius, ComponentTheme};
+use std::{fs, io::ErrorKind, path::Path, rc::Rc};
+use yummy_gpui::kit::{App, Global};
 
 fn load(path: &Path) -> Themes {
     let result = match fs::read_to_string(path) {
@@ -20,7 +21,67 @@ pub fn configured(config_dir: Option<&Path>) -> Themes {
 
 pub fn install(preset: Preset, themes: Themes, cx: &mut App) {
     themes.install(preset, cx);
+    resolve_component_theme(preset, cx);
     crate::content::install(cx);
+}
+
+pub fn apply(preset: Preset, cx: &mut App) {
+    e_native_ui::theme::apply(preset, cx);
+    resolve_component_theme(preset, cx);
+}
+
+struct ResolvedComponentTheme(Rc<ComponentTheme>);
+impl Global for ResolvedComponentTheme {}
+
+pub fn component_theme(cx: &App) -> Rc<ComponentTheme> {
+    cx.global::<ResolvedComponentTheme>().0.clone()
+}
+
+fn resolve_component_theme(preset: Preset, cx: &mut App) {
+    let colors = colors(cx);
+    let radius = radius(cx);
+    macro_rules! map_colors {
+        ($($field:ident),+ $(,)?) => { ComponentColors { $($field: format!("#{:06X}", colors.$field)),+ } };
+    }
+    cx.set_global(ResolvedComponentTheme(Rc::new(ComponentTheme {
+        preset: preset.label().to_ascii_lowercase(),
+        light: preset == Preset::Light,
+        colors: map_colors!(
+            background,
+            panel,
+            surface,
+            border,
+            text,
+            text_secondary,
+            text_muted,
+            accent,
+            link,
+            link_hover,
+            hover,
+            active,
+            success,
+            warning,
+            error,
+            message,
+            message_secondary,
+            message_user,
+            message_user_text,
+            mist,
+            rose,
+            activity,
+            activity_detail,
+            diff_added,
+            diff_removed
+        ),
+        radius: ComponentRadius {
+            xs: radius.xs,
+            sm: radius.sm,
+            md: radius.md,
+            lg: radius.lg,
+            xl: radius.xl,
+            xxl: radius.xxl,
+        },
+    })));
 }
 
 #[cfg(test)]

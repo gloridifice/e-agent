@@ -1,0 +1,29 @@
+{
+  "sessions": [
+    {
+      "id": "html-components-interactive",
+      "cwd": "C:/Fixtures/html-components",
+      "title": "Interactive HTML",
+      "route": { "backend": "pi", "model": null },
+      "items": [
+        { "Answer": "```CoMpOnEnT HTML\n<style>article{padding:14px}button{padding:6px 14px;color:var(--e-bg);background:var(--e-accent);border:0;border-radius:var(--e-radius-sm)}output{padding:6px;background:var(--e-surface);color:var(--e-text)}</style>\n<article><strong>Component acceptance</strong><p><button onclick=\"this.textContent=+this.textContent+1\">0</button> <input type=\"range\" oninput=\"out.textContent=this.value\"> <output id=\"out\">50</output></p><p id=\"status\">Checking offline policy</p><button onclick=\"open('about:blank')\">Popup</button> <a href=\"https://example.invalid/navigation\">Navigation</a></article>\n<script>const image = new Image(); Promise.all([fetch('https://example.invalid/fetch').then(()=>'fetch allowed',()=>'fetch blocked'),new Promise(r=>{image.onload=()=>r('image allowed');image.onerror=()=>r('image blocked');image.src='https://example.invalid/image';})]).then(r=>document.getElementById('status').textContent=r.join(' • '));</script>\n```" }
+      ],
+      "reply_chunks": [
+        "```component HTML\n<h3>Streaming component</h3>",
+        "\n<p>Waiting for the closing fence.</p>",
+        "\n", "\n", "\n", "\n", "\n", "\n",
+        "<button onclick=\"this.textContent='Clicked'\">Click me</button>",
+        "\n```"
+      ]
+    },
+    {
+      "id": "html-components-pool",
+      "cwd": "C:/Fixtures/html-components",
+      "title": "Pool and Scroll",
+      "route": { "backend": "pi", "model": null },
+      "items": [
+        { "Answer": "```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 1</div>\n```\n\n```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 2</div>\n```\n\n```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 3</div>\n```\n\n```html component\n<div style=\"height:720px;background:var(--e-surface);padding:8px\">Pool Card 4</div>\n```\n\n```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 5</div>\n```\n\n```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 6</div>\n```\n\n```html component\n<div style=\"height:124px;background:var(--e-surface);padding:8px\">Pool Card 7</div>\n```" }
+      ]
+    }
+  ]
+}

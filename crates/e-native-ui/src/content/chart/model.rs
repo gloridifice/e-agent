@@ -77,16 +77,7 @@ fn bounded_depth(body: &str) -> bool {
 }
 
 pub(in crate::content) fn parse(raw: &str, body: &str) -> Option<Chart> {
-    let opening = raw.lines().next()?.trim_start();
-    let fence = opening.chars().next()?;
-    let count = opening.chars().take_while(|c| *c == fence).count();
-    let end = raw.lines().next_back()?.trim();
-    if !matches!(fence, '`' | '~')
-        || count < 3
-        || end.len() < count
-        || !end.chars().all(|c| c == fence)
-        || body.len() > 128 * 1024
-        || !bounded_depth(body)
+    if !super::super::rich::is_closed_fence(raw) || body.len() > 128 * 1024 || !bounded_depth(body)
     {
         return None;
     }

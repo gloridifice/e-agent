@@ -7,6 +7,7 @@ use e_runtime::{
 };
 mod failure;
 mod file_label;
+pub(crate) mod html_component;
 mod indicator;
 pub(crate) use indicator::AnimationClock;
 use indicator::{MessageIndicator, Symbol, WorkingIndicator};

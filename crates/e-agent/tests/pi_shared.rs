@@ -2352,6 +2352,14 @@ impl TaskBridge {
     }
 
     fn delegate(&self) -> (Value, JoinHandle<Value>) {
+        let guide = self.ok(json!({"action":"component_guide"}));
+        assert_eq!(guide["syntax"]["opening_fence"], "```html component");
+        assert_eq!(guide["theme"]["preset"], "ferra");
+        assert_eq!(
+            self.post(json!({"action":"component_guide","extra":true}))
+                .0,
+            400
+        );
         let caps = self.ok(json!({"action":"capabilities"}));
         let targets = caps["targets"].as_array().unwrap();
         let advertised: Vec<String> = serde_json::from_str(

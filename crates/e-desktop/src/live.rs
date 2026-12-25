@@ -288,6 +288,10 @@ async fn run(
             }
         };
         let key = match command {
+            Command::PublishTheme(theme) => {
+                let _ = host.publish_theme(&theme).await;
+                continue;
+            }
             Command::UsageStatistics(scope, reply) => {
                 let host = host.clone();
                 lists.spawn(statistics::read(host, scope, reply));

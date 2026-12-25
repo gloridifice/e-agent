@@ -54,6 +54,7 @@ pub(super) struct Call {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Capabilities,
+    ComponentGuide {},
     RefreshAliases,
     ResolveModelAlias {
         letter: char,
@@ -332,6 +333,13 @@ async fn serve(
                 action: Action::ResolveModelAlias { .. },
                 ..
             }) => Response::error(403, "Use the native companion alias lookup"),
+            Ok(Call {
+                action: Action::ComponentGuide {},
+                ..
+            }) if scope != Scope::SharedPi => Response::error(
+                403,
+                "The component guide requires a shared conversation binding",
+            ),
             Ok(Call {
                 action:
                     Action::HistorySearch(_)

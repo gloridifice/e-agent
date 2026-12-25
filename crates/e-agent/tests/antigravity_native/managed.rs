@@ -102,6 +102,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
         let sections = [
             ("desktop.image", "![demo](image.png)"),
             ("desktop.chart", "echart"),
+            ("desktop.component", "html component"),
         ]
         .map(|(id, text)| e_runtime::prompt::Section {
             id: id.into(),
@@ -225,6 +226,22 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
             } => {
                 if let TimelineFact::AssistantChunk { text, .. } = record.fact {
                     if text == ADMITTED {
+                        if live.is_none() {
+                            let mut palette = endpoint.connect().await.unwrap();
+                            let mut theme = e_runtime::component_theme::ComponentTheme::default();
+                            theme.colors.accent = "#123ABC".into();
+                            theme.radius.lg = 19;
+                            palette
+                                .send(&ClientMessage::PublishTheme {
+                                    theme: Box::new(theme),
+                                })
+                                .await
+                                .unwrap();
+                            assert_eq!(
+                                palette.recv::<Result<(), String>>().await.unwrap(),
+                                Some(Ok(()))
+                            );
+                        }
                         fs::write(cwd.join("delegate-now"), []).unwrap();
                     }
                     if text == "History projection checked" {
@@ -581,8 +598,18 @@ pub(super) fn fixture(cwd: &str) {
                     super::update(
                         json!({"sessionUpdate":"tool_call_update","toolCallId":"private-source","status":"failed","rawOutput":SNAPSHOT_OUTPUT}),
                     );
+                    let guide_call = json!({"name":"e_component_guide","arguments":{}});
+                    let guide = |mcp: &mut Mcp, id| -> Value {
+                        let reply = mcp.rpc(id, "tools/call", guide_call.clone());
+                        assert_eq!(reply["isError"], false, "{reply}");
+                        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+                    };
+                    assert_eq!(guide(mcp, 91)["theme"]["colors"]["--e-accent"], "#FFBC96");
                     chunk(ADMITTED);
                     wait_for("delegate-now");
+                    let updated = guide(mcp, 92);
+                    assert_eq!(updated["theme"]["colors"]["--e-accent"], "#123ABC");
+                    assert_eq!(updated["theme"]["radii"]["--e-radius-lg"], "19px");
                     let response = mcp.rpc(6, "tools/call", search);
                     assert_eq!(response["isError"], false, "{response}");
                     let payload: Value =

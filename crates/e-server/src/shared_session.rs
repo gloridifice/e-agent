@@ -94,6 +94,7 @@ struct Registry {
     #[cfg(feature = "lan")]
     outgoing: outgoing::Outgoing,
     prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
+    component_theme: std::sync::RwLock<e_runtime::component_theme::ComponentTheme>,
     store: Store,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
@@ -334,6 +335,7 @@ impl Service {
             #[cfg(feature = "lan")]
             outgoing: Default::default(),
             prompts: Default::default(),
+            component_theme: Default::default(),
             store,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
@@ -529,6 +531,15 @@ impl Service {
                 let prompts = self.prompts().await?;
                 return timeout(WRITE_TIMEOUT, connection.send(&prompts.settings(frontend)))
                     .await?;
+            }
+            Some(ClientMessage::PublishTheme { theme }) => {
+                let result = theme
+                    .validate()
+                    .map(|()| {
+                        *self.0.component_theme.write().unwrap() = *theme;
+                    })
+                    .map_err(str::to_owned);
+                return timeout(WRITE_TIMEOUT, connection.send(&result)).await?;
             }
             Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
                 let attachment = lifecycle.reserve(pid).ok_or_else(closed_service)?;

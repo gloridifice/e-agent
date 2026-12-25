@@ -39,6 +39,9 @@ pub enum ClientMessage {
     ReadPrompts {
         frontend: crate::prompt::Frontend,
     },
+    PublishTheme {
+        theme: Box<crate::component_theme::ComponentTheme>,
+    },
     Attach {
         target: AttachTarget,
     },

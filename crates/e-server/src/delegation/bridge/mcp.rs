@@ -144,6 +144,11 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
                 }
                 return Ok(Action::ResolveModelAlias { letter });
             }
+            "e_component_guide" => {
+                serde_json::from_value::<EmptyArgs>(args)
+                    .map_err(|_| "e_component_guide takes no arguments")?;
+                return Ok(Action::ComponentGuide {});
+            }
             "e_history_search" => {
                 return serde_json::from_value(args)
                     .map(Action::HistorySearch)
@@ -261,6 +266,9 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     }
     tools.extend(history);
     if matches!(scope, Scope::SharedMcp(_)) {
+        let mut guide = tool("e_component_guide", "Read the HTML component authoring guide, offline sandbox rules and resolved desktop theme CSS variables.", json!({}), &[]);
+        guide["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
+        tools.push(guide);
         tools.extend([
             tool("resolve_model_alias","Look up a saved model letter's agent, exact provider/model and default thinking. Does not check availability or start work.",json!({"letter":{"type":"string","pattern":"^[a-z]$"}}),&["letter"]),
             tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":Targets::SESSIONS.map(e_runtime::BackendId::name)},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),
