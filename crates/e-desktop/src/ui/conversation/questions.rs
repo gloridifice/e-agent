@@ -1,5 +1,6 @@
 use super::*;
 use crate::{motion::SlidingHighlights, port::QuestionPrompt};
+use e_native_ui::components::action::tool_with_hover;
 use e_runtime::{
     QuestionAnswer,
     agent::{Question, QuestionOption},
@@ -13,7 +14,6 @@ const PANEL_MS: f32 = 160.;
 struct Draft {
     selected: Vec<usize>,
     editor: Option<Entity<TextareaState>>,
-    note_open: bool,
 }
 
 impl Draft {
@@ -225,13 +225,7 @@ impl Desktop {
             }
             Edit::Note => {
                 let draft = &mut panel.drafts[index];
-                if !draft.text(cx).is_empty() {
-                    return;
-                }
-                draft.note_open = !draft.note_open;
-                if draft.note_open {
-                    focus = Some(draft.editor.get_or_insert_with(|| editor(w, cx)).clone());
-                }
+                focus = Some(draft.editor.get_or_insert_with(|| editor(w, cx)).clone());
             }
             Edit::Primary => {
                 if panel.review() || count == 1 {
@@ -316,16 +310,14 @@ pub(super) fn panel(k: Key, c: &Chat, pane: Size<f32>, w: &mut Window, cx: &mut 
         w.with_element_namespace(format!("questions-{k}-{}", state.nonce()), |w| {
             let reveal = effects::fade("question-body", !state.collapsed, PANEL_MS, w, cx);
             let controls = active && !state.submitting;
-            let mut content = column()
-                .w_full()
-                .gap(px(3.))
-                .child(header(k, &state, active, w, cx));
+            let mut content = column().w_full().gap(px(4.));
             if reveal > 0. || !state.collapsed {
                 let interactive = controls && !state.collapsed;
                 let alpha = effects::changed("question-step", state.index, 140., w, cx);
                 let body = column()
                     .w_full()
-                    .gap(px(4.))
+                    .gap(px(2.))
+                    .child(question_heading(k, &state, interactive, w, cx))
                     .child(
                         column()
                             .id("question-body-scroll")
@@ -344,159 +336,147 @@ pub(super) fn panel(k: Key, c: &Chat, pane: Size<f32>, w: &mut Window, cx: &mut 
                         div()
                             .text_color(rgb(crate::theme::colors(cx).error))
                             .child(error.clone())
-                    }))
-                    .child(actions(k, &state, interactive, w, cx));
+                    }));
                 content = content.child(clipped(body, &state.body_height, reveal));
             }
-            clipped(content, &state.height, opacity)
+            clipped(
+                content.child(footer(k, &state, active, w, cx)),
+                &state.height,
+                opacity,
+            )
         }),
     )
 }
 
-fn header(
+fn question_tabs(
+    k: Key,
+    state: &QuestionPanel,
+    answered: &[bool],
+    interactive: bool,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Div {
+    let colors = crate::theme::colors(cx);
+    let radius = crate::theme::radius(cx);
+    let tabs = SlidingHighlights::new("question-tabs-highlight", Some(state.index), w);
+    let scroll = state.tabs.clone();
+    let mut list = row()
+        .id("question-tabs")
+        .w_full()
+        .min_w_0()
+        .gap(px(2.))
+        .overflow_x_scroll()
+        .track_scroll(&state.tabs)
+        .on_scroll(move |e: &ScrollEvent, _, cx| {
+            let delta = e.delta.pixel_delta(px(24.));
+            if delta.x == px(0.) && delta.y != px(0.) && scroll.max_offset().x > px(0.) {
+                let mut offset = scroll.offset();
+                offset.x = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
+                scroll.set_offset(offset);
+                cx.stop_propagation();
+            }
+        });
+    let labels = state
+        .prompt
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let fallback = || format!("{}{}", tr("问题 ", "Q"), i + 1);
+            let label = q
+                .header
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(fallback);
+            let marker = if answered[i] {
+                "✓".into()
+            } else {
+                (i + 1).to_string()
+            };
+            (format!("{marker} {label}"), answered[i])
+        })
+        .chain((answered.len() > 1).then(|| (tr("确认提交", "Review").into(), false)));
+    for (i, (label, answered)) in labels.enumerate() {
+        list = list.child(
+            tabs.item(i, row().id(("question-tab", i)))
+                .flex_none()
+                .max_w(rems(10.))
+                .h(px(25.))
+                .px(px(7.))
+                .aria_label(label.clone())
+                .child(div().truncate().child(label))
+                .text_color(rgb(if answered {
+                    colors.accent
+                } else {
+                    colors.text_secondary
+                }))
+                .when(interactive, |tab| {
+                    tab.cursor_pointer()
+                        .on_click(on_edit(k, state, Edit::Jump(i, false), cx))
+                }),
+        );
+    }
+    div()
+        .relative()
+        .flex_1()
+        .min_w(type_size(100.))
+        .max_w_full()
+        .text_size(type_size(12.))
+        .child(tabs.paint(
+            rgb(colors.hover).opacity(NAV_HOVER),
+            rgb(colors.active),
+            px(radius.sm.into()),
+            Some(state.tabs.clone()),
+            true,
+        ))
+        .child(list)
+}
+
+fn question_heading(
     k: Key,
     state: &QuestionPanel,
     active: bool,
     w: &mut Window,
     cx: &mut Cx,
-) -> impl IntoElement + use<> {
+) -> Div {
     let colors = crate::theme::colors(cx);
-    let radius = crate::theme::radius(cx);
-    let n = state.drafts.len();
-    let answered: Vec<_> = state
-        .drafts
-        .iter()
-        .map(|draft| draft.answered(cx))
-        .collect();
-    let count = answered.iter().filter(|&&answered| answered).count();
-    let title = tr("回答问题", "Answer questions");
-    let title = state
-        .prompt
-        .source
-        .as_ref()
-        .map_or_else(|| title.to_owned(), |source| format!("{title} · {source}"));
-    let expand = tr("展开 ↑", "Expand ↑");
-    let disclosure = effects::changed("question-disclosure-label", state.collapsed, 120., w, cx);
-    let mut head = row()
-        .id("question-header")
-        .w_full()
-        .h(px(28.))
-        .gap(px(6.))
-        .text_size(type_size(12.))
+    let title_row_height = px(32.);
+    let title = if state.review() {
+        tr("确认你的回答", "Review your answers").to_owned()
+    } else {
+        state.prompt.questions[state.index].question.clone()
+    };
+    row()
+        .items_start()
+        .gap(px(8.))
         .child(
-            div()
-                .min_w_0()
-                .max_w(rems(12.))
-                .truncate()
-                .rounded(px(radius.sm.into()))
-                .px(px(6.))
-                .py(px(2.))
-                .bg(mix(colors.panel, colors.accent, 0.1))
-                .text_color(rgb(colors.accent))
-                .child(title),
-        );
-    if !state.collapsed && active {
-        let tabs = SlidingHighlights::new("question-tabs-highlight", Some(state.index), w);
-        let scroll = state.tabs.clone();
-        let mut list = row()
-            .id("question-tabs")
-            .w_full()
-            .min_w_0()
-            .gap(px(2.))
-            .overflow_x_scroll()
-            .track_scroll(&state.tabs)
-            .on_scroll(move |e: &ScrollEvent, _, cx| {
-                let delta = e.delta.pixel_delta(px(24.));
-                if delta.x == px(0.) && delta.y != px(0.) && scroll.max_offset().x > px(0.) {
-                    let mut offset = scroll.offset();
-                    offset.x = (offset.x + delta.y).clamp(-scroll.max_offset().x, px(0.));
-                    scroll.set_offset(offset);
-                    cx.stop_propagation();
-                }
-            });
-        let labels = state
-            .prompt
-            .questions
-            .iter()
-            .enumerate()
-            .map(|(i, q)| {
-                let fallback = || format!("{}{}", tr("问题 ", "Q"), i + 1);
-                let label = q
-                    .header
-                    .as_ref()
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-                    .unwrap_or_else(fallback);
-                let marker = if answered[i] {
-                    "✓".into()
-                } else {
-                    (i + 1).to_string()
-                };
-                (format!("{marker} {label}"), answered[i])
-            })
-            .chain((n > 1).then(|| (tr("确认提交", "Review").into(), false)));
-        for (i, (label, answered)) in labels.enumerate() {
-            list = list.child(
-                tabs.item(i, row().id(("question-tab", i)))
-                    .flex_none()
-                    .max_w(rems(10.))
-                    .h(px(25.))
-                    .px(px(7.))
-                    .cursor_pointer()
-                    .aria_label(label.clone())
-                    .child(div().truncate().child(label))
-                    .text_color(rgb(if answered {
-                        colors.accent
-                    } else {
-                        colors.text_secondary
-                    }))
-                    .on_click(on_edit(k, state, Edit::Jump(i, false), cx)),
-            );
-        }
-        head = head.child(
-            div()
-                .relative()
+            row()
                 .flex_1()
                 .min_w_0()
-                .child(tabs.paint(
-                    rgb(colors.hover).opacity(NAV_HOVER),
-                    rgb(colors.active),
-                    px(radius.sm.into()),
-                    Some(state.tabs.clone()),
-                    true,
-                ))
-                .child(list),
-        );
-    } else {
-        head = head.child(div().flex_1());
-    }
-    head.child(
-        div()
-            .flex_none()
-            .text_color(rgb(colors.text_muted))
-            .child(format!("{} {count} / {n}", tr("已答", "Answered"))),
-    )
-    .when(active && state.collapsed, |head| {
-        head.cursor_pointer()
-            .on_click(on_edit(k, state, Edit::Toggle, cx))
-    })
-    .child(
-        ghost_button(w, cx, "question-disclosure")
-            .flex_none()
-            .aria_label(if state.collapsed {
-                expand
-            } else {
-                tr("收起问题", "Collapse questions")
-            })
-            .child(
-                div()
-                    .opacity(0.65 + 0.35 * disclosure)
-                    .child(if state.collapsed { expand } else { "⌄" }),
+                .min_h(title_row_height)
+                .py(px(4.))
+                .text_size(type_size(15.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(colors.text))
+                .child(title),
+        )
+        .when(state.prompt.cancellable, |heading| {
+            heading.child(
+                row().min_h(title_row_height).child(
+                    tool_with_hover(
+                        w,
+                        cx,
+                        "cancel-questions",
+                        Glyph::Close,
+                        tr("取消回答", "Cancel questions"),
+                        colors.error,
+                    )
+                    .disabled(!active)
+                    .on_click(on_edit(k, state, Edit::Cancel, cx)),
+                ),
             )
-            .when(active && !state.collapsed, |button| {
-                button.on_click(on_edit(k, state, Edit::Toggle, cx))
-            }),
-    )
+        })
 }
 
 fn question(
@@ -512,34 +492,9 @@ fn question(
     let options = options(q);
     let colors = crate::theme::colors(cx);
     let radius = crate::theme::radius(cx);
-    let mode = if options.is_empty() {
-        tr("自由输入", "Text")
-    } else if q.multi_select {
-        tr("可多选", "Multi-select")
-    } else {
-        tr("单选", "Single choice")
-    };
-    let mut body = column().w_full().gap(px(2.)).child(
-        row()
-            .items_baseline()
-            .gap(px(8.))
-            .py(px(4.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(type_size(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(colors.text))
-                    .child(q.question.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(type_size(12.))
-                    .text_color(rgb(colors.text_muted))
-                    .child(mode),
-            ),
-    );
+    let mut body = column().w_full().gap(px(2.));
+    let mark_size = px(14.);
+    let option_line = type_size(21.).to_pixels(w.rem_size()).max(mark_size);
     for (i, option) in options.iter().enumerate() {
         let selected = draft.selected.contains(&i);
         let id: ElementId = format!("question-option-{}-{i}", state.index).into();
@@ -550,10 +505,8 @@ fn question(
             .opacity(hover_fade)
             .blend(mix(colors.panel, colors.accent, 0.14).opacity(selected_fade));
         let mark = row()
-            .size(px(14.))
-            .flex_none()
+            .size(mark_size)
             .justify_center()
-            .mt(px(2.))
             .rounded(if q.multi_select {
                 px(radius.xs.into())
             } else {
@@ -587,7 +540,8 @@ fn question(
                 .py(px(5.))
                 .rounded(px(radius.md.into()))
                 .bg(fill)
-                .child(mark)
+                .line_height(option_line)
+                .child(row().flex_none().h(option_line).child(mark))
                 .child(
                     div()
                         .flex_1()
@@ -615,46 +569,45 @@ fn question(
                 }),
         );
     }
-    let note = draft.text(cx);
-    if !options.is_empty() && q.allow_other {
-        body = body.child(
-            row().child(
-                ghost_button(w, cx, "question-note")
-                    .child(if draft.note_open {
-                        tr("− 其他 / 补充说明", "− Other / Note")
-                    } else {
-                        tr("＋ 其他 / 补充说明", "+ Other / Note")
-                    })
-                    .when(active && note.is_empty(), |button| {
-                        button.on_click(on_edit(k, state, Edit::Note, cx))
-                    }),
-            ),
-        );
-    }
-    if (options.is_empty() || draft.note_open)
-        && let Some(editor) = &draft.editor
-    {
+    if let Some(editor) = &draft.editor {
+        let free_text = options.is_empty();
         let frame = div()
             .w_full()
-            .my(px(3.))
+            .when(free_text, |frame| frame.my(px(3.)))
             .rounded(px(radius.lg.into()))
             .bg(rgb(colors.surface));
-        let placeholder = if options.is_empty() {
+        let placeholder = if free_text {
             tr("输入你的回答", "Type your answer")
         } else {
-            tr("输入其他答案或说明", "Type another answer or a note")
+            tr("其他 / 补充说明", "Other / Note")
         };
-        body = body.child(if active {
+        let field = if active {
             hinted_textarea(frame, editor, placeholder, InputSize::Small, cx, |field| {
                 field.context_menu(menus::text_context(cx, editor.clone()))
             })
         } else {
+            let note = draft.text(cx);
             frame.px(px(8.)).py(px(4.)).child(if note.is_empty() {
                 placeholder.to_owned()
             } else {
                 note
             })
+        };
+        body = body.child(if free_text {
+            field
+        } else {
+            row().min_h(px(28.)).child(field)
         });
+    } else if q.allow_other {
+        body = body.child(
+            row().child(
+                ghost_button(w, cx, "question-note")
+                    .child(tr("＋ 其他 / 补充说明", "+ Other / Note"))
+                    .when(active, |button| {
+                        button.on_click(on_edit(k, state, Edit::Note, cx))
+                    }),
+            ),
+        );
     }
     body
 }
@@ -691,13 +644,7 @@ fn option_text(option: &QuestionOption, cx: &App) -> StyledText {
 
 fn review(k: Key, state: &QuestionPanel, active: bool, w: &mut Window, cx: &mut Cx) -> Div {
     let colors = crate::theme::colors(cx);
-    let mut view = column().w_full().gap(px(3.)).child(
-        div()
-            .py(px(4.))
-            .text_size(type_size(15.))
-            .font_weight(FontWeight::MEDIUM)
-            .child(tr("确认你的回答", "Review your answers")),
-    );
+    let mut view = column().w_full().gap(px(3.));
     for (i, (question, draft)) in state.prompt.questions.iter().zip(&state.drafts).enumerate() {
         let answer = draft.answer(question, cx);
         let answered = !answer.selected.is_empty() || answer.custom.is_some();
@@ -748,14 +695,109 @@ fn review(k: Key, state: &QuestionPanel, active: bool, w: &mut Window, cx: &mut 
     view
 }
 
-fn actions(k: Key, state: &QuestionPanel, active: bool, w: &mut Window, cx: &mut Cx) -> Div {
-    let n = state.drafts.len();
+fn footer(k: Key, state: &QuestionPanel, active: bool, w: &mut Window, cx: &mut Cx) -> Div {
+    let answered: Vec<_> = state
+        .drafts
+        .iter()
+        .map(|draft| draft.answered(cx))
+        .collect();
+    let n = answered.len();
+    let count = answered.iter().filter(|&&answered| answered).count();
+    let interactive = active && !state.submitting && !state.collapsed;
+    let disclosure = effects::changed("question-disclosure-label", state.collapsed, 120., w, cx);
+    let progress_label = format!("{} {count} / {n}", tr("已答", "Answered"));
+    let disclosure_label = if state.collapsed {
+        tr("展开问题", "Expand questions")
+    } else {
+        tr("收起问题", "Collapse questions")
+    };
+    let colors = crate::theme::colors(cx);
+    let progress = ghost_button(w, cx, "question-disclosure")
+        .flex_none()
+        .gap(px(5.))
+        .text_size(type_size(12.))
+        .text_color(rgb(colors.text_muted))
+        .aria_label(format!("{progress_label} · {disclosure_label}"))
+        .child(progress_label)
+        .child(
+            div()
+                .opacity(0.65 + 0.35 * disclosure)
+                .child(if state.collapsed { "⌃" } else { "⌄" }),
+        )
+        .when(active, |button| {
+            button.on_click(on_edit(k, state, Edit::Toggle, cx))
+        });
+    let status = row()
+        .ml_auto()
+        .max_w_full()
+        .flex_none()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(6.))
+        .children(state.prompt.source.as_ref().map(|source| {
+            div()
+                .max_w(rems(9.))
+                .truncate()
+                .text_size(type_size(12.))
+                .text_color(rgb(colors.text_secondary))
+                .child(source.clone())
+        }))
+        .child(progress)
+        .when(!state.collapsed && n > 1, |status| {
+            status.child(previous_action(k, state, interactive, w, cx))
+        });
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(px(6.))
+        .when(!state.collapsed, |row| {
+            row.child(primary_action(k, state, &answered, interactive, w, cx))
+                .child(question_tabs(k, state, &answered, interactive, w, cx))
+        })
+        .child(status)
+}
+
+fn previous_action(
+    k: Key,
+    state: &QuestionPanel,
+    active: bool,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Stateful<Div> {
+    let back = active && (state.index > 0 || state.reviewing);
+    let previous = if state.reviewing {
+        state.drafts.len()
+    } else {
+        state.index.saturating_sub(1)
+    };
+    ghost_button(w, cx, "previous-question")
+        .flex_none()
+        .child(if state.reviewing {
+            tr("返回确认", "Back to review")
+        } else {
+            tr("上一题", "Previous")
+        })
+        .opacity(if back { 1. } else { 0.45 })
+        .when(back, |button| {
+            button.on_click(on_edit(k, state, Edit::Jump(previous, false), cx))
+        })
+}
+
+fn primary_action(
+    k: Key,
+    state: &QuestionPanel,
+    answered: &[bool],
+    active: bool,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Stateful<Div> {
+    let n = answered.len();
     let submitting = state.review() || n == 1;
     let enabled = active
         && if submitting {
-            state.complete(cx)
+            answered.iter().all(|&answered| answered)
         } else {
-            state.drafts[state.index].answered(cx)
+            answered[state.index]
         };
     let label = if state.submitting {
         tr("正在处理…", "Sending…")
@@ -766,58 +808,16 @@ fn actions(k: Key, state: &QuestionPanel, active: bool, w: &mut Window, cx: &mut
     } else {
         tr("下一题 →", "Next question →")
     };
-    row()
-        .w_full()
-        .gap(px(6.))
-        .when(state.prompt.cancellable, |row| {
-            row.child(
-                ghost_button(w, cx, "cancel-questions")
-                    .child(tr("取消", "Cancel"))
-                    .when(active, |button| {
-                        button.on_click(on_edit(k, state, Edit::Cancel, cx))
-                    }),
-            )
-        })
-        .child(div().flex_1())
-        .when(n > 1, |row| {
-            let back = active && (state.index > 0 || state.reviewing);
-            row.child(
-                ghost_button(w, cx, "previous-question")
-                    .child(if state.reviewing {
-                        tr("返回确认", "Back to review")
-                    } else {
-                        tr("上一步", "Back")
-                    })
-                    .opacity(if back { 1. } else { 0.45 })
-                    .when(back, |button| {
-                        button.on_click(on_edit(
-                            k,
-                            state,
-                            Edit::Jump(
-                                if state.reviewing {
-                                    n
-                                } else {
-                                    state.index.saturating_sub(1)
-                                },
-                                false,
-                            ),
-                            cx,
-                        ))
-                    }),
-            )
-        })
-        .child(
-            sized_button(
-                w,
-                cx,
-                "submit-question",
-                Variant::Primary,
-                ControlSize::Compact,
-            )
-            .child(label)
-            .opacity(if enabled { 1. } else { 0.45 })
-            .when(enabled, |button| {
-                button.on_click(on_edit(k, state, Edit::Primary, cx))
-            }),
-        )
+    sized_button(
+        w,
+        cx,
+        "submit-question",
+        Variant::Primary,
+        ControlSize::Compact,
+    )
+    .child(label)
+    .opacity(if enabled { 1. } else { 0.45 })
+    .when(enabled, |button| {
+        button.on_click(on_edit(k, state, Edit::Primary, cx))
+    })
 }
