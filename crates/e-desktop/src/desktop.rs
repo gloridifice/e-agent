@@ -4,7 +4,7 @@ use crate::{
     motion::Transition,
     notifications::{Kind, Level, Notification, Source},
     port::{Command, Commands, Event, Events, Item, Key, Session, Status, TranscriptOrigin},
-    settings::{Preview, Saved, Settlement},
+    settings::{Preview, Reminders, Saved, Settlement},
     ui::{Drag, Menu},
 };
 use e_runtime::{prompt_queue::PromptDelivery, shared_session::Route};
@@ -63,6 +63,7 @@ pub(crate) enum RowAction {
 pub struct Desktop {
     pub(crate) remote: HashMap<e_client::directory::WorkspaceKey, remote::RemoteProject>,
     remote_visibility: crate::settings::Visibility,
+    reminders: Reminders,
     pub(crate) devices: crate::ui::DeviceState,
     pub drafts: Option<crate::drafts::Drafts>,
     pub voice: crate::ui::Dictation,
@@ -432,6 +433,7 @@ impl Desktop {
             drafts: None,
             remote: Default::default(),
             remote_visibility: Default::default(),
+            reminders: Default::default(),
             devices: Default::default(),
             demo,
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -670,6 +672,7 @@ impl Desktop {
             settled,
             hidden_at_ms,
             remote_visibility: self.remote_visibility.clone(),
+            reminders: self.reminders.clone(),
             lan_sharing: self.devices.sharing.clone(),
             preview,
             projects: self.projects.clone(),
@@ -711,6 +714,21 @@ impl Desktop {
             attachment_receipts: self.receipts.clone(),
         }
     }
+    pub(crate) fn reminded(&self, chat: &Chat) -> bool {
+        let id = &chat.session.info.id;
+        if id.is_empty() {
+            chat.reminder_before_attach
+        } else {
+            self.reminders.marked(chat.remote.as_ref(), id)
+        }
+    }
+
+    pub(crate) fn set_reminder(&mut self, key: Key, marked: bool) {
+        if let Some(chat) = self.chats.get_mut(&key) {
+            chat.set_reminder(&mut self.reminders, marked);
+        }
+    }
+
     pub fn title(&self, key: Key) -> String {
         if let Some(panel) = self.panels.get(&key) {
             return panel.title().to_owned();
@@ -840,6 +858,7 @@ impl Desktop {
                 .map(|path| (path.clone(), s.hidden_project_at_ms.get(path).copied()))
                 .collect();
             self.remote_visibility = s.remote_visibility.clone();
+            self.reminders = s.reminders.clone();
             if !self.demo {
                 self.devices.sharing = s.lan_sharing.clone();
             }
@@ -2029,6 +2048,7 @@ impl Desktop {
             c.composer.cleared_send = false;
             c.composer.draft_loading = false;
             c.composer.pending = Some(text);
+            c.composer.pending_message = !slash;
         }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
@@ -2190,6 +2210,7 @@ impl Desktop {
                     }
                 } else {
                     let chat = self.chats.remove(&key).unwrap();
+                    self.reminders.remove_local(&chat.session.info.id);
                     self.aliases.remove(&chat.session.info.id);
                     self.statuses.remove(&chat.session.info.id);
                     self.history.retain(|k| *k != key);
@@ -2259,6 +2280,11 @@ impl Desktop {
                         c.transcript.markdown.take();
                     }
                     c.session.info = info;
+                    if !c.session.info.id.is_empty()
+                        && std::mem::take(&mut c.reminder_before_attach)
+                    {
+                        c.set_reminder(&mut self.reminders, true);
+                    }
                     c.session.connection_error = None;
                     c.session.connected = true;
                     if c.remote.is_none()
@@ -2294,9 +2320,9 @@ impl Desktop {
                     _ => unreachable!(),
                 };
                 let Some(c) = self.chats.get_mut(&k) else {
-                    if let Some(held) = self.attachment_owner(k) {
+                    if let Some(held) = self.remote.values_mut().find_map(|p| p.held_chat(k)) {
                         match other {
-                            Accepted(_) => held.submission_accepted(w, cx),
+                            Accepted(_) => held.submission_accepted(&mut self.reminders, w, cx),
                             Rejected(_, text, err, source) => {
                                 if held.composer.rejected(&text) {
                                     self.report(crate::notifications::Notification::new(
@@ -2543,7 +2569,7 @@ impl Desktop {
                         }
                     }
                     Accepted(_) => {
-                        c.submission_accepted(w, cx);
+                        c.submission_accepted(&mut self.reminders, w, cx);
                         if c.remote.is_none()
                             && let Some(drafts) = &self.drafts
                         {

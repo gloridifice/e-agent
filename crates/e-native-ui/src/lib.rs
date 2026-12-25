@@ -70,7 +70,11 @@ pub struct NativeAssets;
 
 impl AssetSource for NativeAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = NATIVE_ICONS.iter().find(|(name, _)| *name == path) {
+        if let Some((_, bytes)) = NATIVE_ICONS
+            .iter()
+            .chain(icons::CUSTOM_ICONS)
+            .find(|(name, _)| *name == path)
+        {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
         match NativeIcons.load(path)? {
@@ -89,6 +93,7 @@ impl AssetSource for NativeAssets {
         names.extend(
             NATIVE_ICONS
                 .iter()
+                .chain(icons::CUSTOM_ICONS)
                 .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::from(*name)),
         );

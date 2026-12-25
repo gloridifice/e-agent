@@ -3,6 +3,7 @@ use e_runtime::session_diagnostics::{self as timing, Work};
 
 pub struct Chat {
     pub remote: Option<e_client::directory::WorkspaceKey>,
+    pub(super) reminder_before_attach: bool,
     pub media: Option<crate::port::Media>,
     pub session: SessionState,
     pub composer: Composer,
@@ -58,6 +59,7 @@ pub struct SessionState {
 pub struct Composer {
     pub selection: Option<Route>,
     pub pending: Option<String>,
+    pub(super) pending_message: bool,
     pub(crate) delivery_warning: Option<String>,
     pub(crate) feedback: Option<crate::notifications::Feedback>,
     pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
@@ -120,6 +122,7 @@ impl Chat {
     pub(super) fn new(info: Session, status: Status, prefs: Preview) -> Self {
         Self {
             remote: None,
+            reminder_before_attach: false,
             media: None,
             session: SessionState {
                 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -203,6 +206,7 @@ impl Chat {
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.remote = self.remote;
+        next.reminder_before_attach = self.reminder_before_attach;
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
             next.session.recoverable = self.session.recoverable;
@@ -218,7 +222,24 @@ impl Chat {
         next
     }
 
-    pub(super) fn submission_accepted(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+    pub(super) fn set_reminder(&mut self, reminders: &mut Reminders, marked: bool) {
+        let id = &self.session.info.id;
+        if id.is_empty() {
+            self.reminder_before_attach = marked;
+        } else {
+            reminders.set(self.remote.as_ref(), id, marked);
+        }
+    }
+
+    pub(super) fn submission_accepted(
+        &mut self,
+        reminders: &mut Reminders,
+        w: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if std::mem::take(&mut self.composer.pending_message) && self.composer.pending.is_some() {
+            self.set_reminder(reminders, false);
+        }
         self.session.decision_warning = None;
         self.session.decision_error = None;
         self.composer.accepted(&self.session.info.id, w, cx);

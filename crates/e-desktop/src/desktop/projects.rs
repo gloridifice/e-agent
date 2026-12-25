@@ -171,6 +171,7 @@ impl Desktop {
             return;
         }
         if let Some(chat) = self.chats.remove(&key) {
+            self.reminders.remove_local(&chat.session.info.id);
             self.aliases.remove(&chat.session.info.id);
             self.statuses.remove(&chat.session.info.id);
             self.forget_missing_history();
@@ -211,6 +212,7 @@ impl Desktop {
             if chat.remote.is_some() || chat.session.info.cwd != path {
                 return true;
             }
+            self.reminders.remove_local(&chat.session.info.id);
             self.aliases.remove(&chat.session.info.id);
             self.statuses.remove(&chat.session.info.id);
             false

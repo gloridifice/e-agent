@@ -165,7 +165,7 @@ impl Desktop {
         if self.dispatch(Command::Device(cmd))
             && let Some(id) = forgotten
         {
-            self.forget_visibility(&id);
+            self.forget_remote_preferences(&id);
         }
     }
 

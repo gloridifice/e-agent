@@ -57,8 +57,27 @@ impl Default for AttachmentStyle {
     }
 }
 
+mod reminders;
 mod visibility;
+pub(crate) use reminders::Reminders;
 pub(crate) use visibility::Visibility;
+
+fn remote_preference_key(domain: &[u8], parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    let mut key = String::with_capacity(64);
+    for byte in hash.finalize() {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanSharing {
@@ -85,6 +104,8 @@ pub struct Saved {
     pub hidden_at_ms: HashMap<String, i64>,
     #[serde(default, skip_serializing_if = "Visibility::is_empty")]
     pub remote_visibility: Visibility,
+    #[serde(default, skip_serializing_if = "Reminders::is_empty")]
+    pub reminders: Reminders,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_sharing: Option<LanSharing>,
     pub projects: Vec<PathBuf>,

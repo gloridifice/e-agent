@@ -27,6 +27,12 @@ pub(crate) struct RemoteProject {
 }
 
 impl RemoteProject {
+    pub(super) fn held_chat(&mut self, key: Key) -> Option<&mut Chat> {
+        self.held
+            .iter_mut()
+            .find_map(|(k, chat)| (*k == key).then_some(chat))
+    }
+
     pub fn route(&self) -> Option<&Route> {
         let models = self.models.as_ref()?;
         models
@@ -43,13 +49,9 @@ impl Desktop {
 
     pub(crate) fn attachment_owner(&mut self, key: Key) -> Option<&mut Chat> {
         // A local import may finish while its draft is hidden for reconnect.
-        self.chats.get_mut(&key).or_else(|| {
-            self.remote
-                .values_mut()
-                .flat_map(|p| &mut p.held)
-                .find(|(k, _)| *k == key)
-                .map(|(_, chat)| chat)
-        })
+        self.chats
+            .get_mut(&key)
+            .or_else(|| self.remote.values_mut().find_map(|p| p.held_chat(key)))
     }
 
     pub(super) fn publish_visibility(&mut self) {
@@ -72,10 +74,12 @@ impl Desktop {
         ));
     }
 
-    pub(crate) fn forget_visibility(&mut self, server: &e_client::directory::ServerId) {
+    pub(crate) fn forget_remote_preferences(&mut self, server: &e_client::directory::ServerId) {
         self.remote_visibility.forget(server);
+        self.reminders.forget(server);
         if let Some(saved) = &mut self.initial {
             saved.remote_visibility.forget(server);
+            saved.reminders.forget(server);
         }
     }
 
@@ -471,6 +475,7 @@ impl Desktop {
                     let mut draft = Chat::new(chat.session.info, Status::Idle, chat.preview.prefs);
                     draft.session.info.title.clear();
                     draft.remote = chat.remote;
+                    draft.reminder_before_attach = chat.reminder_before_attach;
                     if !chat.session.connected {
                         draft.session.connection_error = chat.session.connection_error;
                     }

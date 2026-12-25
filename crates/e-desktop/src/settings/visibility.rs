@@ -1,7 +1,10 @@
 use e_client::directory::{ServerId, WorkspaceKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fmt::Write};
+use std::collections::HashMap;
+
+use super::remote_preference_key;
+
+const DOMAIN: &[u8] = b"e-desktop/remote-visibility/v1";
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,20 +17,6 @@ enum Choice {
 #[serde(transparent)]
 pub(crate) struct Visibility(HashMap<String, HashMap<String, Choice>>);
 
-fn digest(parts: &[&str]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"e-desktop/remote-visibility/v1");
-    for part in parts {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part.as_bytes());
-    }
-    let mut key = String::with_capacity(64);
-    for byte in hash.finalize() {
-        let _ = write!(key, "{byte:02x}");
-    }
-    key
-}
-
 impl Visibility {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -35,7 +24,10 @@ impl Visibility {
 
     fn keys(ws: &WorkspaceKey, id: &str) -> (String, String) {
         let host = ws.server.fingerprint();
-        (digest(&[host]), digest(&[host, &ws.workspace, id]))
+        (
+            remote_preference_key(DOMAIN, &[host]),
+            remote_preference_key(DOMAIN, &[host, &ws.workspace, id]),
+        )
     }
 
     pub fn hidden(&self, ws: &WorkspaceKey, id: &str, inherited: bool) -> bool {
@@ -62,6 +54,7 @@ impl Visibility {
     }
 
     pub fn forget(&mut self, server: &ServerId) {
-        self.0.remove(&digest(&[server.fingerprint()]));
+        self.0
+            .remove(&remote_preference_key(DOMAIN, &[server.fingerprint()]));
     }
 }

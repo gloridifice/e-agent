@@ -1,6 +1,36 @@
 use super::*;
 use std::path::PathBuf;
 
+pub(super) fn reminder_button(key: Key, marked: bool, cx: &Cx) -> Stateful<Div> {
+    let colors = crate::theme::colors(cx);
+    let (width, ink, label) = if marked {
+        (
+            px(14.),
+            colors.warning,
+            tr("清除待办标记", "Clear TODO reminder"),
+        )
+    } else {
+        (
+            SIDEBAR_TOOL_SIZE,
+            colors.text_muted,
+            tr("标记为待办", "Mark as TODO"),
+        )
+    };
+    row()
+        .id(("conversation-todo", key))
+        .w(width)
+        .h_full()
+        .flex_shrink_0()
+        .justify_center()
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(label)
+        .tooltip(e_native_ui::components::tooltip(label))
+        .child(glyph(Glyph::Todo, 16.).flex_shrink_0().text_color(rgb(ink)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(click(cx, move |s, _, _| s.set_reminder(key, !marked)))
+}
+
 #[derive(Clone)]
 pub(super) enum Source {
     Project(PathBuf),

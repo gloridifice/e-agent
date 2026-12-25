@@ -1,22 +1,28 @@
 use yummy_gpui::kit::{SharedString, assets};
 
 macro_rules! define_icons {
-    ($($name:ident),+ $(,)?) => {
+    ($($name:ident),+ $(,)?; $($custom:ident => $path:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Glyph {
-            $($name),+
+            $($name,)+
+            $($custom),+
         }
 
         impl assets::IconNamed for Glyph {
             #[allow(clippy::disallowed_types)]
             fn path(self) -> SharedString {
                 match self {
-                    $(Self::$name => assets::IconName::$name.path()),+
+                    $(Self::$name => assets::IconName::$name.path(),)+
+                    $(Self::$custom => $path.into()),+
                 }
             }
         }
 
         assets::icon_assets!(pub(super) NativeIcons, [$($name),+]);
+
+        pub(super) const CUSTOM_ICONS: &[(&str, &[u8])] = &[
+            $(($path, include_bytes!(concat!("../assets/", $path)))),+
+        ];
     };
 }
 
@@ -97,5 +103,6 @@ define_icons!(
     Undo2,
     Unplug,
     Workflow,
-    Zap,
+    Zap;
+    Todo => "conversation-todo.svg",
 );

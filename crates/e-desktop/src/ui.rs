@@ -1233,16 +1233,19 @@ impl Desktop {
                     );
                     let elapsed = c.session.working_seconds().filter(|_| badge.is_none());
                     let row_action = self.row_action(key);
+                    let marked = self.reminded(c);
+                    let show_reminder = !marked && over > 0.;
                     let action_opacity = if row_action.is_some() { over } else { 0. };
+                    let action_width = if elapsed.is_some() {
+                        px(48.)
+                    } else {
+                        SIDEBAR_TOOL_SIZE
+                    };
                     let mut action = row()
                         .relative()
                         .flex_shrink_0()
                         .justify_end()
-                        .w(if elapsed.is_some() {
-                            px(48.)
-                        } else {
-                            SIDEBAR_TOOL_SIZE
-                        })
+                        .w(action_width)
                         .h_full();
                     if let Some((n, visible, _)) = badge {
                         action = action
@@ -1302,21 +1305,22 @@ impl Desktop {
                                 colors.error,
                             ),
                         };
+                        let gap = px(2.);
+                        let tools = row()
+                            .absolute()
+                            .right_0()
+                            .h_full()
+                            .gap(gap)
+                            .opacity(action_opacity);
+                        let tools = if show_reminder {
+                            action = action.min_w(action_width.max(SIDEBAR_TOOL_SIZE * 2. + gap));
+                            tools.child(sidebar::reminder_button(key, false, cx))
+                        } else {
+                            tools
+                        };
                         action = action.child(
-                            row()
-                                .absolute()
-                                .right_0()
-                                .h_full()
-                                .opacity(action_opacity)
-                                .child(
-                                    sidebar_tool_with_hover(
-                                        w,
-                                        cx,
-                                        ("settle", key),
-                                        icon,
-                                        label,
-                                        ink,
-                                    )
+                            tools.child(
+                                sidebar_tool_with_hover(w, cx, ("settle", key), icon, label, ink)
                                     .disabled(op == RowAction::Stop && c.session.stopping)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
@@ -1324,9 +1328,29 @@ impl Desktop {
                                     .on_click(click(cx, move |s, w, cx| {
                                         s.run_row_action(key, op, w, cx)
                                     })),
-                                ),
+                            ),
                         );
                     }
+                    let leading = if marked {
+                        sidebar::reminder_button(key, true, cx).into_any_element()
+                    } else {
+                        status(
+                            ("tree-status", key),
+                            c.session.status,
+                            drafted(c, cx),
+                            w,
+                            cx,
+                        )
+                        .into_any_element()
+                    };
+                    let trailing = row()
+                        .h_full()
+                        .flex_shrink_0()
+                        .gap(px(2.))
+                        .when(show_reminder && row_action.is_none(), |r| {
+                            r.child(sidebar::reminder_button(key, false, cx).opacity(over))
+                        })
+                        .child(action);
                     rows = rows.child(
                         session
                             .absolute()
@@ -1343,13 +1367,7 @@ impl Desktop {
                             .text_color(mix(ink, colors.text, a))
                             .bg(bg)
                             .when(is_candidate, |row| row.text_color(rgb(colors.accent)))
-                            .child(status(
-                                ("tree-status", key),
-                                c.session.status,
-                                drafted(c, cx),
-                                w,
-                                cx,
-                            ))
+                            .child(leading)
                             .child(
                                 div()
                                     .flex_1()
@@ -1357,7 +1375,7 @@ impl Desktop {
                                     .truncate()
                                     .child(self.animated_title(key, title, w)),
                             )
-                            .child(action)
+                            .child(trailing)
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |s, _, w, cx| {
