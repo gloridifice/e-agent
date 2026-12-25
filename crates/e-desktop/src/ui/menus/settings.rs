@@ -218,15 +218,13 @@ impl Desktop {
     fn appearance(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let choices = Segments::new("tool-call-mode", usize::from(self.compact_tool_calls), w);
         let mut modes = choices.container(cx);
-        for (i, label) in [tr("标准", "Standard"), tr("精简", "Compact")]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, compact) in [false, true].into_iter().enumerate() {
+            let label = super::activity_mode_label(compact);
             modes = modes.child(
                 choices
                     .item(i, ("tool-call-option", i), label, cx)
                     .on_click(click(cx, move |s, w, _| {
-                        s.set_compact_tool_calls(i == 1, w)
+                        s.set_compact_tool_calls(compact, w)
                     })),
             );
         }

@@ -87,7 +87,7 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
         .unwrap();
     tx.try_send(Event::SetupSaved(Ok(()))).unwrap();
     cx.run_until_parked();
-    assert!(Saved::load(&path).unwrap().compact_tool_calls);
+    assert!(!Saved::load(&path).unwrap().compact_tool_calls);
     assert!(
         matches!(rx.try_recv(), Ok(Command::Attach { route, .. }) if route.backend == BackendId::Codex)
     );

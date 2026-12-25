@@ -41,14 +41,6 @@ fn title(text: &'static str) -> Div {
         .child(text)
 }
 
-fn mode(compact: bool) -> &'static str {
-    if compact {
-        tr("精简", "Compact")
-    } else {
-        tr("标准", "Standard")
-    }
-}
-
 fn choice(
     id: &'static str,
     label: &'static str,
@@ -420,12 +412,18 @@ impl Desktop {
                 }
             }
             modes = modes.child(
-                choice(id, mode(compact), setup.compact == compact, w, cx)
-                    .when(narrow, |d| d.flex_none())
-                    .child(example.w_full())
-                    .on_click(click(cx, move |s, _, _| {
-                        s.setup.as_mut().unwrap().compact = compact
-                    })),
+                choice(
+                    id,
+                    super::activity_mode_label(compact),
+                    setup.compact == compact,
+                    w,
+                    cx,
+                )
+                .when(narrow, |d| d.flex_none())
+                .child(example.w_full())
+                .on_click(click(cx, move |s, _, _| {
+                    s.setup.as_mut().unwrap().compact = compact
+                })),
             );
         }
         column()
@@ -458,7 +456,7 @@ impl Desktop {
             (
                 Glyph::PanelLeft,
                 tr("工具与思考条目", "Tools and thinking"),
-                mode(setup.compact).into(),
+                super::activity_mode_label(setup.compact).into(),
             ),
         ] {
             rows = rows.child(

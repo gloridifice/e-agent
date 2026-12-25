@@ -67,7 +67,7 @@ impl Desktop {
             step: 0,
             original_language: self.language,
             original_theme: theme::selected(cx),
-            compact: first || self.compact_tool_calls,
+            compact: self.compact_tool_calls,
             agents: AgentRegistry::default(),
             installed: None,
             scanning: None,

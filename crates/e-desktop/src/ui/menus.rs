@@ -28,11 +28,19 @@ const PERMISSION_LEVELS: [PermissionLevel; 3] = [
     PermissionLevel::Manual,
 ];
 
+fn activity_mode_label(compact: bool) -> &'static str {
+    if compact {
+        tr("精简（实验性）", "Compact (Experimental)")
+    } else {
+        tr("标准", "Standard")
+    }
+}
+
 pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
     match level {
         PermissionLevel::Full => tr("完全访问", "Full access"),
-        PermissionLevel::Automatic => tr("自动审批", "Automatic"),
-        PermissionLevel::Manual => tr("手动审批", "Manual"),
+        PermissionLevel::Automatic => tr("自动审批（实验性）", "Automatic (Experimental)"),
+        PermissionLevel::Manual => tr("手动审批（实验性）", "Manual (Experimental)"),
     }
 }
 
