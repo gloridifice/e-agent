@@ -692,7 +692,7 @@ pub(super) async fn streamed_text(case: &str) {
                             saved_sequence.is_some(),
                             "unsaved assistant message: {text}"
                         );
-                        assert_eq!(reasoning, if stopping { THOUGHT } else { "" });
+                        assert_eq!(reasoning, if text == FINAL { "" } else { THOUGHT });
                         timeline.push(text);
                     }
                     TimelineFact::ToolResult { .. } => timeline.push("tool closed".into()),
@@ -815,11 +815,9 @@ pub(super) fn fixture(cwd: &str) {
                             json!({"sessionUpdate":"tool_call","toolCallId":"open","title":"Fixture background work","kind":"other","status":"pending"}),
                         );
                     }
-                    if input != TOOL_CLOSE {
-                        super::update(
-                            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":THOUGHT}}),
-                        );
-                    }
+                    super::update(
+                        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":THOUGHT}}),
+                    );
                     super::update(chunk(INTERIM));
                     if input == TOOL_CLOSE {
                         super::update(

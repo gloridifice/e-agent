@@ -130,16 +130,12 @@ struct Prompt {
     unanswered_decline: bool,
     text: String,
     thought: String,
+    turn_thought_bytes: usize,
 }
 
 impl Prompt {
-    fn finish_segment(&mut self, final_segment: bool) -> Option<TimelineFact> {
-        let reasoning = if final_segment {
-            std::mem::take(&mut self.thought)
-        } else {
-            String::new()
-        };
-        if self.text.is_empty() && reasoning.is_empty() {
+    fn finish_segment(&mut self) -> Option<TimelineFact> {
+        if self.text.is_empty() && self.thought.is_empty() {
             return None;
         }
         let step = self.step;
@@ -147,7 +143,7 @@ impl Prompt {
         Some(TimelineFact::AssistantMessage {
             saved_sequence: None,
             text: std::mem::take(&mut self.text),
-            reasoning,
+            reasoning: std::mem::take(&mut self.thought),
             content: Vec::new(),
             turn: Some(self.turn),
             step: Some(step),
@@ -711,11 +707,7 @@ impl Session {
             ));
         }
         if foreground && (previous.is_none() || terminal.is_some()) {
-            if let Some(fact) = self
-                .prompt
-                .as_mut()
-                .and_then(|prompt| prompt.finish_segment(false))
-            {
+            if let Some(fact) = self.prompt.as_mut().and_then(Prompt::finish_segment) {
                 facts.push((fact, None));
             }
         }

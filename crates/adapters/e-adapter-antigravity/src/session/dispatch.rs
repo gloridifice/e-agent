@@ -156,7 +156,7 @@ impl Protocol for Antigravity {
             .prompt
             .as_mut()
             .filter(|p| p.operation == key.operation && p.user_text.is_none())?
-            .finish_segment(true)
+            .finish_segment()
             .map(record)
     }
 
@@ -504,6 +504,7 @@ fn prompt(
                     unanswered_decline: false,
                     text: String::new(),
                     thought: String::new(),
+                    turn_thought_bytes: 0,
                 });
                 s.foreground = Some(Foreground {
                     key,
@@ -710,7 +711,7 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         false,
     )?);
     let mut prompt = session.prompt.take().ok_or_else(uncertain)?;
-    if let Some(fact) = prompt.finish_segment(true) {
+    if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
     }
     session.uncertain |= !session.tools.is_empty();
@@ -977,8 +978,9 @@ fn project_text(
         )
     };
     if kind == "agent_thought_chunk" {
-        let part = bounded_chunk(text, MAX_TEXT - p.thought.len());
+        let part = bounded_chunk(text, MAX_TEXT - p.turn_thought_bytes);
         if !part.is_empty() {
+            p.turn_thought_bytes += part.len();
             p.thought.push_str(&part);
             effects.push(chunk(p, String::new(), part));
         }
@@ -998,7 +1000,7 @@ fn project_text(
                 text = rest;
             }
             if !text.is_empty() {
-                effects.extend(p.finish_segment(false).map(|f| timeline(key, f)));
+                effects.extend(p.finish_segment().map(|f| timeline(key, f)));
             }
         }
     }
