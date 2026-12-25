@@ -2044,7 +2044,11 @@ impl Desktop {
         match e {
             ConfirmWithdrawal(k, review) => {
                 if self.current == k {
-                    self.popup(Menu::ConfirmWithdrawal(k, review), w, cx);
+                    if review.count == 1 {
+                        self.dispatch(Command::WithdrawAll(k, review));
+                    } else {
+                        self.popup(Menu::ConfirmWithdrawal(k, review), w, cx);
+                    }
                 }
             }
             SetupScan(token, installed, configured) => {
