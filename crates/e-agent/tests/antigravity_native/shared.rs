@@ -109,15 +109,14 @@ async fn progress(client: &mut Connection) -> u64 {
     }
 }
 
-pub(super) async fn sharing() {
-    let temp = tempfile::tempdir().unwrap();
-    let cwd = temp.path().join("shared-acp");
+async fn open_shared(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
+    let cwd = root.join("shared-acp");
     fs::create_dir(&cwd).unwrap();
-    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
-        .env("EAGENT_CONFIG_DIR", temp.path().join("config"))
+        .env("EAGENT_CONFIG_DIR", root.join("config"))
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -131,12 +130,19 @@ pub(super) async fn sharing() {
     a.send(&ClientMessage::Attach {
         target: AttachTarget::NewAntigravity {
             route: None,
-            cwd: Some(cwd.clone()),
+            cwd: Some(cwd),
             executable: Some(std::env::current_exe().unwrap()),
         },
     })
     .await
     .unwrap();
+    (endpoint, server, a)
+}
+
+pub(super) async fn sharing() {
+    let temp = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut a) = open_shared(temp.path()).await;
+    let cwd = temp.path().join("shared-acp");
     let ServerMessage::Attached {
         conversation,
         backend: BackendId::Antigravity,
@@ -588,6 +594,175 @@ pub(super) async fn sharing() {
         .any(|(_, row)| matches!(row.content, RecordContent::RunOutcome { .. })));
 }
 
+const STOP_OPEN: &str = "stop with open tool";
+const STOP_TIMEOUT: &str = "stop without a prompt reply";
+const TOOL_CLOSE: &str = "complete open tool";
+const INTERIM: &str = "Interim answer";
+const FINAL: &str = "Later answer";
+const THOUGHT: &str = "Fixture thought";
+
+pub(super) async fn streamed_text(case: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut client) = open_shared(temp.path()).await;
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("expected shared attachment");
+    };
+    let stopping = case != TOOL_CLOSE;
+    act(&mut client, control.generation, 1, None, submission(case)).await;
+    let mut binding = None;
+    let mut admitted = false;
+    let mut failure = false;
+    let mut timeline = Vec::new();
+    loop {
+        let update = match client.recv().await.unwrap().unwrap() {
+            ServerMessage::Update { update, .. } => update,
+            ServerMessage::Reply { error, .. } => {
+                assert_eq!(error, None);
+                continue;
+            }
+            ServerMessage::Error { message } => panic!("{message}"),
+            _ => continue,
+        };
+        match update {
+            Update::Binding(Some(current)) => binding = Some(current),
+            Update::Binding(None) => {
+                assert!(stopping && failure, "expected uncertain retirement");
+                break;
+            }
+            Update::Failure(message) => {
+                assert!(
+                    stopping
+                        && (message.contains("unconfirmed") || message.contains("reconciliation")),
+                    "{message}"
+                );
+                failure = true;
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                ..
+            })) => {
+                admitted = true;
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed,
+                ..
+            })) => {
+                assert!(!stopping && confirmed, "unexpected native settlement");
+                break;
+            }
+            Update::Agent(AgentEvent::Session(SessionEvent::Status(AgentStatus::Idle)))
+                if admitted && stopping =>
+            {
+                panic!("active prompt became idle without confirmed settlement")
+            }
+            Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                let fact = match record.fact {
+                    TimelineFact::ToolSnapshot { fact, .. } => *fact,
+                    fact => fact,
+                };
+                match fact {
+                    TimelineFact::AssistantChunk { text, .. } if text == PROGRESS => {
+                        assert!(admitted);
+                        if stopping {
+                            act(
+                                &mut client,
+                                control.generation,
+                                2,
+                                binding,
+                                Action::StopMain,
+                            )
+                            .await;
+                        }
+                    }
+                    TimelineFact::AssistantChunk { text, .. } if text == FINAL => {
+                        timeline.push("later chunk".into())
+                    }
+                    TimelineFact::AssistantMessage {
+                        text,
+                        reasoning,
+                        saved_sequence,
+                        ..
+                    } => {
+                        assert!(admitted && !failure);
+                        assert!(
+                            saved_sequence.is_some(),
+                            "unsaved assistant message: {text}"
+                        );
+                        assert_eq!(reasoning, if stopping { THOUGHT } else { "" });
+                        timeline.push(text);
+                    }
+                    TimelineFact::ToolResult { .. } => timeline.push("tool closed".into()),
+                    TimelineFact::RunFinished if stopping => {
+                        panic!("unsettled prompt reported RunFinished")
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let interim = format!("{INTERIM}{PROGRESS}");
+    if stopping {
+        assert_eq!(timeline, [interim.clone()]);
+        assert!(fs::read_to_string(temp.path().join("shared-acp/wire"))
+            .unwrap()
+            .ends_with("session/cancel\n"));
+    } else {
+        assert_eq!(
+            timeline,
+            [
+                interim.clone(),
+                "tool closed".into(),
+                "later chunk".into(),
+                FINAL.into()
+            ]
+        );
+    }
+
+    client.send(&ClientMessage::Detach).await.unwrap();
+    assert!(server.wait().await.unwrap().success());
+    let store = Store::open(Some(endpoint.state_dir().to_owned()))
+        .await
+        .unwrap();
+    let lease = store
+        .acquire(ConversationId::parse(&conversation).unwrap())
+        .await
+        .unwrap();
+    let page = lease
+        .records(lease.watermark().await.unwrap(), Default::default())
+        .await
+        .unwrap();
+    let saved: Vec<_> = page
+        .records
+        .iter()
+        .filter_map(|(_, record)| match &record.content {
+            RecordContent::Assistant { text } => Some(text.as_str()),
+            RecordContent::RunOutcome { .. } if stopping => {
+                panic!("unsettled prompt recorded a run outcome")
+            }
+            _ => None,
+        })
+        .collect();
+    let expected = if stopping {
+        vec![interim.as_str()]
+    } else {
+        vec![interim.as_str(), FINAL]
+    };
+    assert_eq!(saved, expected);
+    if stopping {
+        let pending = lease.unsettled(None).await.unwrap();
+        assert!(
+            matches!(pending.as_slice(), [delivery] if matches!(delivery.kind, DeliveryKind::Input { .. }) && delivery.state == DeliveryState::Accepted)
+        );
+    }
+}
+
+pub(super) const STREAM_CASES: [&str; 3] = [STOP_OPEN, STOP_TIMEOUT, TOOL_CLOSE];
+
 pub(super) fn fixture(cwd: &str) {
     assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["acp"]);
     let mut wire = fs::OpenOptions::new()
@@ -596,6 +771,7 @@ pub(super) fn fixture(cwd: &str) {
         .open("wire")
         .unwrap();
     let mut lines = io::stdin().lock().lines();
+    let mut cancel = None;
     while let Some(line) = lines.next() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let method = message["method"].as_str().unwrap();
@@ -631,8 +807,38 @@ pub(super) fn fixture(cwd: &str) {
             }
             "session/prompt" => {
                 assert_eq!(params["sessionId"], NATIVE);
-                assert_eq!(params["prompt"], json!([{"type":"text","text":INPUT}]));
                 let chunk = |text| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+                let input = params["prompt"][0]["text"].as_str().unwrap();
+                if STREAM_CASES.contains(&input) {
+                    if input != STOP_TIMEOUT {
+                        super::update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"open","title":"Fixture background work","kind":"other","status":"pending"}),
+                        );
+                    }
+                    if input != TOOL_CLOSE {
+                        super::update(
+                            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":THOUGHT}}),
+                        );
+                    }
+                    super::update(chunk(INTERIM));
+                    if input == TOOL_CLOSE {
+                        super::update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"open","status":"in_progress"}),
+                        );
+                    }
+                    super::update(chunk(PROGRESS));
+                    if input == TOOL_CLOSE {
+                        super::update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"open","status":"completed"}),
+                        );
+                        super::update(chunk(FINAL));
+                        super::reply(id, json!({"stopReason":"end_turn"}));
+                    } else {
+                        cancel = Some((id.clone(), input == STOP_OPEN));
+                    }
+                    continue;
+                }
+                assert_eq!(params["prompt"], json!([{"type":"text","text":INPUT}]));
                 super::notify(
                     "session/update",
                     json!({"sessionId":"foreign","update":chunk("foreign text")}),
@@ -749,6 +955,14 @@ pub(super) fn fixture(cwd: &str) {
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"open","status":"completed",
                         "content":[{"type":"content","content":{"type":"text","text":"ACP_TOOL_CLOSED"}}]}),
                 );
+            }
+            "session/cancel" => {
+                assert!(id.is_null());
+                assert_eq!(params["sessionId"], NATIVE);
+                let (prompt, replies) = cancel.take().expect("unexpected cancel");
+                if replies {
+                    super::reply(&prompt, json!({"stopReason":"cancelled"}));
+                }
             }
             _ => panic!("unexpected fixture request: {message}"),
         }

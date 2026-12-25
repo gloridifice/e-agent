@@ -45,6 +45,9 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+    } else if std::env::args().nth(1).as_deref() == Some("streamed-text") {
+        let case = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
+        check_streamed_text(shared::STREAM_CASES[case]).await;
     } else if std::env::args().nth(1).as_deref() == Some("dispatch") {
         dispatch::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("standalone-full") {
@@ -68,8 +71,20 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+        let [stop, deadline, tool] = shared::STREAM_CASES;
+        tokio::join!(
+            check_streamed_text(stop),
+            check_streamed_text(deadline),
+            check_streamed_text(tool)
+        );
         managed::check().await;
     }
+}
+
+async fn check_streamed_text(case: &str) {
+    tokio::time::timeout(Duration::from_secs(35), shared::streamed_text(case))
+        .await
+        .unwrap_or_else(|_| panic!("Antigravity scenario timed out: {case}"));
 }
 
 fn launch() -> LaunchRequest {
@@ -92,7 +107,10 @@ fn factory() -> AntigravityFactory {
         .with_permission_review()
 }
 
-async fn until(runtime: &mut Probe, accepts: impl Fn(&RuntimeEvent) -> bool) -> RuntimeEvent {
+async fn until(
+    runtime: &mut Probe,
+    mut accepts: impl FnMut(&RuntimeEvent) -> bool,
+) -> RuntimeEvent {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let event = runtime.recv().await.expect("fixture worker closed");
@@ -370,6 +388,7 @@ async fn disconnect_after_admission() {
             )
     })
     .await;
+    let mut answers = Vec::new();
     until(&mut runtime, |event| match &event.kind {
         RuntimeEventKind::Error(error) => {
             assert_eq!(error.kind, RuntimeErrorKind::Uncertain);
@@ -381,11 +400,16 @@ async fn disconnect_after_admission() {
         })) => panic!("stdout EOF cannot supply a native settlement"),
         RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
             assert!(!matches!(record.fact, TimelineFact::RunFinished));
+            if let TimelineFact::AssistantMessage { text, .. } = &record.fact {
+                assert_eq!(event.operation, Some(OperationId(1)));
+                answers.push(text.clone());
+            }
             false
         }
         _ => false,
     })
     .await;
+    assert_eq!(answers, ["partial response"]);
     assert_eq!(
         runtime.join().await.unwrap_err().kind,
         RuntimeErrorKind::Uncertain

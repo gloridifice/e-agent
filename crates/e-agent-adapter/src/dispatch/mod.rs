@@ -78,6 +78,14 @@ pub trait Protocol: Send + Sync + 'static {
     ) -> Result<Vec<e_runtime::AgentEvent>> {
         Ok(Vec::new())
     }
+    /// Take one buffered assistant message from an admitted prompt on worker exit.
+    /// This is transcript evidence, not a settlement or cleanup receipt.
+    fn retiring_prompt_message(
+        _domain: Self::Domain<'_>,
+        _key: Attempt,
+    ) -> Option<e_runtime::agent::TimelineRecord> {
+        None
+    }
     /// Independent restoration authority. Validate the exact encoded recovery action
     /// against the saved obligation and current private route. Never a user mutation.
     fn permit_recovery(

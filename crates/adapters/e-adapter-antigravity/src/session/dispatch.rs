@@ -148,6 +148,18 @@ impl Protocol for Antigravity {
         }
     }
 
+    fn retiring_prompt_message(d: Domain<'_>, key: Attempt) -> Option<TimelineRecord> {
+        let Domain::Foreground(s) = d else {
+            return None;
+        };
+        s.session
+            .prompt
+            .as_mut()
+            .filter(|p| p.operation == key.operation && p.user_text.is_none())?
+            .finish_segment(true)
+            .map(record)
+    }
+
     fn take_refusal(s: &mut State, token: u64) -> sdk::Result<Option<Vec<u8>>> {
         s.reviews.take(token)
     }
@@ -668,7 +680,12 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         return Err(uncertain());
     }
     let cancelled = reason == "cancelled";
-    if view.stopping() && (!cancelled || !fg.stop.is_some_and(|k| view.committed(k))) {
+    if view.stopping()
+        && (!cancelled
+            || !fg.stop.is_some_and(|k| view.committed(k))
+            || session.uncertain
+            || !session.tools.is_empty())
+    {
         return Err(uncertain());
     }
     let early = cancelled
@@ -697,9 +714,6 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         out.push(timeline(key, fact));
     }
     session.uncertain |= !session.tools.is_empty();
-    if view.stopping() && session.uncertain {
-        return Err(uncertain());
-    }
     if !session.uncertain && reason == "end_turn" && prompt.unanswered_decline {
         out.push(interaction(key, InteractionEvent::Error {
             code: e_agent_adapter::permission::REVIEW_DECLINED.into(),

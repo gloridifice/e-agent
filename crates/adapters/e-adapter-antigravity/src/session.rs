@@ -698,19 +698,25 @@ impl Session {
             .remove(id)
             .map(|(call, result)| (Some(call), result))
             .unwrap_or_default();
-        if previous.is_none() {
+        if previous.is_none() && terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Too many unresolved Antigravity tool calls to track safely",
+            ));
+        }
+        if terminal.is_some() && self.settled.len() == MAX_SETTLED_TOOLS {
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Antigravity exceeded the tool identity limit for this turn",
+            ));
+        }
+        if foreground && (previous.is_none() || terminal.is_some()) {
             if let Some(fact) = self
                 .prompt
                 .as_mut()
                 .and_then(|prompt| prompt.finish_segment(false))
             {
                 facts.push((fact, None));
-            }
-            if terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
-                return Err(error(
-                    RuntimeErrorKind::Uncertain,
-                    "Too many unresolved Antigravity tool calls to track safely",
-                ));
             }
         }
         let state = match status {
@@ -752,12 +758,6 @@ impl Session {
         }
         e_agent_acp::tool::observe_result(&mut result, update, 8192);
         if let Some(state) = terminal {
-            if self.settled.len() == MAX_SETTLED_TOOLS {
-                return Err(error(
-                    RuntimeErrorKind::Uncertain,
-                    "Antigravity exceeded the tool identity limit for this turn",
-                ));
-            }
             self.settled.insert(id.to_owned());
             facts.push((
                 result.project(id.into(), state, false),

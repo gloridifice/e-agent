@@ -213,6 +213,35 @@ impl<P: Protocol> Ledger<P> {
         }
         Ok(())
     }
+    pub fn flush_retiring_prompt(&mut self) -> Result<()> {
+        use e_runtime::agent::{AgentEvent, TimelineEvent, TimelineFact};
+
+        let Some(key) = self
+            .gate
+            .foreground()
+            .filter(|key| self.slots.get(&key.operation) == Some(&Slot::Prompt))
+        else {
+            return Ok(());
+        };
+        let Some(record) =
+            P::retiring_prompt_message(P::domain(&mut self.state, Slot::Prompt), key)
+        else {
+            return Ok(());
+        };
+        if !matches!(record.fact, TimelineFact::AssistantMessage { .. }) {
+            return Err(uncertain());
+        }
+        self.out.push::<P>(
+            vec![Projection {
+                key: Some(key),
+                fact: Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+                    TimelineEvent::Append(record),
+                ))),
+            }],
+            // Spend the retiring prompt's reserved receipt without settling the run.
+            &[key.operation],
+        )
+    }
     fn remove(&mut self, owner: Owner, non_write: bool) -> Result<()> {
         self.gate.release(owner, non_write).map_err(fault)?;
         self.retire(owner)

@@ -174,8 +174,9 @@ impl<P: Protocol> Driver<P> {
         }
         if !ctx
             .change(|l| {
+                let flushed = l.flush_retiring_prompt();
                 l.out.sealed = true;
-                Ok(l.verified_end())
+                flushed.map(|()| l.verified_end())
             })
             .unwrap_or(false)
         {
