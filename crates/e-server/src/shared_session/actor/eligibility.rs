@@ -64,6 +64,7 @@ type Eligible = Result<(), Hold>;
 pub(super) enum Operation {
     Enqueue,
     Dispatch,
+    SteerAfterCallback,
     Idle,
     Handoff(Binding),
     Refresh(Binding),
@@ -214,7 +215,7 @@ impl Facts {
             Enqueue => Ok(()),
             Idle => self.settled(),
             // A running binding can still qualify for steering or an owned interrupt.
-            Dispatch => {
+            Dispatch | SteerAfterCallback => {
                 self.check(Enqueue)?;
                 if self.starting {
                     return Err(Hold::Startup);
@@ -222,7 +223,7 @@ impl Facts {
                 if self.routing {
                     return Err(Hold::Route);
                 }
-                if self.delivery {
+                if self.delivery && !matches!(operation, SteerAfterCallback) {
                     return Err(Hold::Delivery);
                 }
                 self.barriers()?;

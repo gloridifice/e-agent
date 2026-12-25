@@ -2833,6 +2833,8 @@ fn native_fixture(args: &[String]) {
         std::cell::LazyCell::force(&bridge);
     }
     let steering = cwd.join("steering-fixture").is_file();
+    let callback_steering = cwd.join("callback-steering").is_file();
+    let mut accept_callback = false;
     if steering {
         assert!(
             std::env::var_os("HERDR_PANE_ID").is_none(),
@@ -2860,7 +2862,7 @@ fn native_fixture(args: &[String]) {
             "get_state" => reply(
                 json!({"sessionId":"fixture-id","sessionFile":(!restricted).then_some(&session),"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":model,"thinkingLevel":"off"}),
             ),
-            "get_commands" if steering => {
+            "get_commands" if steering || callback_steering => {
                 reply(json!({"commands":[{"name":"__pie_shared_steer_v4","source":"extension"}]}))
             }
             "get_commands" => reply(json!({"commands":[]})),
@@ -2884,6 +2886,35 @@ fn native_fixture(args: &[String]) {
                 finish_pi_turn("inspected");
             }
             "prompt" => {
+                if callback_steering {
+                    let text = request["message"].as_str().unwrap();
+                    if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v4 ") {
+                        let payload: Value = serde_json::from_str(payload).unwrap();
+                        let id = payload["id"].as_str().unwrap();
+                        let content = payload["text"].as_str().unwrap();
+                        let user = content == "user after callback";
+                        assert!(user || content.contains("<e_command_result>"));
+                        steer_status(
+                            id,
+                            if accept_callback {
+                                "sending"
+                            } else {
+                                "deferred"
+                            },
+                        );
+                        reply(json!({"disposition":"handled"}));
+                        if accept_callback {
+                            emit(
+                                json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":content}}),
+                            );
+                            if user {
+                                finish_pi_turn("Steered callback received");
+                            }
+                        }
+                        continue;
+                    }
+                    accept_callback = text == "callback-fixture:steered";
+                }
                 if steering {
                     let text = request["message"].as_str().unwrap();
                     if let Some(payload) = text.strip_prefix("/__pie_shared_steer_v4 ") {

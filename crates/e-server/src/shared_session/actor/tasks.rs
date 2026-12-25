@@ -30,7 +30,7 @@ use crate::{
     worktrees,
 };
 
-use super::{activation, Actor};
+use super::{activation, scheduler::Delivery, Actor};
 
 pub type Startup = Option<Result<Value, String>>;
 
@@ -190,6 +190,12 @@ impl Tasks {
         self.start_reply = Some(reply);
     }
 
+    pub(super) fn entered_steer(&self) -> bool {
+        self.delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.steered)
+    }
+
     pub(super) fn delivering(&self) -> bool {
         self.delivery.is_some() || self.coordinator.awaiting_receipt()
     }
@@ -224,10 +230,16 @@ impl Tasks {
         &mut self,
         lease: &Conversation,
         parent: &Parent,
+        backend: BackendId,
     ) -> anyhow::Result<Option<PromptInput>> {
-        let Some((delivery, prompt)) =
-            NativeDelivery::begin(lease, parent, &self.displays.rows, self.bridge.is_some())
-                .await?
+        let Some((delivery, prompt)) = NativeDelivery::begin(
+            lease,
+            parent,
+            &self.displays.rows,
+            self.bridge.is_some(),
+            backend,
+        )
+        .await?
         else {
             self.pending_results = false;
             return Ok(None);
@@ -255,6 +267,7 @@ impl Tasks {
         self.coordinator.command_callback().or_else(|| {
             self.delivery
                 .as_ref()
+                .filter(|delivery| delivery.active_callback().is_some())
                 .and_then(NativeDelivery::command_callback)
         })
     }
@@ -674,7 +687,8 @@ impl Actor {
             }
         }
         let log = self.log.as_ref().expect("owned parent binding");
-        let ordinary_run = !self.tasks.delivering() && log.ordinary_admitted();
+        let ordinary_run = (!self.tasks.delivering() || self.scheduler.callback_steer.is_some())
+            && log.ordinary_admitted();
         let allowed = match &action {
             Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
             Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
@@ -1461,24 +1475,50 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) async fn release_callback(&mut self) -> anyhow::Result<()> {
+        let delivery = self
+            .tasks
+            .delivery
+            .take()
+            .context("Missing callback reservation")?;
+        delivery
+            .release(self.lease.as_ref().context("Missing callback lease")?)
+            .await?;
+        self.tasks.pending_results = true;
+        // Only StopAll drains pending callbacks. StopMain leaves them paused.
+        if self.scheduler.interrupt_after_steer {
+            self.retire_pending_task_results().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn enter_steered_callback(&mut self) -> anyhow::Result<()> {
+        let parent = self.scheduler.foreground.context("Missing callback run")?;
+        let delivery = self
+            .tasks
+            .delivery
+            .as_mut()
+            .context("Missing callback reservation")?;
+        let rows = self
+            .tasks
+            .displays
+            .entered(delivery.steered(parent.operation));
+        self.publish_callbacks(rows).await
+    }
+
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
         if self.tasks.callbacks_paused
             || !self.tasks.stopping.is_empty()
             || !self.tasks.pending_results
-            || self
-                .facts()
-                .check(if self.needs_refresh() {
-                    super::Operation::DrainResult
-                } else {
-                    super::Operation::OfferResult
-                })
-                .is_err()
         {
             return Ok(());
         }
+        let Some(mode) = self.callback_dispatch() else {
+            return Ok(());
+        };
         let parent = self.task_parent()?;
         let lease = self.lease.as_ref().expect("committed lease");
-        if self.backend == BackendId::Pi {
+        if mode == Delivery::Input && self.backend == BackendId::Pi {
             if self.tasks.coordinator.can_offer() {
                 let discarded = self
                     .tasks
@@ -1490,19 +1530,21 @@ impl Actor {
             }
             return Ok(());
         }
-        let Some(prompt) = self.tasks.offer(lease, &parent).await? else {
+        let Some(prompt) = self.tasks.offer(lease, &parent, self.backend).await? else {
             return Ok(());
         };
-        match self
-            .dispatch_from(AgentRequest::Input { prompt }, true)
-            .await
-        {
-            Ok(operation) => self
-                .tasks
-                .delivery
-                .as_mut()
-                .expect("reserved delivery")
-                .dispatched(operation),
+        match self.dispatch_delivery(mode, prompt, None).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(operation)) => {
+                if mode == Delivery::Steer {
+                    self.scheduler.steering_callback(operation);
+                }
+                self.tasks
+                    .delivery
+                    .as_mut()
+                    .expect("reserved delivery")
+                    .dispatched(operation);
+            }
             Err(error) => {
                 self.finish_task_delivery(false).await?;
                 return Err(error);
@@ -1523,11 +1565,8 @@ impl Actor {
                 .entered(delivery.enter(operation, event));
             self.publish_callbacks(rows).await?;
         }
-        let callback_event = if self.backend == BackendId::Pi {
-            self.tasks.coordinator.active_callback().is_some()
-        } else {
-            self.tasks.owns_delivery(operation)
-        };
+        let callback_event = self.tasks.owns_delivery(operation)
+            || self.tasks.coordinator.active_callback().is_some();
         if callback_event
             && self
                 .tasks
@@ -1551,6 +1590,7 @@ impl Actor {
 
     pub(super) async fn finish_task_delivery(&mut self, consumed: bool) -> anyhow::Result<()> {
         if let Some(delivery) = self.tasks.delivery.take() {
+            self.scheduler.callback_steer = None;
             let discarded = delivery.unentered_ids();
             delivery
                 .finish(self.lease.as_ref().expect("committed lease"), consumed)

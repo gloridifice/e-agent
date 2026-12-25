@@ -429,6 +429,25 @@ impl Conversation {
         {
             return Err(Error::Invalid("invalid task delivery transition"));
         }
+        self.update_delivery_batch(tasks, expected, next).await
+    }
+
+    /// Only for an owned steering attempt with positive evidence of non-delivery.
+    pub async fn release_unwritten_callbacks(&self, tasks: Vec<TaskId>) -> Result<()> {
+        self.update_delivery_batch(
+            tasks,
+            TaskDeliveryState::Delivered,
+            TaskDeliveryState::Pending,
+        )
+        .await
+    }
+
+    async fn update_delivery_batch(
+        &self,
+        tasks: Vec<TaskId>,
+        expected: TaskDeliveryState,
+        next: TaskDeliveryState,
+    ) -> Result<()> {
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for task in tasks {

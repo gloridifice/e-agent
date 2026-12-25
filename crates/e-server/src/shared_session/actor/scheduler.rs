@@ -7,6 +7,45 @@ use e_runtime::{
 
 const MAX_QUEUED_PROMPTS: usize = 4;
 
+type Readiness = std::collections::HashMap<Condition, (u64, bool)>;
+
+#[derive(Default)]
+struct SteeringPolicy {
+    deferred: bool,
+    retry: Option<(Condition, u64)>,
+    observed: Readiness,
+}
+
+impl SteeringPolicy {
+    fn allows(&self, readiness: &Readiness) -> bool {
+        !self.deferred
+            || self.retry.is_some_and(|(condition, revision)| {
+                readiness
+                    .get(&condition)
+                    .is_some_and(|(new, ready)| *ready && *new > revision)
+            })
+    }
+
+    fn start(&mut self, readiness: &Readiness) {
+        self.observed.clone_from(readiness);
+        self.retry = None;
+    }
+
+    fn defer(&mut self, reason: Option<&Refusal>) {
+        self.deferred = true;
+        self.retry = match reason {
+            Some(Refusal::Unavailable {
+                reason: HoldReason::NotReady(condition),
+                observed_revision,
+            }) => {
+                let initial = self.observed.get(condition).map_or(0, |(rev, _)| *rev);
+                Some((*condition, initial.max(*observed_revision)))
+            }
+            _ => None,
+        };
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scheduler {
     queue: Vec<Submission>,
@@ -21,15 +60,81 @@ pub(super) struct Scheduler {
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
     pub foreground: Option<Attempt>,
-    readiness: std::collections::HashMap<Condition, (u64, bool)>,
-    retry: Option<(Condition, u64)>,
-    observed: std::collections::HashMap<Condition, (u64, bool)>,
+    readiness: Readiness,
+    user_policy: SteeringPolicy,
+    callback_policy: SteeringPolicy,
+    pub callback_steer: Option<OperationId>,
     interrupt: Option<Interrupt>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
     trust_owners: Vec<(u64, (u64, u64))>,
     frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
     declined_trust: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Input,
+    Steer,
+}
+
+impl Delivery {
+    pub(super) fn request(self, prompt: PromptInput) -> AgentRequest {
+        match self {
+            Self::Input => AgentRequest::Input { prompt },
+            Self::Steer => AgentRequest::Steer { prompt },
+        }
+    }
+}
+
+impl Actor {
+    pub(super) async fn dispatch_delivery(
+        &mut self,
+        mode: Delivery,
+        prompt: PromptInput,
+        submission: Option<u64>,
+    ) -> anyhow::Result<Option<OperationId>> {
+        let request = mode.request(prompt);
+        let sent = match submission {
+            Some(id) => self.dispatch_submission(id, request).await,
+            None => self.dispatch_from(request, true).await,
+        };
+        match sent {
+            Ok(operation) => Ok(Some(operation)),
+            // dispatch_from returns success at handoff. Native failures arrive as facts, never here.
+            Err(error) if mode == Delivery::Steer && !error.is::<crate::storage::Error>() => {
+                if submission.is_some() {
+                    self.scheduler.defer_steer(None)?;
+                    self.publish_queue()?;
+                } else {
+                    self.scheduler.defer_callback(None);
+                    self.release_callback().await?;
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn callback_dispatch(&self) -> Option<Delivery> {
+        let facts = self.facts();
+        let idle = if self.needs_refresh() {
+            Operation::DrainResult
+        } else {
+            Operation::OfferResult
+        };
+        if facts.check(idle).is_ok() {
+            return Some(Delivery::Input);
+        }
+        (self.status == AgentStatus::Running
+            && self.stop_attempt.is_none()
+            && self.operations.cancellation().is_none()
+            && self.scheduler.head().is_none()
+            && facts.check(Operation::Dispatch).is_ok()
+            && self.can_steer()
+            && self.scheduler.can_steer_callback())
+        .then_some(Delivery::Steer)
+    }
 }
 
 struct Withdrawal {
@@ -551,6 +656,10 @@ impl Scheduler {
         }
     }
 
+    pub fn steering_in_flight(&self) -> bool {
+        self.steer().is_some() || self.callback_steer.is_some()
+    }
+
     pub fn steer(&self) -> Option<OperationId> {
         match self.flight {
             Some(Flight::Steer(id)) => Some(id),
@@ -570,7 +679,28 @@ impl Scheduler {
         self.foreground = owner;
         self.readiness.clear();
         self.deferred = None;
-        self.retry = None;
+        self.user_policy = Default::default();
+        self.callback_policy = Default::default();
+    }
+
+    pub fn can_steer_callback(&self) -> bool {
+        self.readiness
+            .get(&Condition::Steering)
+            .is_some_and(|(_, ready)| *ready)
+            && self.flight.is_none()
+            && self.interrupt.is_none()
+            && self.callback_steer.is_none()
+            && self.callback_policy.allows(&self.readiness)
+    }
+
+    pub fn steering_callback(&mut self, operation: OperationId) {
+        self.callback_policy.start(&self.readiness);
+        self.callback_steer = Some(operation);
+    }
+
+    pub fn defer_callback(&mut self, reason: Option<&Refusal>) {
+        self.callback_steer = None;
+        self.callback_policy.defer(reason);
     }
 
     pub fn readiness(&mut self, key: Attempt, condition: Condition, revision: u64, ready: bool) {
@@ -586,20 +716,12 @@ impl Scheduler {
 
     pub fn refused(&mut self, reason: &Refusal) -> anyhow::Result<()> {
         self.defer_steer(None)?;
-        if let Refusal::Unavailable {
-            reason: HoldReason::NotReady(condition),
-            observed_revision,
-        } = reason
-        {
-            let initial = self.observed.get(condition).map_or(0, |(rev, _)| *rev);
-            self.retry = Some((*condition, initial.max(*observed_revision)));
-        }
+        self.user_policy.defer(Some(reason));
         Ok(())
     }
 
     pub fn steering(&mut self, operation: OperationId) {
-        self.observed.clone_from(&self.readiness);
-        self.retry = None;
+        self.user_policy.start(&self.readiness);
         self.flight = Some(Flight::Steer(operation));
         self.expect_admission();
     }
@@ -671,6 +793,7 @@ impl Scheduler {
                 }
             }
         } else {
+            self.user_policy.defer(None);
             self.deferred = Some(head.id);
             head.phase = SubmissionPhase::Waiting;
             if let Some(timing) = self.timings.iter_mut().find(|timing| timing.id == head.id) {
@@ -761,12 +884,7 @@ impl Scheduler {
                 return Ok(Interrupt);
             }
             if head.display.is_none()
-                && (self.deferred != Some(head.id)
-                    || self.retry.is_some_and(|(c, rev)| {
-                        self.readiness
-                            .get(&c)
-                            .is_some_and(|(new, ready)| *ready && *new > rev)
-                    }))
+                && (self.deferred != Some(head.id) || self.user_policy.allows(&self.readiness))
                 && conditions.can_steer
                 && conditions.route_matches
             {

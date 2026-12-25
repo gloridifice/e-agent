@@ -8,6 +8,7 @@ impl Actor {
         self.review = None;
         self.stop_attempt = None;
         self.batch_sequence = 0;
+        self.scheduler.callback_steer = None;
         self.scheduler.set_foreground(None);
     }
 
@@ -164,6 +165,28 @@ impl Actor {
                             _ => (),
                         }
                     }
+                    if operation.is_some() && operation == self.scheduler.callback_steer {
+                        if key.and_then(|k| k.run) != self.scheduler.foreground.and_then(|k| k.run)
+                        {
+                            continue;
+                        }
+                        match *kind {
+                            RuntimeEventKind::SteerConsumed(_) => {
+                                self.scheduler.callback_steer = None;
+                                self.enter_steered_callback().await?;
+                            }
+                            RuntimeEventKind::SteerDeferred => {
+                                self.scheduler.defer_callback(None);
+                                self.release_callback().await?;
+                            }
+                            RuntimeEventKind::SteerUnresolved => {
+                                self.scheduler.callback_steer = None;
+                                self.finish_task_delivery(false).await?;
+                            }
+                            _ => self.evidence_event(binding, operation, *kind).await?,
+                        }
+                        continue;
+                    }
                     if matches!(
                         *kind,
                         RuntimeEventKind::SteerDeferred
@@ -234,21 +257,31 @@ impl Actor {
             self.operations.retire_cancellation();
             return self.broadcast(Update::Failure(message(&reason)));
         }
-        if self.scheduler.steer() == op {
-            if self.scheduler.foreground.and_then(|k| k.run) != key.run {
+        let callback = self.scheduler.callback_steer == op;
+        if callback || self.scheduler.steer() == op {
+            if !callback && self.scheduler.foreground.and_then(|k| k.run) != key.run {
                 return Ok(());
             }
-            self.lost_withdrawal();
-            self.log
-                .as_mut()
-                .context("Missing steer transcript")?
-                .rejection(op, RuntimeErrorKind::Rejected)
-                .await?
-                .context("Unowned steering refusal")?;
+            if !callback {
+                self.lost_withdrawal();
+                self.log
+                    .as_mut()
+                    .context("Missing steer transcript")?
+                    .rejection(op, RuntimeErrorKind::Rejected)
+                    .await?
+                    .context("Unowned steering refusal")?;
+            }
             if let Refusal::Failed(error) = reason {
+                if callback {
+                    return self.finish_task_delivery(false).await;
+                }
                 self.scheduler.finish_flight();
                 self.fail_submission(&error.to_string(), false);
                 return Ok(());
+            }
+            if callback {
+                self.scheduler.defer_callback(Some(&reason));
+                return self.release_callback().await;
             }
             self.scheduler.refused(&reason)?;
             return self.publish_queue();

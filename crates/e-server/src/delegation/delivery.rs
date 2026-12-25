@@ -220,6 +220,7 @@ pub struct NativeDelivery {
     batch: CallbackBatch,
     operation: Option<OperationId>,
     completed: bool,
+    pub(crate) steered: bool,
     pub deadline: Instant,
     timing: CallbackTiming,
 }
@@ -230,9 +231,14 @@ impl NativeDelivery {
         owner: &Parent,
         rows: &[ChildTaskStatus],
         managed: bool,
+        backend: BackendId,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
-        let Some((batch, prompt)) =
-            CallbackBatch::reserve(lease, owner, rows, CallbackTarget::Native { managed }).await?
+        let target = if backend == BackendId::Pi {
+            CallbackTarget::Pi
+        } else {
+            CallbackTarget::Native { managed }
+        };
+        let Some((batch, prompt)) = CallbackBatch::reserve(lease, owner, rows, target).await?
         else {
             return Ok(None);
         };
@@ -241,6 +247,7 @@ impl NativeDelivery {
                 batch,
                 operation: None,
                 completed: false,
+                steered: false,
                 deadline: Instant::now() + Duration::from_secs(15 * 60),
                 timing: CallbackTiming::new(),
             },
@@ -254,6 +261,18 @@ impl NativeDelivery {
 
     pub(crate) fn active_callback(&self) -> Option<&TaskId> {
         self.batch.entered_scope()
+    }
+
+    pub(crate) async fn release(self, lease: &Conversation) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.batch.entered, "Cannot release an entered callback");
+        lease.release_unwritten_callbacks(self.batch.ids()).await?;
+        Ok(())
+    }
+
+    pub(crate) fn steered(&mut self, parent: OperationId) -> &[CallbackPreview] {
+        self.steered = true;
+        self.operation = Some(parent);
+        self.batch.enter()
     }
 
     pub fn dispatched(&mut self, operation: OperationId) {
@@ -311,7 +330,8 @@ impl NativeDelivery {
                         && error_code.is_none()
                         && matches!(
                             (backend, reason.as_deref()),
-                            (BackendId::Codex, Some("completed"))
+                            (BackendId::Pi, Some("stop"))
+                                | (BackendId::Codex, Some("completed"))
                                 | (
                                     BackendId::Antigravity
                                         | BackendId::Dsh

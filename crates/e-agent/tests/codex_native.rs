@@ -1666,6 +1666,37 @@ fn server() {
                 ]}],"nextCursor":"older"}),
                 );
             }
+            Some("turn/steer") if callback_fixture => {
+                assert_eq!(p["expectedTurnId"], "turn");
+                let text = p["input"][0]["text"].as_str().unwrap();
+                let result: Value = serde_json::from_str(
+                    text.split_once("<e_task_result>\n")
+                        .unwrap()
+                        .1
+                        .split_once("\n</e_task_result>")
+                        .unwrap()
+                        .0,
+                )
+                .unwrap();
+                assert_eq!(result["label"], "Verify");
+                assert!(text.contains("child answer"));
+                result_turns += 1;
+                assert_eq!(result_turns, 1);
+                reply(id, json!({"turnId":"turn"}));
+                notify(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"turn","item":{
+                        "id":"steered-result","type":"userMessage","clientId":p["clientUserMessageId"],"content":p["input"]
+                    }}),
+                );
+                wait_for_gate("callback-1-admitted");
+                shared_children::callback_entered(&managed_bridge, &result["task_id"]);
+                assert_ne!(
+                    shared_children::callback_delegate(&managed_bridge),
+                    result["task_id"].as_str().unwrap()
+                );
+                notify("turn/completed", scoped(&thread, "completed"));
+            }
             Some("turn/steer") if steering_fixture => shared_steering::native_steer(id, p, &thread),
             Some("turn/start") if steering_fixture => shared_steering::native_start(id, p, &thread),
             Some("turn/start") if route_fixture => {
@@ -1814,12 +1845,7 @@ fn server() {
                     if callback_fixture {
                         wait_for_gate(&format!("callback-{result_turns}-admitted"));
                         shared_children::callback_entered(&managed_bridge, &result["task_id"]);
-                        if result_turns == 1 {
-                            assert_ne!(
-                                shared_children::callback_delegate(&managed_bridge),
-                                result["task_id"].as_str().unwrap()
-                            );
-                        }
+                        assert_eq!(result_turns, 2);
                     }
                     notify(
                         "turn/completed",
@@ -1833,9 +1859,14 @@ fn server() {
                 }
                 reply(id, json!({"turn":turn("inProgress")}));
                 if callback_fixture && text == "fixture-callback-parent" {
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":"turn","item":{
+                            "id":"initial-user","type":"userMessage","clientId":p["clientUserMessageId"],"content":p["input"]
+                        }}),
+                    );
                     wait_for_gate("ordinary-admitted");
                     shared_children::callback_delegate(&managed_bridge);
-                    notify("turn/completed", scoped(&thread, "completed"));
                     continue;
                 }
                 if callback_fixture

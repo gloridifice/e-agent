@@ -23,6 +23,7 @@ pub(super) async fn check() {
 async fn run() {
     let root = tempfile::tempdir().unwrap();
     let (endpoint, mut server, mut client, target) = queue_fixture(root.path()).await;
+    fs::write(root.path().join("workspace/callback-steering"), []).unwrap();
     client
         .send(&ClientMessage::Attach { target })
         .await
@@ -39,6 +40,7 @@ async fn run() {
     let mut live_batches = Vec::new();
     let mut live_notices = BTreeSet::new();
     for (i, (scenario, sizes, added, removed)) in [
+        ("steered", &[1][..], 0, 0),
         ("silent", &[16, 4][..], 2, 1),
         ("tool", &[16, 4][..], 1, 1),
         ("answer", &[16, 4][..], 1, 1),
@@ -54,7 +56,7 @@ async fn run() {
         client
             .send(&ClientMessage::Act {
                 generation: control.generation,
-                id: 1 + i as u64,
+                id: 1 + 2 * i as u64,
                 binding,
                 action: submit(
                     &format!("callback-fixture:{scenario}"),
@@ -82,6 +84,17 @@ async fn run() {
                             rows.iter().any(|row| !row.succeeded),
                             "nonzero exit is not silent-callback failure"
                         );
+                    }
+                    if scenario == "steered" {
+                        client
+                            .send(&ClientMessage::Act {
+                                generation: control.generation,
+                                id: 2,
+                                binding,
+                                action: submit("user after callback", PromptDelivery::Asap),
+                            })
+                            .await
+                            .unwrap();
                     }
                     live_batches.push(rows);
                     groups += 1;
@@ -211,7 +224,7 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
         let sizes: &[usize] = match scenario.as_str() {
             "silent" | "answer" | "tool" => &[16, 4],
             "bytes" => &[7, 1],
-            "failed" | "aborted" => &[1],
+            "steered" | "failed" | "aborted" => &[1],
             _ => panic!("unexpected scenario"),
         };
         let mut expected = std::collections::BTreeMap::new();
@@ -236,6 +249,10 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             expected.insert(task, label);
+        }
+        if scenario == "steered" {
+            // Only the active steering handler can finish this run.
+            return;
         }
         finish_pi_turn("Queued all callback fixture commands");
         for (i, &size) in sizes.iter().enumerate() {

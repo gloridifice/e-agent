@@ -1,6 +1,6 @@
 use super::*;
 use e_runtime::shared_session::{SubmissionProgress, SwitchNotice};
-use scheduler::{Cancellation, Conditions, Decision, Recovery};
+use scheduler::{Cancellation, Conditions, Decision, Delivery, Recovery};
 
 impl Actor {
     pub(super) async fn submit_ordinary(
@@ -524,18 +524,27 @@ impl Actor {
             }
             return Ok(());
         }
+        let route_matches = self.route_matches(&head.route);
+        let dispatch = if !idle
+            && route_matches
+            && head.route.backend == self.backend
+            && head.delivery == PromptDelivery::Asap
+            && self.tasks.entered_steer()
+        {
+            Operation::SteerAfterCallback
+        } else {
+            Operation::Dispatch
+        };
         let decision = self.scheduler.next(Conditions {
             bound: self.binding().map(|_| self.backend),
             idle,
             running: self.status == AgentStatus::Running,
-            dispatch: self.facts().check(Operation::Dispatch).is_ok(),
-            route_matches: self.route_matches(&head.route),
+            dispatch: self.facts().check(dispatch).is_ok(),
+            route_matches,
             can_interrupt: self.backend != BackendId::Dsh
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
-            can_steer: !refresh
-                && self.scheduler.foreground.is_some()
-                && self.log.as_ref().is_some_and(LiveTranscript::can_steer),
+            can_steer: self.can_steer(),
             collaboration_unconfirmed: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
         })?;
@@ -548,7 +557,7 @@ impl Actor {
                 return Ok(());
             }
             Decision::Record => return self.start_record(&head.clone()).await,
-            Decision::Steer => return self.send_submission(&head.clone(), true).await,
+            Decision::Steer => return self.send_submission(&head.clone(), Delivery::Steer).await,
             _ => (),
         }
         let head = head.clone();
@@ -593,7 +602,7 @@ impl Actor {
                 self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
                 self.begin_switch(head.route, head.id, false).await
             }
-            Decision::Send => self.send_submission(&head, false).await,
+            Decision::Send => self.send_submission(&head, Delivery::Input).await,
             Decision::Configure if self.dsh_default_reset(&head.route) => {
                 self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
                 self.begin_switch(head.route, head.id, true).await
@@ -616,15 +625,22 @@ impl Actor {
         result
     }
 
-    async fn send_submission(&mut self, head: &Submission, steer: bool) -> anyhow::Result<()> {
-        let prompt = PromptInput::text(head.text.clone());
-        let request = if steer {
-            AgentRequest::Steer { prompt }
-        } else {
-            AgentRequest::Input { prompt }
+    async fn send_submission(
+        &mut self,
+        head: &Submission,
+        delivery: Delivery,
+    ) -> anyhow::Result<()> {
+        let Some(operation) = self
+            .dispatch_delivery(
+                delivery,
+                PromptInput::text(head.text.clone()),
+                Some(head.id),
+            )
+            .await?
+        else {
+            return Ok(());
         };
-        let operation = self.dispatch_submission(head.id, request).await?;
-        if steer {
+        if delivery == Delivery::Steer {
             self.scheduler.steering(operation);
             return self.phase(SubmissionPhase::Steering);
         }

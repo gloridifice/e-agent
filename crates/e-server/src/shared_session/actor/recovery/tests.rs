@@ -339,14 +339,11 @@ async fn overloaded_dispatch_preserves_stop_and_shutdown_without_preparing_a_del
     }
     actor.dispatch_queued().await?;
     let rows = actor.submission_projection();
-    let failure = rows[0]
-        .display
-        .as_ref()
-        .unwrap()
-        .failure
-        .as_deref()
-        .unwrap();
-    assert!(failure.contains("overloaded"), "{failure}");
+    assert_eq!(rows[0].phase, SubmissionPhase::Waiting);
+    assert!(
+        peer.commands.try_recv().is_err(),
+        "overloaded steering must not write"
+    );
     assert_eq!(
         actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
         1

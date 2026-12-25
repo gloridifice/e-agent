@@ -487,7 +487,7 @@ pub(super) async fn run(
             actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
-            if actor.scheduler.interrupt_after_steer && actor.scheduler.steer().is_none() {
+            if actor.scheduler.interrupt_after_steer && !actor.scheduler.steering_in_flight() {
                 actor.scheduler.interrupt_after_steer = false;
                 if actor.status != AgentStatus::Idle {
                     if let Err(error) = actor.act(Action::Interrupt).await {
@@ -1397,10 +1397,10 @@ impl Actor {
                 SubmissionPhase::Steering | SubmissionPhase::CancellingSteer => (),
                 _ => self.cancel_submission(head.id).await?,
             }
-            if self.scheduler.steer().is_some() {
-                self.scheduler.interrupt_after_steer = true;
-                return children;
-            }
+        }
+        if self.scheduler.steering_in_flight() {
+            self.scheduler.interrupt_after_steer = true;
+            return children;
         }
         if self.scheduler.interrupt_operation().is_some() {
             return children;
@@ -1510,12 +1510,12 @@ impl Actor {
                     return Ok(None);
                 }
                 ensure!(
-                    (stopping || self.scheduler.steer().is_none())
+                    (stopping || !self.scheduler.steering_in_flight())
                         && self.scheduler.interrupt_operation().is_none(),
                     "Wait for outstanding native input or interruption"
                 );
                 let in_flight =
-                    self.scheduler.steer().is_some() || self.scheduler.prompt().is_some();
+                    self.scheduler.steering_in_flight() || self.scheduler.prompt().is_some();
                 if stopping
                     && !in_flight
                     && self.status == AgentStatus::Idle
@@ -1790,6 +1790,15 @@ impl Actor {
         self.dispatch_from(request, false).await
     }
 
+    fn can_steer(&self) -> bool {
+        !self.needs_refresh()
+            && self
+                .scheduler
+                .foreground
+                .is_some_and(|owner| owner.run.is_some())
+            && self.log.as_ref().is_some_and(LiveTranscript::can_steer)
+    }
+
     async fn dispatch_from(
         &mut self,
         mut request: AgentRequest,
@@ -1840,7 +1849,10 @@ impl Actor {
         }
         let permit = sender.try_reserve(e_runtime::Lane::of_agent(&request))?;
         if task_result {
-            log.prepare_task_result(operation, &mut request).await?;
+            // Steered results are reserved in the task ledger, never as user inputs.
+            if is_input {
+                log.prepare_task_result(operation, &mut request).await?;
+            }
         } else if let AgentRequest::Steer { prompt } = &mut request {
             log.prepare_steer(operation, prompt).await?;
             if let Some(std::borrow::Cow::Owned(text)) = prompt.provider_text() {
@@ -2217,6 +2229,14 @@ impl Actor {
                     self.withdraw_question("retired")?;
                 }
                 let owned_task_event = match &event {
+                    // Pi has already retired its transcript input at RunFinished.
+                    AgentEvent::Interaction(InteractionEvent::PromptSettlement { .. })
+                        if is_pi && self.tasks.owns_delivery(operation) =>
+                    {
+                        self.scheduler
+                            .foreground
+                            .is_some_and(|owner| Some(owner.operation) == operation)
+                    }
                     AgentEvent::Interaction(
                         InteractionEvent::PromptAdmission {
                             request_id,
