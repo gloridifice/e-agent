@@ -600,6 +600,11 @@ impl Desktop {
     }
 
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Op::RestartUpdate(mode) = op {
+            self.restart_for_update(mode, w, cx);
+            return;
+        }
         if matches!(op, Op::Model(..) | Op::Effort(..) | Op::Permission(..)) {
             self.dismiss_menu(w, cx);
         }
@@ -760,7 +765,7 @@ impl Desktop {
                 }
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
-            Op::RestartUpdate(mode) => self.restart_for_update(mode, w, cx),
+            Op::RestartUpdate(_) => unreachable!(),
             Op::Apply => unreachable!(),
         }
         if self.menu.is_none() {
@@ -1185,7 +1190,12 @@ impl Desktop {
         let theme = cx.theme();
         let opened = self.opened_menu;
         let rem = w.rem_size();
-        let intro_height = rem * 5.;
+        let intro_height = rem
+            * if confirmation.notice.is_some() {
+                7.
+            } else {
+                5.
+            };
         let row_height = px(32.).max((rem * (13. / 16.)).max(theme.mono_font_size) * 1.5 + px(6.));
         let gap = px(4.);
         let count = confirmation.choices.len();
@@ -1203,14 +1213,16 @@ impl Desktop {
                         tr("更新已验证", "Update verified"),
                         confirmation.tag,
                     )))
-                    .child(div().text_color(rgb(if confirmation.notice.is_some() {
-                        colors.warning
-                    } else {
-                        colors.text_secondary
-                    })).child(confirmation.notice.unwrap_or_else(|| tr(
-                        "只替换桌面程序，服务和数据不变。",
-                        "Only Desktop will restart. The service and your data stay in place.",
-                    )))),
+                    .child(
+                        div()
+                            .text_color(rgb(colors.text_secondary))
+                            .child(confirmation.summary),
+                    )
+                    .children(confirmation.notice.map(|notice| {
+                        div()
+                            .text_color(rgb(colors.warning))
+                            .child(notice.to_owned())
+                    })),
             )
             .child(
                 column()
@@ -1221,24 +1233,29 @@ impl Desktop {
                         theme.secondary_active.opacity(0.6).into(),
                         px(7.),
                     ))
-                    .children(confirmation.choices.iter().copied().enumerate().map(|(i, choice)| {
-                        highlights.item(i, row().id(i))
-                            .role(Role::Button)
-                            .aria_label(choice.label())
-                            .h(row_height)
-                            .px(px(10.))
-                            .gap(px(10.))
-                            .cursor_pointer()
-                            .child(glyph(Glyph::RefreshCw, 15.))
-                            .child(div().truncate().child(choice.label()))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                if s.opened_menu == opened && s.active_menu() == Some(Menu::DesktopUpdate) {
-                                    s.execute(Op::RestartUpdate(choice), w, cx);
-                                    cx.notify();
-                                }
-                            }))
-                    })),
+                    .children(confirmation.choices.iter().copied().enumerate().map(
+                        |(i, choice)| {
+                            highlights
+                                .item(i, row().id(i))
+                                .role(Role::Button)
+                                .aria_label(choice.label())
+                                .h(row_height)
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .cursor_pointer()
+                                .child(glyph(Glyph::RefreshCw, 15.))
+                                .child(div().truncate().child(choice.label()))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    if s.opened_menu == opened
+                                        && s.active_menu() == Some(Menu::DesktopUpdate)
+                                    {
+                                        s.execute(Op::RestartUpdate(choice), w, cx);
+                                        cx.notify();
+                                    }
+                                }))
+                        },
+                    )),
             );
         let height =
             intro_height + row_height * count as f32 + gap * count.saturating_sub(1) as f32;

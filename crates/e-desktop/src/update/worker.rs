@@ -1,9 +1,16 @@
 use super::{
     Offer, Plan, RESTART_ARG, RestartMode, WORKER_ARG, files,
-    manifest::{DESKTOP, METADATA_LIMIT, Manifest, Signed},
-    running_tag, trust,
+    manifest::{CRT, DESKTOP, METADATA_LIMIT, Manifest, Signed, Trust, UpdateKind, UpgradePlan},
+    registry, running_tag, service,
+    transaction::{self, BACKUP, NEXT, Transaction},
+    trust,
 };
 use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+#[path = "tests/worker.rs"]
+mod tests;
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -14,10 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IMAGE: &str = "desktop.next";
-const BACKUP: &str = "desktop.previous";
 const WORKER: &str = "update-worker.exe";
-const CRT: &str = "vcruntime140.dll";
+const PLAN: &str = "plan.json";
+const ARCHIVE: &str = "bundle.zip";
 pub(super) const READY: &str = "desktop.ready";
 pub(super) const SKIP_OPEN_TABS: &str = "skip-open-tabs";
 pub(super) const OUTCOME: &str = "outcome.txt";
@@ -31,6 +37,14 @@ pub(super) enum Progress {
 pub(super) struct Prepared {
     dir: tempfile::TempDir,
     pub(super) tag: String,
+    pub(super) kind: UpdateKind,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StagedPlan {
+    #[serde(flatten)]
+    upgrade: UpgradePlan,
+    state_dir: PathBuf,
 }
 
 pub(super) enum PrepareError {
@@ -52,7 +66,8 @@ impl Prepared {
     ) -> Result<Self, PrepareError> {
         let old = plan.trust.verify(&offer.old)?;
         let new = plan.trust.verify(&offer.new)?;
-        new.check_upgrade(&old, &plan.tag)?;
+        let upgrade = new.plan_upgrade(&old, &offer.baseline_tag)?;
+        let kind = upgrade.kind;
         old.check_installed(&plan.install)?;
         let dir = tempfile::Builder::new()
             .prefix(files::STAGE_PREFIX)
@@ -60,8 +75,8 @@ impl Prepared {
             .tempdir_in(&plan.install)
             .context("Cannot stage the update in this installation")?;
         files::fixed_directory(dir.path())?;
-        let (name, asset) = new.archive()?;
-        let path = dir.path().join("client.zip");
+        let (name, asset) = new.archive_for(kind)?;
+        let path = dir.path().join(ARCHIVE);
         let mut zip = files::new_file(&path).map_err(PrepareError::Transfer)?;
         let source = plan
             .source
@@ -87,21 +102,32 @@ impl Prepared {
             .map_err(|error| PrepareError::Transfer(error.into()))?;
         drop(zip);
         progress(Progress::Verify);
-        new.extract(&path, &dir.path().join(IMAGE))?;
-        fs::remove_file(path).context("Cannot remove the staged update archive")?;
+        new.extract_plan(&path, &dir.path().join(NEXT), &upgrade)?;
         write_signed(dir.path(), "baseline", &offer.old)?;
         write_signed(dir.path(), "target", &offer.new)?;
-        copy_verified(
+        let staged = StagedPlan {
+            upgrade,
+            state_dir: plan.state_dir.clone(),
+        };
+        files::write_new(
+            &dir.path().join(PLAN),
+            &serde_json::to_vec(&staged).context("Cannot encode update plan")?,
+        )?;
+        transaction::copy(
             &plan.install.join(DESKTOP),
             &dir.path().join(WORKER),
-            old.desktop(),
+            Some(old.desktop()),
         )?;
-        copy_verified(
+        transaction::copy(
             &plan.install.join(CRT),
             &dir.path().join(CRT),
-            old.runtime(),
+            Some(old.runtime()),
         )?;
-        Ok(Self { dir, tag: new.tag })
+        Ok(Self {
+            dir,
+            tag: new.tag,
+            kind,
+        })
     }
 
     pub(super) fn start(self, plan: &Plan, mode: RestartMode) -> Result<()> {
@@ -126,15 +152,70 @@ fn write_signed(dir: &Path, name: &str, signed: &Signed) -> Result<()> {
 
 pub(super) fn verify_restart(
     dir: &Path,
-    pin: &super::manifest::Trust,
+    pin: &Trust,
     running: &str,
+    exe: &Path,
+    state_dir: &Path,
 ) -> Result<()> {
     let target = pin.verify(&read_signed(dir, "target")?)?;
+    let baseline = pin.verify(&read_signed(dir, "baseline")?)?;
     ensure!(
-        target.identifies_running(running),
+        target.identifies_running(running)
+            || (target.matches_build() && target.desktop() == baseline.desktop()),
         "The replacement build does not match the signed release identity"
     );
+    target.desktop().check(exe)?;
+    let staged = read_plan(dir)?;
+    ensure!(
+        staged.state_dir == state_dir,
+        "Desktop state root changed during update"
+    );
+    if target.update_kind(&baseline) == UpdateKind::FullBundle {
+        service::probe(exe.parent().context("Missing Desktop installation")?, dir)?;
+    }
     Ok(())
+}
+
+fn read_plan(dir: &Path) -> Result<StagedPlan> {
+    Ok(serde_json::from_slice(&files::read_small(
+        &dir.join(PLAN),
+        METADATA_LIMIT,
+    )?)?)
+}
+
+// A bundle can advance without changing the build identity embedded in Desktop.
+pub(super) fn installed_baseline(
+    install: &Path,
+    pin: &Trust,
+    running: &str,
+) -> Result<Option<(Signed, Manifest)>> {
+    let mut latest = super::manifest::ReleaseId::parse(pin.channel, running)?;
+    let mut baseline = None;
+    for entry in fs::read_dir(install)? {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(files::is_stage_name) {
+            continue;
+        }
+        let dir = entry.path();
+        if files::fixed_directory(&dir).is_err()
+            || !files::read_small(&dir.join(OUTCOME), 4096)
+                .is_ok_and(|bytes| bytes == SUCCESS.as_bytes())
+        {
+            continue;
+        }
+        let Ok(signed) = read_signed(&dir, "target") else {
+            continue;
+        };
+        let Ok(manifest) = pin.verify(&signed) else {
+            continue;
+        };
+        let id = manifest.id()?;
+        if id > latest && manifest.matches_build() && manifest.check_installed(install).is_ok() {
+            latest = id;
+            baseline = Some((signed, manifest));
+        }
+    }
+    Ok(baseline)
 }
 
 fn read_signed(dir: &Path, name: &str) -> Result<Signed> {
@@ -142,13 +223,6 @@ fn read_signed(dir: &Path, name: &str) -> Result<Signed> {
         json: files::read_small(&dir.join(format!("{name}.json")), METADATA_LIMIT)?,
         sig: files::read_small(&dir.join(format!("{name}.sig")), 64)?,
     })
-}
-
-fn copy_verified(from: &Path, to: &Path, expected: &super::manifest::Artifact) -> Result<()> {
-    let mut output = files::new_file(to)?;
-    expected.transfer(files::open_regular(from)?, &mut output, |_| {})?;
-    output.sync_all()?;
-    Ok(())
 }
 
 fn acquire(root: &Path, wait: Duration) -> Result<File> {
@@ -210,86 +284,147 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
             return Err(err);
         }
     };
-    let installation = verify_and_install(dir, &desktop, install, &self_exe);
+    let mut maintenance = None;
+    let installation = (|| -> Result<_, transaction::InstallError> {
+        let (pin, old, new, staged) = verify_stage(dir, install, &self_exe)?;
+        if staged.upgrade.kind == UpdateKind::FullBundle {
+            maintenance = Some(service::acquire_maintenance_and_stop(
+                &staged.state_dir,
+                install,
+            )?);
+        }
+        old.check_installed(install)?;
+        Transaction {
+            stage: dir,
+            install,
+            old: &old,
+            new: &new,
+        }
+        .apply(&staged.upgrade.files)?;
+        Ok((pin, old, new, staged))
+    })();
     drop(guard);
-    let old = match installation {
-        Ok(old) => old,
-        Err(err) => {
-            outcome(dir, &format!("Update not installed: {err:#}"))?;
-            restart(&desktop, stage, &args)?;
-            return Err(err);
+    let (pin, old, new, staged) = match installation {
+        Ok(installed) => installed,
+        Err(failure) => {
+            outcome(dir, &format!("Update not installed: {:#}", failure.error))?;
+            drop(maintenance);
+            if failure.can_restart {
+                restart(&desktop, stage, &args)?;
+            }
+            return Err(failure.error);
         }
     };
 
-    let started = restart(&desktop, stage, &args);
-    let failure = match started {
-        Ok(mut child) => {
-            let deadline = Instant::now() + Duration::from_secs(25);
-            loop {
-                if files::open_regular(&dir.join(READY)).is_ok() {
-                    outcome(dir, SUCCESS)?;
-                    let _ = fs::remove_file(dir.join(BACKUP));
-                    return Ok(());
-                }
-                if let Some(exit) = child.try_wait()? {
-                    break format!("Updated Desktop exited before opening ({exit})");
-                }
-                if Instant::now() >= deadline {
-                    // Never kill a process to restore a backup. Do not roll back a possibly active client.
-                    outcome(
-                        dir,
-                        "Updated Desktop has not confirmed startup. Previous executable retained in this directory.",
-                    )?;
-                    return Ok(());
-                }
-                thread::sleep(Duration::from_millis(100));
+    let failure = match restart(&desktop, stage, &args) {
+        Ok(child) => match wait_for_startup(dir, child)? {
+            Startup::Ready => {
+                outcome(dir, SUCCESS)?;
+                drop(maintenance);
+                registry::refresh_version(install, &pin, new.release_label());
+                let _ = fs::remove_dir_all(dir.join(BACKUP));
+                return Ok(());
             }
-        }
-        Err(err) => format!("{err:#}"),
+            Startup::TimedOut => {
+                outcome(
+                    dir,
+                    "Updated Desktop has not confirmed startup. Previous files retained in this directory.",
+                )?;
+                return Ok(());
+            }
+            Startup::Exited(exit) => format!("Updated Desktop exited before opening ({exit})"),
+        },
+        Err(error) => format!("{error:#}"),
     };
-    let rollback = (|| -> Result<()> {
-        let _guard = acquire(install, Duration::from_secs(2))?;
-        // The only other supported transition is to exactly the backed-up signed image.
-        let target = trust()?
-            .context("Missing update trust")?
-            .verify(&read_signed(dir, "target")?)?;
-        target.desktop().check(&desktop)?;
-        old.desktop().check(&dir.join(BACKUP))?;
-        files::replace(&dir.join(BACKUP), &desktop)
-    })();
+    let rollback = rollback_startup(
+        &Transaction {
+            stage: dir,
+            install,
+            old: &old,
+            new: &new,
+        },
+        &staged.upgrade.files,
+    );
     match rollback {
         Ok(()) => {
             outcome(dir, &format!("Update rolled back: {failure}"))?;
+            drop(maintenance);
+            let _ = fs::remove_dir_all(dir.join(BACKUP));
+            let _ = fs::remove_dir_all(dir.join("probe-state"));
             restart(&desktop, stage, &args)?;
             Ok(())
         }
         Err(err) => {
             outcome(
                 dir,
-                &format!("{failure}. Rollback deferred: {err:#}. Previous executable retained."),
+                &format!("{failure}. Rollback deferred: {err:#}. Previous files retained."),
             )?;
             Err(err)
         }
     }
 }
 
-fn verify_and_install(
+fn verify_stage(
     dir: &Path,
-    desktop: &Path,
     install: &Path,
     worker: &Path,
-) -> Result<Manifest> {
-    let trust = trust()?.context("Missing update trust")?;
-    let old = trust.verify(&read_signed(dir, "baseline")?)?;
-    let new = trust.verify(&read_signed(dir, "target")?)?;
-    new.check_upgrade(&old, &running_tag(trust.channel)?)?;
-    old.check_installed(install)?;
+) -> Result<(Trust, Manifest, Manifest, StagedPlan)> {
+    let pin = trust()?.context("Missing update trust")?;
+    let baseline = read_signed(dir, "baseline")?;
+    let old = pin.verify(&baseline)?;
+    let new = pin.verify(&read_signed(dir, "target")?)?;
+    let running = running_tag(pin.channel)?;
+    let installed = installed_baseline(install, &pin, &running)?;
+    let current_tag = if let Some((signed, manifest)) = installed {
+        ensure!(
+            signed.json == baseline.json,
+            "Installed update baseline changed while staging"
+        );
+        manifest.tag
+    } else {
+        running
+    };
+    let staged = read_plan(dir)?;
+    ensure!(
+        new.plan_upgrade(&old, &current_tag)? == staged.upgrade,
+        "Staged update plan does not match signed manifests"
+    );
     old.desktop().check(worker)?;
     old.runtime().check(&dir.join(CRT))?;
-    new.desktop().check(&dir.join(IMAGE))?;
-    copy_verified(desktop, &dir.join(BACKUP), old.desktop())?;
-    files::replace(&dir.join(IMAGE), desktop)?;
-    Ok(old)
+    let archive = dir.join(ARCHIVE);
+    new.check_staged_licenses(staged.upgrade.kind, &archive, &dir.join(NEXT))?;
+    fs::remove_file(archive).context("Cannot remove the verified update archive")?;
+    Ok((pin, old, new, staged))
+}
+
+#[derive(Debug)]
+enum Startup {
+    Ready,
+    Exited(std::process::ExitStatus),
+    TimedOut,
+}
+
+fn wait_for_startup(dir: &Path, mut child: Child) -> Result<Startup> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let exit = child.try_wait()?;
+        if files::open_regular(&dir.join(READY)).is_ok() {
+            return Ok(Startup::Ready);
+        }
+        if let Some(exit) = exit {
+            return Ok(Startup::Exited(exit));
+        }
+        if Instant::now() >= deadline {
+            // Do not roll back a possibly active client or kill it to restore a backup.
+            return Ok(Startup::TimedOut);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn rollback_startup(transaction: &Transaction<'_>, names: &[String]) -> Result<()> {
+    let _guard = acquire(transaction.install, Duration::from_secs(2))?;
+    transaction.rollback(names)
 }
 
 pub(crate) fn acknowledge(path: PathBuf, cx: &yummy_gpui::kit::App) {

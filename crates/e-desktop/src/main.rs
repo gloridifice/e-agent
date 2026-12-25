@@ -222,11 +222,6 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let hidden = hidden || integration;
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    let mut updates =
-        update::Launch::new(update_dir, !demo && (!hidden || rehearsal), argv, restart)?;
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    let (update_ui, update_receipt) = updates.take_ui();
     let scratch = (hidden && !rehearsal && state.is_none())
         .then(tempfile::tempdir)
         .transpose()?;
@@ -234,6 +229,16 @@ fn main() -> anyhow::Result<()> {
         state = Some(dir.path().to_owned());
     }
     e_agent_store::offline::initialize_environment()?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut updates = {
+        let state_dir = (restart.is_some()
+            || update::configured() && !demo && (!hidden || rehearsal))
+            .then(|| e_agent_store::offline::resolve_state_root(state.clone()))
+            .transpose()?;
+        update::Launch::new(update_dir, state_dir, argv, restart)?
+    };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (update_ui, update_receipt) = updates.take_ui();
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
     let first_run = !hidden && !demo && !path.try_exists()?;

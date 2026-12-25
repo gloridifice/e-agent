@@ -1,4 +1,4 @@
-<!-- doco:lifecycle v=1 created-at=2026-12-25T01:59:20Z completed-at=- archived-at=- -->
+<!-- doco:lifecycle v=1 created-at=2026-12-25T01:59:20Z completed-at=2026-12-25T03:44:59Z archived-at=- -->
 # Windows full-bundle desktop updates
 
 ## Purpose
@@ -19,4 +19,6 @@ This change delivers a maintainable, coordinated full-bundle update architecture
 
 ## Result
 
-Active. The state-root maintenance fence and same-user service update controls are implemented and verified on Windows. Full-bundle replacement, UI and rehearsal are blocked on a rollback design that can safely stop the candidate service across an IPC version change.
+Delivered on Windows x64. Client-only updates leave the local service running. Full-bundle updates stop the idle, same-installation service, replace the changed bundle files, and keep the canonical state root fenced until the restarted Desktop confirms startup after a disposable service probe. Failed replacement or startup restores the backed-up files when safe, without force-killing processes.
+
+A signed native Desktop rehearsal replaced Desktop, CLI and service together. Scoped tests also verified rollback after a real probe bound with a different IPC version. Older releases still require a one-time manual baseline installation. Automatic interruption and resumption remain deferred.

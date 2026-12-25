@@ -1,5 +1,7 @@
 use super::{
     Discovery, LOCAL_RECHECK, Offer, Plan, REMOTE_RECHECK, RestartMode,
+    manifest::UpdateKind,
+    service::{self, Inspection},
     worker::{PrepareError, Prepared, Progress},
 };
 use crate::{
@@ -27,10 +29,19 @@ enum State {
 }
 
 #[derive(Default)]
+enum ServiceCheck {
+    #[default]
+    Checking,
+    Clear,
+    Blocked(String),
+}
+
+#[derive(Default)]
 pub(crate) struct UpdateUi {
     plan: Option<Plan>,
     state: State,
     outcome: Option<String>,
+    service: ServiceCheck,
 }
 
 impl UpdateUi {
@@ -53,7 +64,8 @@ impl UpdateUi {
 pub(crate) struct Confirmation<'a> {
     pub tag: &'a str,
     pub choices: &'static [RestartMode],
-    pub notice: Option<&'static str>,
+    pub summary: &'static str,
+    pub notice: Option<&'a str>,
 }
 
 impl RestartMode {
@@ -211,8 +223,12 @@ impl Desktop {
             return;
         };
         match &self.update.state {
-            State::Ready(_) => {
+            State::Ready(ready) => {
+                let full = ready.kind == UpdateKind::FullBundle;
                 self.popup(Menu::DesktopUpdate, w, cx);
+                if full {
+                    self.check_update_service(plan, None, w, cx);
+                }
                 return;
             }
             State::Unavailable(reason) => {
@@ -366,32 +382,56 @@ impl Desktop {
         let State::Ready(ready) = &self.update.state else {
             return None;
         };
-        let (choices, notice): (&[_], _) = if let Some(reason) = self.update_restart_blocker(cx) {
-            (&[], Some(reason))
-        } else {
-            let mut open = self
-                .chats
-                .iter()
-                .filter(|(key, chat)| chat.session.recoverable && self.is_open_chat(**key))
-                .peekable();
-            if open.peek().is_none() {
-                (&[Update], None)
-            } else if open.any(|(_, chat)| chat.remote.is_some()) {
-                (
-                    &[SkipTabs],
-                    Some(tr(
-                        "远程会话标签页不会自动恢复。",
-                        "Remote conversation tabs cannot reopen automatically.",
-                    )),
-                )
-            } else {
-                (&[RestoreTabs, SkipTabs], None)
+        let full = ready.kind == UpdateKind::FullBundle;
+        let service_blocker = if full {
+            match &self.update.service {
+                ServiceCheck::Checking => {
+                    Some(tr("正在检查本地服务…", "Checking the local service…"))
+                }
+                ServiceCheck::Clear => None,
+                ServiceCheck::Blocked(reason) => Some(reason.as_str()),
             }
+        } else {
+            None
         };
+        let (choices, notice): (&[_], _) =
+            if let Some(reason) = service_blocker.or_else(|| self.update_restart_blocker(cx)) {
+                (&[], Some(reason))
+            } else {
+                let mut open = self
+                    .chats
+                    .iter()
+                    .filter(|(key, chat)| chat.session.recoverable && self.is_open_chat(**key))
+                    .peekable();
+                if open.peek().is_none() {
+                    (&[Update], None)
+                } else if open.any(|(_, chat)| chat.remote.is_some()) {
+                    (
+                        &[SkipTabs],
+                        Some(tr(
+                            "远程会话标签页不会自动恢复。",
+                            "Remote conversation tabs cannot reopen automatically.",
+                        )),
+                    )
+                } else {
+                    (&[RestoreTabs, SkipTabs], None)
+                }
+            };
         Some(Confirmation {
             tag: &ready.tag,
             choices,
             notice,
+            summary: if full {
+                tr(
+                    "更新将重启本地服务。",
+                    "This update will restart the local service.",
+                )
+            } else {
+                tr(
+                    "只重启桌面，服务和数据不变。",
+                    "Only Desktop will restart. The service and your data stay in place.",
+                )
+            },
         })
     }
 
@@ -401,8 +441,62 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(confirmation) = self.update_confirmation(cx) else {
+        if !self.can_restart_for_update(mode, cx) {
             return;
+        }
+        if matches!(&self.update.state, State::Ready(ready) if ready.kind == UpdateKind::FullBundle)
+        {
+            if let Some(plan) = self.update.plan.clone() {
+                self.check_update_service(plan, Some(mode), w, cx);
+            }
+        } else {
+            self.start_update_restart(mode, w, cx);
+        }
+    }
+
+    fn check_update_service(
+        &mut self,
+        plan: Plan,
+        restart: Option<RestartMode>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update.service = ServiceCheck::Checking;
+        let opened = self.opened_menu;
+        let inspection = cx
+            .background_executor()
+            .spawn(async move { service::inspect(&plan.state_dir, &plan.install) });
+        cx.spawn_in(w, async move |view, cx| {
+            let status = inspection.await;
+            let _ = view.update_in(cx, |s, w, cx| {
+                if s.opened_menu != opened || s.menu.map(|(menu, _)| menu) != Some(Menu::DesktopUpdate) {
+                    return;
+                }
+                s.update.service = match status {
+                    Ok(Inspection::Clear) => ServiceCheck::Clear,
+                    Ok(Inspection::Foreign) => ServiceCheck::Blocked(tr("本地服务来自其他安装目录。", "The local service is running from another installation.").into()),
+                    Ok(Inspection::Active(n)) => ServiceCheck::Blocked(format!("{} {n}", tr("请等待活动任务结束，当前任务数：", "Wait for active work to finish. Active conversations:"))),
+                    Ok(Inspection::OtherClients) => ServiceCheck::Blocked(tr("请关闭其他连接到本地服务的窗口、终端或远程客户端。", "Disconnect other windows, terminals or remote clients first.").into()),
+                    Err(error) => {
+                        eprintln!("Desktop update service inspection: {error:#}");
+                        ServiceCheck::Blocked(tr("无法检查本地服务。请重新打开更新菜单重试。", "Could not check the local service. Reopen the update menu to retry.").into())
+                    }
+                };
+                if let Some(mode) = restart
+                    && matches!(s.update.service, ServiceCheck::Clear)
+                    && s.can_restart_for_update(mode, cx)
+                {
+                    s.start_update_restart(mode, w, cx);
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn can_restart_for_update(&mut self, mode: RestartMode, cx: &App) -> bool {
+        let Some(confirmation) = self.update_confirmation(cx) else {
+            return false;
         };
         if !confirmation.choices.contains(&mode) {
             self.update_report(
@@ -416,8 +510,12 @@ impl Desktop {
                     })
                     .into(),
             );
-            return;
+            return false;
         }
+        true
+    }
+
+    fn start_update_restart(&mut self, mode: RestartMode, w: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.checkpoint_update_restart(cx) {
             self.update_report(format!(
                 "{}: {error:#}",

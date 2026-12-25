@@ -1,13 +1,18 @@
 use super::files;
-use anyhow::{Context as _, Result, bail, ensure};
+
+#[cfg(test)]
+#[path = "tests/manifest.rs"]
+pub(super) mod tests;
+use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::NaiveDate;
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    fs,
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 
@@ -18,7 +23,9 @@ const CLIENT: &[&str] = &[
     "e-voice-whisper.exe",
     "e-voice-sensevoice.exe",
 ];
-const SERVER: &[&str] = &["e-server.exe", "vcruntime140.dll"];
+pub(super) const SERVICE: &str = "e-server.exe";
+pub(super) const CRT: &str = "vcruntime140.dll";
+const SERVER: &[&str] = &[SERVICE, CRT];
 const LICENSES: &[&str] = &[
     "licenses/LICENSE-MIT",
     "licenses/LICENSE-APACHE",
@@ -229,6 +236,19 @@ pub(super) struct Manifest {
     assets: BTreeMap<String, Artifact>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum UpdateKind {
+    ClientOnly,
+    FullBundle,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct UpgradePlan {
+    pub(super) kind: UpdateKind,
+    pub(super) files: Vec<String>,
+}
+
 impl Manifest {
     pub(super) fn id(&self) -> Result<ReleaseId> {
         ReleaseId::parse(self.channel, &self.tag)
@@ -270,22 +290,30 @@ impl Manifest {
                 "Invalid component inventory"
             );
         }
-        self.archive()?;
+        self.archive_for(UpdateKind::ClientOnly)?;
         Ok(())
     }
 
-    pub(super) fn archive(&self) -> Result<(String, &Artifact)> {
-        let label = if self.channel == Channel::Preview {
+    pub(super) fn release_label(&self) -> &str {
+        if self.channel == Channel::Preview {
             &self.tag
         } else {
             &self.version
+        }
+    }
+
+    pub(super) fn archive_for(&self, kind: UpdateKind) -> Result<(String, &Artifact)> {
+        let label = self.release_label();
+        let bundle = match kind {
+            UpdateKind::ClientOnly => "client",
+            UpdateKind::FullBundle => "full",
         };
-        let name = format!("UPDATER_{label}-{TARGET}-client.zip");
+        let name = format!("UPDATER_{label}-{TARGET}-{bundle}.zip");
         let asset = self
             .assets
             .get(&name)
             .filter(|a| a.valid())
-            .context("Missing or invalid signed client archive")?;
+            .with_context(|| format!("Missing or invalid signed {bundle} archive"))?;
         Ok((name, asset))
     }
 
@@ -293,14 +321,27 @@ impl Manifest {
         &self.components.client.files[DESKTOP]
     }
     pub(super) fn runtime(&self) -> &Artifact {
-        &self.components.server.files["vcruntime140.dll"]
+        &self.components.server.files[CRT]
+    }
+
+    pub(super) fn binary(&self, name: &str) -> Option<&Artifact> {
+        self.components
+            .client
+            .files
+            .get(name)
+            .or_else(|| self.components.server.files.get(name))
+    }
+
+    pub(super) fn matches_build(&self) -> bool {
+        self.components.client.built_version == env!("CARGO_PKG_VERSION")
+            && self.ipc_version == e_runtime::local_ipc::PROTOCOL_VERSION
     }
 
     pub(super) fn identifies_running(&self, running_tag: &str) -> bool {
-        self.tag == running_tag && self.components.client.built_version == env!("CARGO_PKG_VERSION")
+        self.tag == running_tag && self.matches_build()
     }
 
-    pub(super) fn check_upgrade(&self, current: &Self, running_tag: &str) -> Result<()> {
+    pub(super) fn plan_upgrade(&self, current: &Self, running_tag: &str) -> Result<UpgradePlan> {
         ensure!(
             current.identifies_running(running_tag),
             "The signed baseline does not identify the running build"
@@ -323,25 +364,30 @@ impl Manifest {
                 "A component changed without advancing its revision"
             );
         }
+        let kind = self.update_kind(current);
+        let mut files: Vec<_> = CLIENT
+            .iter()
+            .chain(SERVER)
+            .filter(|name| self.binary(name) != current.binary(name))
+            .map(|name| (*name).to_owned())
+            .collect();
         ensure!(
-            current.ipc_version == e_runtime::local_ipc::PROTOCOL_VERSION
-                && self.ipc_version == current.ipc_version,
-            "IPC changes require a manual upgrade"
+            !files.is_empty(),
+            "The release does not contain any changed binaries"
         );
-        ensure!(
-            self.components.server.files == current.components.server.files,
-            "Service changes require a manual upgrade"
-        );
-        if CLIENT.iter().any(|n| {
-            *n != DESKTOP && self.components.client.files[*n] != current.components.client.files[*n]
-        }) {
-            bail!("Changes to companion executables require a manual upgrade");
+        files.extend(LICENSES.iter().map(|name| (*name).to_owned()));
+        self.archive_for(kind)?;
+        Ok(UpgradePlan { kind, files })
+    }
+
+    pub(super) fn update_kind(&self, current: &Self) -> UpdateKind {
+        if self.ipc_version != current.ipc_version
+            || self.components.server.files != current.components.server.files
+        {
+            UpdateKind::FullBundle
+        } else {
+            UpdateKind::ClientOnly
         }
-        ensure!(
-            self.desktop() != current.desktop(),
-            "The release does not contain a new Desktop executable"
-        );
-        Ok(())
     }
 
     pub(super) fn check_installed(&self, install: &Path) -> Result<()> {
@@ -357,31 +403,83 @@ impl Manifest {
         Ok(())
     }
 
-    pub(super) fn extract(&self, source: &Path, destination: &Path) -> Result<()> {
+    pub(super) fn check_staged_licenses(
+        &self,
+        kind: UpdateKind,
+        source: &Path,
+        next: &Path,
+    ) -> Result<()> {
+        files::fixed_directory(&next.join("licenses"))?;
+        let mut source = files::open_regular(source)?;
+        self.archive_for(kind)?
+            .1
+            .transfer(&mut source, io::sink(), |_| {})?;
+        source.rewind()?;
+        let mut archive = zip::ZipArchive::new(source)?;
+        for name in LICENSES {
+            let mut signed = Vec::new();
+            archive
+                .by_name(name)?
+                .take(METADATA_LIMIT + 1)
+                .read_to_end(&mut signed)?;
+            ensure!(
+                files::read_small(&next.join(name), METADATA_LIMIT)? == signed,
+                "Staged license does not match the signed archive: {name}"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn extract_plan(
+        &self,
+        source: &Path,
+        next: &Path,
+        plan: &UpgradePlan,
+    ) -> Result<()> {
         let mut archive = zip::ZipArchive::new(files::open_regular(source)?)?;
-        let count = CLIENT.len() + LICENSES.len();
-        ensure!(archive.len() == count, "Unexpected update ZIP inventory");
-        // Iterating by the exact allowlist also detects aliases and missing entries.
-        for name in CLIENT.iter().chain(LICENSES) {
+        let server = if plan.kind == UpdateKind::FullBundle {
+            SERVER
+        } else {
+            &[]
+        };
+        let allowlist = CLIENT.iter().chain(server).chain(LICENSES);
+        ensure!(
+            archive.len() == allowlist.clone().count(),
+            "Unexpected update ZIP inventory"
+        );
+        fs::create_dir(next)?;
+        fs::create_dir(next.join("licenses"))?;
+        for &name in allowlist {
             let entry = archive.by_name(name)?;
             ensure!(
                 entry.enclosed_name().is_some() && entry.is_file() && !entry.is_symlink(),
                 "Unsafe update ZIP entry"
             );
-            if let Some(expected) = self.components.client.files.get(*name) {
-                ensure!(
-                    entry.size() == expected.size,
-                    "Update ZIP member has an unexpected size"
-                );
-                if *name == DESKTOP {
-                    let mut dest = files::new_file(destination)?;
-                    expected.transfer(entry, &mut dest, |_| {})?;
-                    dest.sync_all()?;
-                } else {
-                    expected.transfer(entry, std::io::sink(), |_| {})?;
+            let dest = plan
+                .files
+                .iter()
+                .any(|file| file == name)
+                .then(|| files::new_file(&next.join(name)))
+                .transpose()?;
+            match (self.binary(name), dest) {
+                (Some(expected), dest) => {
+                    ensure!(
+                        entry.size() == expected.size,
+                        "Unexpected update ZIP member size: {name}"
+                    );
+                    if let Some(mut dest) = dest {
+                        expected.transfer(entry, &mut dest, |_| {})?;
+                        dest.sync_all()?;
+                    } else {
+                        expected.transfer(entry, io::sink(), |_| {})?;
+                    }
                 }
-            } else {
-                ensure!(entry.size() <= METADATA_LIMIT, "Oversized license entry");
+                (None, Some(mut dest)) => {
+                    let size = io::copy(&mut entry.take(METADATA_LIMIT + 1), &mut dest)?;
+                    ensure!(size <= METADATA_LIMIT, "Oversized license entry: {name}");
+                    dest.sync_all()?;
+                }
+                (None, None) => {}
             }
         }
         Ok(())

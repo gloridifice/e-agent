@@ -474,32 +474,51 @@ impl Service {
             .await
     }
 
+    async fn inspect_service(&self, mut connection: Connection) -> io::Result<()> {
+        let (active_work, other_clients) = self.0.lifecycle.inspect(connection.peer_pid());
+        let status = ServiceStatus {
+            executable: std::env::current_exe()?,
+            pid: std::process::id(),
+            active_work,
+            other_clients,
+        };
+        timeout(WRITE_TIMEOUT, connection.send(&status)).await?
+    }
+
+    async fn shutdown_for_update(&self, mut connection: Connection) -> io::Result<()> {
+        let lifecycle = &self.0.lifecycle;
+        let reply = match lifecycle.try_stop_for_update(connection.peer_pid()) {
+            Ok(()) => ShutdownReply::Accepted,
+            Err(reason) => ShutdownReply::Blocked { reason },
+        };
+        let result = timeout(WRITE_TIMEOUT, connection.send(&reply)).await;
+        if matches!(reply, ShutdownReply::Accepted) {
+            lifecycle.stop();
+        }
+        result?
+    }
+
+    pub(crate) async fn serve_probe(&self, mut connection: Connection) -> io::Result<()> {
+        match timeout(WRITE_TIMEOUT, connection.recv()).await?? {
+            Some(ClientMessage::InspectService) => self.inspect_service(connection).await,
+            Some(ClientMessage::ShutdownForUpdate) => self.shutdown_for_update(connection).await,
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not an update probe request",
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub async fn serve(&self, mut connection: Connection) -> io::Result<()> {
         let lifecycle = &self.0.lifecycle;
         let pid = connection.peer_pid();
         let (target, frontend, attachment) = match timeout(WRITE_TIMEOUT, connection.recv())
             .await??
         {
-            Some(ClientMessage::InspectService) => {
-                let (active_work, other_clients) = lifecycle.inspect(pid);
-                let status = ServiceStatus {
-                    executable: std::env::current_exe()?,
-                    pid: std::process::id(),
-                    active_work,
-                    other_clients,
-                };
-                return timeout(WRITE_TIMEOUT, connection.send(&status)).await?;
-            }
+            Some(ClientMessage::InspectService) => return self.inspect_service(connection).await,
             Some(ClientMessage::ShutdownForUpdate) => {
-                let reply = match lifecycle.try_stop_for_update(pid) {
-                    Ok(()) => ShutdownReply::Accepted,
-                    Err(reason) => ShutdownReply::Blocked { reason },
-                };
-                let result = timeout(WRITE_TIMEOUT, connection.send(&reply)).await;
-                if matches!(reply, ShutdownReply::Accepted) {
-                    lifecycle.stop();
-                }
-                return result?;
+                return self.shutdown_for_update(connection).await
             }
             Some(ClientMessage::Attach { target }) => {
                 let attachment = lifecycle.reserve(pid).ok_or_else(closed_service)?;

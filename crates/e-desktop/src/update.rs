@@ -1,7 +1,10 @@
-//! Signed Windows x64 Desktop update. The service is never a replacement target.
+//! Signed Windows x64 bundle updates.
 mod files;
 mod manifest;
+mod registry;
+mod service;
 mod source;
+mod transaction;
 mod ui;
 mod worker;
 
@@ -35,6 +38,10 @@ pub(crate) fn preview_tag() -> Option<&'static str> {
 
 pub(crate) fn channel() -> &'static str {
     option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled")
+}
+
+pub(crate) fn configured() -> bool {
+    cfg!(feature = "update-rehearsal") || matches!(channel(), "stable" | "preview")
 }
 
 fn trust() -> Result<Option<Trust>> {
@@ -97,6 +104,7 @@ struct Plan {
     trust: Trust,
     source: Source,
     install: PathBuf,
+    state_dir: PathBuf,
     tag: String,
     args: Vec<OsString>,
 }
@@ -105,6 +113,7 @@ struct Plan {
 struct Offer {
     old: Signed,
     new: Signed,
+    baseline_tag: String,
     candidate: Manifest,
 }
 
@@ -123,14 +132,28 @@ impl Plan {
         if candidate.id()? <= ReleaseId::parse(self.trust.channel, &self.tag)? {
             return Ok(Discovery::Current);
         }
-        let old = self.source.baseline(&self.trust, &self.tag)?;
-        let baseline = self.trust.verify(&old)?;
-        if let Err(error) = candidate.check_upgrade(&baseline, &self.tag) {
+        let (old, baseline, baseline_tag) =
+            match worker::installed_baseline(&self.install, &self.trust, &self.tag)? {
+                Some((signed, manifest)) => {
+                    if candidate.id()? <= manifest.id()? {
+                        return Ok(Discovery::Current);
+                    }
+                    let tag = manifest.tag.clone();
+                    (signed, manifest, tag)
+                }
+                None => {
+                    let signed = self.source.baseline(&self.trust, &self.tag)?;
+                    let manifest = self.trust.verify(&signed)?;
+                    (signed, manifest, self.tag.clone())
+                }
+            };
+        if let Err(error) = candidate.plan_upgrade(&baseline, &baseline_tag) {
             return Ok(Discovery::Blocked(format!("{error:#}")));
         }
         Ok(Discovery::Offered(Box::new(Offer {
             old,
             new,
+            baseline_tag,
             candidate,
         })))
     }
@@ -146,7 +169,7 @@ pub(crate) struct Launch {
 impl Launch {
     pub(crate) fn new(
         local: Option<PathBuf>,
-        enabled: bool,
+        state_dir: Option<PathBuf>,
         args: Vec<OsString>,
         restart: Option<OsString>,
     ) -> Result<Self> {
@@ -157,13 +180,13 @@ impl Launch {
             );
             return Ok(Self::disabled());
         };
-        if !enabled && restart.is_none() {
+        let Some(state_dir) = state_dir else {
             ensure!(
-                local.is_none(),
+                local.is_none() && restart.is_none(),
                 "An update directory requires the live Desktop driver"
             );
             return Ok(Self::disabled());
-        }
+        };
         #[cfg(feature = "update-rehearsal")]
         ensure!(
             local.is_some(),
@@ -219,7 +242,7 @@ impl Launch {
                 .ok()
                 .map(|s| String::from_utf8_lossy(&s).into_owned());
             if outcome.is_none() {
-                worker::verify_restart(&dir, &trust, &tag)?;
+                worker::verify_restart(&dir, &trust, &tag, &exe, &state_dir)?;
             }
             let skip_open_tabs = files::open_regular(&dir.join(worker::SKIP_OPEN_TABS)).is_ok();
             (Some(dir.join(worker::READY)), outcome, skip_open_tabs)
@@ -233,6 +256,7 @@ impl Launch {
                     trust,
                     source,
                     install,
+                    state_dir,
                     tag,
                     args,
                 },

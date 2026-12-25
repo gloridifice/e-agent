@@ -96,7 +96,7 @@ Add minimal local-only control messages:
   - `Manifest::extract_plan(&self, kind: UpdateKind, source: &Path, next_dir: &Path, files: &[String]) -> Result<()>`: verifies exact allowlist (`CLIENT + LICENSES` or `CLIENT + SERVER + LICENSES`), verifies SHA-256 of every binary entry in the archive, and writes only the planned `files` into `next_dir` (creating `licenses/` subdir if needed).
 - `worker.rs`:
   - Persist a compact `plan.json` in the staging directory: `{ kind, state_dir, files }`.
-  - Keep staging subdirectories clean: `next/<rel>` for new files, `backup/<rel>` for backed-up old files.
+  - Use the `next` subdirectory for new files and `backup` for backed-up old files. Retain the signed archive payload until the worker has rechecked the staged licenses against it; their digests are covered by the archive rather than listed individually in the manifest.
   - Keep existing `baseline.json/.sig`, `target.json/.sig`, `update-worker.exe`, `vcruntime140.dll`, `skip-open-tabs`, `desktop.ready`, `outcome.txt`.
   - Note on `vcruntime140.dll`: `update-worker.exe` runs from inside the staging directory and already carries its own verified copy of the old `vcruntime140.dll` beside it, so replacing `<install>\vcruntime140.dll` will not conflict with the running worker.
 
@@ -116,7 +116,7 @@ Add minimal local-only control messages:
 
 ### 4.2 Worker execution (`worker::run`)
 1. Acquire exclusive `.e-desktop-update.lock` (waiting up to 12s for Desktop to exit and drop its own IPC connections).
-2. Read and verify `baseline.json/.sig`, `target.json/.sig`, and `plan.json` against the embedded trust anchor; recompute `plan_upgrade` and confirm it matches `plan.json`.
+2. Verify the baseline and target manifests against the embedded trust anchor, then recompute `plan_upgrade` and compare it with the staged plan. A successful stage can identify a later installed baseline even if the running Desktop build's embedded tag did not change. Use its signed target only if its build and IPC match the running client and every installed binary matches the target; a success marker alone is not proof.
 3. If `FullBundle`:
    - Acquire `Endpoint::new(&plan.state_dir)?.lock_maintenance()` (held until replacement completes or rolls back).
    - Attempt non-launching `Endpoint::connect()`:
@@ -132,15 +132,15 @@ Add minimal local-only control messages:
 7. Release `.e-desktop-update.lock`, **while keeping the canonical `.e-session-maintenance.lock` held** for `FullBundle` updates until startup is confirmed (or rollback finishes). Because the canonical maintenance lock remains held, neither other clients nor the restarted Desktop's `live` driver can launch or attach to a canonical candidate `e-server.exe` before startup is verified.
 8. Spawn restarted `<install>\e-desktop.exe --desktop-update-restart <stage> ...` and wait up to 25s for `desktop.ready`:
    - Inside restarted Desktop (`main.rs` / `update::Launch::new` / `update::acknowledge`):
-     - Verify `target` manifest matches running tag (existing `verify_restart`).
+     - Verify the signed target identity on restart. If the target reuses Desktop unchanged, check the running executable against the unchanged signed digest rather than requiring it to carry a new embedded release tag.
      - If `outcome.is_none()` and `plan.json` is `FullBundle`: before launching `live::start` or opening the window, run a fenced candidate service probe on a fresh (not pre-created) disposable subdirectory inside `stage` (e.g., `stage/probe-state`, letting `Endpoint::new` create it with the required private ACL):
        1. Spawn `<install>\e-server.exe --state-dir <probe_dir> --update-probe` with piped `stdin` (keep the `ChildStdin` open for the duration of the probe).
        2. Connect via `Endpoint::connect()` (bounded retry/timeout, never `connect_or_launch`), send `InspectService`, and verify `executable` resolves to `<install>\e-server.exe` on the new `PROTOCOL_VERSION`.
        3. Send `ShutdownForUpdate`, verify `Accepted`, drop `stdin`, await `child.wait()` (confirming clean exit and unlocked `<install>\e-server.exe`), and remove `probe_dir`.
        4. If any probe step fails, exit Desktop with a non-zero error so the worker triggers rollback.
-     - Open the Desktop window; on the first frame, `update::acknowledge` writes `desktop.ready` and (best-effort) updates Inno Setup HKCU `DisplayVersion` if `InstallLocation` matches `<install>`.
+     - Open the Desktop window; on the first frame, `update::acknowledge` writes `desktop.ready`.
    - In worker:
-     - If `desktop.ready` appears: write `SUCCESS` to `outcome.txt`, **release the canonical `.e-session-maintenance.lock`** (allowing Desktop's `live` driver to launch the new canonical `e-server.exe` on its next retry), remove `stage/backup`, and exit 0.
+     - If `desktop.ready` appears: write success to `outcome.txt`, **release the canonical `.e-session-maintenance.lock`** (allowing Desktop's live driver to launch the new canonical service), remove the backup, and best-effort refresh Inno Setup HKCU `DisplayVersion` if `InstallLocation` matches the installation.
      - If child exits before `desktop.ready`: canonical `e-server.exe` was never started (maintenance lock stayed held), and any probe `e-server` exits automatically on `stdin` EOF. Re-acquire `.e-desktop-update.lock`, wait briefly (up to 2s) if needed for target file lockability to clear after probe exit, verify backup hashes, restore all `plan.files` from `stage/backup/<rel>`, release maintenance & desktop locks, write rollback outcome, and restart old Desktop.
      - If child times out while still running: never kill it; release the maintenance lock only after leaving the backup and diagnostic in `outcome.txt` (same safe rule as today).
 

@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result, ensure};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::windows::{
         ffi::OsStrExt as _,
         fs::{MetadataExt as _, OpenOptionsExt as _},
@@ -105,6 +105,25 @@ pub(super) fn guard(dir: &Path, exclusive: bool) -> Result<File> {
     Ok(file)
 }
 
+pub(super) fn precheck(path: &Path) -> Result<bool> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Cannot replace {} (it may be in use)", path.display()));
+        }
+    };
+    checked_file(&file)?;
+    Ok(true)
+}
+
 pub(super) fn replace(src: &Path, dst: &Path) -> Result<()> {
     let wide = |p: &Path| {
         p.as_os_str()
@@ -112,18 +131,18 @@ pub(super) fn replace(src: &Path, dst: &Path) -> Result<()> {
             .chain(Some(0))
             .collect::<Vec<u16>>()
     };
-    let (src, dst) = (wide(src), wide(dst));
+    let (from, to) = (wide(src), wide(dst));
     // Do not specify COPY_ALLOWED: the replacement must be one same-volume rename.
     if unsafe {
         MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
+            from.as_ptr(),
+            to.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     } == 0
     {
-        return Err(std::io::Error::last_os_error())
-            .context("Cannot atomically replace the Desktop executable");
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("Cannot atomically replace {}", dst.display()));
     }
     Ok(())
 }

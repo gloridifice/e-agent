@@ -65,25 +65,26 @@ try {
 '''
 
 
-def make_feed(app, directory, build, key, public):
+def make_feed(app, directory, build, key, public, full):
     directory.mkdir(parents=True)
     inputs = {kind: release.info(json.dumps({n: digest(app / n) for n in members}, sort_keys=True).encode())['sha256']
               for kind, members in [('client', release.CLIENT), ('server', release.SERVER)]}
     parts = release.components(app, directory, build.version, inputs, None)
     for part in parts.values():
         part['revision'] = preview_number(build.tag)
-    release.write_update_archives(app, directory, build, client_only=True)
-    bundle = directory / release.names(build.label)['client']
+    release.write_update_archives(app, directory, build, client_only=not full)
+    names = release.names(build.label)
+    bundles = [directory / names[kind] for kind in (('client', 'update') if full else ('client',))]
     manifest = dict(build.manifest(release.TARGET), ipcVersion=release.ipc_version(), components=parts,
-                    assets={bundle.name: {'size': bundle.stat().st_size, 'sha256': digest(bundle)}})
+                    assets={bundle.name: {'size': bundle.stat().st_size, 'sha256': digest(bundle)} for bundle in bundles})
     file = release.manifest_path(directory, build)
     file.write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8'))
     file.with_suffix('.json.sig').write_bytes(key.sign(file.read_bytes()))
     signing.verify(file, public)
-    return file, bundle
+    return file, bundles
 
 
-def prepare_launchers(demo, tags):
+def prepare_launchers(demo, tags, full, fail_probe):
     app, seed = demo / 'app', demo / 'seed'
     (app / 'portable.bundle').write_text('Windows desktop update rehearsal\n', 'ascii')
     (app / 'portable.flag').touch()
@@ -96,15 +97,19 @@ def prepare_launchers(demo, tags):
     (demo / 'workspace').mkdir(exist_ok=True)
     (demo / 'Start.cmd').write_text(START, 'ascii', newline='\r\n')
     (demo / 'Start.ps1').write_text(START_PS, 'ascii', newline='\r\n')
-    (demo / 'Reset.cmd').write_text(RESET_CMD, 'ascii', newline='\r\n')
-    (demo / 'Reset.ps1').write_text(RESET.replace('@DIGEST@', digest(seed / 'e-desktop.exe')), 'ascii', newline='\r\n')
+    if not full:
+        (demo / 'Reset.cmd').write_text(RESET_CMD, 'ascii', newline='\r\n')
+        (demo / 'Reset.ps1').write_text(RESET.replace('@DIGEST@', digest(seed / 'e-desktop.exe')), 'ascii', newline='\r\n')
+    confirmation = 'The confirmation should say that the local service will restart.\n' if full else ''
+    result = (f'Desktop should reopen at {tags[0]} and report rollback after service startup fails.\n'
+              if fail_probe else f'The new Desktop should show {tags[1]}, with no update button.\n')
+    repeat = ('Copy this folder before the first run if you want to rehearse again.\n'
+              if full else 'Close Desktop and use Reset.cmd to restore the original executable without changing data.\n')
     (demo / 'Instructions.txt').write_text(
         f'Double-click Start.cmd. Look for Update rehearsal and {tags[0]} in the title bar.\n'
         'Click the circular download arrow after Help. When it turns green, click it again.\n'
         'Choose Restart and update, or choose whether to reopen any open conversations.\n'
-        f'The new Desktop should show {tags[1]}, with no update button.\n'
-        'Close Desktop and run Reset.cmd to restore the original executable without changing data.\n'
-        'For a separate test, copy this entire folder before the first launch, or omit app/data.\n'
+        f'{confirmation}{result}{repeat}'
         'Uses only the local feed. No agent accounts are configured. Personal data stays outside the demo.\n', 'utf-8')
 
 
@@ -113,8 +118,12 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='New output directory outside the checkout')
     parser.add_argument('--target-dir', type=Path, required=True, help='Disposable Cargo target directory outside the checkout and demo')
     parser.add_argument('--helpers', type=Path, help='Reuse speech helpers from a trusted Windows x64 package')
+    parser.add_argument('--full', action='store_true', help='Rehearse replacing Desktop, CLI and service together')
+    parser.add_argument('--fail-probe', action='store_true', help='With --full, sign an unlaunchable candidate service and expect rollback')
     parser.add_argument('--day', default=datetime.now(UTC).strftime('%Y%m%d'), help='UTC date for the two Preview tags')
     args = parser.parse_args()
+    if args.fail_probe and not args.full:
+        parser.error('--fail-probe requires --full')
     require(sys.platform == 'win32', 'Windows x64 only')
     os.chdir(ROOT)
     out, target = args.out.resolve(), args.target_dir.resolve()
@@ -161,19 +170,30 @@ def main():
             if n == 0:
                 windows.stage_runtime(app, vs, None)
                 shutil.copyfile(app / 'e-desktop.exe', seed / 'e-desktop.exe')
+            elif args.full:
+                # A trailing PE overlay changes the signed bytes without changing the running CLI or service.
+                for name in ('e.exe', 'e-server.exe'):
+                    with (app / name).open('ab') as binary:
+                        binary.write(f'Offline update rehearsal {build.tag}'.encode('ascii'))
+                if args.fail_probe:
+                    (app / 'e-server.exe').write_bytes(b'Unlaunchable rehearsal candidate')
             build.check(app / 'e-desktop.exe', rehearsal_key=public)
             # Only the candidate archive is needed in the selected feed. The signed A
             # manifest remains resolvable by tag, just like the published baseline.
             os.environ['GITHUB_REPOSITORY'] = env['GITHUB_REPOSITORY']
             directory = demo / 'feed' / 'releases' / build.tag if n == 0 else Path(tmp) / 'candidate'
-            file, bundle = make_feed(app, directory, build, key, public)
+            file, bundles = make_feed(app, directory, build, key, public, args.full)
             if n == 0:
-                bundle.unlink()
+                for bundle in bundles:
+                    bundle.unlink()
             else:
-                for item in (file, file.with_suffix('.json.sig'), bundle):
+                for item in (file, file.with_suffix('.json.sig'), *bundles):
                     item.rename(demo / 'feed' / item.name)
         shutil.copyfile(seed / 'e-desktop.exe', app / 'e-desktop.exe')
-        prepare_launchers(demo, [build.tag for build in builds])
+        if args.full:
+            for name in ('e.exe', 'e-server.exe'):
+                shutil.copyfile(profile / name, app / name)
+        prepare_launchers(demo, [build.tag for build in builds], args.full, args.fail_probe)
         demo.rename(out)
     print(f'Signed Windows x64 demo: {out / "Start.cmd"}')
 
