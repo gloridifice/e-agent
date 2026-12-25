@@ -28,3 +28,17 @@ Authoring gate applied: storage owns resolution/record scope/page semantics; the
 
 ## Limitations
 Latest means saved activity, not a speculative streaming timestamp. Live state is sampled metadata and an absent actor is unknown. Cross-session tools require an admitted shared parent run with a live local controller; no visitor catalog expansion is allowed. Display-name matching scans stored display metadata in the selected scope with bounded candidate memory; concurrent catalog activity can move list pages. No hosted-provider, installed-native-CLI, rendered UI or LAN-device acceptance was performed. These are explicit qualification deferrals, not claims of verified native behavior.
+
+## Demand-driven observation optimization verification
+
+The actor retains one initial metadata snapshot and otherwise samples only on coalesced demand, with a 100 ms minimum interval. Status waits at most 250 ms before using the prior timestamped snapshot, so mutually observing actors cannot wait indefinitely. Registry and snapshot guards are released before awaiting; existing controller/run admission and read-only capabilities are unchanged. Exact workspace filtering now runs in SQL without excluding temporary sessions from observation; ordinary exact-workspace pickers still exclude them. Latest discovery stops when descending activity falls below the newest eligible time, retaining every tied candidate across pages.
+
+- `cargo test --locked -p e-agent-store --lib storage::observation::tests`: 2 passed, including latest ties spanning a database page and all continuation pages, temporary exact-workspace discovery and ordinary-picker exclusion.
+- `cargo test --locked -p e-server --lib shared_session::presence::tests`: 2 passed, covering absent demand, coalesced refresh, throttle/select cancellation, bounded mutual waits, original sample times and actor retirement.
+- `cargo test --locked -p e-server --lib shared_session::actor::recovery::tests -- --nocapture`: 10 passed, including Pi/MCP live status, existing controller/permission fencing and no target work dispatch.
+- The companion Node command above: 6 passed.
+- `cargo fmt -p e-server -p e-agent-store -- --check`, `git diff --check` and `doco check session-observation`: passed.
+
+Test-audit authoring gate: extend storage's existing discovery owner for SQL/paging semantics; the presence channel owns the new asynchronous demand, cancellation and retirement invariants. No production-only test seams were added. The first storage runs exposed fixture assumptions about real activity timestamps and an intentionally unserialized temporary flag; the fixture now uses an explicit maximum activity and asserts the returned ID/workspace plus picker exclusion. No production contract was weakened.
+
+Limitations: a busy or mutually waiting actor can return an older cached snapshot after the bounded refresh wait; its original `sampled_unix_ms` remains visible. These are scoped fixture and transport checks, not installed-native-provider, rendered UI, LAN-device or throughput benchmark qualification. Keep the change active, uncommitted and unarchived.

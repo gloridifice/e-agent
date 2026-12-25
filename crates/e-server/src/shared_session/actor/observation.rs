@@ -13,13 +13,25 @@ impl Actor {
             e_runtime::shared_session::RecoveryState::NeedsEnd => "needs_end",
             e_runtime::shared_session::RecoveryState::CleanupUnconfirmed => "cleanup_unconfirmed",
         };
-        json!({"backend":self.backend.name(),"status":status,
-            "awaiting_approval":self.approval.is_some() || self.history_access.reviewing(),
-            "awaiting_input":self.question.is_some(),"awaiting_child_decision":!self.tasks.decisions.is_empty(),
-            "main_run":self.scheduler.foreground.is_some(),"background_work":self.tasks.holds_shutdown(),
-            "recovery":recovery,"compacting":self.live.compacting(),
-            "settlement_unconfirmed":self.live.settlement_unconfirmed(),"pending_submissions":self.scheduler.pending_count(),"active_tools":self.live.observed_tools(),
-            "sampled_unix_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64})
+        let sampled_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        json!({
+            "backend": self.backend.name(),
+            "status": status,
+            "awaiting_approval": self.approval.is_some() || self.history_access.reviewing(),
+            "awaiting_input": self.question.is_some(),
+            "awaiting_child_decision": !self.tasks.decisions.is_empty(),
+            "main_run": self.scheduler.foreground.is_some(),
+            "background_work": self.tasks.holds_shutdown(),
+            "recovery": recovery,
+            "compacting": self.live.compacting(),
+            "settlement_unconfirmed": self.live.settlement_unconfirmed(),
+            "pending_submissions": self.scheduler.pending_count(),
+            "active_tools": self.live.observed_tools(),
+            "sampled_unix_ms": sampled_unix_ms,
+        })
     }
 
     pub(super) async fn observe_session(&self, id: ConversationId) -> anyhow::Result<Value> {
@@ -28,9 +40,17 @@ impl Actor {
         let live = self.registry.upgrade().and_then(|registry| {
             let sessions = registry.sessions.lock().unwrap();
             let session = sessions.entries.get(&id).filter(|s| !s.finished())?;
-            session.presence.observed()
+            Some(session.presence.clone())
         });
-        saved["live"] = live.unwrap_or_else(|| json!({"status":"unknown"}));
+        let live = if id == self.id {
+            Some(self.observation())
+        } else {
+            match live {
+                Some(presence) => presence.observed().await,
+                None => None,
+            }
+        };
+        saved["live"] = live.unwrap_or_else(|| json!({"status": "unknown"}));
         Ok(saved)
     }
 }

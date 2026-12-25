@@ -40,11 +40,26 @@ pub(super) struct LiveState {
 
 impl LiveState {
     pub(super) fn observed_tools(&self) -> Vec<serde_json::Value> {
-        self.rows.iter().filter_map(|row| match metadata(row) {
-            TimelineFact::ToolCall(tool) if matches!(tool.state, e_runtime::agent::ActivityState::Running | e_runtime::agent::ActivityState::Waiting) =>
-                Some(serde_json::json!({"id":tool.id.chars().take(256).collect::<String>(),"label":tool.label.chars().take(160).collect::<String>(),"state":tool.state})),
-            _ => None,
-        }).take(32).collect()
+        self.rows
+            .iter()
+            .filter_map(|row| match metadata(row) {
+                TimelineFact::ToolCall(tool)
+                    if matches!(
+                        tool.state,
+                        e_runtime::agent::ActivityState::Running
+                            | e_runtime::agent::ActivityState::Waiting
+                    ) =>
+                {
+                    Some(serde_json::json!({
+                        "id": tool.id.chars().take(256).collect::<String>(),
+                        "label": tool.label.chars().take(160).collect::<String>(),
+                        "state": tool.state,
+                    }))
+                }
+                _ => None,
+            })
+            .take(32)
+            .collect()
     }
 
     pub(super) fn observe(&mut self, backend: BackendId, update: &Update, bytes: usize) {

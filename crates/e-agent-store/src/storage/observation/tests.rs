@@ -141,13 +141,67 @@ async fn discovery_resolves_display_titles_across_pages_and_never_guesses() -> a
     let bounded = inspection
         .session_list(
             caller.id().clone(),
-            cwd,
+            cwd.clone(),
             list(json!({"name":"Long title"}))?,
         )
         .await?;
     assert_eq!(bounded["resolution"], "unique");
     assert_eq!(bounded["sessions"][0]["title_truncated"], true);
     assert!(bounded["sessions"][0]["title"].as_str().unwrap().len() <= 512);
+
+    let latest_time = i64::MAX;
+    let mut tied_ids = std::collections::HashSet::new();
+    for i in 0..super::super::PAGE_SIZE + 2 {
+        let tied = saved(&store, tmp.path(), &format!("Latest tie {i}"), latest_time).await?;
+        tied_ids.insert(tied.id().as_str().to_owned());
+    }
+    let mut before = Value::Null;
+    loop {
+        let page = inspection
+            .session_list(
+                caller.id().clone(),
+                cwd.clone(),
+                list(json!({"latest": true, "limit": 7, "before": before}))?,
+            )
+            .await?;
+        assert_eq!(page["resolution"], "ambiguous");
+        for row in page["sessions"].as_array().unwrap() {
+            assert_eq!(row["activity_unix_ms"], latest_time);
+            assert!(tied_ids.remove(row["id"].as_str().unwrap()));
+        }
+        before = page["next"].clone();
+        if before.is_null() {
+            break;
+        }
+    }
+    assert!(tied_ids.is_empty());
+
+    let (temporary, workspace) = store
+        .create_temporary(
+            None,
+            e_runtime::shared_session::Route {
+                backend: e_runtime::BackendId::Pi,
+                model: None,
+            },
+        )
+        .await?;
+    let page = inspection
+        .session_list(
+            caller.id().clone(),
+            cwd,
+            list(json!({"workspace": workspace.to_string_lossy()}))?,
+        )
+        .await?;
+    assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(page["sessions"][0]["id"], json!(temporary));
+    assert_eq!(
+        page["sessions"][0]["workspace"],
+        workspace.to_string_lossy().as_ref()
+    );
+    assert!(inspection
+        .host_picker_page(&workspace, None)
+        .await?
+        .is_empty());
 
     Ok(())
 }

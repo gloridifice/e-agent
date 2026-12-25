@@ -156,6 +156,7 @@ enum Event {
     Btw(btw::Completion),
     HistoryAccessDeadline,
     RecordDeadline,
+    Observation,
     HandoffDeadline,
     Candidate(Option<RuntimeEvent>),
     Command(Option<Command>),
@@ -176,7 +177,7 @@ pub(super) async fn run(
     branch: BranchLaunch,
     registry: Weak<Registry>,
     mut commands: mpsc::Receiver<Command>,
-    presence: presence::Publisher,
+    mut presence: presence::Publisher,
     activity: lifecycle::Activity,
 ) {
     let mut stop = activity.stop_signal();
@@ -198,6 +199,7 @@ pub(super) async fn run(
             return;
         }
     };
+    presence.observe(actor.observation());
     let mut detached_deadline = None;
     let mut pending: tool_preview::Pending = None;
     let mut observed = crate::storage::tracking::Commands::default();
@@ -206,7 +208,6 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
-        presence.observe(actor.observation());
         presence.publish(
             actor
                 .lease
@@ -244,6 +245,7 @@ pub(super) async fn run(
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
+            _ = presence.observation_requested() => Event::Observation,
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             Ok(()) = permission_changes.changed() => Event::Permissions,
             _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
@@ -258,6 +260,7 @@ pub(super) async fn run(
         let published = matches!(event, Event::Published(_));
         match event {
             Event::ReservationEnd => (),
+            Event::Observation => presence.observe(actor.observation()),
             Event::Btw(result) => actor.finish_btw(result).await,
             Event::Permissions => {
                 if let Err(error) = actor.refresh_permissions().await {

@@ -499,6 +499,27 @@ impl Database {
         before: Option<(i64, ConversationId)>,
         exact: Option<&str>,
     ) -> Result<Vec<ResumeSummary>> {
+        self.scoped_picker_page(version, workspace, common_dir, before, exact, false)
+    }
+
+    pub(super) fn observation_page(
+        &self,
+        version: i64,
+        workspace: Option<&str>,
+        before: Option<(i64, ConversationId)>,
+    ) -> Result<Vec<ResumeSummary>> {
+        self.scoped_picker_page(version, None, None, before, workspace, true)
+    }
+
+    fn scoped_picker_page(
+        &self,
+        version: i64,
+        workspace: Option<&str>,
+        common_dir: Option<&str>,
+        before: Option<(i64, ConversationId)>,
+        exact: Option<&str>,
+        include_temporary: bool,
+    ) -> Result<Vec<ResumeSummary>> {
         let ResumeLayout {
             table,
             predicate,
@@ -512,12 +533,20 @@ impl Database {
              WHERE {predicate}
                AND (?2 IS NULL OR {common} = ?1 OR ({common} IS NULL AND c.workspace = ?2))
                AND (?3 IS NULL OR ({activity}, c.id) < (?3, ?4))
-               AND (?6 IS NULL OR (c.workspace = ?6 AND NOT ({temporary})))
+               AND (?6 IS NULL OR (c.workspace = ?6 AND (?7 OR NOT ({temporary}))))
              ORDER BY {activity} DESC, c.id DESC LIMIT ?5",
         ))?;
         let (activity, id) = before.unzip();
         let recent = query.query_map(
-            params![common_dir, workspace, activity, id, PAGE_SIZE as i64, exact],
+            params![
+                common_dir,
+                workspace,
+                activity,
+                id,
+                PAGE_SIZE as i64,
+                exact,
+                include_temporary
+            ],
             |row| {
                 Ok(ResumeSummary {
                     id: row.get(0)?,
