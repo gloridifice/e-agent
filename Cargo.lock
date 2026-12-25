@@ -2349,7 +2349,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "e-adapter-antigravity"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64 0.22.1",
  "e-agent-acp",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "e-adapter-claude"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "e-agent-adapter",
  "e-agent-kernel",
@@ -2376,7 +2376,7 @@ dependencies = [
 
 [[package]]
 name = "e-adapter-codex"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "e-agent-adapter",
@@ -2392,7 +2392,7 @@ dependencies = [
 
 [[package]]
 name = "e-adapter-cursor"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "directories",
  "e-agent-acp",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "e-adapter-dsh"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "directories",
  "e-agent-acp",
@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "e-adapter-pi"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "e-agent"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "e-agent-acp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "e-agent-adapter",
  "e-runtime",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "e-agent-adapter"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "dunce",
@@ -2501,14 +2501,14 @@ dependencies = [
 
 [[package]]
 name = "e-agent-kernel"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "e-runtime",
 ]
 
 [[package]]
 name = "e-agent-store"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "e-client"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "e-runtime",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "e-desktop"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "e-frontend"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "bitflags 2.13.1",
  "serde",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "e-mobile"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "cc",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "e-native-ui"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "e-frontend",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "e-runtime"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "e-server"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "e-tui"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "ab_glyph",
  "base64-simd",
