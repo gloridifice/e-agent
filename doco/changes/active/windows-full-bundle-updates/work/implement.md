@@ -75,6 +75,10 @@ Add minimal local-only control messages:
   - Handle `ClientMessage::ShutdownForUpdate`: call `self.0.lifecycle.try_stop_for_update(connection.peer_pid())`; reply with `ShutdownReply::Accepted` or `ShutdownReply::Blocked { reason }`.
 - `cli.rs`:
   - Add `_ = service.wait_stopped() => break Ok(())` to the main `tokio::select!` loop so an accepted update shutdown exits cleanly, flushes handlers/actors, drops `listener` (releasing `SERVICE_LOCK`), and returns `ExitCode::SUCCESS`.
+  - Add a minimal fenced probe mode: `e-server --state-dir <path> --update-probe` (for Desktop startup self-checks):
+    - Runs normal environment init, `Endpoint::new`, `Endpoint::listen`, `Store::open`, and `Service::new` on the provided disposable state directory.
+    - Serves **only** `InspectService` and `ShutdownForUpdate` (rejecting all session/catalog/LAN messages so it can never admit application work).
+    - Exits cleanly (returning `ExitCode::SUCCESS` and releasing `SERVICE_LOCK`) on any of: `ShutdownForUpdate`, `stdin` EOF (when the spawning parent exits or crashes), or a bounded self-timeout (e.g. 15s).
 
 ### 3.4 `e-desktop::update`
 - `manifest.rs`:
@@ -125,19 +129,23 @@ Add minimal local-only control messages:
    - Copy every existing target file into `stage/backup/<rel>` (verifying baseline digest for binaries).
    - Iterate `plan.files`: call `files::replace(&stage/next/<rel>, &install/<rel>)`, recording each swapped path in `swapped: Vec<String>`.
    - If any `files::replace` fails: roll back every path in `swapped` in reverse order from `stage/backup/<rel>` (verifying backup digest for binaries), write error to `outcome.txt`, release locks, and restart old Desktop.
-7. Release maintenance lock and `.e-desktop-update.lock`.
+7. Release `.e-desktop-update.lock`, **while keeping the canonical `.e-session-maintenance.lock` held** for `FullBundle` updates until startup is confirmed (or rollback finishes). Because the canonical maintenance lock remains held, neither other clients nor the restarted Desktop's `live` driver can launch or attach to a canonical candidate `e-server.exe` before startup is verified.
 8. Spawn restarted `<install>\e-desktop.exe --desktop-update-restart <stage> ...` and wait up to 25s for `desktop.ready`:
-   - Inside restarted Desktop (`main.rs` / `update::acknowledge`):
+   - Inside restarted Desktop (`main.rs` / `update::Launch::new` / `update::acknowledge`):
      - Verify `target` manifest matches running tag (existing `verify_restart`).
-     - If `plan.json` is `FullBundle`: before writing `desktop.ready`, perform a bounded health check via `Endpoint::new(&state_dir)?.connect_or_launch()` + `InspectService` confirming the running `e-server.exe` resolves to `<install>\e-server.exe` and responds on the new `PROTOCOL_VERSION`. If this health check fails, exit Desktop with non-zero status so the worker triggers rollback.
-     - Write `desktop.ready` and (best-effort) update Inno Setup HKCU `DisplayVersion` if `InstallLocation` matches `<install>`.
+     - If `outcome.is_none()` and `plan.json` is `FullBundle`: before launching `live::start` or opening the window, run a fenced candidate service probe on a fresh (not pre-created) disposable subdirectory inside `stage` (e.g., `stage/probe-state`, letting `Endpoint::new` create it with the required private ACL):
+       1. Spawn `<install>\e-server.exe --state-dir <probe_dir> --update-probe` with piped `stdin` (keep the `ChildStdin` open for the duration of the probe).
+       2. Connect via `Endpoint::connect()` (bounded retry/timeout, never `connect_or_launch`), send `InspectService`, and verify `executable` resolves to `<install>\e-server.exe` on the new `PROTOCOL_VERSION`.
+       3. Send `ShutdownForUpdate`, verify `Accepted`, drop `stdin`, await `child.wait()` (confirming clean exit and unlocked `<install>\e-server.exe`), and remove `probe_dir`.
+       4. If any probe step fails, exit Desktop with a non-zero error so the worker triggers rollback.
+     - Open the Desktop window; on the first frame, `update::acknowledge` writes `desktop.ready` and (best-effort) updates Inno Setup HKCU `DisplayVersion` if `InstallLocation` matches `<install>`.
    - In worker:
-     - If `desktop.ready` appears: write `SUCCESS` to `outcome.txt`, remove `stage/backup`, and exit 0.
-     - If child exits before `desktop.ready`: re-acquire desktop lock (and maintenance lock + stop new service if running for `FullBundle`), verify backup hashes, restore all `plan.files` from `stage/backup/<rel>`, write rollback outcome, and restart old Desktop.
-     - If child times out while still running: never kill it; keep backups and write diagnostic to `outcome.txt` (same safe rule as today).
+     - If `desktop.ready` appears: write `SUCCESS` to `outcome.txt`, **release the canonical `.e-session-maintenance.lock`** (allowing Desktop's `live` driver to launch the new canonical `e-server.exe` on its next retry), remove `stage/backup`, and exit 0.
+     - If child exits before `desktop.ready`: canonical `e-server.exe` was never started (maintenance lock stayed held), and any probe `e-server` exits automatically on `stdin` EOF. Re-acquire `.e-desktop-update.lock`, wait briefly (up to 2s) if needed for target file lockability to clear after probe exit, verify backup hashes, restore all `plan.files` from `stage/backup/<rel>`, release maintenance & desktop locks, write rollback outcome, and restart old Desktop.
+     - If child times out while still running: never kill it; release the maintenance lock only after leaving the backup and diagnostic in `outcome.txt` (same safe rule as today).
 
 ### 4.3 Protocol compatibility note
-`update-worker.exe` is a copy of the **old** `e-desktop.exe`, so it speaks the **old** `PROTOCOL_VERSION` to shut down the **old** `e-server.exe`. The **new** `e-desktop.exe` speaks the **new** `PROTOCOL_VERSION` to verify the **new** `e-server.exe`. This works across protocol bumps without any multi-version wire negotiation.
+`update-worker.exe` is a copy of the **old** `e-desktop.exe`, so it speaks the **old** `PROTOCOL_VERSION` to shut down the **old** `e-server.exe`. Because the worker keeps the canonical `.e-session-maintenance.lock` held until `desktop.ready` is confirmed, no new-version canonical `e-server.exe` is ever started before confirmation, and the disposable `--update-probe` child started by the **new** `e-desktop.exe` (speaking the **new** `PROTOCOL_VERSION`) automatically exits cleanly on `ShutdownForUpdate` or parent `stdin` EOF. Therefore, rollback across an IPC `PROTOCOL_VERSION` bump never requires cross-version IPC and never force-kills a process.
 
 ## 5. Fixed decisions and discretion
 
@@ -145,6 +153,7 @@ Fixed decisions:
 - Reuse existing `e-desktop.exe --desktop-update-worker` architecture; do not introduce a separate `e-updater.exe` binary.
 - Use OS peer PID (`GetNamedPipeClientProcessId` / `peer_cred`) on local IPC rather than client-declared IDs.
 - Never force-kill `e-server.exe`, `e.exe`, or `e-desktop.exe`.
+- Keep the canonical `.e-session-maintenance.lock` held by the worker through `FullBundle` startup verification; validate the candidate `e-server.exe` via a disposable `--update-probe` process bound to parent `stdin` EOF so rollback works cleanly even across IPC `PROTOCOL_VERSION` bumps.
 - Block `FullBundle` updates when active work or other clients are present (Phase 1); leave interrupt-and-auto-resume recovery ledger to a separate follow-up.
 - Keep code lean and avoid speculative abstractions or redundant fallback paths.
 

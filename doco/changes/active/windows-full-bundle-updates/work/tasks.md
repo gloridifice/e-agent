@@ -4,23 +4,23 @@
   - Design: [implementation](implement.md) (§3.1–3.3)
   - Acceptance: `Endpoint::lock_maintenance` blocks `listen` and fences `connect_or_launch`; `Connection::peer_pid` reports the local client PID; `e-server` serves local-only `InspectService` and `ShutdownForUpdate`, rejecting active work or other clients and exiting cleanly (releasing `SERVICE_LOCK`) when idle; `LocalHost::inspect_service` queries without spawning `e-server`; scoped tests in `e-runtime` and `e-server` pass.
 
-- [ ] 1.2 Generalize `e-desktop` update manifest, service coordination, and multi-file transactional worker
+- [ ] 1.2 Generalize `e-desktop` update manifest, service coordination, fenced `--update-probe` startup check, and multi-file transactional worker
   - Dependencies: 1.1
-  - Blocked: [Startup rollback decision](rollback-decision.md). The old worker cannot stop a new-version service through version-matched IPC, and the candidate can take work before rollback.
-  - Design: [implementation](implement.md) (§3.4, §4.1–4.3)
-  - Acceptance: `Manifest::plan_upgrade` classifies `ClientOnly` vs `FullBundle` (including companion/server/IPC changes) and extracts verified planned files from `client.zip` or `full.zip`; `update/service.rs` coordinates inspection, same-install check, maintenance lock, and graceful shutdown; `worker.rs` performs lockability pre-check, full backup, atomic multi-file swap, complete rollback on swap or startup failure, new-service health verification before `desktop.ready` on full-bundle restarts, and best-effort Inno Setup `DisplayVersion` refresh; scoped `e-desktop` unit tests cover classification, pre-check abort, and rollback.
+  - Blocked: none
+  - Design: [implementation](implement.md) (§3.3–3.4, §4.1–4.3)
+  - Acceptance: `e-server --state-dir <path> --update-probe` serves only `InspectService` / `ShutdownForUpdate` and exits cleanly on `ShutdownForUpdate`, `stdin` EOF, or bounded timeout; `Manifest::plan_upgrade` classifies `ClientOnly` vs `FullBundle` (including companion/server/IPC changes) and extracts verified planned files from `client.zip` or `full.zip`; `update/service.rs` coordinates inspection, same-install check, maintenance lock, graceful shutdown, and fenced disposable-root candidate verification; `worker.rs` keeps canonical maintenance lock held until `desktop.ready`, performs lockability pre-check, full backup, atomic multi-file swap, complete rollback on swap or startup failure (including crash after probe binds and across IPC versions), and best-effort Inno Setup `DisplayVersion` refresh; scoped `e-server` / `e-agent` and `e-desktop` tests cover probe EOF exit, classification, pre-check abort, and rollback.
 
 - [ ] 1.3 Wire Desktop startup state root, update confirmation UI, and local rehearsal support
   - Dependencies: 1.2
-  - Blocked: Depends on the approved and verified full-bundle startup transaction in 1.2.
+  - Blocked: none
   - Design: [implementation](implement.md) (§4.1, §6)
   - Acceptance: `main.rs` passes resolved state root into `update::Launch`; `Menu::DesktopUpdate` indicates full-bundle service restart and surfaces live service blockers before closing Desktop; `tools/windows/update_rehearsal.py` supports full-bundle local rehearsal without breaking client-only rehearsal.
 
 - [ ] 2.1 Run verification and synchronize current Doco contracts
   - Dependencies: 1.3
-  - Blocked: Full-bundle acceptance cannot run without the implementations in 1.2 and 1.3.
+  - Blocked: none
   - Design: [implementation](implement.md) (§6)
-  - Acceptance: Scoped tests pass across `e-runtime`, `e-server`, `e-client`, and `e-desktop`; `cargo fmt --check` and scoped Clippy pass without new warnings; `doco/architecture.md`, `doco/specs/presentation.md`, and `doco/specs/runtime-and-adapters.md` reflect the delivered behavior; `doco check windows-full-bundle-updates` passes; verification evidence is recorded below.
+  - Acceptance: Scoped tests pass across `e-runtime`, `e-server`, `e-client`, `e-agent`, and `e-desktop`; `cargo fmt --check` and scoped Clippy pass without new warnings; `doco/architecture.md`, `doco/specs/presentation.md`, and `doco/specs/runtime-and-adapters.md` reflect the delivered behavior; `doco check windows-full-bundle-updates` passes; verification evidence is recorded below.
 
 ## Verification
 
