@@ -1,34 +1,55 @@
 use super::*;
 use std::path::PathBuf;
 
-pub(super) fn reminder_button(key: Key, marked: bool, cx: &Cx) -> Stateful<Div> {
+pub(super) fn reminder_button(key: Key, marked: bool, w: &mut Window, cx: &Cx) -> Stateful<Div> {
     let colors = crate::theme::colors(cx);
-    let (width, ink, label) = if marked {
+    let (ink, hover_ink, label) = if marked {
         (
-            px(14.),
+            colors.warning,
             colors.warning,
             tr("清除待办标记", "Clear TODO reminder"),
         )
     } else {
         (
-            SIDEBAR_TOOL_SIZE,
             colors.text_muted,
+            colors.text,
             tr("标记为待办", "Mark as TODO"),
         )
     };
-    row()
-        .id(("conversation-todo", key))
-        .w(width)
-        .h_full()
+    let (button, t) =
+        e_native_ui::components::motion::interactive(("conversation-todo", key), w, cx);
+    button
+        .size(SIDEBAR_TOOL_SIZE)
         .flex_shrink_0()
         .justify_center()
+        .rounded(px(4.))
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(label)
         .tooltip(e_native_ui::components::tooltip(label))
-        .child(glyph(Glyph::Todo, 16.).flex_shrink_0().text_color(rgb(ink)))
+        .bg(rgb(colors.text).opacity(t * 0.10))
+        .active(|s| s.bg(rgb(colors.active)))
+        .child(
+            glyph(Glyph::Todo, 16.)
+                .flex_shrink_0()
+                .text_color(e_native_ui::components::motion::mix(ink, hover_ink, t)),
+        )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(click(cx, move |s, _, _| s.set_reminder(key, !marked)))
+}
+
+pub(super) fn reminder_badge(cx: &Cx) -> Div {
+    let colors = crate::theme::colors(cx);
+    row()
+        .w(px(14.))
+        .h_full()
+        .flex_shrink_0()
+        .justify_center()
+        .child(
+            glyph(Glyph::Todo, 16.)
+                .flex_shrink_0()
+                .text_color(rgb(colors.warning)),
+        )
 }
 
 #[derive(Clone)]

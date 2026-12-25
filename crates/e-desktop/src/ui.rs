@@ -1235,7 +1235,7 @@ impl Desktop {
                     let elapsed = c.session.working_seconds().filter(|_| badge.is_none());
                     let row_action = self.row_action(key);
                     let marked = self.reminded(c);
-                    let show_reminder = !marked && over > 0.;
+                    let show_reminder = over > 0.;
                     let action_opacity = if row_action.is_some() { over } else { 0. };
                     let action_width = if elapsed.is_some() {
                         px(48.)
@@ -1315,7 +1315,7 @@ impl Desktop {
                             .opacity(action_opacity);
                         let tools = if show_reminder {
                             action = action.min_w(action_width.max(SIDEBAR_TOOL_SIZE * 2. + gap));
-                            tools.child(sidebar::reminder_button(key, false, cx))
+                            tools.child(sidebar::reminder_button(key, marked, w, cx))
                         } else {
                             tools
                         };
@@ -1333,7 +1333,7 @@ impl Desktop {
                         );
                     }
                     let leading = if marked {
-                        sidebar::reminder_button(key, true, cx).into_any_element()
+                        sidebar::reminder_badge(cx).into_any_element()
                     } else {
                         status(
                             ("tree-status", key),
@@ -1349,7 +1349,7 @@ impl Desktop {
                         .flex_shrink_0()
                         .gap(px(2.))
                         .when(show_reminder && row_action.is_none(), |r| {
-                            r.child(sidebar::reminder_button(key, false, cx).opacity(over))
+                            r.child(sidebar::reminder_button(key, marked, w, cx).opacity(over))
                         })
                         .child(action);
                     rows = rows.child(
