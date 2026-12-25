@@ -1,5 +1,60 @@
 [
   {
+    "id": "demo-questions",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "对话内答题",
+    "route": {"backend":"codex","model":null},
+    "items": [
+      {"User":"把设置页里的快捷键做成可分享的配置。在开工前先和我确认展示、补丁维护和首版交互的取舍。"},
+      {"Answer":{"text":"我看了现有的快捷键编辑器。它已经能识别默认绑定和自定义项，可以复用这套区分。首版还有三处会影响实际使用：怎样展示分享预览、导入后由谁维护覆盖项，以及确认窗口里需要哪些操作。","completed":"14:45"}}
+    ],
+    "questions": {
+      "questions": [
+        {"id":"display","header":"展示方式","question":"分享前，怎样展示将要导出的快捷键？","multi_select":false,"allow_other":true,"options":[
+          {"label":"只显示改动","description":"按作用域分组，用一行对比默认键和新键。","recommended":true},
+          {"label":"完整配置","description":"同时列出未修改的默认项，便于通读。"},
+          {"label":"原始 TOML","description":"直接展示源文本，方便复制到其他配置中。"}
+        ]},
+        {"id":"maintenance","header":"补丁维护","question":"导入配置以后，如何处理已有的自定义快捷键？","multi_select":false,"allow_other":true,"options":[
+          {"label":"合并覆盖项","description":"保留其他本地修改，冲突项在导入前单独确认。","recommended":true},
+          {"label":"替换全部","description":"以分享文件为准，清除未包含的本地覆盖项。"},
+          {"label":"只预览，不写入","description":"在确认界面查看各项变化，由用户手动应用。"}
+        ]},
+        {"id":"interactions","header":"交互能力","question":"首版的共享预览应支持哪些操作？","multi_select":true,"allow_other":true,"options":[
+          {"label":"按项勾选导入","description":"逐条接受改动，并标出冲突的绑定。","recommended":true},
+          {"label":"复制分享文本","description":"无需保存文件，就能发送给同事。"},
+          {"label":"撤销最近一次导入","description":"从导入前的快照恢复本地设置。"}
+        ]}
+      ]
+    }
+  },
+  {
+    "id": "demo-questions-stack",
+    "cwd": "D:/MyProjects/Rust/e-agent-tui",
+    "title": "子任务提问与排队",
+    "route": {"backend":"pi","model":null},
+    "items": [
+      {"User":"检查聊天与预览并排时的窄窗体验。先把布局交给子任务核对，我还想再补一条验收。"},
+      {"Answer":{"text":"Layout 子任务正在检查分屏。它发现不同窗口宽度下，聊天区和预览区的优先级会影响折叠位置，想先确认你的目标。","completed":"14:47"}}
+    ],
+    "waiting": [
+      {"id":1,"route":{"backend":"pi","model":null},"delivery":"asap","text":"也测一下缩放到 125% 后，发送按钮是否仍然可见。","phase":"waiting","agent_transition":false}
+    ],
+    "children": [
+      {"task":"demo-layout","label":"Layout","backend":"codex","model":null,"started_unix_ms":0,"retrying":false}
+    ],
+    "questions": {
+      "source": "子任务 · Layout",
+      "questions": [
+        {"id":"viewport","header":"目标宽度","question":"你经常在哪种窗口尺寸下使用分屏？也可以写下最想保持可见的控件。","multi_select":false},
+        {"id":"priority","header":"窄窗优先级","question":"空间不足时，哪个区域应该先让出宽度？","multi_select":false,"allow_other":true,"options":[
+          {"label":"预览区","description":"优先保留对话正文和输入框的可用空间。","recommended":true},
+          {"label":"对话区","description":"预览保持原宽，对话内容会更早换行。"}
+        ]}
+      ]
+    }
+  },
+  {
     "id": "demo-gallery",
     "cwd": "D:/MyProjects/Rust/e-agent-tui",
     "title": "图片预览",

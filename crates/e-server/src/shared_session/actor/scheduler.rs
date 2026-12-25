@@ -319,6 +319,15 @@ impl Scheduler {
     }
 
     pub fn insert(&mut self, entry: Submission, restart: bool) -> anyhow::Result<Undo> {
+        self.insert_ordered(entry, restart, false)
+    }
+
+    pub fn insert_ordered(
+        &mut self,
+        entry: Submission,
+        restart: bool,
+        answer: bool,
+    ) -> anyhow::Result<Undo> {
         ensure!(entry.id == self.next_id(restart)?, "Stale submission");
         let replaced = self
             .replacing(restart)
@@ -327,9 +336,10 @@ impl Scheduler {
             .queue
             .iter()
             .position(|item| {
-                entry.delivery == PromptDelivery::Asap
-                    && item.delivery == PromptDelivery::AfterTurn
-                    && item.editable()
+                item.editable()
+                    && (answer
+                        || (entry.delivery == PromptDelivery::Asap
+                            && item.delivery == PromptDelivery::AfterTurn))
             })
             .unwrap_or(self.queue.len());
         let previous = std::mem::replace(&mut self.last_id, entry.id);

@@ -10,7 +10,8 @@ use e_agent_kernel::timing::startup_budget;
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, ContentBlock, InteractionEvent,
-        ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord, ToolCapability,
+        ModelSelection, Question, QuestionOption, SessionEvent, TimelineEvent, TimelineFact,
+        TimelineRecord, ToolCapability,
     },
     delegation_guidance::acp_prompt_with_instructions,
     tool_observation::{ToolCall, ToolInvocation, ToolResult},
@@ -131,6 +132,62 @@ struct Prompt {
     text: String,
     thought: String,
     turn_thought_bytes: usize,
+    question: Option<PendingQuestion>,
+}
+
+struct PendingQuestion {
+    id: String,
+    questions: Vec<Question>,
+    pending: bool,
+}
+
+impl PendingQuestion {
+    fn parse(id: &str, update: &Value) -> Option<Self> {
+        let input = update
+            .get("rawInput")
+            .filter(|value| !value.is_null())
+            .unwrap_or(&update["args"]);
+        let entries = input["questions"]
+            .as_array()
+            .filter(|entries| !entries.is_empty())?;
+        let questions = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let text = entry["question"]
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())?;
+                Some(Question {
+                    id: format!("q{}", i + 1),
+                    question: text.into(),
+                    header: entry["header"].as_str().map(str::to_owned),
+                    options: entry["options"].as_array().map(|options| {
+                        options
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|label| {
+                                let recommended = label
+                                    .strip_prefix("(Recommended) ")
+                                    .or_else(|| label.strip_prefix("（推荐）"));
+                                QuestionOption {
+                                    label: recommended.unwrap_or(label).trim().into(),
+                                    description: None,
+                                    recommended: recommended.is_some(),
+                                }
+                            })
+                            .collect()
+                    }),
+                    multi_select: entry["is_multi_select"] == true,
+                    allow_other: true,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            id: id.into(),
+            questions,
+            pending: false,
+        })
+    }
 }
 
 impl Prompt {
@@ -532,7 +589,9 @@ impl Session {
             handoff: Support::Unavailable("No qualified Antigravity history/artifact read channel".into()),
             steering: Support::Unavailable("Overlapping ACP prompts are not qualified; cancel is not steering".into()),
             approvals: if self.permission_review { Support::Available { constraints: vec!["One allow_once option on an owned active prompt; complete details required for manual review".into()] } } else { Support::Unavailable("Complete permission review disabled".into()) },
-            questions: Support::Unavailable("Antigravity ACP question mapping is not qualified".into()),
+            questions: Support::Available {
+                constraints: vec!["Native ask_question submits answers as the next user message".into()],
+            },
             native_child_observation: Support::Unavailable("Only tool-call/batch labels are projected; child identity and settlement are not qualified".into()),
             native_child_control: Support::Unsupported,
             host_tools: if self.managed_mcp {
@@ -678,6 +737,34 @@ impl Session {
         self.uncertain |= !foreground || update["rawInput"]["IsDaemon"] == true;
         let mut facts = Vec::new();
         let status = update["status"].as_str();
+        if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
+            match status {
+                Some("in_progress") if update["name"] == "ask_question" => {
+                    prompt.question = PendingQuestion::parse(id, update);
+                }
+                Some("pending") => {
+                    if let Some(question) = prompt.question.as_mut().filter(|q| q.id == id) {
+                        question.pending = true;
+                    } else if update["name"] == "ask_question"
+                        && self
+                            .tools
+                            .get(id)
+                            .is_some_and(|(call, _)| call.state == ActivityState::Running)
+                    {
+                        prompt.question = PendingQuestion::parse(id, update).map(|mut q| {
+                            q.pending = true;
+                            q
+                        });
+                    }
+                }
+                Some("completed" | "failed" | "cancelled")
+                    if prompt.question.as_ref().is_some_and(|q| q.id == id) =>
+                {
+                    prompt.question = None;
+                }
+                _ => (),
+            }
+        }
         let terminal = match status {
             Some("completed") => Some(ActivityState::Success),
             Some("failed") => Some(ActivityState::Failure),

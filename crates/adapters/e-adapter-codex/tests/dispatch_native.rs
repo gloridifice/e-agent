@@ -1032,8 +1032,15 @@ async fn reverse_during_stop() {
             .iter()
             .find_map(|p| match p.fact.as_evidence() {
                 Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                    InteractionEvent::Question { request_id, .. },
-                ))) => Some((p.key.unwrap(), request_id.clone())),
+                    InteractionEvent::Question {
+                        request_id,
+                        questions,
+                        ..
+                    },
+                ))) => {
+                    assert_eq!(questions[0].allow_other, expected == "answer");
+                    Some((p.key.unwrap(), request_id.clone()))
+                }
                 _ => None,
             })
             .unwrap();
@@ -1042,7 +1049,7 @@ async fn reverse_during_stop() {
             request: id.clone(),
             kind: DecisionKind::Questions,
         };
-        let cmd = if expected == "answer" {
+        let cmd = if expected == "cancel" {
             let bad = agent(AgentRequest::AnswerQuestions {
                 request_id: id.clone(),
                 answers: vec![QuestionAnswer {
@@ -1053,17 +1060,17 @@ async fn reverse_during_stop() {
             });
             scoped(&handle, 90, key.clone(), bad, false);
             refused(&mut handle, 90).await;
-            assert_eq!(dir.writes("reverse reply"), 0);
+            assert_eq!(dir.writes("reverse reply"), 1);
+            agent(AgentRequest::CancelQuestions { request_id: id })
+        } else {
             agent(AgentRequest::AnswerQuestions {
                 request_id: id,
                 answers: vec![QuestionAnswer {
                     id: "q".into(),
-                    custom: None,
+                    custom: Some("with an optional note".into()),
                     selected: vec!["Choice".into()],
                 }],
             })
-        } else {
-            agent(AgentRequest::CancelQuestions { request_id: id })
         };
         scoped(&handle, attempt, key, cmd, false);
         path_exists(&dir, expected).await;
@@ -1594,7 +1601,7 @@ fn peer() {
                 1 => {
                     assert_eq!(
                         msg["result"],
-                        json!({"answers":{"q":{"answers":["Choice"]}}})
+                        json!({"answers":{"q":{"answers":["Choice","with an optional note"]}}})
                     );
                     fs::write("answer", "1").unwrap();
                     wait("release-answer");
@@ -1656,7 +1663,7 @@ fn question(id: u32) {
     send(
         json!({"id":id,"method":"item/tool/requestUserInput","params":{
             "threadId":THREAD,"turnId":"turn-1","itemId":format!("q-{id}"),
-            "questions":[{"id":"q","header":"Selection","question":"Choose one","options":[{"label":"Choice","description":"Fixture"}]}]
+            "questions":[{"id":"q","header":"Selection","question":"Choose one","isOther":id == 1,"options":[{"label":"Choice","description":"Fixture"}]}]
         }}),
     );
 }

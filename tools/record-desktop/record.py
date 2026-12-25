@@ -62,7 +62,7 @@ def structure(value):
 
 
 def start(directory):
-    original = json.loads(ORIGINAL.read_text('utf8'))
+    original = [row for row in json.loads(ORIGINAL.read_text('utf8')) if not row.get('questions')]
     if structure(SESSIONS) != structure(original):
         raise ValueError('The English fixture no longer matches the bundled demo. Update it before recording.')
     tabs = dict(enumerate(TABS, 1))

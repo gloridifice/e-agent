@@ -89,6 +89,7 @@ impl Interactions {
                 request_id,
                 session_id,
                 questions,
+                ..
             } => {
                 let visible = format!("{QUESTION_PREFIX}{}{request_id}", task.as_str());
                 (
@@ -135,7 +136,6 @@ impl Interactions {
         &mut self,
         task: Option<&TaskId>,
         request: &AgentRequest,
-        require_choice: bool,
     ) -> Option<(Binding, AgentRequest)> {
         let index = self.0.iter().position(|pending| {
             if task.is_some_and(|task| task != &pending.task) {
@@ -157,14 +157,15 @@ impl Interactions {
                 ) => id == requested,
                 (
                     PendingInteraction::Questions { id, questions, .. },
-                    AgentRequest::AnswerQuestions { request_id, answers },
-                ) => id == request_id && (!require_choice || matches!(
-                    (questions.as_slice(), answers.as_slice()),
-                    ([question], [answer]) if answer.id == question.id && answer.custom.is_none()
-                        && matches!(answer.selected.as_slice(), [selected]
-                            if question.options.iter().flatten().any(|option| &option.label == selected))
-                )),
-                (PendingInteraction::Questions { id, .. }, AgentRequest::CancelQuestions { request_id }) => id == request_id,
+                    AgentRequest::AnswerQuestions {
+                        request_id,
+                        answers,
+                    },
+                ) => id == request_id && crate::questions::validate(questions, answers).is_ok(),
+                (
+                    PendingInteraction::Questions { id, .. },
+                    AgentRequest::CancelQuestions { request_id },
+                ) => id == request_id,
                 _ => false,
             }
         })?;

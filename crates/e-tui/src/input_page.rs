@@ -745,6 +745,7 @@ mod tests {
             "session".into(),
             vec![crate::agent::Question {
                 id: "question-id".into(),
+                allow_other: false,
                 question: "Question text".into(),
                 header: None,
                 options: Some(
@@ -753,6 +754,7 @@ mod tests {
                         .map(|label| crate::agent::QuestionOption {
                             label: label.into(),
                             description: None,
+                            recommended: false,
                         })
                         .collect(),
                 ),
@@ -773,6 +775,7 @@ mod tests {
             "session".into(),
             vec![crate::agent::Question {
                 id: "free-text-id".into(),
+                allow_other: false,
                 question: "Why?".into(),
                 header: None,
                 options: None,
@@ -1146,6 +1149,7 @@ mod tests {
     fn question_page_uses_h_l_for_questions_and_j_k_for_options() {
         let question = |id: &str, labels: &[&str]| crate::agent::Question {
             id: id.into(),
+            allow_other: false,
             question: format!("{id}?"),
             header: None,
             options: Some(
@@ -1154,6 +1158,7 @@ mod tests {
                     .map(|label| crate::agent::QuestionOption {
                         label: (*label).into(),
                         description: None,
+                        recommended: false,
                     })
                     .collect(),
             ),
@@ -1207,6 +1212,7 @@ mod tests {
             "session".into(),
             vec![crate::agent::Question {
                 id: "many".into(),
+                allow_other: false,
                 question: "choose".into(),
                 header: None,
                 options: Some(
@@ -1215,6 +1221,7 @@ mod tests {
                         .map(|label| crate::agent::QuestionOption {
                             label: label.into(),
                             description: None,
+                            recommended: false,
                         })
                         .collect(),
                 ),
@@ -1249,6 +1256,7 @@ mod tests {
             "session".into(),
             vec![crate::agent::Question {
                 id: "free".into(),
+                allow_other: false,
                 question: "why?".into(),
                 header: None,
                 options: None,

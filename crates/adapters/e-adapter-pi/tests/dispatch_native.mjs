@@ -117,6 +117,10 @@ export default function(pi) {
         if (!await ctx.ui.confirm('Independent extension confirmation', 'Not a tool approval', { signal })) throw Error('extension confirmation declined');
         const selected = await ctx.ui.select('Independent extension question', ['Alpha', 'Beta'], { signal });
         writeFileSync('extension-choice', selected ?? 'none');
+        const input = await ctx.ui.input('Short extension answer', '', { signal });
+        writeFileSync('extension-input', input ?? 'none');
+        const editor = await ctx.ui.editor('Long extension answer', '');
+        writeFileSync('extension-editor', editor ?? 'none');
       }
       writeFileSync('approved-tool.json', JSON.stringify(args));
       return {content:[{type:'text', text:'Approved local tool'}]};

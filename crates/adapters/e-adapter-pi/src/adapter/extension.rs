@@ -140,10 +140,12 @@ pub(super) fn question(
                 .map(|label| QuestionOption {
                     label,
                     description: None,
+                    recommended: false,
                 })
                 .collect()
         }),
         multi_select: false,
+        allow_other: false,
     };
     AdapterOutput::event(AgentEvent::Interaction(InteractionEvent::Question {
         request_id: request.id,
@@ -156,5 +158,6 @@ pub(super) fn question(
             adapter.session_id.clone()
         },
         questions: vec![question],
+        follow_up: false,
     }))
 }

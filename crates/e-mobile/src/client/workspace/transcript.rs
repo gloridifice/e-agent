@@ -49,10 +49,7 @@ impl Projection {
         self.chat.older = older && self.transcript.has_older;
         self.chat.busy = self.transcript.busy();
         self.chat.queue.clone_from(&self.transcript.queue);
-        (
-            Box::new(self.chat.clone()),
-            self.transcript.publish(vec![], reset),
-        )
+        (Box::new(self.chat.clone()), self.transcript.publish(reset))
     }
     pub fn apply(&mut self, message: ServerMessage, replayed: bool) {
         self.transcript.replaying = replayed;
@@ -109,6 +106,7 @@ impl Projection {
                 request_id,
                 session_id,
                 questions,
+                ..
             }) => {
                 self.chat.review = Some(ChildReview::Questions {
                     request_id,

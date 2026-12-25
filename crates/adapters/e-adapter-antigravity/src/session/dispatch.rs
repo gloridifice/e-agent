@@ -505,6 +505,7 @@ fn prompt(
                     text: String::new(),
                     thought: String::new(),
                     turn_thought_bytes: 0,
+                    question: None,
                 });
                 s.foreground = Some(Foreground {
                     key,
@@ -713,6 +714,27 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
     let mut prompt = session.prompt.take().ok_or_else(uncertain)?;
     if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
+    }
+    if let Some(question) = prompt
+        .question
+        .filter(|q| reason == "end_turn" && q.pending)
+    {
+        session.evidence.remove(&question.id);
+        if let Some((_, result)) = session.tools.remove(&question.id) {
+            out.push(timeline(
+                key,
+                result.project(question.id.clone(), ActivityState::Success, false),
+            ));
+        }
+        out.push(interaction(
+            key,
+            InteractionEvent::Question {
+                request_id: question.id,
+                session_id: session.id.clone(),
+                questions: question.questions,
+                follow_up: true,
+            },
+        ));
     }
     session.uncertain |= !session.tools.is_empty();
     if !session.uncertain && reason == "end_turn" && prompt.unanswered_decline {

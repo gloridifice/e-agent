@@ -244,6 +244,8 @@ pub enum Command {
     DiscardCallback(Key, String),
     TakeControl(Key),
     Decide(Key, u64, bool),
+    AnswerQuestions(Key, u64, Vec<e_runtime::QuestionAnswer>),
+    CancelQuestions(Key, u64),
     Older(Key),
     Resync(Key, u64),
     Detach(Key),
@@ -283,6 +285,14 @@ impl From<&str> for ReviewText {
             tool: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionPrompt {
+    pub nonce: u64,
+    pub source: Option<String>,
+    pub questions: Vec<e_runtime::agent::Question>,
+    pub cancellable: bool,
 }
 
 pub enum DecisionReview {
@@ -413,6 +423,8 @@ pub enum Event {
     Children(Key, Vec<ChildRow>),
     CallbacksPaused(Key, bool),
     Decision(Key, Option<(u64, DecisionReview)>),
+    Questions(Key, Option<QuestionPrompt>),
+    QuestionsFailed(Key, u64, String),
     Queue(Key, Vec<Arc<Queued>>),
     ConfirmWithdrawal(Key, e_runtime::shared_session::WithdrawalReview),
     Edited(Key, Result<String, String>),

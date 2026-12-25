@@ -161,15 +161,14 @@ impl State {
         };
         let displayable = |text: &str| {
             text.len() <= 4096
-                && !text.trim().is_empty()
-                && !text.chars().any(|ch| ch.is_control() && ch != '\n')
+                && !text
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
         };
         let confirmation = request.method == "confirm";
         let select = request.method == "select";
         let valid = self.pending.is_none()
-            && (confirmation
-                || select
-                || !shared && matches!(request.method.as_str(), "input" | "editor"))
+            && (confirmation || select || matches!(request.method.as_str(), "input" | "editor"))
             && [
                 &request.title,
                 &request.message,
@@ -182,12 +181,13 @@ impl State {
                 || request
                     .title
                     .as_deref()
-                    .is_some_and(|title| !title.contains('\n')))
+                    .is_some_and(|title| !title.trim().is_empty() && !title.contains('\n')))
             && (!select
                 || (!request.options.is_empty()
                     && request.options.len() <= 32
                     && request.options.iter().enumerate().all(|(i, option)| {
                         displayable(option)
+                            && !option.trim().is_empty()
                             && !option.contains('\n')
                             && !request.options[..i].contains(option)
                     })));
@@ -233,12 +233,16 @@ impl State {
                 session_id: display_session.to_owned(),
                 questions: vec![Question {
                     id: "value".into(),
-                    question: request
-                        .message
-                        .or(request.placeholder)
-                        .or(request.prefill)
-                        .or_else(|| request.title.clone())
-                        .unwrap_or_default(),
+                    question: [
+                        request.message,
+                        request.placeholder,
+                        request.prefill,
+                        request.title.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find(|text| !text.trim().is_empty())
+                    .unwrap_or_default(),
                     header: request.title,
                     options: select.then(|| {
                         request
@@ -247,11 +251,14 @@ impl State {
                             .map(|label| QuestionOption {
                                 label: label.clone(),
                                 description: None,
+                                recommended: false,
                             })
                             .collect()
                     }),
                     multi_select: false,
+                    allow_other: false,
                 }],
+                follow_up: false,
             }
         };
         if let Some(tx) = &self.deadlines {

@@ -1748,46 +1748,66 @@ async fn dispatch_installed_pi_separates_extension_confirm_and_question_from_too
         .await;
     assert!(!root.join("extension-choice").exists());
     worker.authorized(4, confirm, Target::Run(run), Scope::Decision(key));
-    let question = worker
-        .until(|p| {
-            matches!(
-                evidence(p),
-                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                    InteractionEvent::Question { .. }
-                )))
-            )
-        })
-        .await;
-    let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Question {
-        request_id,
-        ..
-    }))) = evidence(&question)
-    else {
-        unreachable!()
-    };
-    worker.authorized(
-        5,
-        RuntimeCommand::Agent(AgentRequest::AnswerQuestions {
-            request_id: request_id.clone(),
-            answers: vec![e_runtime::QuestionAnswer {
-                id: "value".into(),
-                selected: vec!["Beta".into()],
-                custom: None,
-            }],
-        }),
-        Target::Run(run),
-        Scope::Decision(DecisionKey {
-            owner: question.key.unwrap(),
-            kind: DecisionKind::Questions,
-            request: request_id.clone(),
-        }),
-    );
+    let requests = [
+        (
+            5,
+            "Independent extension question",
+            "extension-choice",
+            "Beta",
+        ),
+        (6, "Short extension answer", "extension-input", "short text"),
+        (
+            7,
+            "Long extension answer",
+            "extension-editor",
+            "first line\nsecond line",
+        ),
+    ];
+    for (operation, title, _, text) in requests {
+        let request = worker
+            .until(|p| {
+                matches!(
+                    evidence(p),
+                    Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
+                        InteractionEvent::Question { .. }
+                    )))
+                )
+            })
+            .await;
+        let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+            request_id,
+            questions,
+            ..
+        }))) = evidence(&request)
+        else {
+            unreachable!()
+        };
+        assert_eq!(questions[0].question, title);
+        let choice = operation == 5;
+        assert_eq!(questions[0].options.is_some(), choice);
+        worker.authorized(
+            operation,
+            RuntimeCommand::Agent(AgentRequest::AnswerQuestions {
+                request_id: request_id.clone(),
+                answers: vec![e_runtime::QuestionAnswer {
+                    id: "value".into(),
+                    selected: if choice { vec![text.into()] } else { vec![] },
+                    custom: (!choice).then(|| text.into()),
+                }],
+            }),
+            Target::Run(run),
+            Scope::Decision(DecisionKey {
+                owner: request.key.unwrap(),
+                kind: DecisionKind::Questions,
+                request: request_id.clone(),
+            }),
+        );
+    }
     worker.until(settled).await;
-    assert_eq!(
-        std::fs::read_to_string(root.join("extension-choice")).unwrap(),
-        "Beta"
-    );
-    for operation in [4, 5] {
+    for (_, _, file, text) in requests {
+        assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), text);
+    }
+    for operation in 4..=7 {
         assert!(worker.seen.iter().any(|p| p
             .key
             .is_some_and(|k| k.operation == OperationId(operation))

@@ -589,6 +589,7 @@ mod tests {
                         header: None,
                         options: None,
                         multi_select: false,
+                        allow_other: false,
                     }],
                 )),
                 "Question",
@@ -744,8 +745,10 @@ mod tests {
                     options: Some(vec![crate::agent::QuestionOption {
                         label: "Option from host".into(),
                         description: Some("Option description from host".into()),
+                        recommended: false,
                     }]),
                     multi_select: false,
+                    allow_other: false,
                 }],
             ));
             assert_page_keeps_values(

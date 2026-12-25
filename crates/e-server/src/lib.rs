@@ -16,6 +16,7 @@ pub(crate) mod model_aliases;
 pub mod model_probes;
 mod permissions;
 mod prompts;
+mod questions;
 pub mod remote_resources;
 #[doc(hidden)]
 pub mod shared_session;

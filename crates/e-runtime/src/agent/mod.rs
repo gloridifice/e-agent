@@ -187,6 +187,8 @@ pub enum CatalogEvent {
 pub struct QuestionOption {
     pub label: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -196,6 +198,8 @@ pub struct Question {
     pub header: Option<String>,
     pub options: Option<Vec<QuestionOption>>,
     pub multi_select: bool,
+    #[serde(default)]
+    pub allow_other: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -255,6 +259,8 @@ pub enum InteractionEvent {
         request_id: String,
         session_id: String,
         questions: Vec<Question>,
+        #[serde(default)]
+        follow_up: bool,
     },
     QuestionResolved {
         request_id: String,

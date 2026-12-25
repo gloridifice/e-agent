@@ -744,6 +744,8 @@ async fn run(
             | Command::SetPermissionLevel(key, _)
             | Command::SetSessionPermission(key, _)
             | Command::Decide(key, ..)
+            | Command::AnswerQuestions(key, ..)
+            | Command::CancelQuestions(key, ..)
             | Command::Btw(key, _)
             | Command::Native(key, ..)
             | Command::RemoteSend(key, ..)
@@ -884,6 +886,9 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         | Command::Native(_, text, ..) => {
             Event::Rejected(key, text, reason.into(), NoticeSource::Local)
         }
+        Command::AnswerQuestions(_, nonce, _) | Command::CancelQuestions(_, nonce) => {
+            Event::QuestionsFailed(key, nonce, reason.into())
+        }
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
@@ -946,14 +951,17 @@ async fn drive(
         }
         if matches!(source, Source::Visitor(_))
             || client.decisions.blocked()
-            || client.pending.as_ref().is_some_and(|r| r.deciding)
+            || client
+                .pending
+                .as_ref()
+                .is_some_and(|r| r.deciding || r.question.is_some())
         {
             resume.require_snapshot();
         }
         if client
             .pending
             .as_ref()
-            .is_some_and(|r| r.deciding || r.permission_edit)
+            .is_some_and(|r| r.deciding || r.permission_edit || r.question.is_some())
         {
             let warning = tr(
                 "连接中断，决定是否送达未知；不会重试，正在同步",
@@ -968,6 +976,7 @@ async fn drive(
         }
         if client.decisions.blocked() {
             out.send(Event::Decision(key, None)).await?;
+            out.send(Event::Questions(key, None)).await?;
         }
         for request in client
             .pending
@@ -1036,6 +1045,7 @@ struct Request {
     takeover: bool,
     edit: bool,
     deciding: bool,
+    question: Option<u64>,
     stopping: bool,
     permission_edit: bool,
     prompt_edit: Option<e_runtime::prompt::Settings>,
@@ -1059,6 +1069,7 @@ struct Client {
     transcript: Transcript,
     waiting: Vec<Arc<Queued>>,
     decisions: Decisions,
+    published_question: Option<crate::port::QuestionPrompt>,
     context_window: Option<u64>,
     usage: Option<TokenUsage>,
     published_context: Option<(u64, Option<u64>)>,
@@ -1156,6 +1167,7 @@ impl Client {
             transcript,
             waiting: vec![],
             decisions: Decisions::default(),
+            published_question: None,
             context_window: None,
             usage: entries.is_empty().then(TokenUsage::default),
             published_context: None,
@@ -1329,7 +1341,7 @@ impl Client {
 
     fn batch(&mut self, reset: bool) -> e_client::conversation::Batch {
         zone!("Live.Publish");
-        self.transcript.publish(self.decisions.questions(), reset)
+        self.transcript.publish(reset)
     }
 
     async fn flush(&mut self) -> Result<()> {
@@ -1360,7 +1372,18 @@ impl Client {
             let label = context.map(|(window, percent)| e_frontend::context_label(percent, window));
             self.out.send(Event::ContextUsage(self.key, label)).await?;
         }
-        if self.tasks_changed || (self.decisions.changed && !self.tasks.is_empty()) {
+        let questions_changed = std::mem::take(&mut self.decisions.questions_changed);
+        if self.tasks_changed || questions_changed {
+            let questions = self
+                .decisions
+                .publish_questions(self.control.controller, &self.tasks);
+            let reopened = std::mem::take(&mut self.decisions.question_reopened);
+            if questions != self.published_question || reopened {
+                self.published_question.clone_from(&questions);
+                self.out.send(Event::Questions(self.key, questions)).await?;
+            }
+        }
+        if self.tasks_changed || (questions_changed && !self.tasks.is_empty()) {
             self.out
                 .send(Event::Children(self.key, self.child_rows()))
                 .await?;
@@ -1369,7 +1392,6 @@ impl Client {
         if self.decisions.changed {
             let review = self.decisions.publish(self.control.controller);
             self.out.send(Event::Decision(self.key, review)).await?;
-            self.transcript.dirty();
         }
         let recovery = self.recovery_state();
         let projection = (recovery, self.end_fence());
@@ -1459,6 +1481,12 @@ impl Client {
         }
         let main_stop = matches!(command, Command::StopMain(_));
         let deciding = matches!(command, Command::Decide(..));
+        let question = match &command {
+            Command::AnswerQuestions(_, nonce, _) | Command::CancelQuestions(_, nonce) => {
+                Some(*nonce)
+            }
+            _ => None,
+        };
         let stopping = matches!(
             command,
             Command::StopAll(_) | Command::StopMain(_) | Command::ForceEnd(..)
@@ -1651,6 +1679,10 @@ impl Client {
             }
             Command::Rename(_, title) => Some(Action::Rename { title }),
             Command::TakeControl(_) => None,
+            Command::AnswerQuestions(_, nonce, answers) => {
+                self.decisions.answer_questions(nonce, Some(answers))
+            }
+            Command::CancelQuestions(_, nonce) => self.decisions.answer_questions(nonce, None),
             Command::SavePrompts(_, edit) => Some(Action::SavePrompts { edit }),
             Command::SetPermissionLevel(_, level) => Some(Action::SetPermissionLevel { level }),
             Command::SetSessionPermission(_, level) => Some(Action::SetSessionPermission { level }),
@@ -1679,6 +1711,16 @@ impl Client {
             }
             _ => unreachable!(),
         };
+        if let Some(nonce) = question.filter(|_| action.is_none()) {
+            self.out
+                .send(Event::QuestionsFailed(
+                    self.key,
+                    nonce,
+                    tr("此请求已失效", "This request has expired").into(),
+                ))
+                .await?;
+            return Ok(());
+        }
         let cancel_trust = match &action {
             Some(Action::DecideWorkspaceTrust { key, trust: false }) => Some(key.submission),
             _ => None,
@@ -1708,6 +1750,8 @@ impl Client {
                         Event::Prompts(Err(reason.into()))
                     } else if permission_edit {
                         Event::local_error(None, reason)
+                    } else if let Some(nonce) = question {
+                        Event::QuestionsFailed(self.key, nonce, reason.into())
                     } else if deciding {
                         self.decisions.changed = true;
                         self.publish_state().await?;
@@ -1747,6 +1791,7 @@ impl Client {
             cancel_trust,
             key,
             deciding,
+            question,
             stopping,
             permission_edit,
             prompt_edit,
@@ -1797,6 +1842,7 @@ impl Client {
             key,
             text: Some(text),
             deciding: false,
+            question: None,
             stopping: false,
             recovering: false,
             takeover: false,
@@ -1879,6 +1925,9 @@ impl Client {
                     let event = match request.text {
                         Some(text) => Event::Rejected(self.key, text, error, NoticeSource::Service),
                         None if request.takeover => Event::TakeoverFailed(self.key, error),
+                        None if let Some(nonce) = request.question => {
+                            Event::QuestionsFailed(self.key, nonce, error)
+                        }
                         None if request.deciding => {
                             self.publish_state().await?;
                             Event::DecisionFailed(self.key, error)

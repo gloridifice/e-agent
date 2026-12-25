@@ -7,6 +7,7 @@ pub struct Chat {
     pub media: Option<crate::port::Media>,
     pub session: SessionState,
     pub composer: Composer,
+    pub(crate) questions: Option<crate::ui::QuestionPanel>,
     pub transcript: Transcript,
     pub viewport: Viewport,
     pub preview: PreviewPane,
@@ -156,6 +157,7 @@ impl Chat {
                 callbacks_paused: false,
             },
             composer: Composer::default(),
+            questions: None,
             transcript: Transcript::default(),
             viewport: Viewport {
                 list: None,
@@ -260,6 +262,19 @@ impl Chat {
             .editor
             .as_ref()
             .filter(|_| !self.session.observing())
+    }
+
+    pub(crate) fn has_questions(&self) -> bool {
+        self.session.connected && self.session.controller && self.questions.is_some()
+    }
+
+    pub(crate) fn send_blocker(&self) -> Option<&'static str> {
+        self.has_questions().then(|| {
+            crate::i18n::tr(
+                "请先完成上方问题回答",
+                "Answer the pending questions first.",
+            )
+        })
     }
 
     pub fn route(&self) -> &Route {

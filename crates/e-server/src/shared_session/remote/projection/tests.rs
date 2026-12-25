@@ -267,6 +267,7 @@ fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope(
                 request_id,
                 session_id,
                 questions,
+                ..
             })),
         ..
     } = projected(ServerMessage::Update {
@@ -274,12 +275,14 @@ fn one_time_decisions_keep_only_reviewable_routing_and_never_promote_turn_scope(
         update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
             request_id: "question-1".into(),
             session_id: "C:\\PRIVATE-session.jsonl".into(),
+            follow_up: true,
             questions: vec![Question {
                 id: "value".into(),
                 question: "Which?".into(),
                 header: Some("PRIVATE-extension".into()),
                 options: None,
                 multi_select: false,
+                allow_other: false,
             }],
         })),
     })

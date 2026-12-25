@@ -134,6 +134,12 @@ impl DetachedTurn {
         }
     }
 
+    pub fn next_prompt(&mut self, operation: OperationId, backend: BackendId) {
+        let sequence = self.sequence;
+        *self = Self::new(self.binding, operation, backend);
+        self.sequence = sequence;
+    }
+
     pub fn dispatched(&self) -> bool {
         self.dispatch.is_some()
     }

@@ -818,6 +818,15 @@ impl Desktop {
                     }
                 }
                 Command::Attach { .. } | Command::RemoteAttach { .. } => {} // The connection owner handles it.
+                Command::AnswerQuestions(key, nonce, _) | Command::CancelQuestions(key, nonce) => {
+                    if let Some(panel) = self
+                        .chats
+                        .get_mut(&key)
+                        .and_then(|chat| chat.questions.as_mut())
+                    {
+                        panel.failed(nonce, msg);
+                    }
+                }
                 Command::Decide(key, ..) => {
                     if let Some(chat) = self.chats.get_mut(&key) {
                         chat.session.decision_error = Some(msg);
@@ -1914,6 +1923,9 @@ impl Desktop {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
+        if c.send_blocker().is_some() {
+            return;
+        }
         let Some(editor) = c.input_editor().cloned() else {
             return;
         };
@@ -2129,6 +2141,15 @@ impl Desktop {
                     c.session.decision_error = Some(error);
                 }
             }
+            QuestionsFailed(k, nonce, error) => {
+                if let Some(panel) = self
+                    .chats
+                    .get_mut(&k)
+                    .and_then(|chat| chat.questions.as_mut())
+                {
+                    panel.failed(nonce, error);
+                }
+            }
             RemoteMedia(k, media) => {
                 if let Some(chat) = self.chats.get_mut(&k).filter(|c| c.remote.is_some()) {
                     chat.media = Some(media);
@@ -2310,6 +2331,7 @@ impl Desktop {
                     | CallbacksPaused(k, _)
                     | WorktreeCount(k, _)
                     | Decision(k, _)
+                    | Questions(k, _)
                     | Route(k, _)
                     | Disconnected(k, _)
                     | Queue(k, _)
@@ -2538,6 +2560,23 @@ impl Desktop {
                         }
                         c.session.review_scroll = ScrollHandle::new();
                         c.session.decision = d;
+                    }
+                    Questions(_, prompt) => {
+                        if let Some(prompt) = prompt.filter(|p| !p.questions.is_empty()) {
+                            if let Some(panel) =
+                                c.questions.as_mut().filter(|p| p.nonce() == prompt.nonce)
+                            {
+                                panel.refresh(prompt);
+                            } else {
+                                c.questions = Some(crate::ui::QuestionPanel::new(prompt, w, cx));
+                            }
+                        } else {
+                            c.questions = None;
+                        }
+                        if let Some(list) = &c.viewport.list {
+                            let footer = c.transcript.rows.len();
+                            list.remeasure_items(footer..footer + 1);
+                        }
                     }
                     Queue(_, rows) => c.session.waiting = rows,
                     Edited(_, result) => {

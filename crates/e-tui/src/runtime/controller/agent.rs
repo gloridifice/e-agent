@@ -681,6 +681,7 @@ pub(super) fn apply_interaction(
             request_id,
             session_id,
             questions,
+            ..
         } => {
             {
                 let mut app = state.lock().unwrap();

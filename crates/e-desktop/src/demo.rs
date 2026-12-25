@@ -128,6 +128,7 @@ struct Fixture {
     #[serde(default)]
     observer: bool,
     approval: Option<DemoApproval>,
+    questions: Option<DemoQuestions>,
     #[serde(default)]
     status: Status,
     context: Option<String>,
@@ -147,9 +148,36 @@ struct DemoApproval {
     tool: ToolReview,
 }
 
+#[derive(Deserialize)]
+struct DemoQuestions {
+    source: Option<String>,
+    #[serde(default = "questions_cancellable")]
+    cancellable: bool,
+    questions: Vec<e_runtime::agent::Question>,
+}
+
+fn questions_cancellable() -> bool {
+    true
+}
+
 impl Fixture {
+    fn question_prompt(&self) -> Option<QuestionPrompt> {
+        self.questions
+            .as_ref()
+            .filter(|_| !self.observer)
+            .map(|batch| QuestionPrompt {
+                nonce: 1,
+                source: batch.source.clone(),
+                questions: batch.questions.clone(),
+                cancellable: batch.cancellable,
+            })
+    }
+
     fn activity(&self) -> Status {
-        if self.status == Status::Idle && self.children.iter().any(|task| !task.returning()) {
+        if self.questions.is_some() {
+            Status::Blocked
+        } else if self.status == Status::Idle && self.children.iter().any(|task| !task.returning())
+        {
             Status::ChildrenOnly
         } else {
             self.status
@@ -434,6 +462,7 @@ impl Demo {
                 };
                 self.rows.push(Fixture {
                     approval: None,
+                    questions: None,
                     info: info.clone(),
                     gallery: false,
                     observer: false,
@@ -732,6 +761,7 @@ impl Demo {
                         gallery: false,
                         observer: false,
                         approval: None,
+                        questions: None,
                         items: vec![],
                         status: Status::Idle,
                         context: None,
@@ -785,6 +815,9 @@ impl Demo {
                 }
                 if r.callbacks_paused {
                     batch.push(Event::CallbacksPaused(key, true));
+                }
+                if let Some(prompt) = r.question_prompt() {
+                    batch.push(Event::Questions(key, Some(prompt)));
                 }
                 if r.status == Status::Blocked {
                     let review = match &r.approval {
@@ -960,6 +993,57 @@ impl Demo {
                     ]);
                 }
             }
+            Command::AnswerQuestions(key, nonce, _) | Command::CancelQuestions(key, nonce) => {
+                let Some(&i) = self.active.get(&key) else {
+                    return batch;
+                };
+                let row = &mut self.rows[i];
+                let cancel = matches!(command, Command::CancelQuestions(..));
+                let Some(questions) = row
+                    .questions
+                    .take_if(|q| nonce == 1 && !row.observer && (!cancel || q.cancellable))
+                else {
+                    return batch;
+                };
+                if let Command::AnswerQuestions(_, _, answers) = command {
+                    let mut lines = vec![tr("我的回答：", "My answers:").to_owned()];
+                    for (i, (question, answer)) in
+                        questions.questions.iter().zip(answers).enumerate()
+                    {
+                        let value = answer
+                            .selected
+                            .into_iter()
+                            .chain(answer.custom)
+                            .collect::<Vec<_>>()
+                            .join(tr("；", "; "));
+                        lines.push(format!(
+                            "{}. {}: {value}",
+                            i + 1,
+                            question.header.as_ref().unwrap_or(&question.question)
+                        ));
+                    }
+                    row.items.extend([
+                        Item::submitted(lines.join("\n")),
+                        Item::Answer(Answer::streaming(String::new())),
+                    ]);
+                    row.status = Status::Working;
+                    self.pending.insert(i, 0);
+                    batch.push(Event::Responding(key, true));
+                } else {
+                    row.items
+                        .push(Item::Notice(tr("已取消回答", "Questions cancelled").into()));
+                }
+                batch.extend([
+                    Event::Questions(key, None),
+                    self.views.get_mut(&key).unwrap().publish(
+                        key,
+                        row,
+                        TranscriptOrigin::Live,
+                        false,
+                    ),
+                    Event::State(key, row.activity()),
+                ]);
+            }
             Command::Edit(key, ref target, _) | Command::RemoveQueued(key, ref target) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
@@ -1109,6 +1193,9 @@ impl Demo {
                 if let Some(&i) = self.active.get(&key) {
                     self.rows[i].observer = false;
                     batch.push(Event::Control(key, true));
+                    if let Some(prompt) = self.rows[i].question_prompt() {
+                        batch.push(Event::Questions(key, Some(prompt)));
+                    }
                 }
             }
             Command::Older(_) => {}
