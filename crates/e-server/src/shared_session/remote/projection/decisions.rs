@@ -59,10 +59,12 @@ fn choices(questions: &[Question]) -> Option<Vec<Question>> {
                         .map(|option| QuestionOption {
                             label: option.label.clone(),
                             description: None,
+                            recommended: option.recommended,
                         })
                         .collect()
                 }),
                 multi_select: item.multi_select,
+                allow_other: item.allow_other,
             })
             .collect(),
     )
@@ -124,9 +126,11 @@ pub(super) fn interaction(event: &I) -> AgentEvent {
             request_id,
             session_id: id,
             questions,
+            follow_up,
         } => I::Question {
             request_id: request_id.clone(),
             session_id: session_id(id),
+            follow_up: *follow_up,
             questions: match choices(questions) {
                 Some(items) => items,
                 None => return heartbeat(),

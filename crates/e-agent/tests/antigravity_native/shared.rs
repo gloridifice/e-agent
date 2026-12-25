@@ -12,7 +12,7 @@ use e_runtime::{
         Action, AttachMode, AttachTarget, ClientMessage, Cursor, FrontendPresence, HistoryFact,
         PresenceSnapshot, ServerMessage, Update,
     },
-    AgentEvent, BackendId, Binding,
+    AgentEvent, BackendId, Binding, QuestionAnswer,
 };
 use e_server::storage::{ConversationId, DeliveryKind, DeliveryState, RecordContent, Store};
 use serde_json::{json, Value};
@@ -763,6 +763,240 @@ pub(super) async fn streamed_text(case: &str) {
 
 pub(super) const STREAM_CASES: [&str; 3] = [STOP_OPEN, STOP_TIMEOUT, TOOL_CLOSE];
 
+pub(super) fn ask_question(id: &str, question: &str, options: Value) {
+    super::update(json!({
+        "sessionUpdate":"tool_call", "toolCallId":id, "name":"ask_question",
+        "status":"in_progress", "_meta":{"fixture":true},
+        "rawInput":{"questions":[{"question":question,"options":options,"is_multi_select":true,"displayHint":"future"}],"extra":true}
+    }));
+    super::update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"pending"}));
+}
+
+async fn expect_question(client: &mut Connection, id: &str) {
+    let mut saw_question = false;
+    loop {
+        match next(client).await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+                        request_id,
+                        session_id,
+                        questions,
+                        follow_up,
+                    })),
+                ..
+            } => {
+                assert_eq!(
+                    (request_id.as_str(), session_id.as_str(), follow_up),
+                    (id, NATIVE, true)
+                );
+                let question = &questions[0];
+                assert!(question.multi_select && question.allow_other);
+                let options = question.options.as_ref().unwrap();
+                assert_eq!(options[0].label, "Compact");
+                assert!(options[0].recommended);
+                saw_question = true;
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed,
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(
+                    saw_question && confirmed,
+                    "question must be published before clean settlement"
+                );
+                return;
+            }
+            _ => (),
+        }
+    }
+}
+
+async fn expect_resolution(client: &mut Connection, id: &str, expected: &str) {
+    loop {
+        if let ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::QuestionResolved {
+                    request_id,
+                    outcome,
+                })),
+            ..
+        } = next(client).await
+        {
+            assert_eq!((request_id.as_str(), outcome.as_str()), (id, expected));
+            return;
+        }
+    }
+}
+
+pub(super) async fn follow_up_questions() {
+    let temp = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut client) = open_shared(temp.path()).await;
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("missing attachment")
+    };
+    act(
+        &mut client,
+        control.generation,
+        1,
+        None,
+        Action::SetSessionPermission {
+            level: Some(e_runtime::PermissionLevel::Full),
+        },
+    )
+    .await;
+    act(
+        &mut client,
+        control.generation,
+        2,
+        None,
+        submission("fixture-question-answer"),
+    )
+    .await;
+    let binding = loop {
+        if let ServerMessage::Update {
+            update: Update::Binding(Some(binding)),
+            ..
+        } = next(&mut client).await
+        {
+            break Some(binding);
+        }
+    };
+    act(
+        &mut client,
+        control.generation,
+        3,
+        binding,
+        submission("fixture-already-queued"),
+    )
+    .await;
+    fs::write(temp.path().join("shared-acp/question-queued"), []).unwrap();
+    expect_question(&mut client, "fixture-question-answer").await;
+
+    let mut observer = join(&endpoint, &conversation, snapshot_cursor()).await;
+    let ServerMessage::Attached {
+        mode: e_runtime::shared_session::AttachMode::Snapshot { state_events, .. },
+        ..
+    } = next(&mut observer).await
+    else {
+        panic!("expected snapshot")
+    };
+    let mut replayed = false;
+    for _ in 0..state_events + 1 {
+        replayed |= matches!(next(&mut observer).await,
+            ServerMessage::SnapshotEvent { event: AgentEvent::Interaction(InteractionEvent::Question { request_id, follow_up: true, .. }) } if request_id == "fixture-question-answer");
+    }
+    assert!(
+        replayed,
+        "settled question missing from reattachment snapshot"
+    );
+    observer.send(&ClientMessage::Detach).await.unwrap();
+    drop(observer);
+
+    let answer = |label: &str| Action::AnswerQuestions {
+        session_id: NATIVE.into(),
+        request_id: "fixture-question-answer".into(),
+        answers: vec![QuestionAnswer {
+            id: "q1".into(),
+            selected: vec![label.into(), "Preview".into()],
+            custom: Some("Keep shortcuts".into()),
+        }],
+    };
+    act(
+        &mut client,
+        control.generation,
+        4,
+        binding,
+        answer("Invented choice"),
+    )
+    .await;
+    loop {
+        if let ServerMessage::Reply { id: 4, error } = next(&mut client).await {
+            assert!(error.unwrap().contains("listed choices"));
+            break;
+        }
+    }
+    act(
+        &mut client,
+        control.generation,
+        5,
+        binding,
+        answer("Compact"),
+    )
+    .await;
+    expect_resolution(&mut client, "fixture-question-answer", "answered").await;
+    loop {
+        if matches!(next(&mut client).await, ServerMessage::Update {
+            update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), ..
+        } if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "Queued input followed the answer"))
+        {
+            break;
+        }
+    }
+    while !matches!(
+        next(&mut client).await,
+        ServerMessage::Update {
+            update: Update::Agent(AgentEvent::Interaction(
+                InteractionEvent::PromptSettlement {
+                    confirmed: true,
+                    ..
+                }
+            )),
+            ..
+        }
+    ) {}
+    act(
+        &mut client,
+        control.generation,
+        6,
+        binding,
+        submission("fixture-question-cancel"),
+    )
+    .await;
+    expect_question(&mut client, "fixture-question-cancel").await;
+    act(
+        &mut client,
+        control.generation,
+        7,
+        binding,
+        Action::CancelQuestions {
+            request_id: "fixture-question-cancel".into(),
+            session_id: NATIVE.into(),
+        },
+    )
+    .await;
+    expect_resolution(&mut client, "fixture-question-cancel", "cancelled").await;
+    act(
+        &mut client,
+        control.generation,
+        8,
+        binding,
+        submission("fixture-question-supersede"),
+    )
+    .await;
+    expect_question(&mut client, "fixture-question-supersede").await;
+    act(
+        &mut client,
+        control.generation,
+        9,
+        binding,
+        submission("fixture-ordinary-replacement"),
+    )
+    .await;
+    expect_resolution(&mut client, "fixture-question-supersede", "superseded").await;
+    client.send(&ClientMessage::Detach).await.unwrap();
+    server.kill().await.unwrap();
+}
+
 pub(super) fn fixture(cwd: &str) {
     assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["acp"]);
     let mut wire = fs::OpenOptions::new()
@@ -809,6 +1043,35 @@ pub(super) fn fixture(cwd: &str) {
                 assert_eq!(params["sessionId"], NATIVE);
                 let chunk = |text| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
                 let input = params["prompt"][0]["text"].as_str().unwrap();
+                if input.starts_with("fixture-question-") {
+                    if input == "fixture-question-answer" {
+                        wait_for("question-queued");
+                    }
+                    super::update(chunk("Please choose the layout details."));
+                    ask_question(
+                        input,
+                        "What layout should we use?",
+                        json!(["(Recommended) Compact", "Preview"]),
+                    );
+                    super::reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                } else if input.starts_with("Answers to your questions:") {
+                    assert_eq!(input, "Answers to your questions:\n1. What layout should we use?: Compact; Preview; Keep shortcuts\n");
+                    fs::write("question-answered", []).unwrap();
+                    super::reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                } else if matches!(
+                    input,
+                    "fixture-already-queued" | "fixture-ordinary-replacement"
+                ) {
+                    assert!(
+                        Path::new("question-answered").exists(),
+                        "queued input overtook the answer"
+                    );
+                    super::update(chunk("Queued input followed the answer"));
+                    super::reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                }
                 if STREAM_CASES.contains(&input) {
                     if input != STOP_TIMEOUT {
                         super::update(

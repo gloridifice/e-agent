@@ -74,6 +74,7 @@ async fn session_trace_v1() -> Result<()> {
         let mut rejected = Vec::new();
         let mut titles = Vec::new();
         let mut tasks = false;
+        let mut question = None;
         let mut replaced = false;
         let mut sent = false;
         let mut takeover = false;
@@ -103,6 +104,11 @@ async fn session_trace_v1() -> Result<()> {
                     );
                     tasks = true;
                 }
+                Event::Questions(1, Some(prompt)) if attached == 2 => {
+                    assert_eq!(prompt.questions[0].question, "Child question");
+                    assert!(prompt.source.as_deref().unwrap().ends_with(" · task"));
+                    question = Some(prompt.nonce);
+                }
                 Event::Transcript(1, batch) => {
                     let older = batch.older;
                     let items = screen.receive(batch);
@@ -124,7 +130,7 @@ async fn session_trace_v1() -> Result<()> {
                                 .count(),
                             1
                         );
-                        assert!(items.iter().any(
+                        assert!(!items.iter().any(
                             |item| matches!(item, Item::Notice(s) if s.contains("Child question"))
                         ));
                         replaced = true;
@@ -146,12 +152,37 @@ async fn session_trace_v1() -> Result<()> {
         assert_eq!(rejected, ["unknown"]);
         assert_eq!(titles, ["resumed"]);
         assert!(takeover && tasks && replaced);
-        Ok::<_, anyhow::Error>(())
+        question.context("missing structured child question")
     };
     tokio::time::timeout(Duration::from_secs(12), async {
         tokio::select! {
             result = driver => panic!("subscription stopped: {result:?}"),
-            result = async { tokio::try_join!(server, client) } => result,
+            result = async {
+                let (mut peer, nonce) = tokio::try_join!(server, client)?;
+                let answers = vec![e_runtime::QuestionAnswer {
+                    id: "one".into(), selected: vec![], custom: Some("Child answer".into()),
+                }];
+                commands.send(Command::AnswerQuestions(1, nonce, answers.clone())).await?;
+                let (id, task, request_id, sent) = loop {
+                    match peer.recv().await? {
+                        Some(ClientMessage::Older { before: 9 }) => {
+                            peer.send(&ServerMessage::History { before: None, entries: vec![] }).await?;
+                        }
+                        Some(ClientMessage::Act {
+                            id, generation: 10, binding: Some(_),
+                            action: Action::RespondToChild {
+                                task, response: e_runtime::shared_session::ChildResponse::Answers { request_id, answers: sent },
+                            },
+                        }) => break (id, task, request_id, sent),
+                        other => panic!("child answer not fenced to replacement: {}", serde_json::to_string(&other)?),
+                    }
+                };
+                assert_eq!((task.as_str(), request_id.as_str(), sent), ("child", "q", answers));
+                peer.send(&ServerMessage::Reply { id, error: None }).await?;
+                peer.send(&ServerMessage::Update { sequence: 13, update: Update::ChildDecisions(vec![]) }).await?;
+                while !matches!(next(&events).await, Event::Questions(1, None)) {}
+                Ok::<_, anyhow::Error>(())
+            } => result,
         }
     })
     .await??;

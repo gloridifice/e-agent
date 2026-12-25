@@ -502,10 +502,11 @@ fn prompt(
                     user_text: Some(display),
                     carries_guidance,
                     unanswered_decline: false,
-                    question: None,
+                    text_question: None,
                     text: String::new(),
                     thought: String::new(),
                     turn_thought_bytes: 0,
+                    question: None,
                 });
                 s.foreground = Some(Foreground {
                     key,
@@ -712,16 +713,34 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         false,
     )?);
     let mut prompt = session.prompt.take().ok_or_else(uncertain)?;
-    // agy resumes this tool on the next ordinary prompt, not via request_permission.
-    if let Some(question) = prompt
-        .question
-        .take()
-        .filter(|q| reason == "end_turn" && q.presented_in(&prompt.text))
-    {
-        session.tools.remove(&question.id);
+    let question = prompt.question.take().filter(|q| q.pending);
+    if reason == "end_turn" {
+        // agy resumes this tool on the next ordinary prompt, not via request_permission.
+        let handed_off = question.as_ref().map(|q| q.id.as_str()).or_else(|| {
+            prompt
+                .text_question
+                .as_ref()
+                .filter(|q| q.presented_in(&prompt.text))
+                .map(|q| q.id.as_str())
+        });
+        if let Some(id) = handed_off {
+            session.tools.remove(id);
+            session.evidence.remove(id);
+        }
     }
     if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
+    }
+    if let Some(question) = question.filter(|_| reason == "end_turn") {
+        out.push(interaction(
+            key,
+            InteractionEvent::Question {
+                request_id: question.id,
+                session_id: session.id.clone(),
+                questions: question.questions,
+                follow_up: true,
+            },
+        ));
     }
     session.uncertain |= !session.tools.is_empty();
     if !session.uncertain && reason == "end_turn" && prompt.unanswered_decline {

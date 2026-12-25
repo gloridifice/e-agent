@@ -305,8 +305,6 @@ pub(crate) fn present(
             {
                 return None;
             }
-            // The shared UI offers custom text for choices. Validate 'isOther'
-            // on submission; never coerce unsupported custom text into a choice.
             let semantic = questions
                 .iter()
                 .map(|q| Question {
@@ -318,10 +316,12 @@ pub(crate) fn present(
                             .map(|o| QuestionOption {
                                 label: o.label.clone(),
                                 description: Some(o.description.clone()),
+                                recommended: false,
                             })
                             .collect()
                     }),
                     multi_select: false,
+                    allow_other: q.is_other,
                 })
                 .collect();
             Some((
@@ -330,6 +330,7 @@ pub(crate) fn present(
                     request_id: local_id.into(),
                     session_id: thread.into(),
                     questions: semantic,
+                    follow_up: false,
                 },
             ))
         }
@@ -546,24 +547,21 @@ pub(crate) fn answers(
             .iter()
             .find(|q| q.id == response.id)
             .ok_or_else(invalid)?;
-        let value = match (response.selected.len(), response.custom.take(), &q.options) {
-            (0, Some(text), _)
-                if text.len() <= 8192
-                    && !text.is_empty()
-                    && (q.is_other || q.options.is_none()) =>
-            {
-                text
-            }
-            (1, None, Some(options))
-                if options.iter().any(|opt| opt.label == response.selected[0]) =>
-            {
-                response.selected.pop().ok_or_else(invalid)?
-            }
+        match response.selected.as_slice() {
+            [] => (),
+            [selected] if q.options.iter().flatten().any(|opt| &opt.label == selected) => (),
             _ => return Err(invalid()),
-        };
-        if answers
-            .insert(response.id, json!({"answers":[value]}))
-            .is_some()
+        }
+        if let Some(text) = response.custom {
+            if text.len() > 8192 || text.trim().is_empty() || !(q.is_other || q.options.is_none()) {
+                return Err(invalid());
+            }
+            response.selected.push(text);
+        }
+        if response.selected.is_empty()
+            || answers
+                .insert(response.id, json!({"answers":response.selected}))
+                .is_some()
         {
             return Err(invalid());
         }

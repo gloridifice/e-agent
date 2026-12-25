@@ -151,4 +151,7 @@ impl Service {
 }
 
 mod projection;
-pub(super) use projection::{expand_edit, project, prompt as projected_prompt, retained_body_len};
+pub(super) use projection::{
+    expand_edit, project, prompt as projected_prompt, retained_body_len,
+    session_id as projected_session_id,
+};

@@ -8,8 +8,11 @@ use std::{
 use e_runtime::{
     agent::{InteractionEvent, TimelineEvent, TimelineFact},
     local_ipc::Endpoint,
-    shared_session::{AttachMode, AttachTarget, ClientMessage, ServerMessage, Update},
-    AgentEvent, ApprovalDecision,
+    shared_session::{
+        Action, AttachMode, AttachTarget, ChildResponse, ChildReview, ClientMessage, ServerMessage,
+        Update,
+    },
+    AgentEvent, ApprovalDecision, QuestionAnswer,
 };
 use e_server::storage::{ConversationId, Store, TaskChildState, TaskDeliveryState};
 use serde_json::{json, Value};
@@ -112,7 +115,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     let ServerMessage::Attached {
         conversation,
         stream,
-        control,
+        mut control,
         ..
     } = next(&mut client).await
     else {
@@ -168,11 +171,13 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                     stream: resumed,
                     binding: reported,
                     mode,
+                    control: resumed_control,
                     ..
                 } = next(&mut client).await
                 else {
                     panic!("missing managed reattachment");
                 };
+                control = resumed_control;
                 assert_eq!(attached, conversation);
                 assert_eq!(resumed, stream);
                 assert!(matches!(
@@ -219,6 +224,44 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
                 }
                 fs::write(cwd.join("complete-child"), []).unwrap();
             }
+            ServerMessage::Update {
+                update: Update::ChildDecisions(decisions),
+                ..
+            } if settled && live.is_none() => {
+                if let [decision] = decisions.as_slice() {
+                    let ChildReview::Questions {
+                        request_id,
+                        questions,
+                        ..
+                    } = &decision.review
+                    else {
+                        panic!("expected child question")
+                    };
+                    assert_eq!(
+                        questions[0].options.as_ref().unwrap()[0].label,
+                        "Use child scope"
+                    );
+                    act(
+                        &mut client,
+                        control.generation,
+                        20,
+                        binding,
+                        Action::RespondToChild {
+                            task: decision.task.clone(),
+                            response: ChildResponse::Answers {
+                                request_id: request_id.clone(),
+                                answers: vec![QuestionAnswer {
+                                    id: questions[0].id.clone(),
+                                    selected: vec!["Use child scope".into()],
+                                    custom: None,
+                                }],
+                            },
+                        },
+                    )
+                    .await;
+                }
+            }
+            ServerMessage::Reply { id: 20, error } => assert_eq!(error, None),
             ServerMessage::Update {
                 update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
                 ..
@@ -557,8 +600,20 @@ pub(super) fn fixture(cwd: &str) {
                     )
                 };
                 if mcp.is_none() {
-                    assert!(text.contains(BRIEF));
-                    wait_for("complete-child");
+                    if text.contains(BRIEF) {
+                        wait_for("complete-child");
+                        if !std::path::Path::new("unsettled-result").exists() {
+                            super::shared::ask_question(
+                                "child-question",
+                                "Which scope should the task use?",
+                                json!(["Use child scope"]),
+                            );
+                            super::reply(id, json!({"stopReason":"end_turn"}));
+                            continue;
+                        }
+                    } else {
+                        assert_eq!(text, "Answers to your questions:\n1. Which scope should the task use?: Use child scope\n");
+                    }
                     chunk(ANSWER);
                 } else if text == INPUT {
                     let mcp = mcp.as_mut().unwrap();

@@ -294,6 +294,13 @@ impl Desktop {
             }
             return true;
         }
+        if terminal.is_none()
+            && key.modifiers.is_empty()
+            && self.context_menu.is_none()
+            && self.question_key(&stroke.key, held, w, cx)
+        {
+            return true;
+        }
         if editor.is_some() && stroke.key == "c" && key.modifiers == Mods::CONTROL {
             return self.clear_composer(k, held, w, cx);
         }
@@ -402,6 +409,8 @@ impl Desktop {
         }
         if chat.is_some_and(|c| c.blocks_shortcuts())
             && !matches!(action, PrintHelp | PageUp | PageDown | MoveStart | MoveEnd)
+            && !(action == NewLine
+                && chat.is_some_and(|c| c.has_questions() && c.session.decision.is_none()))
         {
             return false;
         }

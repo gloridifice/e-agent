@@ -2007,7 +2007,7 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
     fs::write(cwd.join("choose"), b"").unwrap();
     loop {
         if matches!(next(&mut d).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Interaction(
-            InteractionEvent::Question { request_id, session_id, questions })), .. }
+            InteractionEvent::Question { request_id, session_id, questions, .. })), .. }
             if request_id == "select-1" && session_id == session && questions[0].options.as_ref().unwrap()[1].label == "second")
         {
             break;
@@ -2028,7 +2028,7 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         8,
         binding,
         select("wrong option"),
-        "Choose one",
+        "Answer each pending question",
     )
     .await;
     let conversation_id = ConversationId::parse(&conversation).unwrap();
@@ -2082,6 +2082,40 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         act(&mut d, generation, 11, binding, cancel("select-2")).await,
         None
     );
+    for (id, method, text) in [
+        (12, "input", "a short answer"),
+        (13, "editor", "two\nlines"),
+    ] {
+        loop {
+            if matches!(next(&mut d).await, ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Question {
+                    request_id, session_id, questions, follow_up: false
+                })), ..
+            } if request_id == method && session_id == session && questions[0].options.is_none())
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            act(
+                &mut d,
+                generation,
+                id,
+                binding,
+                Action::AnswerQuestions {
+                    session_id: session.clone(),
+                    request_id: method.into(),
+                    answers: vec![QuestionAnswer {
+                        id: "value".into(),
+                        selected: vec![],
+                        custom: Some(text.into())
+                    }],
+                }
+            )
+            .await,
+            None
+        );
+    }
     loop {
         if matches!(next(&mut d).await, ServerMessage::Update { update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))), .. }
             if matches!(&record.fact, TimelineFact::RunFinished))
@@ -2196,7 +2230,9 @@ async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
         [
             "decision confirm-1 true",
             "decision select-1 second",
-            "decision select-2 cancelled"
+            "decision select-2 cancelled",
+            "decision input accepted",
+            "decision editor accepted"
         ]
     );
     let mut rejoined = endpoint.connect().await.unwrap();
@@ -3148,6 +3184,20 @@ fn native_fixture(args: &[String]) {
                 assert_eq!(request["cancelled"], true);
                 assert!(request.get("value").is_none());
                 writeln!(wire, "decision select-2 cancelled").unwrap();
+                emit(
+                    json!({"type":"extension_ui_request","id":"input","method":"input","title":"Short answer"}),
+                );
+            }
+            "extension_ui_response" if request["id"] == "input" => {
+                assert_eq!(request["value"], "a short answer");
+                writeln!(wire, "decision input accepted").unwrap();
+                emit(
+                    json!({"type":"extension_ui_request","id":"editor","method":"editor","title":"Long answer"}),
+                );
+            }
+            "extension_ui_response" if request["id"] == "editor" => {
+                assert_eq!(request["value"], "two\nlines");
+                writeln!(wire, "decision editor accepted").unwrap();
                 let next_command = Path::new("early-receipt").exists().then(|| {
                     let started = bridge.ok(json!({"action":"command", "call_id":"next", "command":"printf next"}));
                     let task_id = started["task_id"].clone();

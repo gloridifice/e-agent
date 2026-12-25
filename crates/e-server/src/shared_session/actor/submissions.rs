@@ -45,8 +45,25 @@ impl Actor {
                 return Ok(Some(ServerMessage::RecoveryRequired { id }));
             }
         }
-        self.enqueue_ordinary(entry, owner)?;
+        self.enqueue_ordinary(entry, owner, false)?;
+        self.resolve_follow_up("superseded")?;
         Ok(None)
+    }
+
+    pub(super) async fn submit_follow_up(
+        &mut self,
+        text: String,
+        owner: (u64, u64),
+    ) -> anyhow::Result<()> {
+        let route = Route {
+            backend: self.backend,
+            model: self.live_model.clone(),
+        };
+        let entry = self.prepare_submission(text, route, PromptDelivery::Asap, None)?;
+        if self.subscriptions.scope(owner.0).is_some() {
+            self.remember_prompt(&entry.text, entry.text.len()).await?;
+        }
+        self.enqueue_ordinary(entry, Some(owner), true)
     }
 
     pub(super) async fn confirm_recovery(
@@ -80,7 +97,8 @@ impl Actor {
                 lease.retire_failed_binding(binding, true).await?;
             }
         }
-        self.enqueue_ordinary(pending.entry, Some(owner))?;
+        self.enqueue_ordinary(pending.entry, Some(owner), false)?;
+        self.resolve_follow_up("superseded")?;
         self.broadcast(Update::Notice(
             e_runtime::shared_session::RecoveryState::CONTINUED_NOTICE.into(),
         ))
@@ -173,18 +191,19 @@ impl Actor {
         self.bindings.confirm_send();
         self.scheduler
             .remember_trust_owner(id, cursor.then_some(owner));
-        Ok(())
+        self.resolve_follow_up("superseded")
     }
 
     fn enqueue_ordinary(
         &mut self,
         entry: Submission,
         owner: Option<(u64, u64)>,
+        answer: bool,
     ) -> anyhow::Result<()> {
         let id = entry.id;
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
-        self.enqueue_submission(entry)?;
+        self.insert_submission(entry, answer)?;
         self.dsh_recovery = recovery::DshRecovery::Normal;
         self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
@@ -192,11 +211,15 @@ impl Actor {
     }
 
     pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
+        self.insert_submission(entry, false)
+    }
+
+    fn insert_submission(&mut self, entry: Submission, answer: bool) -> anyhow::Result<()> {
         #[cfg(feature = "acceptance")]
         crate::acceptance::send(&self.cwd, &entry.route)?;
         let undo = self
             .scheduler
-            .insert(entry, self.bindings.awaiting_send())?;
+            .insert_ordered(entry, self.bindings.awaiting_send(), answer)?;
         self.publish_change(undo)?;
         self.bindings.confirm_send();
         Ok(())

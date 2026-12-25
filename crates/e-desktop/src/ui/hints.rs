@@ -269,6 +269,28 @@ impl Desktop {
             h.key(primary_key!("V"), tr("粘贴", "Paste"));
             return;
         }
+        if c.has_questions() && !c.panels.full && c.session.decision.is_none() {
+            use component::WindowExt as _;
+            let panel = c.questions.as_ref().unwrap();
+            if w.focused_input(cx).is_none() {
+                h.name = tr("回答问题", "Answer questions");
+                if panel.collapsed {
+                    h.key("Esc", tr("展开问题", "Expand questions"));
+                } else {
+                    if panel.has_options() {
+                        h.key("1–9", tr("选择", "Select"));
+                    }
+                    h.key("Enter", tr("下一题 / 提交", "Next / Submit"));
+                    h.key("Esc", tr("收起", "Collapse"));
+                }
+            } else if editor.is_some() {
+                h.name = tr("草稿", "Draft");
+                self.composer_action_hints(h, false);
+            } else {
+                h.name = tr("填写回答", "Write an answer");
+            }
+            return;
+        }
         if let Some(editor) = editor {
             if blocked {
                 if matches!(

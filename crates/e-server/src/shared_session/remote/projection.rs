@@ -388,7 +388,7 @@ fn status(status: &AgentStatus) -> AgentStatus {
 }
 
 // Pi can use the absolute native session file as its question correlation key.
-fn session_id(id: &str) -> String {
+pub(in crate::shared_session) fn session_id(id: &str) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};
     if id.contains(['/', '\\']) || id.starts_with("remote:") || !valid_part(id) {

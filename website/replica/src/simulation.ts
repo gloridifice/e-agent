@@ -83,7 +83,7 @@ function withAgentExamples(rows: Fixture[]): Fixture[] {
   })
 }
 export const fixtures: Record<Language, Fixture[]> = {
-  'zh-CN': withAgentExamples(chinese as Fixture[]),
+  'zh-CN': withAgentExamples(chinese.filter((row) => !row.questions) as Fixture[]),
   en: withAgentExamples(english as Fixture[]),
 }
 const reply = ['received', 'demoReply', 'streaming', 'notifications'] as const

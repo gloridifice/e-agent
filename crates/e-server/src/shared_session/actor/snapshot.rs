@@ -106,6 +106,15 @@ impl LiveState {
                 return;
             }
             AgentEvent::Interaction(InteractionEvent::Question { .. }) => &mut self.question,
+            AgentEvent::Interaction(InteractionEvent::QuestionResolved { request_id, .. }) => {
+                if matches!(self.question.as_deref(), Some(ServerMessage::SnapshotEvent {
+                    event: AgentEvent::Interaction(InteractionEvent::Question { request_id: id, .. })
+                }) if id == request_id)
+                {
+                    self.question = None;
+                }
+                return;
+            }
             AgentEvent::Timeline(TimelineEvent::Append(record)) => match &record.fact {
                 TimelineFact::AwaitingModel => &mut self.awaiting_model,
                 TimelineFact::TurnStart => {

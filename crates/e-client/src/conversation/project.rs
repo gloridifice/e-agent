@@ -317,12 +317,7 @@ impl Transcript {
         self.scope.view()
     }
 
-    /// Extra notices have stable shell-owned names. Call `dirty` when they change.
-    pub fn publish(
-        &mut self,
-        decisions: impl IntoIterator<Item = (String, Item)>,
-        reset: bool,
-    ) -> Batch {
+    pub fn publish(&mut self, reset: bool) -> Batch {
         let view = self.view();
         if !reset && let Some((index, suffix)) = self.take_append() {
             let row = &self.rows[index - usize::from(self.clipped)];
@@ -333,7 +328,7 @@ impl Transcript {
                 return batch;
             }
         }
-        let names = self.prepare(decisions);
+        let names = self.prepare();
         let origin = std::mem::replace(&mut self.origin, TranscriptOrigin::Live);
         let last = self.last_answer_index();
         self.publisher.publish(
@@ -356,7 +351,7 @@ impl Transcript {
 
     #[cfg(test)]
     fn items(&mut self) -> Vec<Item> {
-        let names = self.prepare(Vec::new());
+        let names = self.prepare();
         self.cap
             .iter()
             .chain(&self.rows)
@@ -365,7 +360,7 @@ impl Transcript {
             .collect()
     }
 
-    fn prepare(&mut self, decisions: impl IntoIterator<Item = (String, Item)>) -> Vec<String> {
+    fn prepare(&mut self) -> Vec<String> {
         let tr = self.presentation.translate;
         self.deadline = None;
         self.pending_append = None;
@@ -447,7 +442,6 @@ impl Transcript {
                 .iter()
                 .map(|(key, text)| (format!("extension:{key}"), Item::Notice(text.clone()))),
         );
-        items.extend(decisions);
         let mut previous = std::mem::take(&mut self.notices);
         items
             .into_iter()
@@ -1906,7 +1900,7 @@ mod tests {
         let mut view = Vec::new();
         let mut index = Index::default();
         let mut publish = |t: &mut Transcript| {
-            let batch = t.publish(Vec::new(), false);
+            let batch = t.publish(false);
             resets += usize::from(batch.reset());
             materialized += batch.materialized();
             match index.apply(&mut view, batch) {
@@ -1978,12 +1972,12 @@ mod tests {
                 .collect(),
             true,
         );
-        index.apply(&mut items, t.publish(Vec::new(), false));
+        index.apply(&mut items, t.publish(false));
         let delayed = index.source(0);
         let successor = index.source(1);
         let anchor = index.anchor(0);
         t.notice("new tail".into());
-        let batch = t.publish(Vec::new(), false);
+        let batch = t.publish(false);
         assert!(!batch.reset() && !batch.older);
         assert_eq!(batch.materialized(), 2);
         assert!(matches!(

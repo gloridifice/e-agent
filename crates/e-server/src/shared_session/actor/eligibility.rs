@@ -124,6 +124,7 @@ impl Actor {
             decision: self.review.is_some()
                 || self.approval.is_some()
                 || self.question.is_some()
+                || self.follow_up_question.is_some()
                 || self.history_access.reviewing(),
             idle: self.status == AgentStatus::Idle,
             confirmed: self.scheduler.foreground.is_none()

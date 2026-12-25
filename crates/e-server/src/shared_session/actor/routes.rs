@@ -205,12 +205,14 @@ impl Actor {
         if let Some(span) = retire {
             span.finish(retired.is_ok());
         }
+        self.resolve_follow_up("retired")?;
         self.reset_dispatch();
         self.log = Some(ready.log);
         self.discard_returning()?;
         self.tasks
             .replace_parent(binding, ready.bridge, ready.aliases);
         self.pi_decision_ids.clear();
+        self.steering = ready.steering;
         self.native_children_unverified = ready.collaboration;
         self.models = match &ready.catalog {
             Some(CatalogEvent::Models { providers, .. }) => providers.clone(),

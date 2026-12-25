@@ -53,6 +53,7 @@ pub(super) struct Preparation {
     commands: Option<CatalogEvent>,
     skills: Option<CatalogEvent>,
     mcp_available: bool,
+    steering: bool,
     continuation: Option<NativeContinuation>,
     snapshot: bool,
     collaboration: bool,
@@ -99,6 +100,7 @@ pub(super) struct Ready {
     pub commands: Option<CatalogEvent>,
     pub skills: Option<CatalogEvent>,
     pub mcp_available: bool,
+    pub steering: bool,
     pub collaboration: bool,
     pub timing: Owner,
 }
@@ -121,6 +123,7 @@ impl Preparation {
             commands: None,
             skills: None,
             mcp_available: false,
+            steering: false,
             continuation: None,
             snapshot: false,
             collaboration: false,
@@ -207,6 +210,8 @@ impl Preparation {
                 if let Some(span) = self.timing.readiness.take() {
                     span.finish(true);
                 }
+                self.steering =
+                    matches!(capabilities.steering, e_runtime::Support::Available { .. });
                 if let activation::Plan::Antigravity(plan, _) = &mut self.plan {
                     plan.history_tools = matches!(
                         capabilities.host_tools,
@@ -272,6 +277,7 @@ impl Preparation {
             commands: self.commands,
             skills: self.skills,
             mcp_available: self.mcp_available,
+            steering: self.steering,
             collaboration: self.collaboration,
             timing: self.timing.owner,
         })

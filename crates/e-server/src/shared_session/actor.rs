@@ -118,6 +118,7 @@ struct Actor {
     bindings: bindings::Bindings,
     selected_workspace: Option<((u64, u64), cursor::SelectedWorkspace)>,
     workspace_trust: Option<workspace_trust::Pending>,
+    steering: bool,
     native_children_unverified: bool,
     dsh_recovery: recovery::DshRecovery,
     reported_recovery: Option<e_runtime::shared_session::RecoveryState>,
@@ -129,6 +130,7 @@ struct Actor {
     review: Option<reviews::Review>,
     approval: Option<ApprovalKey>,
     question: Option<(String, Vec<e_runtime::agent::Question>)>,
+    follow_up_question: Option<reviews::FollowUpQuestion>,
     pi_decision_ids: HashSet<String>,
     subscriptions: SubscriptionSet,
     live: LiveState,
@@ -740,6 +742,7 @@ impl Actor {
             bindings,
             selected_workspace: None,
             workspace_trust: None,
+            steering: false,
             native_children_unverified: false,
             dsh_recovery,
             reported_recovery: None,
@@ -749,6 +752,7 @@ impl Actor {
             models: Vec::new(),
             approval: None,
             question: None,
+            follow_up_question: None,
             pi_decision_ids: HashSet::new(),
             subscriptions: SubscriptionSet::new(
                 ConversationId::random()?.as_str().to_owned(),
@@ -846,7 +850,10 @@ impl Actor {
                         entries.retain(|entry| entry.sequence != notice.sequence);
                     }
                 }
-                let mut state = self.live.events(reviewing, self.question.is_some());
+                let mut state = self.live.events(
+                    reviewing,
+                    self.question.is_some() || self.follow_up_question.is_some(),
+                );
                 state.push(Arc::new(ServerMessage::SnapshotEvent {
                     event: self.recovery_state().event(),
                 }));
@@ -1008,8 +1015,23 @@ impl Actor {
                             self.permits_remote(&action),
                             "Action unavailable to remote controllers"
                         );
-                        if let Action::Submit { route, .. } = &mut action {
-                            *route = scope.catalog.route(route).await?;
+                        match &mut action {
+                            Action::Submit { route, .. } => {
+                                *route = scope.catalog.route(route).await?
+                            }
+                            Action::AnswerQuestions { session_id, .. }
+                            | Action::CancelQuestions { session_id, .. } => {
+                                let native = self
+                                    .log
+                                    .as_ref()
+                                    .map(LiveTranscript::session)
+                                    .filter(|id| {
+                                        super::remote::projected_session_id(id) == *session_id
+                                    })
+                                    .context(reviews::STALE_QUESTION)?;
+                                *session_id = native.to_owned();
+                            }
+                            _ => (),
                         }
                         scope.check(None).await?;
                         ensure!(
@@ -1089,6 +1111,13 @@ impl Actor {
                                     .await?;
                             }
                             Ok(())
+                        }
+                        Action::AnswerQuestions {
+                            session_id,
+                            request_id,
+                            answers,
+                        } if self.matches_follow_up(&session_id, &request_id) => {
+                            self.answer_follow_up((client, generation), answers).await
                         }
                         Action::ConfirmRecovery { request, proceed } => {
                             self.confirm_recovery(request, proceed, (client, generation))
@@ -1595,29 +1624,7 @@ impl Actor {
                 answers,
             } => {
                 let questions = self.pending_questions(&session_id, &request_id)?;
-                if self.backend == BackendId::Pi {
-                    ensure!(
-                        matches!((questions, answers.as_slice()), ([question], [answer])
-                        if answer.id == question.id && answer.custom.is_none()
-                            && matches!(answer.selected.as_slice(), [selected]
-                                if question.options.iter().flatten().any(|option| &option.label == selected))),
-                        "Choose one of the options from the pending Pi question"
-                    );
-                }
-                ensure!(
-                    questions.len() == answers.len()
-                        && questions.iter().all(|q| answers
-                            .iter()
-                            .filter(|a| a.id == q.id
-                                && a.selected.iter().all(|s| q
-                                    .options
-                                    .iter()
-                                    .flatten()
-                                    .any(|o| o.label == *s)))
-                            .count()
-                            == 1),
-                    "Answer the exact pending questions and options"
-                );
+                crate::questions::validate(questions, &answers)?;
                 self.reply_decision(
                     AgentRequest::AnswerQuestions {
                         request_id,
@@ -1631,6 +1638,10 @@ impl Actor {
                 session_id,
                 request_id,
             } => {
+                if self.matches_follow_up(&session_id, &request_id) {
+                    self.resolve_follow_up("cancelled")?;
+                    return Ok(None);
+                }
                 self.pending_questions(&session_id, &request_id)?;
                 self.reply_decision(AgentRequest::CancelQuestions { request_id }, false)?;
                 return Ok(None);
@@ -1791,7 +1802,8 @@ impl Actor {
     }
 
     fn can_steer(&self) -> bool {
-        !self.needs_refresh()
+        self.steering
+            && !self.needs_refresh()
             && self
                 .scheduler
                 .foreground
@@ -2398,6 +2410,7 @@ impl Actor {
         self.clear_workspace_trust();
         self.text.reset_binding();
         self.tasks.bridge = None;
+        let _ = self.resolve_follow_up("retired");
         self.reset_dispatch();
         self.scheduler.clear_echo();
         if let Err(error) = self.bindings.stop().await {
@@ -2524,6 +2537,7 @@ impl Actor {
         let _ = self.broadcast(Update::Failure(message));
         let _ = self.withdraw_approval();
         let _ = self.withdraw_question("retired");
+        let _ = self.resolve_follow_up("retired");
         self.pi_decision_ids.clear();
         if self.backend == BackendId::Dsh {
             self.operations.retire_cancellation();

@@ -136,7 +136,6 @@ struct Child {
     job: tokio::task::Id,
     parent: Parent,
     binding: Binding,
-    backend: BackendId,
     cancel: watch::Sender<bool>,
     replies: mpsc::Sender<(AgentRequest, bool)>,
     activity: Arc<ChildActivity>,
@@ -270,7 +269,6 @@ impl Delegation {
                 job: job.id(),
                 parent: parent.clone(),
                 binding,
-                backend,
                 cancel: signal,
                 replies: reply,
                 activity,
@@ -580,7 +578,7 @@ impl Delegation {
             .context("The child cannot receive an answer")?;
         let (_, response) = self
             .interactions
-            .take_answer(Some(task), request, child.backend == BackendId::Pi)
+            .take_answer(Some(task), request)
             .filter(|(binding, _)| *binding == child.binding)
             .context("Decision is no longer pending for this child")?;
         permit.send((response, automatic));
@@ -588,7 +586,7 @@ impl Delegation {
     }
 
     pub fn answer(&mut self, request: &AgentRequest) -> Option<anyhow::Result<()>> {
-        let (binding, response) = self.interactions.take_answer(None, request, false)?;
+        let (binding, response) = self.interactions.take_answer(None, request)?;
         Some(
             self.children
                 .values()

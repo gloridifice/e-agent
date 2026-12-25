@@ -1,5 +1,9 @@
 use super::*;
-use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Revoker, Scope, Target};
+use e_runtime::{
+    agent::Question,
+    operation::{Attempt, DecisionKey, DecisionKind, Revoker, Scope, Target},
+    QuestionAnswer,
+};
 
 pub(super) const STALE_APPROVAL: &str = "Approval is no longer pending on this binding";
 pub(super) const STALE_CONFIRMATION: &str =
@@ -23,7 +27,43 @@ impl Drop for Answer {
     }
 }
 
+pub(super) struct FollowUpQuestion {
+    request_id: String,
+    session_id: String,
+    questions: Vec<Question>,
+}
+
 impl Actor {
+    pub(super) fn matches_follow_up(&self, session_id: &str, request_id: &str) -> bool {
+        self.follow_up_question
+            .as_ref()
+            .is_some_and(|q| q.request_id == request_id && q.session_id == session_id)
+    }
+
+    pub(super) async fn answer_follow_up(
+        &mut self,
+        owner: (u64, u64),
+        answers: Vec<QuestionAnswer>,
+    ) -> anyhow::Result<()> {
+        let pending = self.follow_up_question.as_ref().expect("matched question");
+        crate::questions::validate(&pending.questions, &answers)?;
+        let text = crate::questions::follow_up(&pending.questions, &answers);
+        self.submit_follow_up(text, owner).await?;
+        self.resolve_follow_up("answered")
+    }
+
+    pub(super) fn resolve_follow_up(&mut self, outcome: &str) -> anyhow::Result<()> {
+        if let Some(pending) = self.follow_up_question.take() {
+            self.broadcast(Update::Agent(AgentEvent::Interaction(
+                InteractionEvent::QuestionResolved {
+                    request_id: pending.request_id,
+                    outcome: outcome.into(),
+                },
+            )))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn invalidate_answer(&mut self, stopping: bool) {
         if let Some(review) = &self.review {
             if stopping && review.key.kind == DecisionKind::BackgroundTool {
@@ -70,9 +110,24 @@ impl Actor {
             InteractionEvent::Question {
                 request_id,
                 session_id,
-                ..
+                questions,
+                follow_up,
             } => {
                 ensure!(self.matches_session(session_id), "Invalid question session");
+                if *follow_up {
+                    ensure!(
+                        self.scheduler.foreground == Some(owner),
+                        "Unowned follow-up question"
+                    );
+                    self.withdraw_history_review("superseded");
+                    self.follow_up_question = Some(FollowUpQuestion {
+                        request_id: request_id.clone(),
+                        session_id: session_id.clone(),
+                        questions: questions.clone(),
+                    });
+                    self.broadcast(Update::Agent(AgentEvent::Interaction(event.clone())))?;
+                    return Ok(true);
+                }
                 (DecisionKind::Questions, request_id)
             }
             InteractionEvent::ApprovalWithdrawn { key } => {
@@ -287,6 +342,9 @@ impl Actor {
         };
         let answer = r.answer.take().unwrap();
         if !answer.automatic {
+            if r.key.kind == DecisionKind::Questions {
+                r.visible = false;
+            }
             self.broadcast(Update::Failure(reason.into()))?;
         } else if !answer.revoke.revoked()
             && matches!(&r.event,InteractionEvent::Approval{review:Some(details),..} if self.policy.broker().decide(details.automation.as_ref()).is_ok())

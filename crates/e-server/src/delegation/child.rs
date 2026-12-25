@@ -486,7 +486,8 @@ async fn execute(
     }
 
     let mut cancellation_deadline = None;
-    let mut turn = DetachedTurn::new(child.binding(), PROMPT, backend);
+    let mut prompt_operation = PROMPT;
+    let mut turn = DetachedTurn::new(child.binding(), prompt_operation, backend);
     let mut brief = Some(brief);
     let mut outcome = None;
     let mut answer = String::new();
@@ -499,6 +500,7 @@ async fn execute(
     let policy = crate::permissions::Policy::session(lease.id().as_str());
     let mut pending: Option<(DecisionKey, InteractionEvent)> = None;
     let mut answer_grant: Option<(OperationId, Arc<Revoker>, bool)> = None;
+    let mut waiting_for_follow_up = false;
     enum InputEvent {
         Native(Option<e_runtime::RuntimeEvent>),
         Reply(AgentRequest, bool),
@@ -536,7 +538,9 @@ async fn execute(
                         Fact::Refused(Refusal::Uncertain(e)) => {
                             return Ok(Outcome::uncertain(e.message))
                         }
-                        Fact::Refused(_) if key.operation == PROMPT && !turn.dispatched() => {
+                        Fact::Refused(_)
+                            if key.operation == prompt_operation && !turn.dispatched() =>
+                        {
                             return Ok(if *phase == State::Cancelling {
                                 Outcome(State::Cancelled, None, None)
                             } else {
@@ -652,7 +656,7 @@ async fn execute(
                             return Ok(Outcome::uncertain(error.message))
                         }
                         RuntimeEventKind::Retrying(active)
-                            if operation == Some(PROMPT) && *phase == State::Running =>
+                            if operation == Some(prompt_operation) && *phase == State::Running =>
                         {
                             activity.set_retry(active)
                         }
@@ -730,6 +734,11 @@ async fn execute(
                                 .context("Cannot report child refusal")?;
                         }
                         RuntimeEventKind::Agent(AgentEvent::Interaction(
+                            InteractionEvent::Question {
+                                follow_up: true, ..
+                            },
+                        )) => (), // Relay only after this turn settles.
+                        RuntimeEventKind::Agent(AgentEvent::Interaction(
                             interaction @ (InteractionEvent::Approval { .. }
                             | InteractionEvent::ApprovalWithdrawn { .. }
                             | InteractionEvent::Question { .. }
@@ -759,7 +768,7 @@ async fn execute(
                         RuntimeEventKind::CapturedTool { record, .. }
                         | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
                             record,
-                        ))) if operation == Some(PROMPT) => {
+                        ))) if operation == Some(prompt_operation) => {
                             observed.observe(
                                 &record.fact,
                                 &workspace,
@@ -829,8 +838,25 @@ async fn execute(
                         _ => {}
                     }
                 }
-                if complete {
-                    return Ok(finish(outcome.as_deref(), answer, *phase));
+                if complete && !waiting_for_follow_up {
+                    if let Some((
+                        _,
+                        interaction @ InteractionEvent::Question {
+                            follow_up: true, ..
+                        },
+                    )) = &pending
+                    {
+                        events
+                            .send(Box::new(ChildEvent {
+                                binding,
+                                interaction: interaction.clone(),
+                            }))
+                            .await
+                            .context("Cannot relay the child follow-up question")?;
+                        waiting_for_follow_up = true;
+                    } else {
+                        return Ok(finish(outcome.as_deref(), answer, *phase));
+                    }
                 }
                 continue;
             }
@@ -843,6 +869,31 @@ async fn execute(
                 }
                 reply_op += 1;
                 let operation = OperationId(reply_op);
+                if waiting_for_follow_up {
+                    let (
+                        InteractionEvent::Question { questions, .. },
+                        AgentRequest::AnswerQuestions { answers, .. },
+                    ) = (interaction, &reply)
+                    else {
+                        return Ok(Outcome::failed("Child questions cancelled"));
+                    };
+                    let text = crate::questions::follow_up(questions, answers);
+                    send.try_send(CommandEnvelope {
+                        operation,
+                        command: RuntimeCommand::Agent(AgentRequest::Input {
+                            prompt: PromptInput::text(text.clone()),
+                        }),
+                    })
+                    .context("Could not submit child answers")?;
+                    turn.next_prompt(operation, backend);
+                    prompt_operation = operation;
+                    brief = Some(text);
+                    waiting_for_follow_up = false;
+                    pending = None;
+                    outcome = None;
+                    answer.clear();
+                    continue;
+                }
                 let (revoke, auth) =
                     Revoker::issue(binding, operation, Scope::Decision(key.clone()));
                 let revoke = Arc::new(revoke);
@@ -899,6 +950,9 @@ async fn execute(
                 answer_grant = Some((operation, revoke, automatic));
                 continue;
             }
+            InputEvent::Cancel if waiting_for_follow_up => {
+                return Ok(Outcome(State::Cancelled, None, None))
+            }
             InputEvent::Cancel => {}
         }
         if let Some((_, revoke, _)) = answer_grant.take() {
@@ -912,7 +966,10 @@ async fn execute(
         cancellation_deadline =
             Some(timing::stop_observation_budget(backend, Instant::now()).deadline());
         if send
-            .try_interrupt(INTERRUPT, e_runtime::operation::Target::Prompt(PROMPT))
+            .try_interrupt(
+                INTERRUPT,
+                e_runtime::operation::Target::Prompt(prompt_operation),
+            )
             .is_err()
         {
             return Ok(Outcome::uncertain("Could not send the child interrupt"));

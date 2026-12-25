@@ -10,7 +10,7 @@ use std::path::Path;
 
 fn items(t: &mut Transcript) -> Vec<Item> {
     let mut rows = Vec::new();
-    Index::default().apply(&mut rows, t.publish(Vec::new(), true));
+    Index::default().apply(&mut rows, t.publish(true));
     rows
 }
 

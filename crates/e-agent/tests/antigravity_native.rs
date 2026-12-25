@@ -45,6 +45,8 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+    } else if std::env::args().nth(1).as_deref() == Some("follow-up-questions") {
+        check_follow_up_questions().await;
     } else if std::env::args().nth(1).as_deref() == Some("streamed-text") {
         let case = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
         check_streamed_text(shared::STREAM_CASES[case]).await;
@@ -71,6 +73,7 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(25), shared::sharing())
             .await
             .expect("shared Antigravity scenario timed out");
+        check_follow_up_questions().await;
         let [stop, deadline, tool] = shared::STREAM_CASES;
         tokio::join!(
             check_streamed_text(stop),
@@ -79,6 +82,12 @@ async fn main() {
         );
         managed::check().await;
     }
+}
+
+async fn check_follow_up_questions() {
+    tokio::time::timeout(Duration::from_secs(25), shared::follow_up_questions())
+        .await
+        .expect("Antigravity follow-up question scenario timed out");
 }
 
 async fn check_streamed_text(case: &str) {

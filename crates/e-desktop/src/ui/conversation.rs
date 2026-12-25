@@ -67,6 +67,7 @@ pub(super) fn selection_pane(
 
 mod pane;
 mod panels;
+pub(crate) mod questions;
 mod queue;
 mod scrollbar;
 pub(super) use scrollbar::ThumbDrag;
@@ -142,7 +143,7 @@ impl Desktop {
                 voice: self.voice.preview(k),
                 active: self.composer_activity.is_active(k),
             };
-            let transcript = chat(frame, c, chat_width, deck, composer, w, cx);
+            let transcript = chat(frame, c, size(chat_width, rect.h), deck, composer, w, cx);
             let bar = scrollbar::overlay(k, c, held, w, cx);
             let ty = typography::current(cx);
             let pane = div()
@@ -348,7 +349,7 @@ fn transcript_frame(
 fn chat(
     transcript: content::TranscriptFrame,
     c: &mut Chat,
-    width: f32,
+    pane: Size<f32>,
     deck: Deck,
     composer: ComposerFrame,
     w: &mut Window,
@@ -370,7 +371,8 @@ fn chat(
     let frame = ChatFrame {
         composer,
         k,
-        width,
+        width: pane.width,
+        height: pane.height,
         deck,
         transcript,
         visible_heights: Default::default(),
@@ -412,7 +414,7 @@ fn chat(
             cx.notify();
         }));
     let inset = f32::from(content::activity_text_inset(cx));
-    let gallery_width = (width.min(920.) - 2. * chat_inset(width) - inset).max(1.);
+    let gallery_width = (pane.width.min(920.) - 2. * chat_inset(pane.width) - inset).max(1.);
     if c.gallery.width != gallery_width {
         c.gallery.width = gallery_width;
         c.gallery.heights.clear();
@@ -868,6 +870,7 @@ struct ChatFrame {
     transcript: content::TranscriptFrame,
     k: Key,
     width: f32,
+    height: f32,
     deck: Deck,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
@@ -1049,6 +1052,7 @@ impl ChatFrame {
             stack = stack.child(recovery);
         }
         if !transcript.responding
+            && !c.has_questions()
             && c.session.status == Status::Blocked
             && c.session.recovery == Default::default()
         {
@@ -1089,6 +1093,7 @@ impl ChatFrame {
                 .gap(px(6.))
                 .children(queue::strip(k, c, w, cx))
                 .children(child_rows(k, c, &transcript.callbacks, w, cx))
+                .children(questions::panel(k, c, size(width, self.height), w, cx))
                 .child(if c.session.observing() {
                     takeover_bar(k, &c.session.takeover, w, cx)
                 } else {
@@ -1450,7 +1455,8 @@ fn composer(
     let editor = c.composer.editor.as_ref().unwrap();
     let busy = c.session.status == Status::Working && c.session.controller;
     let voice_blocks_send = voice.is_some() && !busy;
-    let sendable = !voice_blocks_send && c.send_blocker().is_none();
+    let send_blocker = c.send_blocker();
+    let sendable = !voice_blocks_send && send_blocker.is_none();
     let route = c.route();
     let model = route.model.as_ref().map_or_else(
         || route.backend.display_name().to_owned(),
@@ -1552,7 +1558,7 @@ fn composer(
             .opacity(opacity)
             .child(glyph(g, 18.))
     };
-    let send_color = mix(colors.activity_detail, colors.accent, emphasis)
+    let send_color = mix(colors.activity_detail, colors.accent, emphasis * enabled)
         .blend(mix(colors.accent, colors.error, 0.35).opacity(t));
     let tools = row()
         .mx(px(TOOL_INSET) - size.input_px())
@@ -1609,6 +1615,11 @@ fn composer(
         )
         .child(
             send.relative()
+                .when_some(send_blocker.filter(|_| !busy), |button, reason| {
+                    button
+                        .aria_label(reason)
+                        .tooltip(e_native_ui::components::tooltip(reason))
+                })
                 .when(voice_blocks_send, |button| {
                     button.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 })
@@ -1713,7 +1724,20 @@ fn composer(
                     }),
                 ),
             editor,
-            voice.map_or_else(|| c.composer.composer_hint.clone(), |v| v.label.clone()),
+            voice.map_or_else(
+                || {
+                    if c.has_questions() {
+                        tr(
+                            "可先写草稿，提交回答后再发送",
+                            "Draft a message; send after answering",
+                        )
+                        .into()
+                    } else {
+                        c.composer.composer_hint.clone()
+                    }
+                },
+                |v| v.label.clone(),
+            ),
             size,
             cx,
             |textarea| {

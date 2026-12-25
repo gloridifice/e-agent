@@ -213,6 +213,7 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
                         header: None,
                         options: None,
                         multi_select: false,
+                        allow_other: false,
                     }],
                 },
             }],
