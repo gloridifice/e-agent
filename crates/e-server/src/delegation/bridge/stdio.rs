@@ -80,8 +80,10 @@ pub(crate) async fn run() -> io::Result<()> {
         } else {
             // A raw history page can wait for an independent controller review.
             let limit = if packet["method"] == "tools/call"
-                && packet["params"]["name"] == "e_history_read"
-            {
+                && matches!(
+                    packet["params"]["name"].as_str(),
+                    Some("e_history_read" | "e_session_read")
+                ) {
                 std::time::Duration::from_secs(60)
             } else {
                 IO_LIMIT

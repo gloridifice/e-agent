@@ -58,6 +58,18 @@ pub enum Action {
     ResolveModelAlias {
         letter: char,
     },
+    SessionList(crate::storage::observation::List),
+    SessionStatus {
+        conversation_id: crate::storage::ConversationId,
+    },
+    SessionSearch {
+        conversation_id: crate::storage::ConversationId,
+        search: crate::storage::context::Search,
+    },
+    SessionRead {
+        conversation_id: crate::storage::ConversationId,
+        read: crate::storage::context::Read,
+    },
     HistorySearch(crate::storage::context::Search),
     HistoryRead(crate::storage::context::Read),
     Command {
@@ -321,7 +333,13 @@ async fn serve(
                 ..
             }) => Response::error(403, "Use the native companion alias lookup"),
             Ok(Call {
-                action: Action::HistorySearch(_) | Action::HistoryRead(_),
+                action:
+                    Action::HistorySearch(_)
+                    | Action::HistoryRead(_)
+                    | Action::SessionList(_)
+                    | Action::SessionStatus { .. }
+                    | Action::SessionSearch { .. }
+                    | Action::SessionRead { .. },
                 ..
             }) if scope != Scope::SharedPi => {
                 Response::error(403, "History tools require a shared conversation binding")

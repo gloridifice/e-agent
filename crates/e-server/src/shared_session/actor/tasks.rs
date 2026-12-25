@@ -715,6 +715,23 @@ impl Actor {
             let _ = reply.send(Response::run_pending());
             return;
         }
+        if matches!(
+            action,
+            Action::SessionList(_)
+                | Action::SessionStatus { .. }
+                | Action::SessionSearch { .. }
+                | Action::SessionRead { .. }
+        ) && !self
+            .subscriptions
+            .live_owner()
+            .is_some_and(|(client, _)| !self.subscriptions.remote(client))
+        {
+            let _ = reply.send(Response::error(
+                403,
+                "Cross-session observation requires a live local controller",
+            ));
+            return;
+        }
         if !matches!(action, Action::Receipt { .. } | Action::RefreshAliases)
             && self.tasks.active_callback().is_some()
             && self
@@ -737,6 +754,23 @@ impl Actor {
             return;
         }
         let action = match action {
+            Action::SessionRead {
+                conversation_id,
+                read,
+            } if read.grant.is_some()
+                || matches!(
+                    read.field,
+                    Some(
+                        crate::storage::context::Field::Arguments
+                            | crate::storage::context::Field::Result
+                    )
+                ) =>
+            {
+                self.history_snapshot_request(&parent, Some(conversation_id), read, reply)
+                    .await;
+                return;
+            }
+
             Action::HistoryRead(read)
                 if read.grant.is_some()
                     || matches!(
@@ -747,7 +781,8 @@ impl Actor {
                         )
                     ) =>
             {
-                self.history_snapshot_request(&parent, read, reply).await;
+                self.history_snapshot_request(&parent, None, read, reply)
+                    .await;
                 return;
             }
             action => action,
@@ -775,6 +810,34 @@ impl Actor {
     ) -> anyhow::Result<Value> {
         let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
+            Action::SessionList(list) => Ok(crate::storage::Inspection::new(Some(
+                self.store.root.clone(),
+            ))
+            .session_list(
+                self.id.clone(),
+                self.cwd.to_string_lossy().into_owned(),
+                list,
+            )
+            .await?),
+            Action::SessionStatus { conversation_id } => {
+                self.observe_session(conversation_id).await
+            }
+            Action::SessionSearch {
+                conversation_id,
+                search,
+            } => Ok(
+                crate::storage::Inspection::new(Some(self.store.root.clone()))
+                    .session_search(conversation_id, search)
+                    .await?,
+            ),
+            Action::SessionRead {
+                conversation_id,
+                read,
+            } => Ok(
+                crate::storage::Inspection::new(Some(self.store.root.clone()))
+                    .session_read(conversation_id, read)
+                    .await?,
+            ),
             Action::ResolveModelAlias { letter } => {
                 ensure!(
                     matches!(caller, Caller::Mcp),
@@ -825,6 +888,12 @@ impl Actor {
                 }
                 result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
                 result["history"] = json!(["e_history_search", "e_history_read"]);
+                result["observation"] = json!([
+                    "e_session_list",
+                    "e_session_status",
+                    "e_session_search",
+                    "e_session_read"
+                ]);
                 result["model_alias"] = json!("resolve_model_alias");
                 Ok(result)
             }

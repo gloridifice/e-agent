@@ -1,3 +1,4 @@
+import { companion } from './pi_companion_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -28,11 +29,11 @@ test('Pi returns before native Bash finishes and forwards cancellation and outpu
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'b'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_SCOPE = 'shared-parent';
   process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi","codex"]';
-  const { registerManagedDelegation } = await import('../../adapters/e-adapter-pi/src/subagents.mjs');
+  const { registerManagedDelegation } = await companion(t);
   const tools = new Map();
   registerManagedDelegation({ registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {}, on() {} });
   const ctx = {
-    sessionManager: { getSessionFile: () => 'owner' },
+    sessionManager: { getSessionFile: () => 'owner', getSessionId: () => 'owner' },
     tools: [{ name: 'bash' }],
     async executeTool(name, args, { signal }) {
       native.resolve({ name, args, signal });

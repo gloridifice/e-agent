@@ -369,38 +369,9 @@ impl Conversation {
     pub async fn agent_history_search(&self, binding: BindingId, search: Search) -> Result<Value> {
         self.request(move |db, id| {
             let current = current_history(&db.sql, id, &binding)?;
-            let through = sequence(search.through)?.unwrap_or(current.0);
-            let after = sequence(search.after)?.unwrap_or(0);
-            let before = sequence(search.before)?;
-            let limit = search.limit.unwrap_or(20);
-            if through > current.0 || !(1..=PAGE).contains(&limit)
-                || search.shell.as_deref().is_some_and(|s| !e_runtime::tool_observation::safe_shell(s))
-                || [&search.keyword, &search.tool, &search.status, &search.agent].into_iter()
-                    .flatten().any(|text| text.is_empty() || text.len() > 512)
-            {
-                return Err(Error::Invalid("invalid history search bound or filter"));
-            }
-            let descending = !matches!(search.order, Some(Order::Asc));
-            let order = if descending { "DESC" } else { "ASC" };
-            let kind = search.kind.map(ContextKind::name);
-            let mut query = db.sql.prepare(&format!("{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,operation,shell FROM history
-                 WHERE seq > ?2 AND seq <= ?3 AND (?4 IS NULL OR seq < ?4)
-                   AND (?5 IS NULL OR kind = ?5) AND (?6 IS NULL OR tool = ?6 COLLATE NOCASE)
-                   AND (?7 IS NULL OR status = ?7 COLLATE NOCASE) AND (?8 IS NULL OR agent = ?8 COLLATE NOCASE)
-                   AND (?9 IS NULL OR instr(lower(text), lower(?9)) > 0)
-                   AND (?10 IS NULL OR operation = ?10) AND (?11 IS NULL OR shell = ?11)
-                 ORDER BY seq {order} LIMIT ?12"))?;
-            let mut results = query.query_map(params![id, after, through, before, kind, search.tool, search.status, search.agent, search.keyword, search.operation.map(|op|op.key()), search.shell, limit + 1], entry)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let next = if results.len() > limit as usize {
-                results.pop();
-                let seq = results.last().expect("positive limit").sequence;
-                Some(if descending { json!({"through": through, "before": seq, "after": search.after}) }
-                    else { json!({"through": through, "after": seq, "before": search.before}) })
-            } else { None };
-            Ok(json!({"through": through, "records": results, "next": next}))
-        }).await
+            query_agent_history_search(db, id, search, current)
+        })
+        .await
     }
 
     pub async fn history_snapshot(
@@ -411,59 +382,15 @@ impl Conversation {
     ) -> Result<Option<SnapshotField>> {
         self.request(move |db, id| {
             current_history(&db.sql, id, &binding)?;
-            let mut query = db.sql.prepare(&format!("{SOURCE} SELECT seq,id,agent,kind,tool,status,preview,operation,shell FROM history WHERE id = ?2 AND kind = 'tool_summary'"))?;
-            let (record, preview) = query.query_row(params![id, record], |row| Ok((entry(row)?, row.get::<_, Option<String>>(6)?)))
-                .optional()?.ok_or(Error::Missing("Tool history record unavailable in this conversation"))?;
-            let Some(mut snapshot) = snapshot(preview.as_deref(), id) else { return Ok(None) };
-            match field {
-                Field::Arguments if snapshot.call.is_some() || snapshot.raw_call.is_some() => snapshot.result = None,
-                Field::Result if snapshot.result.is_some() => {
-                    snapshot.call = None;
-                    snapshot.raw_call = None;
-                }
-                _ => return Ok(None),
-            }
-            Ok(Some(SnapshotField { record, snapshot }))
-        }).await
+            query_history_snapshot(db, id, record, field)
+        })
+        .await
     }
 
     pub async fn agent_history_read(&self, binding: BindingId, read: Read) -> Result<Value> {
         self.request(move |db, id| {
             current_history(&db.sql, id, &binding)?;
-            let mut query = db.sql.prepare(&format!(
-                "{SOURCE}
-                SELECT seq,id,agent,kind,tool,status,text,preview,operation,shell FROM history WHERE id = ?2"
-            ))?;
-            let (entry, text, preview) = query
-                .query_row(params![id, read.id], |row| {
-                    Ok((
-                        entry(row)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })
-                .optional()?
-                .ok_or(Error::Missing(
-                    "history record unavailable in this conversation",
-                ))?;
-            let field = read.field.unwrap_or(Field::Message);
-            let user = entry.kind == "user";
-            let mut response = json!({"record": entry});
-            if matches!(field, Field::Message | Field::All) {
-                let text = if user { e_runtime::reply_citations::provider_text(&text) } else { std::borrow::Cow::Borrowed(text.as_str()) };
-                response["message"] = history_page(&text, read.offset.unwrap_or(0), read.bytes)?.0;
-            }
-            if !matches!(field, Field::Message) {
-                let snapshot = snapshot(preview.as_deref(), id);
-                let status = |linked| if linked { "permission_required" } else { "unavailable" };
-                if matches!(field, Field::Arguments | Field::All) {
-                    response["arguments"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.call.is_some() || s.raw_call.is_some()))});
-                }
-                if matches!(field, Field::Result | Field::All) {
-                    response["result"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.result.is_some()))});
-                }
-            }
-            Ok(response)
+            query_agent_history_read(db, id, read)
         })
         .await
     }
@@ -494,4 +421,154 @@ fn current_history(
     found
         .map(Watermark)
         .ok_or(Error::Conflict("history binding is no longer active"))
+}
+
+pub(super) fn query_agent_history_search(
+    db: &super::db::Database,
+    id: &ConversationId,
+    search: Search,
+    current: Watermark,
+) -> Result<Value> {
+    let through = sequence(search.through)?.unwrap_or(current.0);
+    let after = sequence(search.after)?.unwrap_or(0);
+    let before = sequence(search.before)?;
+    let limit = search.limit.unwrap_or(20);
+    if through > current.0
+        || !(1..=PAGE).contains(&limit)
+        || search
+            .shell
+            .as_deref()
+            .is_some_and(|s| !e_runtime::tool_observation::safe_shell(s))
+        || [&search.keyword, &search.tool, &search.status, &search.agent]
+            .into_iter()
+            .flatten()
+            .any(|text| text.is_empty() || text.len() > 512)
+    {
+        return Err(Error::Invalid("invalid history search bound or filter"));
+    }
+    let descending = !matches!(search.order, Some(Order::Asc));
+    let order = if descending { "DESC" } else { "ASC" };
+    let kind = search.kind.map(ContextKind::name);
+    let mut query = db.sql.prepare(&format!("{SOURCE}
+                SELECT seq,id,agent,kind,tool,status,operation,shell FROM history
+                 WHERE seq > ?2 AND seq <= ?3 AND (?4 IS NULL OR seq < ?4)
+                   AND (?5 IS NULL OR kind = ?5) AND (?6 IS NULL OR tool = ?6 COLLATE NOCASE)
+                   AND (?7 IS NULL OR status = ?7 COLLATE NOCASE) AND (?8 IS NULL OR agent = ?8 COLLATE NOCASE)
+                   AND (?9 IS NULL OR instr(lower(text), lower(?9)) > 0)
+                   AND (?10 IS NULL OR operation = ?10) AND (?11 IS NULL OR shell = ?11)
+                 ORDER BY seq {order} LIMIT ?12"))?;
+    let mut results = query
+        .query_map(
+            params![
+                id,
+                after,
+                through,
+                before,
+                kind,
+                search.tool,
+                search.status,
+                search.agent,
+                search.keyword,
+                search.operation.map(|op| op.key()),
+                search.shell,
+                limit + 1
+            ],
+            entry,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let next = if results.len() > limit as usize {
+        results.pop();
+        let seq = results.last().expect("positive limit").sequence;
+        Some(if descending {
+            json!({"through": through, "before": seq, "after": search.after})
+        } else {
+            json!({"through": through, "after": seq, "before": search.before})
+        })
+    } else {
+        None
+    };
+    Ok(json!({"through": through, "records": results, "next": next}))
+}
+
+pub(super) fn query_history_snapshot(
+    db: &super::db::Database,
+    id: &ConversationId,
+    record: RecordId,
+    field: Field,
+) -> Result<Option<SnapshotField>> {
+    let mut query = db.sql.prepare(&format!("{SOURCE} SELECT seq,id,agent,kind,tool,status,preview,operation,shell FROM history WHERE id = ?2 AND kind = 'tool_summary'"))?;
+    let (record, preview) = query
+        .query_row(params![id, record], |row| {
+            Ok((entry(row)?, row.get::<_, Option<String>>(6)?))
+        })
+        .optional()?
+        .ok_or(Error::Missing(
+            "Tool history record unavailable in this conversation",
+        ))?;
+    let Some(mut snapshot) = snapshot(preview.as_deref(), id) else {
+        return Ok(None);
+    };
+    match field {
+        Field::Arguments if snapshot.call.is_some() || snapshot.raw_call.is_some() => {
+            snapshot.result = None
+        }
+        Field::Result if snapshot.result.is_some() => {
+            snapshot.call = None;
+            snapshot.raw_call = None;
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(SnapshotField { record, snapshot }))
+}
+
+pub(super) fn query_agent_history_read(
+    db: &super::db::Database,
+    id: &ConversationId,
+    read: Read,
+) -> Result<Value> {
+    let mut query = db.sql.prepare(&format!(
+                "{SOURCE}
+                SELECT seq,id,agent,kind,tool,status,text,preview,operation,shell FROM history WHERE id = ?2"
+            ))?;
+    let (entry, text, preview) = query
+        .query_row(params![id, read.id], |row| {
+            Ok((
+                entry(row)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })
+        .optional()?
+        .ok_or(Error::Missing(
+            "history record unavailable in this conversation",
+        ))?;
+    let field = read.field.unwrap_or(Field::Message);
+    let user = entry.kind == "user";
+    let mut response = json!({"record": entry});
+    if matches!(field, Field::Message | Field::All) {
+        let text = if user {
+            e_runtime::reply_citations::provider_text(&text)
+        } else {
+            std::borrow::Cow::Borrowed(text.as_str())
+        };
+        response["message"] = history_page(&text, read.offset.unwrap_or(0), read.bytes)?.0;
+    }
+    if !matches!(field, Field::Message) {
+        let snapshot = snapshot(preview.as_deref(), id);
+        let status = |linked| {
+            if linked {
+                "permission_required"
+            } else {
+                "unavailable"
+            }
+        };
+        if matches!(field, Field::Arguments | Field::All) {
+            response["arguments"] = json!({"status": status(snapshot.as_ref().is_some_and(|s| s.call.is_some() || s.raw_call.is_some()))});
+        }
+        if matches!(field, Field::Result | Field::All) {
+            response["result"] =
+                json!({"status": status(snapshot.as_ref().is_some_and(|s| s.result.is_some()))});
+        }
+    }
+    Ok(response)
 }

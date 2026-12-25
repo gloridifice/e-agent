@@ -19,7 +19,13 @@ const ACCESS_TIME: Duration = Duration::from_secs(45);
 pub(super) struct Access {
     pending: Option<Pending>,
     pager: Option<Pager>,
-    reviewed: Option<(RunId, Vec<(RecordId, Field)>)>,
+    reviewed: Option<(RunId, Vec<ReviewedField>)>,
+}
+
+struct ReviewedField {
+    conversation: ConversationId,
+    record: RecordId,
+    field: Field,
 }
 
 struct Scope {
@@ -28,6 +34,7 @@ struct Scope {
     stored: crate::storage::BindingId,
     run: RunId,
     record: RecordId,
+    conversation: ConversationId,
     field: Field,
     expires: Instant,
 }
@@ -110,11 +117,12 @@ impl Actor {
     pub(super) async fn history_snapshot_request(
         &mut self,
         parent: &Parent,
+        target: Option<ConversationId>,
         read: Read,
         reply: oneshot::Sender<Response>,
     ) {
         self.expire_history_access();
-        match self.prepare_history_read(parent, read).await {
+        match self.prepare_history_read(parent, target, read).await {
             Ok(ReadAction::Reply(value)) => {
                 let _ = reply.send(Response::ok(value));
             }
@@ -145,8 +153,10 @@ impl Actor {
     async fn prepare_history_read(
         &mut self,
         parent: &Parent,
+        target: Option<ConversationId>,
         read: Read,
     ) -> anyhow::Result<ReadAction> {
+        let conversation = target.clone().unwrap_or_else(|| self.id.clone());
         let field = read
             .field
             .filter(|f| matches!(f, Field::Arguments | Field::Result))
@@ -160,6 +170,7 @@ impl Actor {
                 .filter(|p| {
                     p.scope.stored == parent.binding
                         && parent.run.as_ref() == Some(&p.scope.run)
+                        && p.scope.conversation == conversation
                         && p.scope.record == read.id
                         && p.scope.field == field
                         && p.next == offset
@@ -184,10 +195,16 @@ impl Actor {
             return Ok(ReadAction::Reply(field_status(field, "permission_busy")));
         }
         let lease = self.lease.as_ref().context("Missing conversation lease")?;
-        let Some(source) = lease
-            .history_snapshot(parent.binding.clone(), read.id.clone(), field)
-            .await?
-        else {
+        let source = if let Some(target) = target {
+            crate::storage::Inspection::new(Some(self.store.root.clone()))
+                .session_snapshot(target, read.id.clone(), field)
+                .await?
+        } else {
+            lease
+                .history_snapshot(parent.binding.clone(), read.id.clone(), field)
+                .await?
+        };
+        let Some(source) = source else {
             return Ok(ReadAction::Reply(field_status(field, "unavailable")));
         };
         let Some(owner) = self
@@ -211,19 +228,26 @@ impl Actor {
         }
         let (_, fields) = reviewed.as_mut().expect("current run");
         if fields.len() >= 32
-            || fields
-                .iter()
-                .any(|(record, seen)| record == &read.id && *seen == field)
+            || fields.iter().any(|reviewed| {
+                reviewed.conversation == conversation
+                    && reviewed.record == read.id
+                    && reviewed.field == field
+            })
         {
             return Ok(ReadAction::Reply(field_status(field, "permission_spent")));
         }
-        fields.push((read.id.clone(), field));
+        fields.push(ReviewedField {
+            conversation: conversation.clone(),
+            record: read.id.clone(),
+            field,
+        });
         let scope = Scope {
             owner,
             binding,
             stored: parent.binding.clone(),
             run,
             record: read.id,
+            conversation,
             field,
             expires: Instant::now() + ACCESS_TIME,
         };
@@ -244,6 +268,10 @@ impl Actor {
             action: ApprovalAction::Permission,
             scope: ApprovalScope::Once,
             fields: vec![
+                ApprovalField {
+                    label: "Source conversation".into(),
+                    value: request.scope.conversation.as_str().into(),
+                },
                 ApprovalField {
                     label: "Conversation record".into(),
                     value: request.scope.record.as_str().into(),
@@ -333,7 +361,7 @@ impl Actor {
             bytes,
         } = request;
         let root = self.store.root.clone();
-        let conversation = self.id.as_str().to_owned();
+        let conversation = scope.conversation.as_str().to_owned();
         let field = scope.field;
         let snapshot = source.snapshot;
         let payload = tokio::task::spawn_blocking(move || {

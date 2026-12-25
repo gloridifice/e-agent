@@ -140,6 +140,13 @@ impl Scheduler {
             .find_map(|(id, owner)| (*id == submission).then_some(*owner))
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|entry| Some(entry.id) != self.discarded)
+            .count()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }

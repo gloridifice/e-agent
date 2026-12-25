@@ -60,8 +60,10 @@ async fn conversation(
 async fn install(actor: &mut Actor, cleanup: Result<(), RuntimeError>) -> anyhow::Result<Peer> {
     let (observed, commands) = mpsc::channel(8);
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let (idle, idle_rx) = watch::channel(true);
     let worker = spawn_dispatch_runtime(actor.allocate_binding()?, |mut endpoint| async move {
         let _ = tx.send(endpoint.events.clone());
+        let _idle = idle;
         loop {
             let command = tokio::select! {
                 _ = endpoint.shutdown.wait_for(|stop| *stop) => return cleanup,
@@ -74,7 +76,10 @@ async fn install(actor: &mut Actor, cleanup: Result<(), RuntimeError>) -> anyhow
                 .expect("test observes dispatch");
         }
     });
-    actor.bindings.install(worker, None).await?;
+    actor
+        .bindings
+        .install(worker, (actor.backend == BackendId::Pi).then_some(idle_rx))
+        .await?;
     Ok(Peer {
         commands,
         events: rx.await?,
@@ -1012,3 +1017,5 @@ async fn force_end_releases_only_verified_cleanup_and_does_not_settle_delivery(
     }
     Ok(())
 }
+
+mod observation;

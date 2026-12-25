@@ -1,3 +1,4 @@
+import { companion } from './pi_companion_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
@@ -28,7 +29,7 @@ async function deliver(t, delivery) {
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'c'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi"]';
-  const { registerManagedDelegation } = await import(`../../adapters/e-adapter-pi/src/subagents.mjs?${delivery.task_id}`);
+  const { registerManagedDelegation } = await companion(t, delivery.task_id);
   const hooks = {};
   const ctx = { sessionManager: { getSessionFile: () => 'session' } };
   registerManagedDelegation({

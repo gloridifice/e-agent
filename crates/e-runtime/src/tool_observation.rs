@@ -303,14 +303,21 @@ pub enum ToolCall {
 }
 
 pub fn is_history_tool_name(name: &str) -> bool {
-    ["e_history_search", "e_history_read"]
-        .into_iter()
-        .any(|tool| {
-            name == tool
-                || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
-                    .into_iter()
-                    .any(|prefix| name.strip_prefix(prefix) == Some(tool))
-        })
+    [
+        "e_history_search",
+        "e_history_read",
+        "e_session_list",
+        "e_session_status",
+        "e_session_search",
+        "e_session_read",
+    ]
+    .into_iter()
+    .any(|tool| {
+        name == tool
+            || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
+                .into_iter()
+                .any(|prefix| name.strip_prefix(prefix) == Some(tool))
+    })
 }
 
 impl ToolCall {

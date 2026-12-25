@@ -10,19 +10,48 @@ use crate::storage::ConversationId;
 
 use super::{closed, Registry, WRITE_TIMEOUT};
 
-pub(super) type Current = watch::Receiver<Option<FrontendPresence>>;
+pub(super) struct Current {
+    frontend: watch::Receiver<Option<FrontendPresence>>,
+    observation: std::sync::Arc<std::sync::RwLock<serde_json::Value>>,
+}
+impl Current {
+    pub(super) fn frontend(&self) -> Option<FrontendPresence> {
+        *self.frontend.borrow()
+    }
+
+    pub(super) fn observed(&self) -> Option<serde_json::Value> {
+        self.frontend()?;
+        Some(self.observation.read().unwrap().clone())
+    }
+}
 
 pub(super) struct Publisher {
     current: watch::Sender<Option<FrontendPresence>>,
+    observation: std::sync::Arc<std::sync::RwLock<serde_json::Value>>,
     changed: watch::Sender<()>,
 }
 
 pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
     let (current, receiver) = watch::channel(None);
-    (Publisher { current, changed }, receiver)
+    let observation = std::sync::Arc::new(std::sync::RwLock::new(serde_json::Value::Null));
+    (
+        Publisher {
+            current,
+            changed,
+            observation: observation.clone(),
+        },
+        Current {
+            frontend: receiver,
+            observation,
+        },
+    )
 }
 
 impl Publisher {
+    pub(super) fn observe(&self, value: serde_json::Value) {
+        *self.observation.write().unwrap() = value;
+    }
+
     pub(super) fn publish(&self, presence: Option<FrontendPresence>) {
         if self.current.send_if_modified(|current| {
             let changed = *current != presence;
@@ -94,7 +123,7 @@ fn snapshot(registry: &Registry, ids: &[ConversationId]) -> PresenceSnapshot {
         .iter()
         .filter_map(|id| {
             let session = sessions.entries.get(id)?;
-            let presence = (*session.presence.borrow())?;
+            let presence = session.presence.frontend()?;
             Some((id.as_str().to_owned(), presence))
         })
         .collect();

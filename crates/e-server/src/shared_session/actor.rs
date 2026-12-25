@@ -47,6 +47,7 @@ mod checkpoint;
 mod controls;
 mod eligibility;
 mod history_access;
+mod observation;
 #[cfg(feature = "lan")]
 use super::ResourceAccess;
 mod mcp;
@@ -205,6 +206,7 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
+        presence.observe(actor.observation());
         presence.publish(
             actor
                 .lease

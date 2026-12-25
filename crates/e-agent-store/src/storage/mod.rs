@@ -1,6 +1,7 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
 mod access;
 mod config_edit;
+pub mod observation;
 pub use config_edit::ConfigEdit;
 pub mod context;
 pub use context::{ContextKind, ContextMessage, ContextQuery, ContextRange};

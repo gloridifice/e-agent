@@ -1002,9 +1002,6 @@ impl LiveTranscript {
 
     pub(crate) fn is_history_tool_event(&mut self, event: &e_runtime::RuntimeEventKind) -> bool {
         use e_runtime::RuntimeEventKind;
-        if self.backend == BackendId::Dsh {
-            return false;
-        }
         let record = match event {
             RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
             | RuntimeEventKind::CapturedTool { record, .. } => record,
