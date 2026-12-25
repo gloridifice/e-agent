@@ -1098,6 +1098,37 @@ impl<P: Protocol> Ledger<P> {
             local: None,
         })
     }
+    fn display_notice(
+        &mut self,
+        namespace: String,
+        kind: Option<String>,
+        summary: String,
+    ) -> Result<()> {
+        use e_runtime::agent::{AgentEvent, TimelineEvent, TimelineFact, TimelineRecord};
+        // Leave room for operation evidence even if an extension floods the stream.
+        if !self.out.room::<P>(Lane::Ordinary) || summary.trim().is_empty() {
+            return Ok(());
+        }
+        let fact = Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+            TimelineEvent::Append(TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact: TimelineFact::Custom {
+                    namespace,
+                    kind,
+                    summary: Some(summary),
+                },
+            }),
+        )));
+        if P::bytes(&fact) > P::MAX_RECEIPT {
+            return Ok(());
+        }
+        self.out
+            .push::<P>(vec![Projection { key: None, fact }], &[])
+    }
+
     fn reduce(
         &mut self,
         shared: &Shared<P>,
@@ -1130,6 +1161,14 @@ impl<P: Protocol> Ledger<P> {
             Incoming::Notification(keys, msg) | Incoming::Reverse(keys, msg) => {
                 let (slot, f) = routes.resolve(&keys)?;
                 (slot, f, Cause::Native, msg)
+            }
+            Incoming::DisplayNotice {
+                namespace,
+                kind,
+                summary,
+            } => {
+                self.display_notice(namespace, kind, summary)?;
+                return Ok(vec![]);
             }
         };
         if notification

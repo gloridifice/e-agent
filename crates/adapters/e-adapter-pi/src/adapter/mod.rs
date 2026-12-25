@@ -74,6 +74,7 @@ pub struct PiAdapter {
     pending_tool_result_messages: HashSet<String>,
     preparing_tools: HashMap<u64, tool::PreparingTool>,
     extension_ui: HashMap<String, PendingExtensionUi>,
+    notices: notice::Notices,
     pub(crate) shared_extension_ui: bool,
 }
 
@@ -131,6 +132,7 @@ impl PiAdapter {
             pending_tool_result_messages: HashSet::new(),
             preparing_tools: HashMap::new(),
             extension_ui: HashMap::new(),
+            notices: notice::Notices::default(),
             shared_extension_ui: false,
         }
     }
@@ -303,9 +305,21 @@ impl PiAdapter {
                 }))
             }
             "queue_update" => queue::update(self, &record),
-            "agent_end" | "message_start" | "tool_execution_update" => AdapterOutput::default(),
-            _ => AdapterOutput::default(),
+            "agent_end"
+            | "message_start"
+            | "tool_execution_update"
+            | "entry_appended"
+            | "thinking_level_changed"
+            | "session_info_changed" => AdapterOutput::default(),
+            _ => self.extension_notice(&record),
         }
+    }
+
+    fn extension_notice(&mut self, record: &RpcRecord) -> AdapterOutput {
+        self.notices
+            .project(record)
+            .map(|fact| self.timeline(fact))
+            .unwrap_or_default()
     }
 
     fn commands_response(&mut self, data: Option<&Value>) -> AdapterOutput {
@@ -472,6 +486,7 @@ mod extension;
 pub use extension::UNSUPPORTED_SHARED_DECISION;
 mod model;
 pub(crate) use model::normalize_model_providers;
+pub(crate) mod notice;
 mod queue;
 mod response;
 mod retry;
@@ -549,6 +564,84 @@ mod tests {
                 ToolCapability::SkillRead
             );
         }
+    }
+
+    #[test]
+    fn custom_message_notices_have_the_same_live_and_snapshot_privacy() {
+        use serde_json::json;
+        let mut adapter = PiAdapter::new(".", "sessions");
+        let messages = [
+            json!({"role":"custom", "customType":"status-card", "display":true, "content":"Index built"}),
+            json!({"role":"custom", "customType":"other-card", "content":[
+                {"type":"reasoning", "text":"hidden"}, {"type":"text", "text":"Two"},
+                {"type":"image", "data":"hidden"}, {"type":"text", "text":"parts"}
+            ]}),
+            json!({"role":"custom", "customType":"opt-out", "display":false, "content":"private"}),
+            json!({"role":"custom", "customType":"pie-shared-steer", "display":true, "content":"private"}),
+            json!({"role":"custom", "customType":"pie-app-task-result", "content":"private"}),
+            json!({"role":"custom", "customType":"pie-side-v1", "display":true, "content":"private"}),
+            json!({"role":"custom", "content":"   "}),
+        ];
+        let live = messages
+            .iter()
+            .flat_map(|message| {
+                adapter
+                    .record(record(json!({"type":"message_end", "message":message})))
+                    .events
+            })
+            .map(|event| match event {
+                AgentEvent::Timeline(TimelineEvent::Append(record)) => record.fact,
+                event => panic!("Unexpected custom-message event {event:?}"),
+            })
+            .collect::<Vec<_>>();
+        let restored = adapter.record(record(json!({"type":"response", "command":"get_messages", "success":true, "data":{"messages": messages}})));
+        let [AgentEvent::Timeline(TimelineEvent::Snapshot { records, .. })] =
+            restored.events.as_slice()
+        else {
+            panic!("Expected one native history snapshot: {restored:?}");
+        };
+        let expected =
+            [("status-card", "Index built"), ("other-card", "Two\nparts")].map(|(kind, text)| {
+                TimelineFact::Custom {
+                    namespace: "pi".into(),
+                    kind: Some(kind.into()),
+                    summary: Some(text.into()),
+                }
+            });
+        assert_eq!(live, expected);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.fact.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn generic_notices_only_accept_bounded_inert_text() {
+        use serde_json::json;
+        let mut adapter = PiAdapter::new(".", "sessions");
+        adapter.shared_extension_ui = true;
+        for payload in [
+            json!({"type":"cache_changed", "version":3, "count":128, "details":{"text":"private"}}),
+            json!({"type":"plugin_message", "message":"\u{1b}[31munsafe"}),
+            json!({"type":"plugin_message", "message":"{\"credential\":\"private\"}"}),
+            json!({"type":"extension_ui_request", "method":"futureNotice", "id":"notice", "content":{"text":"opaque"}}),
+            json!({"type":"extension_ui_request", "method":"setStatus", "statusKey":"ordinary", "statusText":"private", "message":{"text":"private"}}),
+            json!({"type":"extension_ui_request", "method":"setWidget", "widgetKey":"pie-mcp-v1", "widgetLines":["private"]}),
+            json!({"type":"extension_ui_request", "method":"futureNotice", "title":"pie-side-choice:internal"}),
+            json!({"type":"extension_ui_request", "method":"futureNotice", "message":"Sign in to MCP server \"fixture\": https://private"}),
+        ] {
+            assert!(adapter.record(record(payload)).events.is_empty());
+        }
+        let text = "已更新。".repeat(600);
+        let output = adapter.record(record(json!({"type":"extension_ui_request", "id":"long-notice", "method":"futureNotice", "content":text})));
+        assert!(
+            matches!(output.events.as_slice(), [AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+            fact: TimelineFact::Custom { summary: Some(summary), .. }, ..
+        }))] if !summary.is_empty() && summary.len() <= 2048 && text.starts_with(summary))
+        );
     }
 
     #[test]

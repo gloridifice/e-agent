@@ -6,6 +6,12 @@ pub enum Incoming<P: Protocol> {
     Response(P::Rpc, P::Message),
     Notification(Vec<P::Selector>, P::Message),
     Reverse(Vec<P::Selector>, P::Message),
+    /// Best-effort transcript text, never native admission or settlement evidence.
+    DisplayNotice {
+        namespace: String,
+        kind: Option<String>,
+        summary: String,
+    },
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cause {

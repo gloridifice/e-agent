@@ -11,6 +11,7 @@ use tokio::{
 
 use super::*;
 use crate::{
+    adapter::notice::Notices,
     companion::Assets,
     framing::{FrameError, JsonlDecoder},
     process::launch_command,
@@ -254,12 +255,18 @@ async fn seed_empty(
             }
             return Ok(events);
         }
-        if !matches!(
-            classify_notice(&record, None)?,
-            Selector::Stream | Selector::Ignored
-        ) || events.len() >= 32
-        {
-            return Err(transport_error());
+        match classify_notice(&record, None) {
+            Selector::Notice => {
+                reader.startup_notice(&record);
+                continue;
+            }
+            Selector::ExtensionRequest => {
+                reader.refuse_startup(output, &record).await?;
+                continue;
+            }
+            Selector::Ignored => continue,
+            Selector::Stream if events.len() < 32 => {}
+            _ => return Err(transport_error()),
         }
         let output = projector.record(record);
         events.extend(output.events);
@@ -326,9 +333,9 @@ async fn initialize(
                 }
                 break record;
             }
-            // Launch extensions can emit passive UI updates before RPC starts.
-            // An unowned interactive request or run is not a ready binding.
-            match classify_notice(&record, permission_tag)? {
+            // Launch extensions can emit UI updates before RPC starts.
+            // These do not qualify startup or grant decision authority.
+            match classify_notice(&record, permission_tag) {
                 selected @ (Selector::PermissionReady | Selector::BridgeReady) => {
                     let native = record
                         .string("statusText")
@@ -344,7 +351,16 @@ async fn initialize(
                     }
                     continue;
                 }
-                Selector::Ignored | Selector::Stream if startup_events.len() < 48 => {}
+                Selector::Notice => {
+                    reader.startup_notice(&record);
+                    continue;
+                }
+                Selector::ExtensionRequest => {
+                    reader.refuse_startup(output, &record).await?;
+                    continue;
+                }
+                Selector::Ignored => continue,
+                Selector::Stream if startup_events.len() < 48 => {}
                 _ => return Err(transport_error()),
             }
             let projection = projector.record(record);
@@ -509,6 +525,9 @@ struct Reader {
     stdout: ChildStdout,
     decoder: JsonlDecoder,
     buffered: VecDeque<Result<RpcRecord>>,
+    notices: Notices,
+    startup_notices: Vec<Incoming<Pi>>,
+    startup_refusals: std::collections::HashSet<String>,
 }
 
 impl Reader {
@@ -517,7 +536,57 @@ impl Reader {
             stdout,
             decoder: JsonlDecoder::new(MAX_FRAME),
             buffered: VecDeque::new(),
+            notices: Notices::default(),
+            startup_notices: Vec::new(),
+            startup_refusals: Default::default(),
         }
+    }
+
+    fn display_notice(&mut self, record: &RpcRecord) -> Option<Incoming<Pi>> {
+        if let Some(TimelineFact::Custom {
+            namespace,
+            kind,
+            summary: Some(summary),
+        }) = self.notices.project(record)
+        {
+            Some(Incoming::DisplayNotice {
+                namespace,
+                kind,
+                summary,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn startup_notice(&mut self, record: &RpcRecord) {
+        if self.startup_notices.len() >= 16 {
+            return;
+        }
+        if let Some(notice) = self.display_notice(record) {
+            self.startup_notices.push(notice);
+        }
+    }
+
+    async fn refuse_startup(
+        &mut self,
+        input: &mut tokio::process::ChildStdin,
+        record: &RpcRecord,
+    ) -> Result<()> {
+        let id = reverse::refusal_id(record)?;
+        if crate::side::is_chooser(record)
+            || self.startup_refusals.len() >= e_runtime::CONTROL_CAPACITY
+            || !self.startup_refusals.insert(id.to_owned())
+        {
+            return Err(transport_error());
+        }
+        let frame =
+            reverse::encode_refusal(id.to_owned(), record.string("method") == Some("confirm"))?;
+        input
+            .write_all(&frame)
+            .await
+            .map_err(|_| transport_error())?;
+        input.flush().await.map_err(|_| transport_error())
     }
 
     async fn next(&mut self) -> Result<RpcRecord> {
@@ -552,6 +621,10 @@ impl Reader {
         incoming: mpsc::Sender<Incoming<Pi>>,
         permission_tag: Option<String>,
     ) -> Result<()> {
+        // Replay only bounded display notices after Ready, never as startup evidence.
+        for notice in std::mem::take(&mut self.startup_notices) {
+            incoming.send(notice).await.map_err(|_| transport_error())?;
+        }
         loop {
             let record = self.next().await?;
             let msg = if record.kind == "response" {
@@ -578,8 +651,15 @@ impl Reader {
                     record,
                 )
             } else {
-                let key = classify_notice(&record, permission_tag.as_deref())?;
+                let key = classify_notice(&record, permission_tag.as_deref());
                 match key {
+                    Selector::Ignored => continue,
+                    Selector::Notice => {
+                        let Some(notice) = self.display_notice(&record) else {
+                            continue;
+                        };
+                        notice
+                    }
                     Selector::ToolRequest
                     | Selector::BackgroundApproval
                     | Selector::ExtensionRequest
@@ -592,9 +672,9 @@ impl Reader {
     }
 }
 
-pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<Selector> {
+pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Selector {
     if record.kind == "extension_ui_request" {
-        return Ok(match record.string("method") {
+        return match record.string("method") {
             Some("confirm") if tag.is_some() && record.string("title") == tag => {
                 Selector::ToolRequest
             }
@@ -638,25 +718,25 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
             Some("notify")
                 if record
                     .string("message")
-                    .is_some_and(|text| text.starts_with("Sign in to MCP server \"")) =>
+                    .is_some_and(|text| text.starts_with(protocol::MCP_SIGN_IN_NOTICE)) =>
             {
                 Selector::McpUrl
             }
             Some("notify" | "setTitle" | "set_editor_text") => Selector::Stream,
-            Some("setWidget") => Selector::Ignored,
+            Some("setWidget") => Selector::Notice,
             Some("input")
                 if record
                     .string("title")
-                    .is_some_and(|title| title.starts_with("Waiting for sign-in to \"")) =>
+                    .is_some_and(|title| title.starts_with(protocol::MCP_SIGN_IN_INPUT)) =>
             {
                 Selector::McpUi
             }
-            Some("confirm" | "select" | "input" | "editor") => Selector::ExtensionRequest,
-            _ => return Err(transport_error()),
-        });
+            _ if protocol::expects_extension_reply(record) => Selector::ExtensionRequest,
+            _ => Selector::Notice,
+        };
     }
     let message = record.field("message");
-    Ok(match record.kind.as_str() {
+    match record.kind.as_str() {
         "message_start" | "message_update" | "message_end"
             if message.is_some_and(|message| {
                 message["role"] == "custom" && message["customType"] == steering::CUSTOM
@@ -666,10 +746,18 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
         }
         "message_start" | "message_update" | "message_end"
             if message.is_some_and(|message| {
-                message["role"] == "custom" && message["customType"] == "pie-app-task-result"
+                message["role"] == "custom" && message["customType"] == protocol::TASK_RESULT_TYPE
             }) =>
         {
             Selector::CallbackMessage
+        }
+        "message_end" if message.is_some_and(|message| message["role"] == "custom") => {
+            Selector::Notice
+        }
+        "message_start" | "message_update"
+            if message.is_some_and(|message| message["role"] == "custom") =>
+        {
+            Selector::Ignored
         }
         "message_end" if message.is_some_and(|message| message["role"] == "user") => Selector::Run,
         "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
@@ -701,6 +789,6 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Result<S
         | "thinking_level_changed"
         | "session_info_changed"
         | "tool_execution_update" => Selector::Ignored,
-        _ => return Err(transport_error()),
-    })
+        _ => Selector::Notice,
+    }
 }

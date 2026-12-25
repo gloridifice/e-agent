@@ -136,11 +136,16 @@ fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slot
         step: None,
         usage: None,
     });
+    let notice = row(F::Custom {
+        namespace: "pi".into(),
+        kind: Some("widget".into()),
+        summary: Some("PRIVATE-extension notice".into()),
+    });
     let ServerMessage::SnapshotEvent {
         event: AgentEvent::Timeline(TimelineEvent::Snapshot { records, .. }),
     } = projected(ServerMessage::SnapshotEvent {
         event: AgentEvent::Timeline(TimelineEvent::Snapshot {
-            records: vec![call, tool.clone(), reply],
+            records: vec![call, tool.clone(), reply, notice.clone()],
             truncated: false,
         }),
     })
@@ -156,8 +161,10 @@ fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slot
     assert!(
         matches!(&records[2].fact, F::AssistantMessage { text, saved_sequence: Some(17), .. } if text == "public reply")
     );
+    assert_eq!(records.len(), 3);
     for (sequence, event) in [
         (30, AgentEvent::Timeline(TimelineEvent::Append(tool))),
+        (32, AgentEvent::Timeline(TimelineEvent::Append(notice))),
         (
             31,
             AgentEvent::Interaction(InteractionEvent::SetEditorText {

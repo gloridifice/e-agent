@@ -44,6 +44,24 @@ pub(super) fn identity(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
 
+pub(super) fn refusal_id(record: &RpcRecord) -> Result<&str> {
+    record
+        .string("id")
+        .filter(|id| identity(id))
+        .ok_or_else(uncertain)
+}
+
+pub(super) fn encode_refusal(id: String, confirm: bool) -> Result<Vec<u8>> {
+    encode(
+        id,
+        if confirm {
+            ExtensionUiResponse::Confirmed { confirmed: false }
+        } else {
+            ExtensionUiResponse::Cancelled { cancelled: true }
+        },
+    )
+}
+
 pub(super) fn encode(id: String, response: ExtensionUiResponse) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(&RpcCommand::ExtensionUiResponse { id, response })
         .map_err(|_| stale())?;
@@ -70,14 +88,12 @@ impl State {
         id.is_some_and(|id| {
             self.pending.as_ref().is_some_and(|p| p.key.request == id)
                 || self.refusals.values().any(|pending| pending.id == id)
+                || self.retired.iter().any(|key| key.request == id)
         })
     }
 
     pub fn refuse(&mut self, record: &RpcRecord) -> Result<Effects> {
-        let id = record
-            .string("id")
-            .filter(|id| identity(id))
-            .ok_or_else(uncertain)?;
+        let id = refusal_id(record)?;
         // An ambiguous duplicate cannot safely be answered, not even negatively.
         if self.tracks(Some(id)) {
             return Err(uncertain());
@@ -129,15 +145,7 @@ impl State {
         {
             return Ok(None);
         }
-        encode(
-            frame.id,
-            if frame.confirm {
-                ExtensionUiResponse::Confirmed { confirmed: false }
-            } else {
-                ExtensionUiResponse::Cancelled { cancelled: true }
-            },
-        )
-        .map(Some)
+        encode_refusal(frame.id, frame.confirm).map(Some)
     }
 
     pub fn open(
@@ -167,30 +175,30 @@ impl State {
         };
         let confirmation = request.method == "confirm";
         let select = request.method == "select";
-        let valid = self.pending.is_none()
-            && (confirmation || select || matches!(request.method.as_str(), "input" | "editor"))
-            && [
-                &request.title,
-                &request.message,
-                &request.placeholder,
-                &request.prefill,
-            ]
-            .iter()
-            .all(|text| text.as_deref().is_none_or(displayable))
-            && (!confirmation
-                || request
-                    .title
-                    .as_deref()
-                    .is_some_and(|title| !title.trim().is_empty() && !title.contains('\n')))
-            && (!select
-                || (!request.options.is_empty()
-                    && request.options.len() <= 32
-                    && request.options.iter().enumerate().all(|(i, option)| {
-                        displayable(option)
-                            && !option.trim().is_empty()
-                            && !option.contains('\n')
-                            && !request.options[..i].contains(option)
-                    })));
+        let valid =
+            (confirmation || select || matches!(request.method.as_str(), "input" | "editor"))
+                && [
+                    &request.title,
+                    &request.message,
+                    &request.placeholder,
+                    &request.prefill,
+                ]
+                .iter()
+                .all(|text| text.as_deref().is_none_or(displayable))
+                && (!confirmation
+                    || request
+                        .title
+                        .as_deref()
+                        .is_some_and(|title| !title.trim().is_empty() && !title.contains('\n')))
+                && (!select
+                    || (!request.options.is_empty()
+                        && request.options.len() <= 32
+                        && request.options.iter().enumerate().all(|(i, option)| {
+                            displayable(option)
+                                && !option.trim().is_empty()
+                                && !option.contains('\n')
+                                && !request.options[..i].contains(option)
+                        })));
         let due = match record.field("timeout") {
             None | Some(Value::Null) => Some(None),
             Some(value) => value.as_f64().and_then(|ms| {
@@ -210,6 +218,10 @@ impl State {
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };
+        if self.pending.is_some() {
+            effects.extend(self.refuse(record)?);
+            return Ok(effects);
+        }
         let key = DecisionKey {
             owner,
             kind: if confirmation {

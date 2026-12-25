@@ -25,6 +25,12 @@ const tag = extension && readFileSync(extension, 'utf8').match(/const title = "(
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 const statusNotice = (suffix, statusText) => out({ type:'extension_ui_request', id:'notice', method:'setStatus', statusKey:tag + suffix, statusText });
 if (tag) statusNotice('-ready', sessionId);
+if (existsSync('simulate-passive-notices')) {
+  for (let i = 0; i < 80; i++) out({type:'extension_cache_updated', version:3, count:i});
+  out({type:'extension_loaded', title:'Fixture', message:'Extension loaded'});
+  out({type:'extension_ui_request', method:'showBanner', id:'startup-banner', text:'Startup banner'});
+  out({type:'extension_ui_request', method:'select', id:'startup-question', title:'STARTUP DIALOG', options:['a','b']});
+}
 if (existsSync('simulate-callback-failure')) {
   statusNotice('-bridge', sessionId);
   void (async () => {
@@ -183,6 +189,7 @@ for await (const line of input) {
           out({type:'extension_error', event:'command', extensionPath:'command:fixture_title', error:'synthetic command failure'});
         } else {
           title = 'title from extension';
+          out({type:'extension_command_update', text:'Command extension notice'});
         }
         response(command, {disposition:'handled'});
         break;
@@ -202,6 +209,26 @@ for await (const line of input) {
       if (command.message === 'stop-with-extension') {
         out({type:'extension_ui_request', method:'select', id:'stop-question', title:'Which option?', options:['a','b']});
       }
+      if (command.message === 'passive-notices') {
+        out({type:'extension_ui_request', method:'select', id:'notice-question', title:'Which option?', options:['a','b']});
+        // Notifications can carry an id, even one equal to a pending decision's.
+        out({type:'extension_ui_request', method:'showBanner', id:'notice-question', content:[{type:'text', text:'Mid-turn banner'}]});
+        out({type:'extension_ui_request', method:'cacheReady', id:'notice-question', count:128});
+        out({type:'extension_ui_request', method:'setStatus', id:'notice-question', statusKey:'other', statusText:'PRIVATE STATUS', message:'PRIVATE STATUS'});
+        for (const widgetLines of [['Widget text'], ['Widget text'], [], ['Widget text']]) {
+          out({type:'extension_ui_request', method:'setWidget', id:'notice-question', widgetKey:'index', widgetLines});
+        }
+        out({type:'message_end', message:{role:'custom', customType:'fixture-event', display:true, content:'Finished indexing'}});
+        out({type:'extension_ui_request', method:'futureDialog', id:'future-question', expectsReply:true, title:'UNSUPPORTED DIALOG'});
+        out({type:'extension_ui_request', method:'confirm', id:'second-dialog', title:'Concurrent confirmation', message:'Must not approve'});
+      }
+      if (command.message === 'notice-invalid-json') process.stdout.write('{bad json}\n');
+      if (command.message === 'notice-eof') process.exit(0);
+      if (command.message === 'notice-bad-response') response({...command, id:'uncorrelated'});
+      if (command.message === 'notice-duplicate-dialog') {
+        out({type:'extension_ui_request', method:'select', id:'duplicate', title:'Choose', options:['a','b']});
+        out({type:'extension_ui_request', method:'futureDialog', id:'duplicate', expectsReply:true, title:'Unsafe to answer'});
+      }
       if (command.message === 'permission') {
         out({type:'extension_ui_request', method:'confirm', id:'review-1', title:tag,
           message:JSON.stringify({id:'tool/1', tool:'not_in_inventory', input:{cwd:'/elsewhere', operation:'custom'}, nonce:'11111111-2222-4333-a444-555555555555'})});
@@ -209,6 +236,20 @@ for await (const line of input) {
       break;
     }
     case 'extension_ui_response':
+      if (command.id === 'startup-question' || command.id === 'future-question') {
+        if (command.cancelled !== true || command.confirmed !== undefined || command.value !== undefined) process.exit(1);
+        break;
+      }
+      if (command.id === 'second-dialog') {
+        if (command.confirmed !== false || command.value !== undefined) process.exit(1);
+        break;
+      }
+      if (command.id === 'notice-question') {
+        if (command.value !== 'b') process.exit(1);
+        end();
+        out({type:'extension_idle', summary:'Idle notice'});
+        break;
+      }
       if (command.id === 'oauth-redirect') {
         if (oauthReply) {
           if (!login || browser || command.value !== oauthRedirect || command.cancelled !== undefined) process.exit(1);

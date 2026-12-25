@@ -183,7 +183,7 @@ impl Worker {
             Target::BindingOnly,
         );
         self.until(|p| {
-            p.key.expect("operation projection").operation == OperationId(id)
+            p.key.is_some_and(|key| key.operation == OperationId(id))
                 && matches!(
                     p.fact,
                     Fact::ReadinessChanged {
@@ -261,6 +261,126 @@ fn settled(p: &Projection) -> bool {
 
 fn consumed(p: &Projection) -> bool {
     matches!(evidence(p), Some(RuntimeEventKind::SteerConsumed(_)))
+}
+
+fn notice(p: &Projection) -> Option<&str> {
+    let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = evidence(p)?
+    else {
+        return None;
+    };
+    match &record.fact {
+        TimelineFact::Custom {
+            namespace, summary, ..
+        } if namespace == "pi" => summary.as_deref(),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn dispatch_passive_notices_leave_the_shared_turn_and_question_intact() {
+    let mut worker = Worker::scripted(72, true, &["simulate-passive-notices"]).await;
+    let run = worker.prompt(1, "passive-notices").await;
+    let owner = worker.until(|p| matches!(evidence(p), Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Question { request_id, .. }))) if request_id == "notice-question")).await.key.unwrap();
+    worker
+        .until(|p| notice(p) == Some("Finished indexing"))
+        .await;
+    worker
+        .saw_write(|frame| frame["id"] == "future-question" && frame["cancelled"] == true)
+        .await;
+    worker
+        .saw_write(|frame| frame["id"] == "second-dialog" && frame["confirmed"] == false)
+        .await;
+    let request = "notice-question".to_owned();
+    worker.authorized(
+        2,
+        RuntimeCommand::Agent(AgentRequest::AnswerQuestions {
+            request_id: request.clone(),
+            answers: vec![e_runtime::QuestionAnswer {
+                id: "value".into(),
+                selected: vec!["b".into()],
+                custom: None,
+            }],
+        }),
+        Target::Run(run),
+        Scope::Decision(DecisionKey {
+            owner,
+            kind: DecisionKind::Questions,
+            request,
+        }),
+    );
+    worker.until(settled).await;
+    assert!(worker
+        .seen
+        .iter()
+        .filter(|p| notice(p).is_some())
+        .all(|p| p.key.is_none()));
+    assert_eq!(
+        worker.seen.iter().filter_map(notice).collect::<Vec<_>>(),
+        [
+            "Fixture: Extension loaded",
+            "Startup banner",
+            "Mid-turn banner",
+            "Widget text",
+            "Widget text",
+            "Finished indexing",
+            "Idle notice"
+        ],
+    );
+    assert_eq!(
+        worker
+            .writes()
+            .iter()
+            .filter(|frame| frame["type"] == "extension_ui_response")
+            .count(),
+        4
+    );
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_still_rejects_transport_and_decision_correlation_errors() {
+    for (prompt, diagnostic) in [
+        ("notice-invalid-json", Some("Invalid Pi RPC JSON record")),
+        ("notice-eof", Some("Pi dispatch stream failed")),
+        ("notice-bad-response", Some("Pi dispatch stream failed")),
+        ("notice-duplicate-dialog", None),
+    ] {
+        let mut worker = Worker::start(73, true).await;
+        worker.send(
+            1,
+            AgentRequest::Input {
+                prompt: PromptInput::text(prompt),
+            },
+            Target::BindingOnly,
+        );
+        let error = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = worker.runtime.recv().await {
+                match event.kind {
+                    RuntimeEventKind::Error(error) => return error,
+                    RuntimeEventKind::Operations(batch) => assert!(
+                        !batch.facts.iter().any(settled),
+                        "{prompt} fabricated settlement"
+                    ),
+                    _ => {}
+                }
+            }
+            panic!("{prompt} closed without reporting the failure");
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            error.kind,
+            e_runtime::RuntimeErrorKind::Uncertain,
+            "{prompt}: {error}"
+        );
+        if let Some(diagnostic) = diagnostic {
+            assert_eq!(error.message, diagnostic);
+        }
+        assert!(!worker
+            .writes()
+            .iter()
+            .any(|frame| frame["type"] == "extension_ui_response"));
+    }
 }
 
 #[tokio::test]
@@ -873,8 +993,12 @@ async fn dispatch_route_readback_and_handled_command() {
         Target::BindingOnly,
     );
     worker
-        .until(|p| p.key.expect("operation projection").operation == OperationId(4) && settled(p))
+        .until(|p| p.key.is_some_and(|key| key.operation == OperationId(4)) && settled(p))
         .await;
+    assert!(worker
+        .seen
+        .iter()
+        .any(|p| notice(p) == Some("Command extension notice")));
     assert!(worker.seen.iter().any(|p| matches!(
         evidence(p),
         Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
@@ -908,7 +1032,7 @@ async fn dispatch_route_readback_and_handled_command() {
     assert!(!worker
         .seen
         .iter()
-        .any(|p| p.key.expect("operation projection").operation == OperationId(5) && settled(p)));
+        .any(|p| p.key.is_some_and(|key| key.operation == OperationId(5)) && settled(p)));
     worker.runtime.shutdown().await.unwrap();
 }
 

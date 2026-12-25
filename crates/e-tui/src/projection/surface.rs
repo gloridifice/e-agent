@@ -51,10 +51,37 @@ impl EventProjector {
         if let TimelineFact::Custom {
             namespace,
             kind,
-            summary: _,
+            summary,
         } = &event.fact
         {
             let event_type = kind.as_deref().unwrap_or(namespace);
+            if let Some(summary) = summary
+                .as_deref()
+                .filter(|_| matches!(event.surface, None | Some(SurfaceOperation::Append)))
+            {
+                let content = summary.trim();
+                if content.is_empty() {
+                    return vec![ProjectionEffect::Ignore];
+                }
+                let id = event.sequence.map_or_else(
+                    || {
+                        self.next_notice += 1;
+                        DisplayId::correlated("custom-notice", &self.next_notice.to_string())
+                    },
+                    |seq| DisplayId::event(seq, "custom-notice"),
+                );
+                return vec![ProjectionEffect::Display(DisplayItem::Block(
+                    TranscriptBlock {
+                        id,
+                        unit: None,
+                        copy_source: content.to_owned(),
+                        content: content.to_owned(),
+                        format: TranscriptFormat::CenteredNotice,
+                        tone: DisplayTone::Dim,
+                        streaming: false,
+                    },
+                ))];
+            }
             match event.surface {
                 Some(SurfaceOperation::Append) => {
                     let content: String = format!("Unsupported agent surface event: {event_type}")

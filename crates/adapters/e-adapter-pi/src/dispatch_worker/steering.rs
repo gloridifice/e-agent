@@ -3,8 +3,7 @@ use serde_json::json;
 
 use super::*;
 
-pub(super) use crate::protocol::STEER_COMMAND as COMMAND;
-pub(super) const CUSTOM: &str = "pie-shared-steer";
+pub(super) use crate::protocol::{STEER_COMMAND as COMMAND, STEER_CUSTOM as CUSTOM};
 const LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 
 pub(super) const STEER: Handler<Pi, Steer> = Handler {

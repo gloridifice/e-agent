@@ -71,6 +71,7 @@ pub(super) fn state_response(adapter: &mut PiAdapter, data: Option<&Value>) -> A
         }
         adapter.mcp_available = false;
         adapter.retry = Default::default();
+        adapter.notices = Default::default();
     }
     let status = if adapter.is_streaming {
         AgentStatus::Running
@@ -203,6 +204,9 @@ pub(super) fn live_message(adapter: &mut PiAdapter, message: &Value) -> AdapterO
             }
             output
         }
+        Some("custom") => super::notice::custom_message(message)
+            .map(|fact| adapter.timeline(fact))
+            .unwrap_or_default(),
         // `tool_execution_end` carries the same result immediately
         // before Pi appends its durable `toolResult` message. The former
         // owns live tool projection; suppress the latter duplicate.
@@ -252,6 +256,10 @@ pub(super) fn snapshot_message(
             }
             records
         }
+        Some("custom") => super::notice::custom_message(message)
+            .map(|fact| adapter.record_fact(fact))
+            .into_iter()
+            .collect(),
         Some("toolResult") => vec![adapter.record_fact(tool::tool_result_fact(message))],
         Some("compactionSummary") => vec![adapter.record_fact(TimelineFact::CompactionSummary {
             id: "pi-compaction".into(),

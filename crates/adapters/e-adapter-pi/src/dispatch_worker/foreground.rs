@@ -221,7 +221,6 @@ fn register_prompt(hooks: &mut Hooks<Pi>) {
         };
         Ok(domain.reverse.expire())
     });
-    hooks.handle(Selector::Ignored, ignore);
     hooks.response(response);
     hooks.observe(settlement_observer);
     transfer_hooks(hooks);
@@ -231,10 +230,6 @@ fn register_command(hooks: &mut Hooks<Pi>) {
     hooks.response(response);
     hooks.observe(observe_command);
     transfer_hooks(hooks);
-}
-
-fn ignore(_: super::Domain<'_>, _: &View<'_, Pi>, _: Option<&RpcRecord>) -> Result<Effects> {
-    Ok(Vec::new())
 }
 
 fn prompt(_: Context<Pi>, lease: OpLease<Pi, Prompt>, Prompt(input): Prompt) -> Workflow {
@@ -1192,25 +1187,27 @@ fn extension_request(
     };
     let record = record.ok_or_else(uncertain)?;
     let shared = domain.projector.shared_extension_ui;
-    let decline = |reverse: &mut reverse::State| {
-        if shared {
-            Err(uncertain())
-        } else {
-            reverse.refuse(record)
-        }
-    };
-    let Ok(run) = owned_run(domain.run, view) else {
-        return decline(domain.reverse);
-    };
-    if domain.review.tracks(record.string("id")) {
+    let id = record.string("id");
+    if domain.review.tracks(id) || domain.reverse.tracks(id) || domain.mcp.tracks(id) {
         return Err(uncertain());
     }
-    if crate::side::is_chooser(record)
+    if crate::side::is_chooser(record) {
+        return if shared {
+            Err(uncertain())
+        } else {
+            domain.reverse.refuse(record)
+        };
+    }
+    let Ok(run) = owned_run(domain.run, view) else {
+        return domain.reverse.refuse(record);
+    };
+    if !protocol::extension_dialog(record.string("method"))
+        || domain.execution != ExecutionBoundary::Native
         || (!run.started && (shared || !run.command))
         || view.stopping()
         || run.ended.is_some()
     {
-        return decline(domain.reverse);
+        return domain.reverse.refuse(record);
     }
     let display_session = domain
         .projector
@@ -1305,7 +1302,7 @@ fn observe_owned(
     if slot != Slot::Prompt
         && matches!(view.cause, Cause::Native)
         && matches!(
-            transport::classify_notice(record, state.review.tag())?,
+            transport::classify_notice(record, state.review.tag()),
             Selector::Run
                 | Selector::Stream
                 | Selector::ToolRequest

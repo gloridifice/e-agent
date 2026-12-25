@@ -163,6 +163,7 @@ enum Selector {
     SteerStatus,
     SteerMessage,
     PrivateText,
+    Notice,
     Ignored,
 }
 

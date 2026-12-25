@@ -8,7 +8,11 @@ use serde_json::Value;
 pub(crate) const MCP_GET: &str = "__pie_mcp_get_v1";
 pub(crate) const MCP_SAVE: &str = "__pie_mcp_save_v1";
 pub(crate) const MCP_OPEN: &str = "__pie_mcp_open_v1";
+pub(crate) const MCP_SIGN_IN_NOTICE: &str = "Sign in to MCP server \"";
+pub(crate) const MCP_SIGN_IN_INPUT: &str = "Waiting for sign-in to \"";
 pub(crate) const STEER_COMMAND: &str = "__pie_shared_steer_v4";
+pub(crate) const STEER_CUSTOM: &str = "pie-shared-steer";
+pub(crate) const TASK_RESULT_TYPE: &str = "pie-app-task-result";
 pub(crate) const TEXT_COMMAND: &str = "__pie_btw_v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -194,6 +198,15 @@ pub fn response(record: &RpcRecord) -> Result<RpcResponse, serde_json::Error> {
             .collect(),
     );
     serde_json::from_value(value)
+}
+
+pub(crate) fn extension_dialog(method: Option<&str>) -> bool {
+    matches!(method, Some("select" | "confirm" | "input" | "editor"))
+}
+
+pub(crate) fn expects_extension_reply(record: &RpcRecord) -> bool {
+    // Pi's one-way notifications also have ids; an id does not establish reply semantics.
+    extension_dialog(record.string("method")) || record.bool("expectsReply") == Some(true)
 }
 
 pub fn extension_ui_request(record: &RpcRecord) -> Result<ExtensionUiRequest, serde_json::Error> {

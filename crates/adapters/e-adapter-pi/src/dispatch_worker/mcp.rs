@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::*;
-use crate::protocol::ExtensionUiResponse;
+use crate::protocol::{ExtensionUiResponse, MCP_SIGN_IN_INPUT, MCP_SIGN_IN_NOTICE};
 
 pub(super) use crate::protocol::MCP_GET as GET;
 pub(super) use crate::protocol::MCP_OPEN as OPEN;
@@ -88,6 +88,13 @@ impl State {
                     .all(|name| refresh::command(commands, name)),
             ..Self::default()
         }
+    }
+
+    pub fn tracks(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| {
+            self.action.as_ref().and_then(|a| a.prompt.as_deref()) == Some(id)
+                || self.retired.iter().any(|key| key.request == id)
+        })
     }
 
     pub fn matches(&self, key: &DecisionKey) -> bool {
@@ -302,7 +309,8 @@ fn oauth_input(
     let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
         return d.reverse.refuse(record);
     };
-    if action.prompt.is_some() || record.string("title") != Some(format!("Waiting for sign-in to \"{}\". If the browser cannot reach this machine, paste the URL it was redirected to.", action.server).as_str()) {
+    let title = format!("{MCP_SIGN_IN_INPUT}{}\". If the browser cannot reach this machine, paste the URL it was redirected to.", action.server);
+    if action.prompt.is_some() || record.string("title") != Some(title.as_str()) {
         return d.reverse.refuse(record);
     }
     action.prompt = Some(id.into());
@@ -328,10 +336,7 @@ fn oauth_url(
     let Some(action) = d.mcp.action.as_mut().filter(|a| a.awaiting_login(view)) else {
         return Ok(vec![]);
     };
-    let prefix = format!(
-        "Sign in to MCP server \"{}\" in your browser:\n",
-        action.server
-    );
+    let prefix = format!("{MCP_SIGN_IN_NOTICE}{}\" in your browser:\n", action.server);
     let Some(url) = record
         .and_then(|r| r.string("message"))
         .and_then(|msg| msg.strip_prefix(&prefix))

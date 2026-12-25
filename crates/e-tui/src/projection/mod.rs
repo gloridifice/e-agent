@@ -83,6 +83,7 @@ pub struct TimelineModel {
 
 #[derive(Debug, Default)]
 pub struct EventProjector {
+    next_notice: u64,
     pub shadowed_surface_seqs: HashSet<u64>,
     pub surface_order: Vec<u64>,
     pub surface_owners: HashMap<u64, usize>,
@@ -143,6 +144,53 @@ mod tests {
                 if remove_indices == &[0, 1, 2, 3]
         ));
         assert!(projector.is_shadowed(3));
+    }
+
+    #[test]
+    fn readable_custom_summaries_are_subdued_transcript_notices() {
+        use crate::display::{DisplayTone, TranscriptBlock, TranscriptFormat};
+        let mut projector = EventProjector::default();
+        let notice = |summary: Option<&str>, surface| {
+            let mut event = record(
+                1,
+                surface,
+                TimelineFact::Custom {
+                    namespace: "future".into(),
+                    kind: Some("event".into()),
+                    summary: summary.map(str::to_owned),
+                },
+            );
+            event.sequence = None;
+            event
+        };
+        let mut ids = Vec::new();
+        for surface in [None, Some(SurfaceOperation::Append)] {
+            let effects = projector.effects(&notice(Some("Extension ready"), surface.clone()));
+            let [ProjectionEffect::Display(DisplayItem::Block(TranscriptBlock {
+                id,
+                content,
+                copy_source,
+                tone: DisplayTone::Dim,
+                format: TranscriptFormat::CenteredNotice,
+                streaming: false,
+                ..
+            }))] = effects.as_slice()
+            else {
+                panic!("Expected a neutral transcript notice: {effects:?}");
+            };
+            assert_eq!(content, "Extension ready");
+            assert_eq!(copy_source, content);
+            ids.push(id.clone());
+            assert_eq!(
+                projector.effects(&notice(Some(" \n\t"), surface)),
+                vec![ProjectionEffect::Ignore]
+            );
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(
+            projector.effects(&notice(None, None)),
+            vec![ProjectionEffect::Ignore]
+        );
     }
 
     #[test]

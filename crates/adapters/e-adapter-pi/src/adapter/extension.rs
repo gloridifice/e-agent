@@ -5,7 +5,9 @@ use e_runtime::agent::{
     ToolCapability,
 };
 
-use super::super::protocol::{extension_ui_request, ExtensionUiRequest, RpcRecord};
+use super::super::protocol::{
+    extension_dialog, extension_ui_request, ExtensionUiRequest, RpcRecord,
+};
 
 use super::{AdapterOutput, PendingExtensionUi, PiAdapter};
 
@@ -19,6 +21,19 @@ pub(super) fn unsupported_shared_decision() -> AdapterOutput {
 }
 
 pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutput {
+    let method = record.string("method");
+    if method == Some("setStatus") {
+        return super::status::update(
+            adapter,
+            record.string("statusKey").map(str::to_owned),
+            record.string("statusText").map(str::to_owned),
+        );
+    }
+    if !extension_dialog(method)
+        && !matches!(method, Some("notify" | "setTitle" | "set_editor_text"))
+    {
+        return adapter.extension_notice(&record);
+    }
     let request = match extension_ui_request(&record) {
         Ok(request) => request,
         Err(_) if adapter.shared_extension_ui => {
@@ -66,7 +81,7 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
                     }
                 }
             }
-            "notify" | "setTitle" | "setStatus" | "setWidget" | "set_editor_text" => {}
+            "notify" | "setTitle" | "set_editor_text" => {}
             _ => {
                 adapter.extension_ui.clear();
                 return unsupported_shared_decision();
@@ -112,8 +127,6 @@ pub(super) fn request(adapter: &mut PiAdapter, record: RpcRecord) -> AdapterOutp
         "setTitle" => AdapterOutput::event(AgentEvent::Session(SessionEvent::Title(
             request.title.unwrap_or_default(),
         ))),
-        "setStatus" => super::status::update(adapter, request.status_key, request.status_text),
-        "setWidget" => AdapterOutput::default(),
         _ => AdapterOutput::default(),
     }
 }

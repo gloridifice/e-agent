@@ -1512,12 +1512,13 @@ impl Transcript {
                     false,
                 );
             }
-            CompactionSummary { summary, .. }
-            | GoalChanged { summary }
-            | Custom {
+            CompactionSummary { summary, .. } | GoalChanged { summary } => self.notice(summary),
+            Custom {
                 summary: Some(summary),
                 ..
-            } => self.notice(summary),
+            } if !summary.trim().is_empty() => {
+                self.notice(summary.trim().to_owned());
+            }
             CompactionFinished { id, error, .. } | AutoCompactionFinished { id, error } => {
                 if self.compacting.as_ref() == Some(&id) {
                     self.compacting = None;
@@ -2090,6 +2091,27 @@ mod tests {
         t.idle();
         t.running();
         assert!(t.responding());
+    }
+
+    #[test]
+    fn custom_summaries_are_notices_not_replies_or_failures() {
+        let mut transcript = Transcript::default();
+        for summary in [Some("Extension ready"), Some(" \n\t"), None] {
+            transcript.append(TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact: TimelineFact::Custom {
+                    namespace: "example".into(),
+                    kind: Some("unknown".into()),
+                    summary: summary.map(str::to_owned),
+                },
+            });
+        }
+        assert!(
+            matches!(transcript.items().as_slice(), [Item::Notice(text)] if text == "Extension ready")
+        );
     }
 
     #[test]
