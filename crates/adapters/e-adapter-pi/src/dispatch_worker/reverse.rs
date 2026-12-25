@@ -218,9 +218,14 @@ impl State {
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };
-        if self.pending.is_some() {
-            effects.extend(self.refuse(record)?);
-            return Ok(effects);
+        if let Some(pending) = &self.pending {
+            if pending.answer.is_some() {
+                let owner = pending.key.owner;
+                effects.extend(self.retire(owner));
+            } else {
+                effects.extend(self.refuse(record)?);
+                return Ok(effects);
+            }
         }
         let key = DecisionKey {
             owner,
