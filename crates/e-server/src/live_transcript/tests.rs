@@ -179,9 +179,9 @@ async fn usage_statistics_count_settled_model_calls_and_union_parallel_tools() -
     Ok(())
 }
 
-#[tokio::test]
-async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> anyhow::Result<()> {
-    let tmp = tempfile::tempdir()?;
+async fn pi_transcript(
+    tmp: &tempfile::TempDir,
+) -> anyhow::Result<(LiveTranscript, Conversation, AttachedSession)> {
     let store = storage::Store::open(Some(tmp.path().join("state"))).await?;
     let lease = store
         .create_provisional(
@@ -202,7 +202,7 @@ async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> 
         title: None,
         workspace: None,
     };
-    let (mut log, _) = LiveTranscript::attach(
+    let (log, _) = LiveTranscript::attach(
         lease.clone(),
         BackendId::Pi,
         &session,
@@ -212,13 +212,55 @@ async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> 
         None,
     )
     .await?;
+    Ok((log, lease, session))
+}
+
+#[tokio::test]
+async fn ordinary_slash_input_cannot_run_a_native_command_and_echoes_verbatim() -> anyhow::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let (mut log, _, _) = pi_transcript(&tmp).await?;
+    let original = "/skill:missing /usr/local/bin";
+    let mut input = AgentRequest::Input {
+        prompt: original.into(),
+    };
+    log.before_send(OperationId(1), &mut input, vec![]).await?;
+    let AgentRequest::Input { prompt } = input else {
+        unreachable!()
+    };
+    let wire = prompt.plain_text().unwrap();
+    assert!(!wire.trim_start().starts_with('/'));
+    assert!(wire.ends_with(original));
+    let mut echo = AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+        sequence: None,
+        time_ms: None,
+        surface: None,
+        source_sequences: vec![],
+        fact: TimelineFact::UserMessage {
+            text: wire.into(),
+            source_kind: Some("user".into()),
+            content: vec![],
+            source: Default::default(),
+        },
+    }));
+    log.original_echo(&mut echo);
+    assert!(
+        matches!(echo, AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord { fact: TimelineFact::UserMessage { text, .. }, .. })) if text == original)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut log, lease, session) = pi_transcript(&tmp).await?;
     let op = OperationId(1);
     let mut input = AgentRequest::Input {
         prompt: e_runtime::PromptInput::text("local"),
     };
     log.before_send(op, &mut input, vec![]).await?;
     log.observe(
-        None,
+        Some(op),
         &AgentEvent::Interaction(InteractionEvent::PromptDispatched {
             request_id: "pie-prompt-1".into(),
             session_id: session.id.clone(),

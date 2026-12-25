@@ -417,6 +417,8 @@ pub enum RecoveryState {
 
 impl RecoveryState {
     pub const KEY: &'static str = "e.session-recovery";
+    pub const FRESH_SEND_NOTICE: &'static str = "Send a new message to continue with this history in a fresh native session. Queued work is paused.";
+    pub const CONTINUED_NOTICE: &'static str = "Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.";
     const FRESH_SEND: &'static str = "Send a new message to continue with this history.";
     const NEEDS_END: &'static str = "Native work has not settled.";
     const CLEANUP_UNCONFIRMED: &'static str = "Previous work could not be verified as stopped.";

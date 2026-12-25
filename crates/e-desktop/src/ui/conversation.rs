@@ -1115,11 +1115,7 @@ fn recovery_bar(k: Key, chat: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     use e_native_ui::components::action::{Variant, button_with};
     use e_runtime::shared_session::RecoveryState::*;
     let message = match chat.session.recovery {
-        Ready => return None,
-        FreshSend => tr(
-            "先前的 Agent 已停止。可更换模型并发送新消息，旧输入不会重发。",
-            "The previous agent stopped. You can change models and send a new message. The old input will not be resent.",
-        ),
+        Ready | FreshSend => return None,
         NeedsEnd => tr(
             "原生任务尚未确认结束。请停止任务，或关闭标签页离开。",
             "Native work has not settled. Stop it, or close the tab to leave.",
@@ -1454,12 +1450,7 @@ fn composer(
     let editor = c.composer.editor.as_ref().unwrap();
     let busy = c.session.status == Status::Working && c.session.controller;
     let voice_blocks_send = voice.is_some() && !busy;
-    let sendable = !voice_blocks_send
-        && c.session.connected
-        && c.session.controller
-        && c.session.decision.is_none()
-        && !c.session.recovery.blocks_send()
-        && c.composer.pending.is_none();
+    let sendable = !voice_blocks_send && c.send_blocker().is_none();
     let route = c.route();
     let model = route.model.as_ref().map_or_else(
         || route.backend.display_name().to_owned(),

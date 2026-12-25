@@ -492,11 +492,13 @@ impl Transcript {
     }
 
     pub fn blocked(&self) -> bool {
-        self.extensions.contains_key("antigravity-settlement")
-            || self
-                .queue
-                .iter()
-                .any(|entry| entry.phase == SubmissionPhase::Uncertain)
+        self.extensions.contains_key("antigravity-settlement") || self.has_uncertain_delivery()
+    }
+
+    pub fn has_uncertain_delivery(&self) -> bool {
+        self.queue
+            .iter()
+            .any(|entry| entry.phase == SubmissionPhase::Uncertain)
     }
 
     pub fn reports_failure(&self, message: &str) -> bool {
@@ -746,14 +748,16 @@ impl Transcript {
             if let Some(error) = &display.failure
                 && old.as_ref().and_then(|d| d.failure.as_ref()) != Some(error)
             {
-                let detail = (self.presentation.session_failure)(error);
                 let item = if entry.phase == SubmissionPhase::Uncertain {
-                    let prefix = tr(
-                        "送达情况未知，请先核对会话，勿重复发送：",
-                        "Delivery unknown. Check the conversation before resending: ",
-                    );
-                    Item::TurnOutcome(format!("{prefix}{detail}"))
+                    Item::TurnOutcome(
+                        tr(
+                            "上次消息可能已送达，请核对会话后再发送。",
+                            "Your last message may have arrived. Check the conversation before sending again.",
+                        )
+                        .into(),
+                    )
                 } else {
+                    let detail = (self.presentation.session_failure)(error);
                     let prefix = tr("发送失败：", "Send failed: ");
                     Item::Failure {
                         text: format!("{prefix}{detail}"),
@@ -2209,6 +2213,9 @@ mod tests {
         t.submissions(vec![entry]);
         assert!(t.blocked());
         assert!(t.reports_failure("cause"));
+        assert!(t.items().iter().any(|item| matches!(item,
+            Item::TurnOutcome(text) if !text.contains("delivery: cause") && !text.is_empty()
+        )));
         assert!(!t.reports_failure("other cause"));
         assert!(t.cancel_trust(8).is_none());
     }

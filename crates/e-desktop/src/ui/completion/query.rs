@@ -33,7 +33,7 @@ impl Query {
                 }
             });
             let needle = skill.unwrap_or(command);
-            if !needle.contains(char::is_whitespace) {
+            if !needle.contains(char::is_whitespace) && !needle.contains('/') {
                 return Some(Self {
                     kind: if skill.is_some() {
                         Kind::Skill

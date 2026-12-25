@@ -479,6 +479,15 @@ impl Desktop {
                     session.reveal();
                 }
             }
+            Enter
+                if plain
+                    && !held
+                    && !session.can_accept()
+                    && matches!(session.query.kind, Kind::Command | Kind::Skill) =>
+            {
+                self.completion.dismiss();
+                return false;
+            }
             Enter | Tab if plain => {
                 if !held && session.can_accept() {
                     let index = session.selected;

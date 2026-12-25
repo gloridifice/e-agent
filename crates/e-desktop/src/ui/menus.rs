@@ -62,6 +62,7 @@ pub enum Menu {
     ConfirmTerminal(Key),
     ConfirmChatPanels(Key, ChatClose),
     ConfirmForceEnd(Key, EndFence),
+    ConfirmText(Key, e_runtime::prompt_queue::PromptDelivery),
     ConfirmWithdrawal(Key, e_runtime::shared_session::WithdrawalReview),
     SessionPanels(Key),
     ReturnPanel(Key),
@@ -97,6 +98,7 @@ enum Op {
     StopTerminal(Key),
     StopChatPanels(Key, ChatClose),
     RequestForceEnd(Key),
+    SendText(Key, e_runtime::prompt_queue::PromptDelivery),
     WithdrawAll(Key, e_runtime::shared_session::WithdrawalReview),
     ForceEnd(Key, EndFence),
     SelectPanel(Key, PanelTab),
@@ -461,7 +463,9 @@ impl Desktop {
             };
             self.picker = ModelPicker::open(&self.models, chat.route());
         }
-        self.menu_index = if matches!(
+        self.menu_index = if matches!(m, Menu::ConfirmText(..)) {
+            1
+        } else if matches!(
             m,
             Menu::Effort(_) | Menu::Permissions(_) | Menu::RemoteModels(..)
         ) {
@@ -569,7 +573,14 @@ impl Desktop {
         }
         self.shortcut_menu = None;
         self.shortcuts.capture = None;
-        if let Some(k) = self.active_menu().and_then(Menu::picker_key) {
+        if let Some(Menu::ConfirmText(k, _)) = self.active_menu() {
+            self.menu = None;
+            if self.current == k
+                && let Some(editor) = self.chats.get(&k).and_then(|c| c.input_editor())
+            {
+                cx.focus_view(editor, w);
+            }
+        } else if let Some(k) = self.active_menu().and_then(Menu::picker_key) {
             self.menu = None;
             if self.picker.return_to_editor
                 && self.focus.is_focused(w)
@@ -613,6 +624,12 @@ impl Desktop {
             self.restart_for_update(mode, w, cx);
             return;
         }
+        if matches!(self.active_menu(), Some(Menu::ConfirmText(..))) {
+            self.dismiss_menu(w, cx);
+            if matches!(op, Op::Cancel) {
+                return;
+            }
+        }
         if matches!(op, Op::Model(..) | Op::Effort(..) | Op::Permission(..)) {
             self.dismiss_menu(w, cx);
         }
@@ -652,6 +669,7 @@ impl Desktop {
             Op::Terminal(place) => self.new_terminal(place, w, cx),
             Op::StopTerminal(k) => self.close_panel(k, w, cx),
             Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
+            Op::SendText(k, delivery) => self.submit_draft(k, delivery, true, w, cx),
             Op::WithdrawAll(k, review) => {
                 self.dispatch(Command::WithdrawAll(k, review));
                 self.restore_menu_focus(w, cx);
@@ -1015,6 +1033,10 @@ impl Desktop {
                     Op::StopTerminal(k),
                 );
             }
+            Menu::ConfirmText(k, delivery) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                add(tr("确定", "Confirm"), Op::SendText(k, delivery));
+            }
             Menu::ConfirmWithdrawal(k, review) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(tr("全部撤回", "Withdraw all"), Op::WithdrawAll(k, review));
@@ -1326,6 +1348,7 @@ impl Desktop {
             Menu::ConfirmDelete(_)
             | Menu::ConfirmTerminal(_)
             | Menu::ConfirmChatPanels(..)
+            | Menu::ConfirmText(..)
             | Menu::ConfirmWithdrawal(..)
             | Menu::ConfirmForceEnd(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
@@ -1412,6 +1435,14 @@ impl Desktop {
                     tr("终端任务仍在运行", "Terminal tasks are still running")
                 )),
                 size(w.rem_size() * 25., w.rem_size() * 3.),
+            );
+        } else if let Menu::ConfirmText(..) = m {
+            list = list.header(
+                div().p(px(10.)).child(tr(
+                    "您发送的不是一个合法命令，会作为普通文本发送",
+                    "This is not a valid command. It will be sent as plain text.",
+                )),
+                size(w.rem_size() * 26., w.rem_size() * 4.),
             );
         } else if let Menu::ConfirmWithdrawal(_, review) = m {
             let mut agent = review.agent.display_name().to_owned();

@@ -178,6 +178,10 @@ Choose Today, 3 days, 7 days, 30 days or Year. The ranges use the local calendar
 
 In conversation ranking, click a metric heading to sort and click it again to reverse the order. Search matches every space-separated term against the title, project, model and agent, without requiring the terms to be in order or in the same field. Ctrl+F (Command+F on macOS) focuses search, Up/Down picks a result, Enter opens it, and the clear button or Escape clears the query. Tab changes pages. Click a turn or use Up/Down and Enter to open its timeline directly. Left/Right changes views within execution details.
 
+### Desktop slash input
+
+Completion takes priority when a candidate is available. On submission, only a first whitespace-delimited word starting with exactly one `/` and containing a nonempty name with no further `/` is a command candidate. Slashes in arguments do not count. A bare `/`, `//`, `/ text` and `/usr/local/bin` are ordinary text. Known commands retain their argument checks. For an unknown or unavailable name, ask before sending as ordinary text. Enter confirms; Cancel, Escape or clicking outside restores the draft without interrupting work. Preserve the original text, attachments, references and delivery choice. Ordinary submissions must not trigger native command or skill execution.
+
 ### Composer input history (desktop and terminal)
 
 Up and Down browse only the current conversation’s local input history, never other conversations. An empty composer enters history immediately. Otherwise the arrows move by visual row, including soft wraps. Once on the first or last row, press the outward arrow twice to enter history. A reported key repeat cannot confirm entry. Editing, moving the caret, clicking or changing direction cancels the pending confirmation. Composition, search and candidate navigation take priority.

@@ -1580,6 +1580,10 @@ impl Desktop {
     }
 
     pub(crate) fn shortcut_row_action(&self, k: Key) -> Option<RowAction> {
+        let chat = self.chats.get(&k)?;
+        if chat.blocks_shortcuts() || chat.blocked_or_recovering() {
+            return None;
+        }
         self.row_action(k)
             .filter(|action| matches!(action, RowAction::Hide | RowAction::Delete))
     }
@@ -1910,6 +1914,17 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_draft(k, delivery, false, w, cx);
+    }
+
+    pub(crate) fn submit_draft(
+        &mut self,
+        k: Key,
+        delivery: PromptDelivery,
+        literal: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.voice.active(k) || self.deleting_temporary.contains(&k) {
             return;
         }
@@ -1926,12 +1941,23 @@ impl Desktop {
             );
             return;
         };
-        if (body.trim().is_empty() && c.composer.attachments.files.is_empty())
-            || c.composer.pending.is_some()
-        {
+        if body.trim().is_empty() && c.composer.attachments.files.is_empty() {
             return;
         }
-        let slash = raw.trim_start().starts_with('/');
+        if let Some(reason) = c.composer.pending_reason() {
+            self.input_error(k, reason);
+            return;
+        }
+        let line = raw.trim_start();
+        let name = line.split_whitespace().next().unwrap_or_default();
+        let slash = !literal
+            && name
+                .strip_prefix('/')
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'));
+        if slash && !self.known_command(k, line, name) {
+            self.popup(Menu::ConfirmText(k, delivery), w, cx);
+            return;
+        }
         if slash && body != raw.as_str() {
             self.input_error(
                 k,
@@ -1978,20 +2004,9 @@ impl Desktop {
             return;
         }
         let c = &self.chats[&k];
-        let btw = text.split_whitespace().next() == Some("/btw");
-        if !c.session.controller || !c.session.connected || c.session.decision.is_some() {
-            if btw {
-                self.input_error(
-                    k,
-                    tr(
-                        "请先连接并接管会话，处理待确认请求",
-                        "Connect, take control and resolve pending decisions first.",
-                    ),
-                );
-            }
-            return;
-        }
-        if c.session.recovery.blocks_send() {
+        let btw = slash && name == "/btw";
+        if let Some(reason) = c.send_blocker() {
+            self.input_error(k, reason);
             return;
         }
         if let Some(ws) = &c.remote

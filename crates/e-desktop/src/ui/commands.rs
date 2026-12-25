@@ -33,6 +33,18 @@ fn is_local(name: &str) -> bool {
 }
 
 impl Desktop {
+    pub(crate) fn known_command(&self, k: Key, line: &str, name: &str) -> bool {
+        let chat = &self.chats[&k];
+        is_local(name)
+            || name == "/btw"
+            || chat.session.directory.as_ref().is_some_and(|directory| {
+                name == "/compact"
+                    || (chat.session.info.route.backend.compaction()
+                        == e_runtime::CompactionKind::NativeWithOptions
+                        && (name == "/reload" || directory.recognizes_invocation(line)))
+            })
+    }
+
     pub(super) fn suggestions(&self, k: Key) -> Vec<Suggestion> {
         let mut rows: Vec<_> = LOCAL
             .iter()

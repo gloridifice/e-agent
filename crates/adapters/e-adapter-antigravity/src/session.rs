@@ -128,9 +128,69 @@ struct Prompt {
     user_text: Option<String>,
     carries_guidance: bool,
     unanswered_decline: bool,
+    question: Option<QuestionHandoff>,
     text: String,
     thought: String,
     turn_thought_bytes: usize,
+}
+
+struct QuestionHandoff {
+    id: String,
+    questions: Vec<String>,
+    pending: bool,
+}
+
+impl QuestionHandoff {
+    fn presented_in(&self, text: &str) -> bool {
+        self.pending
+            && self
+                .questions
+                .iter()
+                .try_fold(text, |rest, question| {
+                    rest.split_once(question.as_str()).map(|(_, tail)| tail)
+                })
+                .is_some()
+    }
+
+    fn observe(previous: Option<Self>, id: &str, update: &Value) -> Option<Self> {
+        let input = &update["rawInput"];
+        if update["name"] != "ask_question"
+            || update["kind"] != "other"
+            || !update["_meta"].is_null()
+            || input.as_object()?.len() != 1
+        {
+            return None;
+        }
+        let questions = input["questions"].as_array()?;
+        if questions.is_empty() {
+            return None;
+        }
+        let questions = questions
+            .iter()
+            .map(|q| {
+                q["question"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        match (
+            update["sessionUpdate"].as_str()?,
+            update["status"].as_str()?,
+        ) {
+            ("tool_call", "in_progress") => Some(Self {
+                id: id.into(),
+                questions: questions.into_iter().map(str::to_owned).collect(),
+                pending: false,
+            }),
+            ("tool_call_update", "pending") => {
+                let mut call = previous.filter(|c| c.id == id && c.questions == questions)?;
+                call.pending = true;
+                Some(call)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Prompt {
@@ -705,6 +765,13 @@ impl Session {
                 RuntimeErrorKind::Uncertain,
                 "Antigravity exceeded the tool identity limit for this turn",
             ));
+        }
+        if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
+            prompt.question = if previous.is_some() && update["sessionUpdate"] == "tool_call" {
+                None
+            } else {
+                QuestionHandoff::observe(prompt.question.take(), id, update)
+            };
         }
         if foreground && (previous.is_none() || terminal.is_some()) {
             if let Some(fact) = self.prompt.as_mut().and_then(Prompt::finish_segment) {

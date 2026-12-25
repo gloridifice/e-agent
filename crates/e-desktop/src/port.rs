@@ -63,6 +63,18 @@ impl Directory {
         })
     }
 
+    pub(crate) fn recognizes_invocation(&self, line: &str) -> bool {
+        if line.starts_with("/skill:") || line.starts_with("/skill ") {
+            e_runtime::PromptInput::text(line)
+                .skill_name()
+                .is_some_and(|name| self.skills.iter().any(|skill| skill.name == name))
+        } else {
+            line.strip_prefix('/')
+                .and_then(|body| body.split(' ').next())
+                .is_some_and(|name| self.extensions().any(|c| c.name == name))
+        }
+    }
+
     pub fn action(
         &self,
         backend: e_runtime::BackendId,
@@ -113,16 +125,7 @@ impl Directory {
                 instructions: line["/compact".len()..].trim().into(),
             },
             _ => {
-                let known = if line.starts_with("/skill:") || line.starts_with("/skill ") {
-                    e_runtime::PromptInput::text(line)
-                        .skill_name()
-                        .is_some_and(|name| self.skills.iter().any(|skill| skill.name == name))
-                } else {
-                    line.strip_prefix('/')
-                        .and_then(|body| body.split(' ').next())
-                        .is_some_and(|name| self.extensions().any(|c| c.name == name))
-                };
-                if !known {
+                if !self.recognizes_invocation(line) {
                     return Err(tr(
                         "未知或不可用的命令或技能，请检查名称或使用 /reload 刷新",
                         "Unknown or unavailable command or skill. Check the name or use /reload.",

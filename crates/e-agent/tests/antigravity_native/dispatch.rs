@@ -375,6 +375,14 @@ pub(super) async fn check() {
     )));
 
     *level.lock().unwrap() = PermissionLevel::Manual;
+    for (id, text) in [(26, "ask me"), (27, "Coffee")] {
+        submit(&runtime, id, request(text), Target::BindingOnly, None);
+        batch(&mut runtime, |b| {
+            assert!(!on(b, id, |f| matches!(f, Fact::Detached)));
+            confirmed(b, id)
+        })
+        .await;
+    }
     submit(
         &runtime,
         7,
@@ -941,6 +949,26 @@ pub(super) fn peer(cwd: &str) {
                         assert_eq!(refusal["result"]["outcome"], json!({"outcome":"cancelled"}));
                         reply(id, json!({"stopReason":"cancelled"}));
                         continue;
+                    }
+                    "ask me" => {
+                        for (event, status) in [
+                            ("tool_call", "in_progress"),
+                            ("tool_call_update", "pending"),
+                        ] {
+                            update(
+                                json!({"sessionUpdate":event,"toolCallId":"call_42","kind":"other","name":"ask_question","status":status,"rawInput":{"questions":[{"question":"Drink?","options":["Tea","Coffee"],"is_multi_select":false}]}}),
+                            );
+                        }
+                        update(
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Drink?\n- [1] Tea\n- [2] Coffee"}}),
+                        );
+                    }
+                    "Coffee" => {
+                        for status in ["in_progress", "completed"] {
+                            update(
+                                json!({"sessionUpdate":"tool_call_update","toolCallId":"call_42","status":status}),
+                            );
+                        }
                     }
                     "detached work" => {
                         assert_eq!(mode, "default");

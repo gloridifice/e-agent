@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    live_transcript::LiveTranscript,
+    live_transcript::{ordinary_provider_text, LiveTranscript},
     storage::{
         Conversation, ConversationId, GitCheckout, LocalRecord, RecordContent, RunOutcome, Store,
         TaskId, UsedModel, Watermark, DEFAULT_CONVERSATION_TITLE, MAX_TEXT_BYTES,
@@ -555,9 +555,9 @@ async fn discover_worktree(
 fn validate_prompt(text: &str) -> anyhow::Result<()> {
     ensure!(
         !text.trim().is_empty()
-            && !text.trim_start().starts_with(['/', '!'])
+            && !text.trim_start().starts_with('!')
             && text.len() <= MAX_TEXT_BYTES
-            && e_runtime::reply_citations::provider_text(text).len() <= MAX_TEXT_BYTES,
+            && ordinary_provider_text(text).len() <= MAX_TEXT_BYTES,
         "Send a bounded ordinary text prompt"
     );
     Ok(())
@@ -1855,7 +1855,9 @@ impl Actor {
             }
         } else if let AgentRequest::Steer { prompt } = &mut request {
             log.prepare_steer(operation, prompt).await?;
-            if let Some(std::borrow::Cow::Owned(text)) = prompt.provider_text() {
+            if let Some(std::borrow::Cow::Owned(text)) =
+                prompt.plain_text().map(ordinary_provider_text)
+            {
                 *prompt = PromptInput::text(text);
             }
         } else {
@@ -2108,9 +2110,7 @@ impl Actor {
                     e_runtime::agent::TimelineFact::UserMessage { text, content, .. },
                 ) = (self.scheduler.head(), &mut record.fact)
                 {
-                    if *text != head.text
-                        && e_runtime::reply_citations::provider_text(&head.text).as_ref() == text
-                    {
+                    if *text != head.text && ordinary_provider_text(&head.text).as_ref() == text {
                         text.clone_from(&head.text);
                         content.clear();
                     }
@@ -2214,7 +2214,7 @@ impl Actor {
                                         e_runtime::agent::TimelineFact::TurnEnd { .. }
                                     )) =>
                         {
-                            return Ok(())
+                            return Ok(());
                         }
                         _ => (),
                     }
@@ -2559,7 +2559,9 @@ impl Actor {
         }));
         let _ = self.publish_queue();
         if self.recovery_state() == e_runtime::shared_session::RecoveryState::FreshSend {
-            let _ = self.broadcast(Update::Notice("Send a new message to continue with this history in a fresh native session. Queued work is paused.".into()));
+            let _ = self.broadcast(Update::Notice(
+                e_runtime::shared_session::RecoveryState::FRESH_SEND_NOTICE.into(),
+            ));
         }
     }
 }

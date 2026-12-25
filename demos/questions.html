@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>e · 对话内答题</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#232325;color:#ededf1;font:15px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif;--muted:#ababba;--line:#414146;--accent:#c5b5ff;--wash:#383247;--surface:#2b2b2f;--hover:#333338;color-scheme:dark}
+button,textarea{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;border-radius:7px;padding:6px 11px}button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.42;cursor:default}button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}header,footer,.row,nav{display:flex;align-items:center;gap:10px}header{height:50px;border-bottom:1px solid #ffffff0e;padding:0 22px;font-size:13px}header b{font:italic bold 25px Georgia;color:var(--accent);margin-right:8px}.grow{flex:1}.muted,small,footer{color:var(--muted)}small,footer{font-size:12px}main{width:min(860px,95%);margin:auto;display:flex;flex-direction:column;height:calc(100dvh - 50px);padding-bottom:12px}#chat{overflow:auto;flex:1;min-height:64px;padding:28px 14px 22px;scrollbar-width:thin}p{margin:7px 0 12px}.user{width:fit-content;max-width:88%;margin:0 0 25px auto;padding:10px 16px;border-radius:15px 15px 4px 15px;background:#333338;white-space:pre-wrap;overflow-wrap:anywhere}.agent{font-size:13px;font-weight:600}.agent svg{width:19px;height:19px}.agent small{font-weight:400}.trace{font:13px/1.6 Consolas,monospace;color:var(--muted);margin:14px 0}code{background:#ffffff0a;padding:2px 5px;border-radius:4px;font-size:13px}
+section{background:var(--surface);border:1px solid #505057;border-radius:17px;box-shadow:0 10px 28px #0002;display:flex;flex-direction:column;min-height:0;max-height:calc(100dvh - 164px)}.top{padding:11px 17px 0;font-size:13px}.badge{color:var(--accent);display:flex;align-items:center;gap:7px;font-weight:600}.badge:before{content:'?';border:1.5px solid;border-radius:50%;width:15px;text-align:center;line-height:15px;font-size:11px}#fold{font-size:18px;padding:0 7px;color:var(--muted)}nav{padding:0 16px;border-bottom:1px solid var(--line);gap:18px;overflow:auto;scrollbar-width:none;flex-shrink:0}nav button{font-size:13px;white-space:nowrap;color:var(--muted);padding:11px 2px 10px;border-radius:0;border-bottom:2px solid transparent}nav button[aria-current=true]{color:var(--accent);border-color:currentColor}.done{color:#8edab7}#content{padding:17px 20px 13px;overflow:auto;scrollbar-width:thin}h2{font-size:17px;font-weight:600;margin:0 0 12px}h2 small{font-weight:400;margin-left:8px;white-space:nowrap}.option{width:100%;text-align:left;display:flex;align-items:center;gap:12px;padding:10px 12px;margin:6px 0;border:1px solid transparent;border-radius:10px}.option[aria-pressed=true]{border-color:#9681d0;background:var(--wash)}.mark{width:16px;height:16px;flex-shrink:0;border:1.5px solid #90909a;border-radius:50%;display:grid;place-content:center;font:bold 12px sans-serif}.multi .mark{border-radius:4px}[aria-pressed=true] .mark{border:0;background:var(--accent);color:#272036}[aria-pressed=true] .mark:after{content:'';width:8px;height:8px;background:#322840;border-radius:50%}.multi [aria-pressed=true] .mark:after{content:'✓';background:none;width:auto;height:auto}.option small{display:block;margin-top:2px;font-size:13px}.rec{color:#9fdfbc;font-size:11px;background:#7ae9b015;border-radius:5px;padding:2px 6px;margin-left:8px;white-space:nowrap}kbd{color:var(--muted);font:12px Consolas,monospace;border:1px solid #ffffff24;border-radius:5px;padding:2px 5px}textarea{width:100%;display:block;background:#252528;border:1px solid var(--line);border-radius:9px;resize:vertical;padding:10px 12px;margin-top:12px;font-size:14px;min-height:46px}textarea::placeholder{color:#9898a4}.actions{padding:12px 18px;border-top:1px solid var(--line);font-size:14px}.primary{background:var(--accent);color:#231d31;font-weight:600;padding:7px 16px}.primary:hover:not(:disabled){background:#d5caff}.summary{border-bottom:1px solid var(--line);padding:10px 0;align-items:start}.summary p{white-space:pre-wrap;overflow-wrap:anywhere;margin:3px 0}.summary button{color:var(--accent);font-size:13px;flex:none}.summary .grow{min-width:0}footer{padding:8px 8px 0}footer button{padding:2px 5px}#panel.collapsed>*:not(.top){display:none}#panel.collapsed .top{padding-bottom:11px;cursor:pointer}#panel[hidden]{display:none}#sent{margin:16px 0;text-align:center;color:#9fdfbc;font-size:13px}@media(max-width:600px){header{padding:0 12px}.wide,kbd{display:none}main{width:97%}.option{padding:9px 6px;gap:8px}#content{padding:14px 12px}nav{gap:13px;padding:0 12px}.actions{padding:10px;gap:5px}h2{font-size:16px}.top{padding:10px 12px 0}.user{max-width:96%}footer{font-size:11px}}
+</style>
+<link rel="stylesheet" href="questions.css">
+<header>⚙　 文件　　 编辑　　 视图　　 帮助<span class="grow"></span>─　　　 ❐　　　 ×</header>
+<div class="workspace">
+<aside><div class="row logo"><i>e</i><span class="grow"></span>◫　···</div>
+<div class="row projects">项目<span class="grow"></span>▱</div>
+<details open><summary>临时会话</summary><ul><li>安卓打包脚本</li><li>有一个 kanata 键盘映射工…</li></ul></details>
+<details open><summary>e-agent <small>master*</small></summary><ul><li>package</li><li class="busy">SVG 渲染方案 <small>7m 11s</small></li><li class="busy">消息发送阻塞 <small>29s</small></li><li class="active">agy 适配器中断</li></ul></details>
+<details open><summary>QueenDomain <small>master* ↑7</small></summary><ul><li>武器切换异常</li><li>└　PlayerResume</li><li>3js 传送动画接入</li><li>└　VMImpleme…</li><li>[#1]商店这里的碰撞体不对…</li></ul></details>
+<details open><summary>anywater <small>main</small></summary><ul><li>泡沫实现调研</li></ul></details>
+<details><summary>water-simulation <small>master</small></summary></details><details><summary>koiro-blog <small>master</small></summary></details><details><summary>knowk <small>fix/desktop-data-dir</small></summary></details>
+</aside>
+<div class="dock"><div class="tabs"><span>3js 传送动画接入　×</span><span>◔　SVG 渲染方案　×</span><span>·　package　×</span><span>·　泡沫实现调研　×</span><span>◔　消息发送阻塞　×</span><strong>·　agy 适配器中断　×</strong>＋　╏　◫　···</div>
+<div class="columns"><main>
+<div id="chat">
+<div class="user">想让对话里的 HTML 组件可以直接交互。先看看现有实现，有需要确认的地方问我。</div>
+<div class="row agent"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20Q8 19 12 4Q16 19 22 20" fill="none" stroke="#aaa3ff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Antigravity <small>14:09</small></div>
+<div class="trace">✓ 已查看 4 个文件　<span class="wide">rich.rs · settings.rs · prompts.rs · Cargo.toml</span></div>
+<p>现在的消息流已经能识别代码块。要让 HTML 直接响应点击，还需要确定组件放在哪里、怎么维护 GPUI 补丁，以及首版要支持哪些交互。</p>
+<p>我建议先做内联预览，让组件跟着消息滚动。下面三项确认后，我再开始改代码。</p>
+<div id="result"></div>
+</div>
+<section id="panel" aria-label="回答问题">
+<div class="row top"><span class="badge">回答问题</span><nav aria-label="问题导航"></nav><span class="grow"></span><small id="progress" aria-live="polite"></small><button id="fold" aria-label="收起问题" aria-expanded="true">⌄</button></div>
+<div id="content"></div>
+<div class="row actions"><button id="back">上一步</button><span class="grow"></span><small id="hint" class="wide"></small><button id="next" class="primary"></button></div>
+</section>
+<div id="composer">
+<textarea id="draft" rows="1" placeholder="输入消息…" aria-label="消息草稿"></textarea>
+<div class="row toolbar"><span>＋</span><span class="divider"></span><span class="model">◩　gpt-6.3-astra ﹀</span><span class="wide">low ﹀</span><span class="wide">☷　完全访问 ﹀</span><small class="wide">23%/272k</small><span class="grow"></span><small id="lock">草稿</small><svg width="18" height="20" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2" width="6" height="12" rx="3"/><path d="M3 9v2a7 7 0 0 0 14 0V9M10 18v3"/></svg><button id="send" aria-label="发送普通消息" disabled>↑</button></div>
+</div>
+</main><div class="preview"><div class="row">write<span class="grow"></span>⧉　⛶</div><pre>  1　 正在准备 · <b>864</b> 字符</pre><span class="grow"></span><div>工具预览<span style="float:right">＋</span></div></div></div></div></div>
+<footer><span id="keys"></span><span class="wide">⌃L 模型　　 ⌃E 思考强度　　 ⌃⇧M 语音输入</span><span class="grow"></span><button id="reset">重新体验</button><span class="wide">⌃K 搜索会话　　 F1 帮助</span></footer>
+<script>
+const questions=[
+ {tab:'展示方式',title:'HTML 组件应该在哪里展示？',choices:[['内联展示，高度自适应','随内容调整高度，超过上限后在组件内滚动。',true],['内联展示，固定高度','默认高度统一，可在代码块中单独指定。'],['在右侧预览面板打开','消息里只保留入口，给复杂组件留出更多空间。']]},
+ {tab:'补丁维护',title:'如何维护 GPUI 的 observe_overdraw 补丁？',choices:[['将打好补丁的依赖纳入仓库','放在 vendor/gpui-pre，克隆后可以直接构建。',true],['只提交补丁和准备脚本','构建前从 Cargo 缓存提取源码，再应用补丁。']]},
+ {tab:'交互能力',title:'首版需要支持哪些交互？',multi:true,choices:[['跟随桌面主题切换','同步更新已渲染组件的 CSS 变量。',true],['复制源码、切换源码与预览','流式输出结束前先显示代码。',true],['提供组件指导开关','在「设置 → 提示词」中单独配置。',true],['允许多个组件同时交互','会增加 WebView2 的内存占用。']]}
+];
+const $=s=>document.querySelector(s), n=questions.length, panel=$('#panel'),content=$('#content');
+let index,answers,reviewing;
+function node(tag,text,cls){const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el}
+function button(text,click,cls){const el=node('button',text,cls);el.onclick=click;return el}
+function answer(i){const a=answers[i];return [...questions[i].choices.filter((_,j)=>a.picks.has(j)).map(c=>c[0]),a.note.trim()].filter(Boolean).join('；')}
+function refresh(){
+ const count=answers.filter((_,i)=>answer(i)).length;
+ $('#progress').textContent=`已答 ${count} / ${n}`;
+ $('nav').querySelectorAll('button').forEach((b,i)=>{b.textContent=i===n?'确认提交':`${answer(i)?'✓':i+1} ${questions[i].tab}`;b.classList.toggle('done',i<n&&!!answer(i)&&index!==i)});
+ $('#next').disabled=index===n?count!==n:!answer(index);
+ $('#hint').textContent=index===n?(count===n?'仅模拟提交':`还有 ${n-count} 题未回答`):'';
+ $('#keys').textContent=index===n?'确认后提交': '1–9 选择　 Enter 下一题　 Esc 收起';
+}
+function choose(j){const picks=answers[index].picks;if(picks.has(j))picks.delete(j);else{if(!questions[index].multi)picks.clear();picks.add(j)}content.querySelectorAll('.option').forEach((b,i)=>b.setAttribute('aria-pressed',picks.has(i)));refresh()}
+function show(i){
+ index=i;content.replaceChildren();$('nav').replaceChildren();
+ for(let j=0;j<=n;j++){const b=button('',()=>{reviewing=false;show(j)});b.setAttribute('aria-current',j===index);$('nav').append(b)}
+ $('#back').disabled=i===0&&!reviewing;$('#back').textContent=reviewing?'返回确认':'上一步';
+ $('#next').textContent=i===n?'提交回答 ↑':reviewing||i===n-1?'查看汇总 →':'下一题 →';
+ if(i===n){
+  content.append(node('h2','确认你的回答'));
+  questions.forEach((q,j)=>{const row=node('div','','row summary'),body=node('div','','grow');body.append(node('small',`${j+1}. ${q.title}`),node('p',answer(j)||'尚未回答'));row.append(body,button(answer(j)?'修改':'去回答',()=>{reviewing=true;show(j)}));content.append(row)})
+ }else{
+  const q=questions[i],a=answers[i],h=node('h2',q.title);h.append(node('small',q.multi?'可多选':'单选'));content.append(h);
+  const list=node('div','',q.multi?'multi':'');
+  q.choices.forEach(([title,desc,rec],j)=>{const b=button('',()=>choose(j),'option'),label=node('span',title,'grow');if(rec)label.append(node('span','推荐','rec'));label.append(node('small',desc));b.append(node('span','','mark'),label,node('kbd',j+1));b.setAttribute('aria-pressed',a.picks.has(j));list.append(b)});
+  const note=node('textarea','');note.rows=1;note.placeholder='输入其他答案或补充说明…';note.setAttribute('aria-label','自定义回答或补充说明');note.value=a.note;note.oninput=()=>{a.note=note.value;refresh()};note.hidden=!a.note;const extra=button('＋ 其他 / 补充说明',()=>{extra.hidden=true;note.hidden=false;note.focus()},'extra');extra.hidden=!note.hidden;content.append(list,extra,note)
+ }
+ refresh();content.scrollTop=0;$('nav [aria-current=true]').scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function fold(value){$('#keys').textContent=value?'Esc 展开问题':index===n?'确认后提交':'1–9 选择　 Enter 下一题　 Esc 收起';panel.classList.toggle('collapsed',value);$('#fold').textContent=value?'展开 ↑':'⌄';$('#fold').setAttribute('aria-expanded',!value);$('#fold').setAttribute('aria-label',value?'展开问题':'收起问题')}
+$('.top').onclick=e=>{if(e.target===$('#fold')||panel.classList.contains('collapsed'))fold(!panel.classList.contains('collapsed'))};
+$('#back').onclick=()=>{const target=reviewing?n:index-1;reviewing=false;show(target)};
+$('#next').onclick=()=>{if(index<n){const target=reviewing?n:index+1;reviewing=false;show(target);return}
+ const msg=questions.map((q,i)=>`${i+1}. ${q.tab}：${answer(i)}`).join('\n');panel.hidden=true;syncDraft();const sent=node('div','✓ 已模拟提交，未发送给模型');sent.id='sent';$('#result').replaceChildren(node('div',msg,'user'),sent);$('#chat').scrollTop=$('#chat').scrollHeight};
+document.addEventListener('keydown',e=>{if(panel.hidden||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||e.target.tagName==='TEXTAREA')return;
+ if(e.key==='Escape'){fold(!panel.classList.contains('collapsed'));return}if(panel.classList.contains('collapsed'))return;
+ if(index<n&&/^[1-9]$/.test(e.key)&&questions[index].choices[+e.key-1]){e.preventDefault();choose(+e.key-1);document.activeElement.blur()}
+ if(e.key==='Enter'&&!e.repeat&&e.target.tagName!=='BUTTON'&&index<n){e.preventDefault();$('#next').click()}
+});
+function reset(){answers=questions.map(()=>({picks:new Set(),note:''}));reviewing=false;panel.hidden=false;$('#result').replaceChildren();fold(false);show(0);$('#chat').scrollTop=$('#chat').scrollHeight}
+const draft=$('#draft');
+function syncDraft(){
+ $('#send').disabled=!panel.hidden||!draft.value.trim();
+ $('#lock').textContent=panel.hidden?'模拟发送':'仅草稿';
+ draft.placeholder=panel.hidden?'Enter / Ctrl+Enter 发送 · Shift+Enter 换行':'可先写草稿，提交回答后再发送';
+ $('#send').title=panel.hidden?'发送消息':'请先提交回答，草稿不会自动发送';
+ if(panel.hidden)$('#keys').textContent='Enter 发送　 Shift + Enter 换行';
+ draft.style.height='auto';draft.style.height=Math.min(110,Math.max(44,draft.scrollHeight))+'px';
+}
+draft.oninput=syncDraft;
+draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&panel.hidden){e.preventDefault();$('#send').click()}};
+$('#send').onclick=()=>{if(!panel.hidden||!draft.value.trim())return;$('#result').append(node('div',draft.value,'user'));draft.value='';syncDraft();$('#chat').scrollTop=$('#chat').scrollHeight};
+$('#reset').onclick=()=>{reset();syncDraft()};reset();syncDraft();
+</script>
+</html>

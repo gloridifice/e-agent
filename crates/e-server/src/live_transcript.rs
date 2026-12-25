@@ -18,6 +18,16 @@ mod tool_activity;
 mod usage;
 pub(crate) use tool_activity::image_path;
 
+pub(crate) fn ordinary_provider_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let rendered = e_runtime::reply_citations::provider_text(text);
+    // Native CLIs can execute slash-prefixed prompts even on their ordinary input channel.
+    if rendered.trim_start().starts_with('/') {
+        format!("User message:\n{rendered}").into()
+    } else {
+        rendered
+    }
+}
+
 pub struct LiveTranscript {
     conversation: Conversation,
     activities: tool_activity::Activities,
@@ -390,10 +400,12 @@ impl LiveTranscript {
             )
             && !matches!(request, AgentRequest::Input { .. })
         {
-            return Err(storage::Error::Conflict("Send an ordinary prompt without a temporary model route to deliver the pending history reference"));
+            return Err(storage::Error::Conflict(
+                "Send an ordinary prompt without a temporary model route to deliver the pending history reference",
+            ));
         }
         let regular_pi = self.backend == BackendId::Pi
-            && matches!(request, AgentRequest::Input { prompt } if prompt.plain_text().is_some_and(|text| !text.trim_start().starts_with('/')));
+            && matches!(request, AgentRequest::Input { prompt } if prompt.plain_text().is_some());
         if self.tracks_native_admission()
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
@@ -514,9 +526,7 @@ impl LiveTranscript {
         }
         let text = prompt
             .plain_text()
-            .filter(|text| {
-                !text.trim().is_empty() && (record || !text.trim_start().starts_with('/'))
-            })
+            .filter(|text| !text.trim().is_empty())
             .ok_or(storage::Error::Invalid(
                 "This backend requires an ordinary text prompt",
             ))?;
@@ -529,7 +539,7 @@ impl LiveTranscript {
         let provider = if record || context_excluded {
             std::borrow::Cow::Borrowed(text.as_str())
         } else {
-            prompt.provider_text().expect("validated text prompt")
+            ordinary_provider_text(&text)
         };
         let (context, wire_text) = if let Some(context) = &mut self.context {
             let wire_text = context.context.prompt(self.backend, &provider)?;

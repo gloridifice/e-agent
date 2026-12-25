@@ -2011,6 +2011,18 @@ impl Client {
                     .into(),
                 )
             }
+            Update::Notice(message) if message == RecoveryState::FRESH_SEND_NOTICE => {
+                if !self.transcript.has_uncertain_delivery() {
+                    self.transcript.notice(
+                        tr(
+                            "发送新消息即可继续，旧输入不会重发。",
+                            "Send a new message to continue. Previous input won’t be resent.",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            Update::Notice(message) if message == RecoveryState::CONTINUED_NOTICE => (),
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message),
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),

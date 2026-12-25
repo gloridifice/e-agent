@@ -81,7 +81,9 @@ impl Actor {
             }
         }
         self.enqueue_ordinary(pending.entry, Some(owner))?;
-        self.broadcast(Update::Notice("Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.".into()))
+        self.broadcast(Update::Notice(
+            e_runtime::shared_session::RecoveryState::CONTINUED_NOTICE.into(),
+        ))
     }
 
     pub(super) fn prepare_submission(

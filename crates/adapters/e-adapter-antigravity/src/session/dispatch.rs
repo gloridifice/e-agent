@@ -502,6 +502,7 @@ fn prompt(
                     user_text: Some(display),
                     carries_guidance,
                     unanswered_decline: false,
+                    question: None,
                     text: String::new(),
                     thought: String::new(),
                     turn_thought_bytes: 0,
@@ -711,6 +712,14 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         false,
     )?);
     let mut prompt = session.prompt.take().ok_or_else(uncertain)?;
+    // agy resumes this tool on the next ordinary prompt, not via request_permission.
+    if let Some(question) = prompt
+        .question
+        .take()
+        .filter(|q| reason == "end_turn" && q.presented_in(&prompt.text))
+    {
+        session.tools.remove(&question.id);
+    }
     if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
     }

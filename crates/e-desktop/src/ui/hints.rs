@@ -92,6 +92,7 @@ impl Desktop {
             Menu::ConfirmChatPanels(..)
             | Menu::ConfirmDelete(_)
             | Menu::ConfirmTerminal(_)
+            | Menu::ConfirmText(..)
             | Menu::ConfirmWithdrawal(..)
             | Menu::ConfirmForceEnd(..) => h.menu(tr("确认操作", "Confirmation")),
             _ => h.menu(tr("菜单", "Menu")),
@@ -352,7 +353,7 @@ impl Desktop {
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
-        if chat.composer.pending.is_none() && !chat.session.recovery.blocks_send() {
+        if chat.send_blocker().is_none() {
             if chat.session.status == Status::Working {
                 let asap = label(Scope::MessageWorking, SendAsap);
                 let after = label(Scope::MessageWorking, SendAfterTurn);

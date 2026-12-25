@@ -384,6 +384,15 @@ impl Composer {
         drafts.save(id, draft);
     }
 
+    pub(super) fn pending_reason(&self) -> Option<&'static str> {
+        self.pending.as_ref().map(|_| {
+            tr(
+                "请等待上次发送确认",
+                "Wait for the previous submission to be acknowledged.",
+            )
+        })
+    }
+
     pub(super) fn rejected(&mut self, text: &str) -> bool {
         if self.pending.as_deref() != Some(text) {
             return false;
@@ -704,6 +713,29 @@ impl Chat {
             self.reveal_panels();
         }
     }
+    pub(crate) fn send_blocker(&self) -> Option<&'static str> {
+        if !self.session.connected {
+            Some(tr(
+                "请等待会话重新连接",
+                "Wait for the session to reconnect.",
+            ))
+        } else if !self.session.controller {
+            Some(tr("请先接管会话", "Take control of the session first."))
+        } else if self.session.decision.is_some() {
+            Some(tr(
+                "请先处理待确认请求",
+                "Resolve the pending decision first.",
+            ))
+        } else if self.session.recovery.blocks_send() {
+            Some(tr(
+                "尚未确认先前的任务已停止",
+                "Previous work has not been verified as stopped.",
+            ))
+        } else {
+            self.composer.pending_reason()
+        }
+    }
+
     pub(crate) fn blocks_shortcuts(&self) -> bool {
         self.session.decision.is_some() || self.session.status == Status::Blocked
     }

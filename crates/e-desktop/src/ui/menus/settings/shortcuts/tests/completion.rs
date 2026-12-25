@@ -67,7 +67,7 @@ impl OpenDesktop {
 #[gpui::test]
 fn empty_or_failed_completion_never_sends_or_interrupts(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
-    for text in ["/unknown-x", "看看@unknown", "@missing/", "@../"] {
+    for text in ["看看@unknown", "@missing/", "@../"] {
         app.draft(cx, text, text.len());
         assert_eq!(app.candidates(cx), Some(false));
         for key in ["enter", "tab", "down", "escape"] {
@@ -79,6 +79,31 @@ fn empty_or_failed_completion_never_sends_or_interrupts(cx: &mut TestAppContext)
     }
     press(app.handle, cx, "escape", false);
     assert!(matches!(app.rx.try_recv(), Ok(Command::Interrupt(key)) if key == app.k));
+}
+
+#[gpui::test]
+fn unknown_command_requires_a_separate_confirmation(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let text = "/unknown-x";
+    app.draft(cx, text, text.len());
+    press(app.handle, cx, "enter", true);
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "escape", false);
+    assert_eq!(app.text(cx), text);
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "enter", false);
+    assert!(app.rx.is_empty());
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, sent, _, _)) if sent == text));
+}
+
+#[gpui::test]
+fn slash_path_sends_without_confirmation(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let text = "/usr/local/bin";
+    app.draft(cx, text, text.len());
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, sent, _, _)) if sent == text));
 }
 
 #[gpui::test]
