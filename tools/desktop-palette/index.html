@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日间配色生成器 · e Desktop</title>
+<style>
+@font-face{font-family:Inter;src:local('Inter'),url('../../crates/e-native-ui/assets/fonts/Inter-Regular.ttf')}
+@font-face{font-family:JB;src:local('JetBrains Mono'),url('../../crates/e-native-ui/assets/fonts/JetBrainsMono-Regular.ttf')}
+:root{--sans:Inter,'Microsoft YaHei UI','PingFang SC',sans-serif;--mono:JB,Consolas,'Microsoft YaHei UI',monospace;--ink:#292b29;--dim:#60625e;--line:#27292022;--paper:#eaeae6;--canvas:#dedfdb;--ui:13px/1.5 var(--sans);color-scheme:light}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#0002 transparent}
+body{margin:0;background:var(--canvas);font:var(--ui);color:var(--ink);height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr)}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+button,a,input[type=range]{cursor:pointer}button{border-radius:7px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+button:hover{background:#25271e0a}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+a{color:inherit;text-underline-offset:3px}h1,h2,h3,p,pre,figure{margin:0}h1{font-size:17px;letter-spacing:.03em}h2{font-size:14px}h3{font-size:13px}
+small{font-size:12px;color:var(--dim)}[hidden]{display:none!important}svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-linejoin:round;stroke-linecap:round;stroke-width:1.75;flex-shrink:0;vertical-align:middle}
+.row{display:flex;align-items:center;gap:9px}.push{margin-left:auto}.mono,code,pre,output{font:12px/1.55 var(--mono)}
+#mast{height:61px;padding:0 22px;gap:12px;background:var(--paper);border-bottom:1px solid var(--line)}
+.logo{font:bold italic 30px/.9 Georgia,serif;color:var(--accent);transform:rotate(-9deg);margin:-4px 5px 0 1px}
+#mast .tag{font-size:11px;letter-spacing:.06em;color:var(--dim);border-left:1px solid var(--line);padding-left:14px;margin-left:3px}
+.btn{height:34px;gap:7px;padding:0 12px;border:1px solid var(--line);font-size:12px;font-weight:550}
+.btn.primary{background:var(--ink);color:var(--paper);border:0}.btn.primary:hover{background:#40423e}.btn.flat{border-color:transparent}
+#layout{display:grid;grid-template-columns:clamp(267px,22vw,325px) minmax(0,1fr);min-height:0}
+#controls{background:var(--paper);border-right:1px solid var(--line);padding:0 21px 16px;overflow:auto}
+#controls .rail-title{height:54px;justify-content:space-between}
+#reset{font-size:12px;color:var(--dim);padding:5px 7px;margin-right:-7px}
+#controls section{border-top:1px solid var(--line);padding:14px 0 12px}
+.group-title{justify-content:space-between;margin-bottom:10px}.group-title small{font:11px var(--mono);color:var(--dim)}
+.control{display:block;font-size:12px;margin-bottom:10px}.control:last-child{margin:0}.control output{font-variant-numeric:tabular-nums;color:var(--ink);font-weight:500}
+.control .row{margin-bottom:3px;gap:6px}.control label{cursor:pointer;color:#434641}.control .chip{width:11px;height:11px;border-radius:50%;box-shadow:inset 0 0 0 1px #0002}
+input[type=range]{display:block;appearance:none;width:100%;height:18px;--track:linear-gradient(to right,#40413e var(--at),#cdceca var(--at))}
+input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:6px;background:var(--track);box-shadow:inset 0 0 0 1px #00000008}
+input[type=range]::-moz-range-track{height:5px;border-radius:6px;background:var(--track)}
+input[type=range]::-webkit-slider-thumb{appearance:none;background:var(--paper);border:2px solid #3b3d38;width:14px;height:14px;border-radius:50%;margin-top:-4.5px;box-shadow:0 1px 3px #0002}
+input[type=range]::-moz-range-thumb{background:var(--paper);border:2px solid #3b3d38;width:10px;height:10px;border-radius:50%}
+input[type=range]:hover::-webkit-slider-thumb{background:#fff}
+#hue{--track:linear-gradient(to right,#c34674,#bb5b21,#b48617,#7e9c30,#189454,#109389,#197bb1,#5e62bb,#a04cb2,#c34674)}
+#warmth{--track:linear-gradient(to right,#a3b4cb,#d3d3ce,#d9b892)}
+#lightness{--track:linear-gradient(to right,#b1b1ae,#f5f5f0)}
+#chroma{--track:linear-gradient(to right,#a0a19c,oklch(60% .23 var(--hue)))}
+#controls .footnote{font-size:12px;color:var(--dim);line-height:1.75;border-top:1px solid var(--line);padding-top:13px}
+#work{padding:0 clamp(14px,1.55vw,27px) 18px;display:flex;min-width:0;flex-direction:column;gap:0;min-height:0}
+#tabs{height:58px;flex:none;gap:4px}#tabs button{height:32px;padding:0 11px;font-size:13px;color:var(--dim)}
+#tabs button[aria-pressed=true]{background:var(--paper);box-shadow:0 1px 2px #0001;color:var(--ink);font-weight:600}
+#tabs .count{font:11px var(--mono);opacity:.87}.pass{color:#326347}.fail{color:#a33b20;font-weight:600}
+#tabs #zoom{margin-left:auto;padding:0 8px}#mini{gap:17px;font-size:12px;color:var(--dim)}#mini b{font:12px var(--mono);margin-left:5px;color:var(--ink)}
+#view{flex:1;min-height:0;display:flex;flex-direction:column;gap:14px}
+#desktop,.sheet{min-height:0;border-radius:13px;box-shadow:0 1px 2px #0001,0 0 0 1px #0001;overflow:hidden}
+#scale{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));overflow:hidden;border-radius:9px;box-shadow:0 0 0 1px #0001;flex:none}
+#scale button{flex-direction:column;align-items:start;padding:10px clamp(8px,1vw,16px);gap:3px;border-radius:0;font-size:12px;color:var(--text);position:relative}
+#scale button:hover,#scale button:focus-visible{box-shadow:inset 0 0 0 2px var(--text);outline:none}
+#scale .mono{font-size:11px;color:var(--text_secondary)}
+#scale .level{position:absolute;top:11px;right:10px;color:var(--text_muted);font:10px var(--mono)}
+#desktop{background:var(--background);color:var(--text);flex:1;display:flex;flex-direction:column;--stroke:inset 0 0 0 2px color-mix(in srgb,var(--text) 4%,transparent);container:desktop/inline-size}
+#desktop ::selection{background:color-mix(in srgb,var(--accent) 25%,transparent)}
+#desktop button:focus-visible{outline-color:var(--accent);outline-offset:-2px}
+#desktop button:hover{background:var(--hover);color:var(--text)}
+#desktop button[aria-pressed=true]{background:var(--active);color:var(--text)}
+.menu{height:36px;flex:none;font-size:13px;padding:0 14px;color:var(--text_secondary);gap:20px}.menu small{color:var(--text_muted)}
+.panes{display:grid;grid-template-columns:clamp(198px,21cqw,264px) minmax(0,1fr);gap:8px;min-height:0;flex:1;padding:0 8px 7px}
+.dock{background:var(--panel);border-radius:16px;box-shadow:var(--stroke);min-width:0;min-height:0;position:relative;display:flex;flex-direction:column}
+.dock:after{position:absolute;content:'';width:13px;height:13px;right:-2px;top:-2px;border:solid var(--activity);opacity:.7;border-radius:0 100% 0 0;border-width:4px 4px 0 0;pointer-events:none}
+.side:before{position:absolute;content:'';right:-6px;top:calc(50% - 24px);width:4px;height:48px;border-radius:4px;background:var(--activity);opacity:.7}
+.side-head{padding:0 15px 0 19px;gap:16px;height:47px;flex:none;color:var(--text_secondary)}.side-head .logo{font-size:26px}
+.tree{padding:0 12px 12px 16px;flex:1;overflow:auto}.tree .project{height:32px;gap:6px}
+.tree .project .push{font:11px var(--mono);color:var(--text_muted)}.tree .minor{font-size:12px;color:var(--text_secondary)}
+.branches{margin:0 0 12px 6px;border-left:1px solid var(--border);padding-left:10px}.branches>*{position:relative;display:flex;align-items:center;justify-content:start;width:100%;height:30px;padding:0 9px;font-size:13px;gap:8px;color:var(--text_secondary);border-radius:9px;white-space:nowrap}
+.branches button[aria-pressed=true]:before{position:absolute;left:0;content:'';background:var(--accent);width:3px;height:16px;border-radius:2px}
+.branches svg,.tools svg{width:14px;height:14px}.branches time{font:11px var(--mono);color:var(--text_muted)}
+.dot{display:grid;place-items:center;width:14px}.dot:before{content:'';border-radius:50%;width:4px;height:4px;background:var(--text_muted)}
+.success{color:var(--success)}.warning{color:var(--warning)}.error{color:var(--error)}.rose{color:var(--rose)}.mist{color:var(--mist)}
+.dock-tabs{height:49px;gap:2px;overflow-x:auto;scrollbar-width:none;padding:0 14px 0 9px;color:var(--text_secondary);flex:none}.dock-tabs button{height:32px;padding:0 10px;border-radius:9px;gap:6px}.close{font-size:15px;color:var(--text_muted);margin-left:4px}
+.dock-tabs svg{margin-left:10px}.dock-tabs .push{margin-left:auto}
+#chat{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable both-edges;font-size:15px;line-height:1.75;color:var(--message);overflow-wrap:anywhere}
+.flow,.draft{max-width:920px;width:100%;padding:8px clamp(18px,3.7cqw,42px) 16px;margin:auto}
+.bubble{background:var(--message_user);color:var(--message_user_text);padding:12px 17px;width:fit-content;margin:0 0 20px auto;max-width:88%;border-radius:20px 20px 9px 20px;box-shadow:var(--stroke)}
+#chat h2{font-size:19px;margin-bottom:6px}#chat pre{color:var(--message);background:var(--background);margin:10px 0;padding:9px 14px 13px;border-radius:9px;overflow:auto;font:13px/1.65 var(--mono);tab-size:4}
+#chat pre .language{display:block;font:12px/1.8 var(--sans);margin-bottom:4px;color:var(--message_secondary)}
+#chat code{font-size:13px;color:var(--accent);border-radius:4px;padding:2px 4px;background:color-mix(in srgb,var(--hover) 55%,transparent)}
+#chat a{color:var(--link)}#chat a:hover{color:var(--link_hover)}
+#chat .meta{font:12px var(--mono);color:var(--activity_detail);margin:9px 4px 0}#chat .meta svg{width:14px}
+.tools{display:flex;flex-direction:column;align-items:start;margin:0 0 18px;font:13px/22px var(--mono);color:var(--activity_detail)}
+.tools button{max-width:100%;border-radius:6px;gap:6px;margin-left:-5px;padding:0 5px}.tools button span{color:var(--activity);overflow:hidden;text-overflow:ellipsis}
+#desktop .tools button[aria-pressed=true]{background:color-mix(in srgb,var(--activity) 24%,var(--panel));color:var(--message_secondary)}
+.tools button:is(:hover,[aria-pressed=true]) span{color:var(--message)}
+#chat .diff{background:var(--panel);padding:0;border-radius:0}.diff span{display:block;min-width:max-content;padding:1px 8px}.added{color:var(--diff_added);background:color-mix(in srgb,currentColor 9.5%,transparent)}.removed{color:var(--diff_removed);background:color-mix(in srgb,currentColor 10%,transparent)}
+.draft{padding-top:7px;flex:none}.composer{background:var(--surface);border-radius:20px;box-shadow:var(--stroke);padding:14px 12px 11px}
+.composer textarea{display:block;outline:none;width:100%;height:39px;padding:0 8px;font-size:14px;resize:none;caret-color:var(--accent);line-height:1.6}
+.composer textarea::placeholder{color:color-mix(in srgb,var(--text_muted) 35%,var(--text_secondary))}
+.bar{color:var(--text_muted);gap:14px;margin:6px 0 0 7px;white-space:nowrap}.send{color:var(--panel);background:var(--accent);display:grid;place-items:center;border-radius:50%;width:32px;height:32px;flex:none}
+.composer:has(textarea:placeholder-shown) .send{background:var(--activity_detail)}
+.hints{font-size:12px;height:24px;flex:none;color:var(--activity_detail);padding:0 14px;gap:16px;white-space:nowrap;overflow:hidden}
+.hints kbd{font:11px var(--mono);color:var(--link_hover);opacity:.75}.hints .push{color:var(--activity)}
+.sheet{background:var(--paper);overflow:auto;flex:1;padding:0 20px 22px}.sheet .intro{height:58px;display:flex;align-items:center;gap:12px}.sheet .intro small{margin-left:auto}
+table{border-collapse:separate;border-spacing:0;width:100%;font:12px/1.6 var(--mono);white-space:nowrap;text-align:left}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line)}th{position:sticky;top:0;background:var(--paper);font:12px var(--sans);color:var(--dim);z-index:1}
+tr.group td{font:600 13px var(--sans);padding-top:18px;background:#00000004}td.desc{font:13px var(--sans)}.swatch{height:21px;width:40px;display:inline-block;border-radius:4px;box-shadow:inset 0 0 0 1px #0001}.color-copy{font:12px var(--mono);padding:3px 5px}
+.table-wrap{min-width:690px}.pair{display:inline-flex;align-items:center;justify-content:center;width:55px;height:28px;border-radius:5px;font-size:15px}
+dialog{border:none;width:min(560px,94vw);max-height:90dvh;background:var(--paper);border-radius:16px;padding:23px;color:var(--ink);box-shadow:0 15px 50px #15151036}dialog::backdrop{background:#16171350}
+dialog h2{font-size:17px}dialog h3{margin:20px 0 6px}dialog p{font-size:13px;line-height:1.75;color:#4c4e49;margin-top:8px}dialog code{font:12px var(--mono);padding:2px 4px;background:#0001;border-radius:4px}
+dialog .x{width:29px;height:29px;font-size:20px}dialog .actions{margin-top:15px;justify-content:end}
+#toml{display:block;width:100%;background:#dedfda;padding:15px;font:12px/1.65 var(--mono);height:min(45dvh,400px);resize:vertical;border-radius:9px;margin-top:14px;white-space:pre}
+#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:8px;background:var(--ink);color:white;z-index:4;font-size:13px;box-shadow:0 4px 14px #0002}
+body.full{display:block}body.full #mast,body.full #controls,body.full #scale,body.full #tabs>*:not(#zoom){display:none}body.full #layout{display:block}body.full #work{height:100dvh;padding:0}body.full #tabs{position:fixed;z-index:2;top:3px;right:5px;height:auto;background:var(--background)}body.full #desktop{border-radius:0}body.full .window{visibility:hidden}
+@container desktop (max-width:980px){.tree{padding:0 8px 12px 12px}.tree .project .push,.hints .push{display:none}.bar{gap:10px}.dock-tabs .close{margin-left:0}}
+@container desktop (max-width:765px){.side,.bar .extra,.dock-tabs .close{display:none}.panes{display:flex}.dock{flex:1}.dock-tabs button{font-size:12px}.dock-tabs svg{display:none}.flow,.draft{padding-left:14px;padding-right:14px}}
+@container desktop (max-width:500px){.dock-tabs{padding:0 7px}.dock-tabs button{padding:0 5px;flex:1}.menu{gap:11px}.window,.dot,.menu small,.bar .permissions{display:none}#chat{font-size:14px}.bubble{padding:9px 12px}.hints{gap:8px}.composer{padding:10px}.composer textarea{height:31px}.bar{margin-top:2px}}
+@media(max-height:820px){#mast{height:52px}#tabs{height:48px}#work{padding-bottom:12px}#view{gap:11px}#scale button{padding-block:7px}#controls .rail-title{height:48px}#controls section{padding:10px 0}.group-title{margin-bottom:7px}.control{margin-bottom:5px}.control .row{margin-bottom:0}.composer{padding-block:11px}.composer textarea{height:33px}.bar{margin-top:3px}.draft{padding-bottom:12px}.dock-tabs{height:44px}.menu{height:33px}}
+@media(max-width:1260px){#scale .level,#mini .wide{display:none}#controls{padding-inline:16px}}
+@media(max-width:1080px){#mini{gap:6px}#mini .optional,.tag{display:none}#scale button{padding-inline:6px}#scale button .mono{font-size:10px}}
+@media(max-width:890px){#mini,.table-hint{display:none}#scale .mono{display:none}#scale button{align-items:center}#mast{padding:0 12px;gap:5px}#layout{grid-template-columns:240px minmax(0,1fr)}#tabs button{padding:0 8px}#work{padding-inline:10px}}
+@media(max-width:760px){body{height:auto;display:block}#mast{height:50px}#mast .btn{padding:0 8px}#mast .btn span{display:none}#mast h1{font-size:15px}#layout{display:flex;flex-direction:column-reverse}#work{height:70dvh;min-height:485px;padding-bottom:12px}#controls{border:0;border-top:1px solid var(--line);overflow:visible}#tabs{height:46px;gap:1px}#tabs button{padding:0 7px;font-size:12px}#view{gap:9px}#scale button{font-size:11px}#controls section{padding-block:14px}.control{margin-bottom:9px}.sheet{padding-inline:10px}.intro small{display:none}body.full #work{height:100dvh;min-height:0}}
+</style>
+</head>
+<body>
+<svg style="width:0;height:0;position:absolute" aria-hidden="true"><defs>
+ <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+ <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+ <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 6V5q0-2-2-2H5Q3 3 3 5v8q0 2 2 2h1"/></symbol>
+ <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 1.7 7"/></symbol>
+ <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3q-1 .4-1 2m0 3h.01"/></symbol>
+ <symbol id="i-full" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+ <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"/></symbol>
+ <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></symbol>
+ <symbol id="i-success" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+ <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3h.01"/></symbol>
+ <symbol id="i-warning" viewBox="0 0 24 24"><path d="M20.5 9A9 9 0 1 0 20 16" stroke-width="2.7"/></symbol>
+ <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 21V4m-7 7 7-7 7 7"/></symbol>
+ <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14"/></symbol>
+ <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 16 12-12q1-1 2 0l2 2q1 1 0 2L8 20l-5 1Zm10-10 4 4"/></symbol>
+ <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m7 0h7"/></symbol>
+</defs></svg>
+<header class="row" id="mast">
+  <i class="logo">e</i><h1>日间配色生成器</h1><span class="tag mono">FERRA &nbsp; / &nbsp; OKLCH → sRGB</span>
+  <button class="btn flat push" id="explain" aria-label="演算规则"><svg><use href="#i-help"/></svg><span>演算规则</span></button>
+  <button class="btn" id="share" aria-label="复制参数"><svg><use href="#i-copy"/></svg><span>复制参数</span></button>
+  <button class="btn primary" id="export"><svg><use href="#i-save"/></svg>导出 TOML</button>
+</header>
+<div id="layout">
+  <aside id="controls" aria-label="生成参数">
+    <div class="row rail-title"><h2>生成参数</h2><button id="reset"><svg><use href="#i-reset"/></svg>恢复默认</button></div>
+    <div id="knobs"></div>
+    <div class="footnote">基于 <a href="../../crates/e-native-ui/assets/themes/ferra.toml" target="_blank" rel="noopener">ferra.toml ↗</a> 的 25 个颜色角色。<br>双击滑杆可单独复位。</div>
+  </aside>
+  <main id="work">
+    <nav class="row" id="tabs" aria-label="结果视图">
+      <button data-view="view" aria-pressed="true">桌面预览</button>
+      <button data-view="values" aria-pressed="false">色值表 <span class="count" id="total"></span></button>
+      <button data-view="report" aria-pressed="false">对比度 <span class="count" id="health"></span></button>
+      <div id="mini" class="row push"><span class="wide">面板<b id="panelHex"></b></span><span>代码底色<b id="codeRatio"></b></span><span class="optional">正文<b id="bodyRatio"></b></span></div>
+      <button id="zoom" aria-label="专注预览" title="专注预览 (F) · Esc 返回"><svg><use href="#i-full"/></svg></button>
+    </nav>
+    <section id="view">
+      <div id="desktop" aria-label="桌面模拟数据">
+        <div class="menu row"><span>⚙</span> 文件　 编辑　 视图　 帮助 <small>模拟数据</small><span class="push window">—　　 □　　 ×</span></div>
+        <div class="panes">
+          <aside class="dock side">
+            <div class="side-head row"><i class="logo">e</i><svg class="push"><use href="#i-split"/></svg>···</div>
+            <div class="tree">
+              <div class="row project minor">项目<svg class="push"><use href="#i-folder"/></svg></div>
+              <div class="row project"><svg><use href="#i-down"/></svg><svg><use href="#i-folder"/></svg>临时会话</div>
+              <div class="branches"><div><i class="dot"></i>检查构建产物</div></div>
+              <div class="row project"><svg><use href="#i-down"/></svg><svg><use href="#i-folder"/></svg>e-agent-tui<span class="push">master</span></div>
+              <div class="branches">
+                <button data-scene="code"><i class="dot"></i>构建耗时</button>
+                <button data-scene="diff"><i class="dot"></i>工具与差异</button>
+                <button data-scene="brief"><i class="dot"></i>检查文档链接</button>
+                <div><svg class="success"><use href="#i-success"/></svg>消息渲染管线</div>
+                <div><svg class="warning"><use href="#i-warning"/></svg>检查快捷键<time class="push">12s</time></div>
+                <div><svg class="error"><use href="#i-error"/></svg>修复预览滚动</div>
+              </div>
+              <div class="row project"><svg><use href="#i-down"/></svg><svg><use href="#i-folder"/></svg>doco</div>
+              <div class="branches"><div><i class="dot"></i>多文档库索引</div><div><i class="dot"></i>检查文档结构</div></div>
+            </div>
+          </aside>
+          <div class="dock">
+            <div class="dock-tabs row">
+              <button data-scene="code"><i class="dot"></i>构建耗时<span class="close">×</span></button>
+              <button data-scene="diff"><i class="dot"></i>工具与差异<span class="close">×</span></button>
+              <button data-scene="brief"><i class="dot"></i>检查文档链接<span class="close">×</span></button>
+              <span class="push"></span><svg><use href="#i-split"/></svg><span>　···</span>
+            </div>
+            <div id="chat">
+              <article class="flow" id="code">
+                <div class="bubble">最近三次构建分别用了 82、75 和 72 秒，帮我算一下平均值。</div>
+                <h2>三次构建的移动平均</h2>
+                <p>平均耗时约为 <strong>76.3 秒</strong>。只统计最近三次时，可以直接取切片末尾的三个值。</p>
+                <pre><span class="language">rust</span>fn latest_mean(times: &amp;[f64]) -&gt; Option&lt;f64&gt; {
+    let [.., a, b, c] = times else { return None };
+    Some((a + b + c) / 3.0)
+}</pre>
+                <p><code>times</code> 按时间从早到晚排列。不足三次时返回 <code>None</code>。<a href="#diff" id="seeDiff">查看修改</a></p>
+                <div class="row meta"><svg><use href="#i-copy"/></svg>14:29</div>
+              </article>
+              <article class="flow" id="diff" hidden>
+                <div class="bubble">让会话搜索忽略大小写，并同时匹配项目路径。</div>
+                <div class="tools">
+                  <button data-tool="read"><svg><use href="#i-book"/></svg>读取 <span>src/session/search.rs</span></button>
+                  <button data-tool="edit" aria-pressed="true"><svg><use href="#i-pen"/></svg>编辑 <span>src/session/search.rs</span></button>
+                  <button data-tool="run"><svg><use href="#i-terminal"/></svg>运行 <span>cargo test session::search</span></button>
+                </div>
+                <p>搜索现在同时匹配标题和项目路径，忽略大小写。</p>
+                <pre class="diff" id="edit"><span class="removed">− session.title.contains(query)</span><span class="added">+ let key = format!("{} {}", session.title, session.path);</span><span class="added">+ key.to_lowercase().contains(&amp;query.to_lowercase())</span></pre>
+                <pre id="read" hidden>fn matches(session: &amp;Session, query: &amp;str) -&gt; bool {
+    session.title.contains(query)
+}</pre>
+                <pre id="run" hidden>running 8 tests
+<span class="success">ok</span> · 8 passed; 0 failed</pre>
+                <div class="row meta"><svg><use href="#i-copy"/></svg>14:31</div>
+              </article>
+              <article class="flow" id="brief" hidden>
+                <div class="tools"><div>读取 <span class="rose">[skill]</span> <span class="mist">doco</span></div></div>
+                <p>所有文档链接均有效。</p>
+                <div class="row meta"><svg><use href="#i-copy"/></svg>14:36</div>
+              </article>
+            </div>
+            <div class="draft"><div class="composer">
+              <textarea aria-label="预览草稿，不发送" placeholder="输入文字预览，不会发送" spellcheck="false">如果只有两次构建，也能算出平均值吗？</textarea>
+              <div class="row bar"><span>＋</span><svg><use href="#i-terminal"/></svg>gpt-5.5 ⌄<span class="extra">high ⌄</span><span class="permissions">完全访问 ⌄</span><span class="push send"><svg><use href="#i-up"/></svg></span></div>
+            </div></div>
+          </div>
+        </div>
+        <div class="row hints">输入框 <span><kbd>↵ / ⌃↵</kbd> 发送</span><span><kbd>⇧↵</kbd> 换行</span><span><kbd>⌃L</kbd> 模型</span><span class="push">⌃K 搜索会话　　 F1 帮助</span></div>
+      </div>
+      <div id="scale" aria-label="中性色阶，点击复制色值"></div>
+    </section>
+    <section class="sheet" id="values" hidden>
+      <div class="intro"><h2>Ferra 颜色角色</h2><small>点击色值复制 · OKLCH 由最终的 8 位 sRGB 反算</small></div>
+      <div class="table-wrap"><table><thead><tr><th>色值</th><th>配置名</th><th>用途</th><th>L</th><th>C</th><th>h</th><th>对比度</th><th>参照底色</th></tr></thead><tbody id="rows"></tbody></table></div>
+    </section>
+    <section class="sheet" id="report" hidden>
+      <div class="intro"><h2 id="summary"></h2><small>按最终色值计算 · 只检查下列配对，不代表整页合规</small></div>
+      <div class="table-wrap"><table><thead><tr><th>示例</th><th>前景</th><th>底色</th><th>实测</th><th>生成目标</th><th>参考下限</th><th>结果</th></tr></thead><tbody id="tests"></tbody></table></div>
+    </section>
+  </main>
+</div>
+<dialog id="rules">
+  <div class="row"><h2>颜色是怎样算出来的？</h2><button class="x push" aria-label="关闭">×</button></div>
+  <h3>01　中性色阶 · 只改变层次</h3>
+  <p>从 Ferra 的 sRGB 色值计算 OKLab。以 <code>panel</code> 为零级，它和 <code>background</code> 的明度差为一级。取各底色到面板的绝对明度差，除以一级的差值，得到每个角色的层级。</p>
+  <p><code>日间 L = 面板 L − 层级 × 层间距</code>。代码块与工作区共用一级，输入框约 1.48 级，选中项约 3.90 级。相邻层舍入后如果重合，后一层会继续降低明度直到可区分。冷暖只在低彩度轴上偏移，0 为纯灰，正值偏暖。强调色不参与底色计算。</p>
+  <h3>02　文字 · 从目标对比度反求明度</h3>
+  <p>以 <code>activity</code> 和 <code>message</code> 为两端，按 Ferra 各前景的 OKLab 明度位置，对目标对比度作对数插值。用二分搜索找仍满足目标的最浅文字。气泡文字使用自己的底色。如果纯黑也无法满足生成目标，对比度表会标注「已到上限」。可提高面板明度或降低正文对比度。</p>
+  <h3>03　强调与状态 · 先固定色相，再求彩度</h3>
+  <p>默认参数对应桌面端 Light。链接与强调色的色相差沿用 Ferra，调整强调色相时一起旋转，成功、警示、错误、差异色保留各自的色相。彩度百分比是当前明度和色相下 sRGB 可用彩度的比例，不是 HSL 饱和度。超出色域时沿固定色相降低彩度。</p>
+  <p>标志、指示条、主按钮和行内代码共用 <code>accent</code>。降低强调对比度可让它更亮，但可能不适合作为小字。预览只演示主题角色，不另行生成语法高亮。</p>
+  <h3>04　校验 · 以导出的 HEX 为准</h3>
+  <p>使用线性 sRGB 相对亮度 Y，计算 (Y亮 + 0.05) / (Y暗 + 0.05)。普通文字参考 4.5:1，警示环和选中指示条参考 3:1。行内底色按 55% 悬停色叠加，增删行分别按 9.5% 和 10% 前景色叠加。校验不要求相邻大面积底色达到文字对比度。</p>
+</dialog>
+<dialog id="save">
+  <div class="row"><h2>导出日间色板</h2><button class="x push" aria-label="关闭">×</button></div>
+  <p>只包含 Ferra 的 25 个颜色字段，不改圆角。下载不会应用主题。桌面端的 <code>desktop-theme.toml</code> 会覆盖全部预设，并非只影响 Light。</p>
+  <textarea readonly id="toml" spellcheck="false" aria-label="生成的 TOML"></textarea>
+  <div class="row actions"><small id="copyState"></small><button id="copy" class="btn">复制 TOML</button><button class="btn primary" id="download">下载 .toml</button></div>
+</dialog>
+<div role="status" id="toast" hidden></div>
+<script src="daylight.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const groups = [
+  ['中性色阶','OKLab L',[
+    ['lightness','面板明度',86,98,0.1,95.3,'%', '最亮的大面积背景，不是屏幕亮度'],
+    ['interval','层间距',1,3.2,0.1,1.5,' ΔL', 'OKLab 明度以 0–100 表示。越小，代码块、气泡和选中背景越接近面板'],
+    ['warmth','冷暖偏移',-14,14,1,4,'','低彩度偏移，负值偏冷，正值偏暖，0 为纯灰']]],
+  ['文字层级','WCAG 2',[
+    ['body','回复正文',6,11,0.1,9,':1','正文相对面板的目标对比度'],
+    ['activity','工具参数',3,5,0.1,4.5,':1','未选中的工具参数。辅助文字会随两端一起调整']]],
+  ['强调与状态','OKLCH',[
+    ['hue','强调色相',0,359,1,65,'°','设置主色相，链接保持与 Ferra 强调色相同的相对色差'],
+    ['chroma','强调彩度',0,100,1,100,'%','在 sRGB 中可用的彩度比例，只影响强调与链接'],
+    ['emphasis','强调对比度',3,6,0.1,3.5,':1','相对行内代码底色。向左更亮，向右更深'],
+    ['status','状态彩度',0,100,1,87,'%','独立调整成功、警示、错误、差异与 Rose']]]
+];
+const roles = [
+  ['中性色阶',Daylight.surfaces,['面板','工作区 / 代码','输入框','用户气泡','悬停','选中','边框']],
+  ['前景与活动',Daylight.inks,['主文字','回复正文','用户文字','辅助文字','回复次要文字','弱化文字','工具动作','工具参数','活动提示']],
+  ['强调与链接',Daylight.brand,['强调色','链接','悬停链接']],
+  ['状态与差异',Daylight.signals,['成功','警示','错误','新增','删除','技能标记']]
+];
+const names = {inline:'行内代码底色',diff:'差异叠色'};
+for (const [,keys,labels] of roles) keys.forEach((k,i)=>names[k]=labels[i]);
+const fields=groups.flatMap(group=>group[2]);
+const inputs=new URLSearchParams(location.hash.slice(1));
+const ratio=n=>`${n.toFixed(2)}:1`;
+const swatch=(r)=>`<button class="color-copy" data-color="${r.value}" title="复制 ${r.value}"><span class="swatch" style="background:${r.value}"></span>${r.value}</button>`;
+let palette, parameters, toastTimer;
+function notify(text){clearTimeout(toastTimer);$('toast').hidden=false;$('toast').textContent=text;toastTimer=setTimeout(()=>$('toast').hidden=true,1800)}
+function setup(){
+  $('knobs').innerHTML=groups.map(([title,space,controls])=>`<section><div class="row group-title"><h3>${title}</h3><small>${space}</small></div>`+
+    controls.map(([id,label,min,max,step,initial,unit,hint])=>`<div class="control" title="${hint}"><div class="row"><label for="${id}">${label}</label>
+    ${id==='hue'?'<i class="chip" style="background:var(--accent)"></i>':''}
+    ${id==='status'?['success','warning','error'].map(role=>`<i class="chip" style="background:var(--${role})"></i>`).join(''):''}
+    <output class="push" for="${id}" id="${id}Value"></output></div>
+    <input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${initial}"></div>`).join('')+'</section>').join('');
+  for(const [id] of fields){
+    const input=$(id);
+    if(inputs.get(id) && Number.isFinite(Number(inputs.get(id)))) input.value=inputs.get(id);
+    input.ondblclick=()=>{input.value=input.defaultValue;update();persist()};
+  }
+  $('knobs').oninput=update;
+  $('knobs').onchange=persist;
+  $('reset').onclick=()=>{for(const [id] of fields) $(id).value=$(id).defaultValue;update();persist()};
+  $('total').textContent=Object.keys(Daylight.ferra).length;
+}
+function persist(){
+  const hash=new URLSearchParams(parameters).toString();
+  try {history.replaceState(null,'','#'+hash)} catch {location.hash=hash}
+}
+function update(){
+  parameters={};
+  for (const [id,,min,max,step,,unit] of fields){
+    const el=$(id), value=el.valueAsNumber;
+    parameters[id]=value;
+    $(id+'Value').textContent=(id==='warmth'&&value>0?'+':'')+value.toFixed(step===1?0:1)+unit;
+    el.style.setProperty('--at',((value-min)/(max-min))*100+'%');
+  }
+  palette=Daylight.generate(parameters);
+  const byKey=Object.fromEntries(palette.roles.map(r=>[r.key,r]));
+  const root=document.documentElement.style;
+  for(const {key,value} of palette.roles)root.setProperty('--'+key,value);
+  root.setProperty('--hue',parameters.hue);
+  $('panelHex').textContent=byKey.panel.value;
+  $('codeRatio').textContent=ratio(byKey.background.ratio);
+  $('bodyRatio').textContent=ratio(byKey.message.ratio);
+  $('scale').innerHTML=Daylight.surfaces.map(key=>{
+    const r=byKey[key];
+    return `<button style="background:${r.value}" title="${key} · L ${(r.L*100).toFixed(1)} · ${ratio(r.ratio)} · 点击复制" data-color="${r.value}">${names[key]}<span class="level">${Daylight.depth(key).toFixed(2)}</span><span class="mono">${r.value}</span></button>`;
+  }).join('');
+  const needsReview=c=>c.ratio<c.min || Boolean(c.limited);
+  const fails=palette.checks.filter(needsReview).length;
+  $('health').textContent=fails?fails+' 项需检查':'✓';$('health').className='count '+(fails?'fail':'pass');
+  if(!$('values').hidden){
+    $('rows').innerHTML=roles.map(([title,keys])=>`<tr class="group"><td colspan="8">${title}</td></tr>`+keys.map(key=>{
+      const r=byKey[key];
+      return `<tr><td>${swatch(r)}</td><td>${key}</td><td class="desc">${names[key]}</td><td>${(r.L*100).toFixed(1)}%</td><td>${r.C.toFixed(3)}</td><td>${r.C<0.0001?'—':r.h.toFixed(1)+'°'}</td><td>${ratio(r.ratio)}</td><td class="desc">${names[r.on]}</td></tr>`;
+    }).join('')).join('');
+  }
+  if(!$('report').hidden){
+    $('summary').textContent=`${palette.checks.length} 组对比度 · ${fails?fails+' 组需要检查':'全部达到参考值'}`;
+    $('tests').innerHTML=[...palette.checks].sort((a,b)=>Number(needsReview(b))-Number(needsReview(a))).map(({key,on,ratio:r,min,target,limited})=>{
+      const low=r<min || limited;
+      const bg=on==='inline'?'color-mix(in srgb,var(--hover) 55%,var(--panel))':on==='diff'?`color-mix(in srgb,var(--${key}) ${key==='diff_added'?9.5:10}%,var(--panel))`:`var(--${on})`;
+      return `<tr><td><span class="pair" style="color:var(--${key});background:${bg}">${min===3?'●':'Aa'}</span></td><td>${key}</td><td class="desc">${names[on]}</td><td>${ratio(r)}</td><td>${target?ratio(target):'—'}</td><td>${min}:1</td><td class="desc ${low?'fail':'pass'}">${limited?'已到上限':low?'偏低':'通过'}</td></tr>`;
+    }).join('');
+  }
+}
+function view(id){
+  document.querySelectorAll('[data-view]').forEach(btn=>{
+    const selected=btn.dataset.view===id;
+    btn.setAttribute('aria-pressed',selected);$(btn.dataset.view).hidden=!selected;
+  });
+  update();
+}
+function selectSample(type,id){
+  document.querySelectorAll(`[data-${type}]`).forEach(btn=>{
+    const selected=btn.dataset[type]===id;
+    btn.setAttribute('aria-pressed',selected);$(btn.dataset[type]).hidden=!selected;
+  });
+  if(type==='scene')$('chat').scrollTop=0;
+}
+function focus(on){
+  if(on)view('view');
+  document.body.classList.toggle('full',on);$('zoom').setAttribute('aria-label',on?'退出专注预览':'专注预览');
+}
+async function copy(text,success){
+  try {await navigator.clipboard.writeText(text);notify(success)}
+  catch {window.prompt('请复制',text)}
+}
+document.addEventListener('click',event=>{
+  const el=event.target.closest('button');if(!el)return;
+  const {view:tab,scene,tool,color}=el.dataset;
+  if(tab)view(tab);
+  if(scene)selectSample('scene',scene);
+  if(tool)selectSample('tool',tool);
+  if(color)copy(color,'已复制 '+color);
+});
+$('seeDiff').onclick=e=>{e.preventDefault();selectSample('scene','diff')};
+$('zoom').onclick=()=>focus(!document.body.classList.contains('full'));
+document.onkeydown=e=>{
+  if(e.repeat||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||document.querySelector('dialog[open]'))return;
+  if(e.key==='Escape')focus(false);
+  if(e.key.toLowerCase()==='f'&&!e.target.matches('textarea'))$('zoom').click();
+};
+const recipe=()=>`Ferra OKLCH v1 · ${new URLSearchParams(parameters)}`;
+$('share').onclick=()=>copy(recipe(),'已复制生成参数');
+$('explain').onclick=()=>$('rules').showModal();
+document.querySelectorAll('dialog .x').forEach(btn=>btn.onclick=()=>btn.closest('dialog').close());
+$('export').onclick=()=>{
+  $('toml').value=`# ${recipe()}\n[colors]\n`+palette.roles.map(({key,value})=>`${key} = "${value}"`).join('\n')+'\n';
+  $('copyState').textContent='';$('save').showModal();
+};
+$('copy').onclick=async()=>{
+  try {await navigator.clipboard.writeText($('toml').value);$('copyState').textContent='已复制'}
+  catch {$('toml').select();$('copyState').textContent='请按 Ctrl+C 复制'}
+};
+$('download').onclick=()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('toml').value],{type:'text/plain;charset=utf-8'}));
+  a.download='ferra-daylight.toml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+setup();selectSample('scene','code');selectSample('tool','edit');update();
+</script>
+</body>
+</html>
