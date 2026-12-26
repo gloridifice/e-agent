@@ -1,3 +1,5 @@
+mod prompts;
+
 use super::*;
 use e_native_ui::components::{
     action::{Variant, button_with},
@@ -18,6 +20,7 @@ enum Page {
     Memory,
     Routes,
     AddRoute,
+    Prompts,
 }
 
 struct RouteDraft {
@@ -37,6 +40,7 @@ pub(in crate::ui) struct Sheet {
     name: Entity<InputState>,
     facts: Option<Vec<Fact>>,
     editing: Option<FactDraft>,
+    prompts: prompts::Editor,
     original_routes: Vec<Choice>,
     routes: Vec<RouteDraft>,
     search: Entity<InputState>,
@@ -98,6 +102,7 @@ impl Desktop {
             name,
             facts: None,
             editing: None,
+            prompts: Default::default(),
             original_routes: Vec::new(),
             routes: Vec::new(),
             search,
@@ -169,6 +174,10 @@ impl Desktop {
 
     fn bot_page(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
         if let Some(sheet) = &mut self.bot_ui.sheet {
+            if sheet.page == Page::Prompts && sheet.prompts.back() {
+                w.focus(&self.focus, cx);
+                return;
+            }
             sheet.page = page;
             sheet.scroll = ScrollHandle::new();
             if page == Page::AddRoute {
@@ -178,6 +187,9 @@ impl Desktop {
                 });
             } else {
                 w.focus(&self.focus, cx);
+            }
+            if page == Page::Prompts && sheet.prompts.needs_load() {
+                self.load_bot_prompts(w, cx);
             }
         }
     }
@@ -257,7 +269,7 @@ impl Desktop {
                     })
                     .collect(),
             },
-            Page::AddRoute => return,
+            Page::AddRoute | Page::Prompts => return,
         };
         self.request_bot(request);
     }
@@ -293,6 +305,13 @@ impl Desktop {
                     "All Bots choose among enabled models using your notes. This does not change the chat model.",
                 ),
             ),
+            Page::Prompts => (
+                tr("Bot 提示词", "Bot prompts"),
+                tr(
+                    "下次发送普通消息时生效，不会中断当前任务。开关只影响提示词，不改变工具权限。",
+                    "Changes apply on the next ordinary send without interrupting work. Switches affect guidance, not tool access.",
+                ),
+            ),
             Page::AddRoute => (
                 tr("添加委派模型", "Add an assignment model"),
                 tr(
@@ -303,10 +322,16 @@ impl Desktop {
         };
         let compact = matches!(page, Page::Profile | Page::Appearance);
         let size = w.viewport_size();
-        let width = px(if compact { 396. } else { 520. })
-            .min(size.width - px(24.))
-            .max(px(1.));
-        let height = px(570.)
+        let width = px(if compact {
+            396.
+        } else if page == Page::Prompts {
+            620.
+        } else {
+            520.
+        })
+        .min(size.width - px(24.))
+        .max(px(1.));
+        let height = px(if page == Page::Prompts { 680. } else { 570. })
             .min(size.height - self.key_hint_height(w) - px(24.))
             .max(px(1.));
         let mut header = row().flex_none().gap(px(8.));
@@ -385,6 +410,7 @@ impl Desktop {
                     }
                     content
                 }
+                Page::Prompts => sheet.prompts.panel(self.language, w, cx),
                 Page::Memory => sheet.memory(w, cx),
                 Page::Routes => sheet.routes(w, cx),
                 Page::AddRoute => sheet.available(self, w, cx),
@@ -408,14 +434,18 @@ impl Desktop {
                 cx,
             ));
         }
-        layout = layout.child(
-            column()
-                .id("bot-scroll")
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&sheet.scroll)
-                .child(content.flex_none()),
-        );
+        layout = if page == Page::Prompts {
+            layout.child(content)
+        } else {
+            layout.child(
+                column()
+                    .id("bot-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&sheet.scroll)
+                    .child(content.flex_none()),
+            )
+        };
         if sheet.facts.is_some()
             && (compact
                 || page == Page::Routes
@@ -575,6 +605,13 @@ impl Sheet {
                         tr("委派模型", "Assignment models"),
                         format!("{} · {enabled}", tr("全局", "Global")),
                         Page::Routes,
+                    ),
+                    (
+                        "bot-prompts",
+                        Glyph::FileText,
+                        tr("提示词", "Prompts"),
+                        tr("全局与当前 Bot", "Global and this Bot").into(),
+                        Page::Prompts,
                     ),
                 ] {
                     options = options.child(

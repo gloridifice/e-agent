@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -263,6 +263,14 @@ impl Database {
                     "ALTER TABLE bot_tasks ADD COLUMN work TEXT;
                      ALTER TABLE bot_tasks ADD COLUMN role TEXT;
                      CREATE INDEX bot_work ON bot_tasks(owner, work, seq DESC) WHERE work IS NOT NULL;",
+                )?;
+            }
+            if version < 31 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS bot_prompt_overrides (
+                        scope TEXT PRIMARY KEY,
+                        overrides TEXT NOT NULL
+                    ) STRICT;",
                 )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

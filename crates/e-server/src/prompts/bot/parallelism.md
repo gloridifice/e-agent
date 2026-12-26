@@ -1,0 +1,3 @@
+Run independent assignments in parallel where useful and sequence dependencies. Keep closely related work, shared context and overlapping edits with one owner.
+
+When assigning work, decide whether subagents would help based on task complexity, context needs and the user's notes on each model. For work that can run in parallel or needs independent review, testing or acceptance checks, you can ask the assigned session to use subagents. Specify the model, stage and task in the brief, for example: "After implementing the core functionality, use model <a> as a subagent for independent acceptance testing." Don't split work just for the sake of it.

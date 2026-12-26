@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::{Conversation, TaskChildState, TaskDeliveryState};
+use std::collections::HashMap;
 use TaskState::*;
 
 #[cfg(test)]
@@ -13,6 +15,96 @@ pub(in crate::shared_session::actor) struct Assignment {
     intervened: bool,
     queued: Option<(u64, String)>,
     stopping: Option<StopSource>,
+    settled: Option<(TaskState, String)>,
+    children: HashMap<TaskId, AssignedChild>,
+}
+
+struct AssignedChild {
+    route: Route,
+    // A receipt alone does not prove entry into a correlated callback run.
+    entered: bool,
+}
+
+impl Assignment {
+    pub(in crate::shared_session::actor) fn permits_task(
+        &self,
+        parent: &Parent,
+        callback: Option<&TaskId>,
+        action: &Tool,
+    ) -> bool {
+        if self.run.is_none() || self.stopping.is_some() || self.intervened {
+            return false;
+        }
+        if self.run != parent.run || callback.is_some_and(|id| !self.children.contains_key(id)) {
+            return false;
+        }
+        match action {
+            Tool::Delegate { .. } => true,
+            Tool::Status { task_id } | Tool::Cancel { task_id } => {
+                TaskId::parse(task_id).is_ok_and(|id| self.children.contains_key(&id))
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::shared_session::actor) fn check_child_route(
+        &self,
+        id: &TaskId,
+        route: &Route,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.children
+                .get(id)
+                .is_none_or(|child| &child.route == route),
+            "Task call already used for a different model route"
+        );
+        Ok(())
+    }
+
+    pub(in crate::shared_session::actor) fn track_child(&mut self, id: TaskId, route: Route) {
+        self.children.entry(id).or_insert(AssignedChild {
+            route,
+            entered: false,
+        });
+    }
+
+    pub(in crate::shared_session::actor) fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    pub(in crate::shared_session::actor) fn callback_run(&mut self, id: &TaskId, run: RunId) {
+        if let Some(child) = self.children.get_mut(id) {
+            if !child.entered {
+                child.entered = true;
+                self.run = Some(run);
+                self.settled = None;
+            }
+        }
+    }
+
+    async fn child_outcome(&self, lease: &Conversation, parent: TaskState) -> TaskState {
+        let mut failed = false;
+        let mut cancelled = false;
+        let mut consumed = true;
+        for (id, child) in &self.children {
+            let Ok(Some(task)) = lease.task(id.clone()).await else {
+                return Uncertain;
+            };
+            match task.child_state {
+                TaskChildState::Completed => (),
+                TaskChildState::Failed => failed = true,
+                TaskChildState::Cancelled => cancelled = true,
+                _ => return Uncertain,
+            }
+            consumed &= child.entered && task.delivery_state == TaskDeliveryState::Consumed;
+        }
+        match parent {
+            Completed if cancelled && self.stopping.is_some() => Stopped,
+            Completed if !consumed => Uncertain,
+            Completed if failed || cancelled => Failed,
+            _ => parent,
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -79,6 +171,38 @@ pub(in crate::shared_session::actor) async fn finish(
 }
 
 impl Actor {
+    pub(in crate::shared_session::actor) async fn assignment_capabilities(
+        &self,
+        mut result: Value,
+    ) -> anyhow::Result<Value> {
+        let choices = self.store.bot_routes().await?;
+        let mut enabled = Vec::new();
+        for choice in choices.into_iter().filter(|c| c.enabled) {
+            let Some(model) = choice.route.model else {
+                continue;
+            };
+            let mut route = json!({
+                "agent":choice.route.backend.name(),
+                "model":format!("{}/{}", model.provider, model.model),
+            });
+            if let Some(effort) = model.reasoning_effort {
+                route["reasoning_effort"] = json!(effort);
+            }
+            enabled.push(route);
+        }
+        result["targets"]
+            .as_array_mut()
+            .context("Missing delegation targets")?
+            .retain(|target| {
+                enabled
+                    .iter()
+                    .any(|route| route["agent"] == target["agent"])
+            });
+        result["enabled_routes"] = Value::Array(enabled);
+        result["session_targets"] = json!([]);
+        Ok(result)
+    }
+
     pub(in crate::shared_session::actor) fn track_assignment(&mut self, task: Task) {
         let submission = self.scheduler.head().expect("accepted Bot submission").id;
         self.last_assignment = Some(task.id.clone());
@@ -92,6 +216,8 @@ impl Actor {
             run: None,
             queued: None,
             stopping: None,
+            settled: None,
+            children: HashMap::new(),
         });
     }
 
@@ -218,7 +344,7 @@ impl Actor {
         let stop = self
             .assignment
             .as_ref()
-            .filter(|job| self.assignment_admitted(job))
+            .filter(|job| self.assignment_stoppable(job))
             .map(|job| Stop {
                 task: job.task.id.clone(),
                 owner: job.task.owner.clone(),
@@ -246,7 +372,7 @@ impl Actor {
     ) -> anyhow::Result<()> {
         ensure!(
             self.local_controller()
-                && self.facts().check(Operation::Dispatch).is_ok()
+                && self.facts().check(Operation::SteerAfterCallback).is_ok()
                 && self.scheduler.is_empty()
                 && !self.operations.busy()
                 && self.stop_attempt.is_none()
@@ -257,10 +383,37 @@ impl Actor {
                     .is_some_and(|job| job.task.id == stop.task
                         && job.task.owner == stop.owner
                         && job.dispatch == stop.dispatch
-                        && self.assignment_admitted(job)),
+                        && self.assignment_stoppable(job)),
             "Assignment changed. Review the target session before stopping."
         );
         Ok(())
+    }
+
+    pub(in crate::shared_session::actor) fn waiting_on_assignment_children(&self) -> bool {
+        self.assignment
+            .as_ref()
+            .is_some_and(|job| job.has_children() && job.settled.is_some())
+            && self.tasks.has_callback_work()
+            && !self.tasks.delivering()
+            && self.scheduler.foreground.is_none()
+            && self.status == AgentStatus::Idle
+    }
+
+    fn assignment_stoppable(&self, job: &Assignment) -> bool {
+        if job.intervened || job.stopping.is_some() {
+            return false;
+        }
+        self.assignment_admitted(job)
+            || self.waiting_on_assignment_children()
+            || (self
+                .tasks
+                .active_callback()
+                .is_some_and(|id| job.children.contains_key(id))
+                && job.run.is_some()
+                && self
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.task_parent().1 == job.run))
     }
 
     fn assignment_admitted(&self, job: &Assignment) -> bool {
@@ -315,7 +468,13 @@ impl Actor {
                     self.scheduler.pending_count() == 1 && self.scheduler.ordinary(id).is_some()
                 });
         ensure!(
-            self.facts().check(Operation::Dispatch).is_ok()
+            self.facts()
+                .check(if control.prompt.is_none() {
+                    Operation::SteerAfterCallback
+                } else {
+                    Operation::Dispatch
+                })
+                .is_ok()
                 && (self.scheduler.is_empty() || stopping_queued)
                 && self.stop_attempt.is_none()
                 && self.scheduler.interrupt_operation().is_none()
@@ -357,7 +516,11 @@ impl Actor {
                     && job.dispatch == control.dispatch.as_ref().unwrap_or(&task.id).as_str()
                     && job.task.id == task.id
                     && (job.queued.is_none() || stopping_queued)
-                    && self.assignment_admitted(job),
+                    && if control.prompt.is_none() {
+                        self.assignment_stoppable(job)
+                    } else {
+                        self.assignment_admitted(job)
+                    },
                 "No matching admitted assignment"
             );
         } else {
@@ -384,9 +547,11 @@ impl Actor {
                 live() && self.assignment.is_some(),
                 "No live assignment to stop"
             );
-            self.act(Action::StopMain)
-                .await?
-                .context("No owned work to interrupt")?;
+            if !self.waiting_on_assignment_children() {
+                self.act(Action::StopMain)
+                    .await?
+                    .context("No owned work to interrupt")?;
+            }
             let job = self.assignment.as_mut().unwrap();
             job.stopping = Some(StopSource::Bot);
             if let Some((id, _)) = job.queued.take() {
@@ -572,31 +737,29 @@ impl Actor {
         {
             return;
         }
-        // Only the durable outcome for this admitted run is authoritative, not idle or interrupt acknowledgement.
-        let mut state = Uncertain;
-        let mut summary = String::new();
-        if let Some(lease) = &self.lease {
-            if let Ok(page) = lease.recent_records(None).await {
-                for (_, entry) in page.entries {
-                    let LocalRecord::Captured(record) = entry else {
-                        continue;
-                    };
-                    if record.run.as_ref() != Some(run) {
-                        continue;
-                    }
-                    match record.content {
-                        RecordContent::Assistant { text, .. } => summary = text,
-                        RecordContent::RunOutcome { outcome } => {
-                            state = match outcome {
-                                RunOutcome::Completed => Completed,
-                                RunOutcome::Interrupted => Stopped,
-                                RunOutcome::Failed => Failed,
-                            }
-                        }
-                        _ => (),
-                    }
+        let Some(lease) = &self.lease else {
+            self.abandon_assignment("Missing assignment lease").await;
+            return;
+        };
+        let (parent_state, mut summary) = match job.settled.take() {
+            Some(outcome) => outcome,
+            None => run_outcome(lease, run).await,
+        };
+        if job.has_children() && (self.tasks.has_callback_work() || self.tasks.delivering()) {
+            job.settled = Some((parent_state, summary));
+            if !self.tasks.delivering() && (job.stopping.is_some() || parent_state != Completed) {
+                let ids = job.children.keys().cloned().collect::<Vec<_>>();
+                if let Err(error) = self.stop_assignment_children(ids).await {
+                    self.retire(&error.to_string()).await;
                 }
             }
+            return;
+        }
+        let state = job.child_outcome(lease, parent_state).await;
+        if state == Uncertain && job.has_children() {
+            summary = "Could not confirm delegated work or callback delivery".into();
+        } else if state == Failed && parent_state == Completed {
+            summary = format!("A delegated task failed or was cancelled. {summary}");
         }
         if state == Completed {
             if let Some((id, dispatch)) = job
@@ -608,6 +771,7 @@ impl Actor {
                 job.dispatch = dispatch;
                 job.run = None;
                 job.stopping = None;
+                job.children.clear();
                 return;
             }
         }
@@ -616,4 +780,32 @@ impl Actor {
         }
         self.complete_assignment(state, &summary).await;
     }
+}
+
+// Only the durable outcome for this admitted run is authoritative, not idle or interrupt acknowledgement.
+async fn run_outcome(lease: &Conversation, run: &RunId) -> (TaskState, String) {
+    let mut state = Uncertain;
+    let mut summary = String::new();
+    if let Ok(page) = lease.recent_records(None).await {
+        for (_, entry) in page.entries {
+            let LocalRecord::Captured(record) = entry else {
+                continue;
+            };
+            if record.run.as_ref() != Some(run) {
+                continue;
+            }
+            match record.content {
+                RecordContent::Assistant { text, .. } => summary = text,
+                RecordContent::RunOutcome { outcome } => {
+                    state = match outcome {
+                        RunOutcome::Completed => Completed,
+                        RunOutcome::Interrupted => Stopped,
+                        RunOutcome::Failed => Failed,
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    (state, summary)
 }

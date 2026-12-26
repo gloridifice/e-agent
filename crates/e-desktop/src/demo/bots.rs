@@ -1,9 +1,11 @@
 use super::*;
-use e_runtime::bot::{Fact, Profile, Request, Snapshot};
+use e_runtime::bot::{Fact, Profile, Request, Snapshot, prompts};
 
 pub(super) struct Bots {
     snapshot: Snapshot,
     facts: HashMap<String, Vec<Fact>>,
+    global: prompts::Layer,
+    local: HashMap<String, prompts::Layer>,
     next: u64,
 }
 
@@ -16,8 +18,82 @@ impl Bots {
         Self {
             snapshot,
             facts,
+            global: Default::default(),
+            local: Default::default(),
             next: 0,
         }
+    }
+
+    pub(super) fn prompts(&mut self, request: prompts::Request) -> Result<prompts::Page, String> {
+        use prompts::{Action, Group, Module, Page, Settings};
+        let local = self.local.entry(request.id).or_default();
+        let settings = match request.action {
+            Action::Load => Settings {
+                global: self.global.clone(),
+                local: local.clone(),
+            },
+            Action::Preview(draft) => draft,
+            Action::Save(edit) => {
+                self.global.clone_from(&edit.after.global);
+                local.clone_from(&edit.after.local);
+                edit.after
+            }
+        };
+        let modules: Vec<_> = [
+            (
+                "identity",
+                "Identity",
+                Group::Fixed,
+                "You are a demo Workspace Bot.",
+            ),
+            (
+                "research",
+                "Direct research",
+                Group::Behavior,
+                "Investigate the question yourself.",
+            ),
+            (
+                "history",
+                "Conversation history",
+                Group::Behavior,
+                "Check earlier conversations for context.",
+            ),
+            (
+                "delegation",
+                "Delegate execution",
+                Group::Assignments,
+                "Assign implementation work to another session.",
+            ),
+            (
+                "quality",
+                "Quality review",
+                Group::Delivery,
+                "Verify the results.",
+            ),
+            ("custom", "Custom instructions", Group::Custom, ""),
+        ]
+        .into_iter()
+        .map(|(id, title, group, text)| Module {
+            id: id.into(),
+            title: title.into(),
+            group,
+            builtin: text.into(),
+        })
+        .collect();
+        let preview = modules
+            .iter()
+            .filter_map(|m| {
+                let value = settings.effective(&m.id);
+                let text = value.and_then(|v| v.text.as_deref()).unwrap_or(&m.builtin);
+                (!text.is_empty() && value.is_none_or(|v| v.enabled)).then_some(text)
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(Page {
+            modules,
+            settings,
+            preview,
+        })
     }
 
     pub(super) fn stopped(&mut self, id: &str, task_id: Option<&str>) -> Option<Event> {

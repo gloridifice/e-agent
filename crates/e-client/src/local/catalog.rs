@@ -40,6 +40,16 @@ impl LocalHost {
         }
     }
 
+    pub async fn bot_prompts(
+        &self,
+        request: e_runtime::bot::prompts::Request,
+    ) -> io::Result<e_runtime::bot::prompts::Page> {
+        match self.catalog(Request::BotPrompts(request)).await? {
+            Reply::BotPrompts(result) => result.map_err(io::Error::other),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub async fn installed_agents(&self) -> io::Result<Vec<BackendId>> {
         match self.catalog(Request::Installed).await? {
             Reply::Installed(agents) => Ok(agents),

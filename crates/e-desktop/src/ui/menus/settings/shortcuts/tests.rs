@@ -738,6 +738,7 @@ fn hidden_workspace_bot_keeps_its_subscription_and_draft_through_catalog_refresh
         let s = app.view.read(cx);
         assert_eq!(s.session_groups("")[&root], [k, app.k]);
         let chat = &s.chats[&k];
+        assert_eq!(chat.session.status, Status::Unread);
         assert!(chat.session.connected);
         assert_eq!(
             chat.composer
@@ -751,8 +752,21 @@ fn hidden_workspace_bot_keeps_its_subscription_and_draft_through_catalog_refresh
         );
     });
     cx.update_window(app.handle, |_, w, cx| {
+        w.activate_window();
         app.view.update(cx, |s, cx| {
             s.activate(k, None, w, cx);
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(app.view.read(cx).chats[&k].session.status, Status::Idle));
+    app.tx.try_send(Event::State(k, Status::Working)).unwrap();
+    app.tx.try_send(Event::State(k, Status::Unread)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert_eq!(s.chats[&k].session.status, Status::Idle);
             let editor = s.chats[&k].composer.editor.clone().unwrap();
             editor.update(cx, |e, cx| e.set_value("new draft", w, cx));
             s.request_close(k, w, cx);

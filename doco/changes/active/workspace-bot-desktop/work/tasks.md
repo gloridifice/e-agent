@@ -36,6 +36,9 @@
   - Design: [implementation](implement.md)
   - Acceptance: Prove that pending and cleared states reach the local subscription in order despite queue saturation, without replay into another control generation.
 
+- [ ] 7.1 Synchronize Bot status and edit prompt modules
+  - Acceptance: Check visible and unseen completion, ongoing assignment work, editing both scopes, preview and reset. Verify the native UI and update the current contracts.
+
 ## Verification
 Verification (5.1, private draft gate): `workspace_bot_clear_releases_only_the_restored_checkpoint_before_idle` first failed with an idle signal and the old file still present. The GPUI test now reopens a real temporary draft store, closes and reopens the tab, clears the editor without sending, and verifies the target lease's `has_private_checkpoint()` result. It also covers the last attachment, a new edit before acknowledgement, another client, damaged or replaced files and an unavailable attachment. The test passed in the 13-test Desktop selection and three isolated repeats. `e-server --features lan` passed `assignment_respects_remote_control_reconnect_and_new_local_input` and the stale stop test. Both `codex_native` synthetic service scenarios (`workspace-bot`, `workspace-bot-pi`) passed with a private copy of the service outside Cargo's development directory. These are separate Desktop/storage and service checks, not a single live Desktop-to-Bot acceptance run.
 

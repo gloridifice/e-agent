@@ -49,7 +49,7 @@ impl Desktop {
             .collect();
         Some(BotFrame {
             profile,
-            activity: Activity::new(&self.chats[&k]),
+            activity: Activity::new(&self.chats[&k], &self.bots),
             snapshot: self.bots.clone(),
             index: self.bot_ui.index.clone(),
             sessions,
@@ -110,34 +110,7 @@ impl Desktop {
 
 impl BotFrame {
     pub(in crate::ui) fn tail(&self, key: Key, w: &mut Window, cx: &App) -> Option<Div> {
-        if self.activity.busy {
-            return Some(self.activity.badge(key, w, cx));
-        }
-        (self.activity.mood == Mood::Work || self.has_running_assignment())
-            .then(|| Activity::working().badge(key, w, cx))
-    }
-
-    fn has_running_assignment(&self) -> bool {
-        // Cards follow the session even during later manual work. The tail follows only
-        // the latest assignment per target, and a live dispatch must match it.
-        let tasks = &self.snapshot.tasks;
-        tasks.iter().enumerate().any(|(index, task)| {
-            task.state == TaskState::Running
-                && task.owner == self.profile.id
-                && !tasks[..index]
-                    .iter()
-                    .any(|newer| newer.target == task.target)
-                && self.snapshot.live.get(&task.target).is_none_or(|live| {
-                    matches!(
-                        live.activity,
-                        TargetActivity::Working | TargetActivity::Background
-                    ) && live
-                        .stop
-                        .as_ref()
-                        .is_none_or(|stop| stop.owner == task.owner && stop.task == task.id)
-                })
-                && self.state(&task.target).session_working()
-        })
+        self.activity.busy.then(|| self.activity.badge(key, w, cx))
     }
 
     fn state(&self, id: &str) -> Status {

@@ -1,0 +1,3 @@
+Before assigning work, look up existing responsibility with e_bot status. Give an effort a stable work label and each duty a role. Prefer the same conversation for revisions, fixes and review feedback. Use follow_up with its latest task_id, even after a finished turn, restart, model change or local takeover once safely idle.
+
+Failure alone does not end ownership. Check the cause and recovery state. When safe, send one new brief accounting for partial progress. Respect holds and report repeated failure. Launch a new session only for separate work, independent verification, no suitable available owner or an explicit user request.

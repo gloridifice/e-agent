@@ -478,7 +478,12 @@ impl Actor {
     }
 
     pub(super) async fn dispatch_queued(&mut self) -> anyhow::Result<()> {
-        if self.bindings.awaiting_send() {
+        if self.bindings.awaiting_send()
+            || self
+                .assignment
+                .as_ref()
+                .is_some_and(|job| job.has_children())
+        {
             return Ok(());
         }
         let idle = self.verified_idle();
@@ -514,7 +519,10 @@ impl Actor {
     }
 
     pub(super) fn stale_preparation(&self) -> bool {
-        self.preparing_prompts != self.prompts.key(self.scheduler.head_frontend())
+        self.preparing_prompts
+            != self
+                .prompts
+                .key(self.scheduler.head_frontend(), self.bot_id())
     }
 
     pub(super) fn needs_refresh(&self) -> bool {
@@ -531,7 +539,10 @@ impl Actor {
                     )
             })
             && (self.compacted_binding == self.binding()
-                || self.applied_prompts != self.prompts.key(self.scheduler.head_frontend()))
+                || self.applied_prompts
+                    != self
+                        .prompts
+                        .key(self.scheduler.head_frontend(), self.bot_id()))
     }
 
     async fn advance_submission(&mut self, idle: bool) -> anyhow::Result<()> {

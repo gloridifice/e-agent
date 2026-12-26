@@ -1,4 +1,6 @@
 //! Local project coordinators. These records do not confer authority over a session.
+pub mod prompts;
+
 use crate::shared_session::Route;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

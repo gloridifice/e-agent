@@ -1124,6 +1124,10 @@ impl Actor {
                     }
                     if let Action::StopAssignment { task } = &action {
                         self.check_assignment_stop(task)?;
+                        if self.waiting_on_assignment_children() {
+                            self.user_interrupted_assignment();
+                            return Ok(());
+                        }
                         action = Action::Interrupt;
                     }
                     let edited = match &action {
@@ -1304,7 +1308,11 @@ impl Actor {
                             // No native event can release a callback until this actor action returns.
                             let stopping = matches!(action, Action::StopMain);
                             let interrupt = self.act(action).await;
-                            if matches!(interrupt, Ok(Some(_))) {
+                            if matches!(interrupt, Ok(Some(_)))
+                                || (stopping
+                                    && interrupt.is_ok()
+                                    && self.waiting_on_assignment_children())
+                            {
                                 self.user_interrupted_assignment();
                             }
                             // Send first: candidate shutdown can wait or fail. Still discard
@@ -1517,6 +1525,9 @@ impl Actor {
         self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
             self.publish_queue()?;
+        }
+        if self.waiting_on_assignment_children() {
+            self.user_interrupted_assignment();
         }
         let children = self.stop_children().await;
         if let Some(control) = self.operations.route_mut() {
@@ -1871,6 +1882,21 @@ impl Actor {
         Ok(())
     }
 
+    fn bot_id(&self) -> Option<&str> {
+        self.bot.as_ref().map(|_| self.id.as_str())
+    }
+
+    async fn prompt_inputs(&self) -> anyhow::Result<crate::prompts::Inputs> {
+        self.prompts
+            .binding_inputs(
+                self.scheduler.head_frontend(),
+                self.previous_workspace.is_some(),
+                &self.store,
+                self.bot_id(),
+            )
+            .await
+    }
+
     async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
         self.require_no_local_shell()?;
         self.reserve_lease().await?;
@@ -1886,13 +1912,7 @@ impl Actor {
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
-        let prompts = self
-            .prompts
-            .inputs(
-                self.scheduler.head_frontend(),
-                self.previous_workspace.is_some(),
-            )
-            .coordinator(self.bot.is_some());
+        let prompts = self.prompt_inputs().await?;
         self.preparing_prompts = prompts.key;
         let (plan, worker) = activation::Plan::open(
             route.backend,

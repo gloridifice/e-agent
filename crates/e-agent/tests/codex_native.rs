@@ -1550,7 +1550,15 @@ fn server() {
                     }
                 } else {
                     assert!(p["config"].get("mcp_servers.e-agent").is_none());
-                    if callback_fixture {
+                    if callback_fixture || bot_fixture {
+                        if bot_fixture {
+                            assert_eq!(p["modelProvider"], "test");
+                            assert_eq!(p["model"], "fixture-model");
+                            if std::path::Path::new("bot-pi").exists() {
+                                assert_eq!(p["config"]["model_reasoning_effort"], "high");
+                                response["reasoningEffort"] = json!("high");
+                            }
+                        }
                         for key in [
                             "agents.enabled",
                             "features.multi_agent",
@@ -1721,6 +1729,31 @@ fn server() {
             }
             Some("turn/steer") if steering_fixture => shared_steering::native_steer(id, p, &thread),
             Some("turn/start") if steering_fixture => shared_steering::native_start(id, p, &thread),
+            Some("turn/start") if bot_fixture && managed_bridge.is_null() => {
+                let text = p["input"][0]["text"].as_str().unwrap();
+                assert!(text.contains("<e_delegated_child>"));
+                let failure = text.contains("review failure");
+                reply(
+                    id,
+                    json!({"turn":{"id":"turn","status":"inProgress","items":[]}}),
+                );
+                notify("turn/started", scoped(&thread, "inProgress"));
+                if text.contains("lose review") {
+                    return;
+                }
+                if text.contains("hold review") {
+                    fs::write("review-started", []).unwrap();
+                    continue;
+                }
+                notify(
+                    "item/completed",
+                    json!({"threadId":thread,"turnId":"turn","item":{"id":"report","type":"agentMessage","text":"independent findings"}}),
+                );
+                notify(
+                    "turn/completed",
+                    scoped(&thread, if failure { "failed" } else { "completed" }),
+                );
+            }
             Some("turn/start") if bot_fixture => {
                 workspace_bot::native_start(id, p, &thread, &managed_bridge, &mut result_turns)
             }

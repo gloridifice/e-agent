@@ -626,6 +626,10 @@ async fn run(
                 }
                 continue;
             }
+            Command::BotPrompts(request, reply) => {
+                let _ = reply.send(host.bot_prompts(request).await.map_err(|e| e.to_string()));
+                continue;
+            }
             Command::Bot(request) => {
                 // Serialize edits with catalog reads so an earlier List cannot undo a hide.
                 bot_request(&inspection, &host, request, &out).await?;

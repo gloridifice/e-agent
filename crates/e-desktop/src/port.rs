@@ -180,6 +180,10 @@ pub struct RemoteBranch {
 
 pub enum Command {
     Bot(e_runtime::bot::Request),
+    BotPrompts(
+        e_runtime::bot::prompts::Request,
+        tokio::sync::oneshot::Sender<Result<e_runtime::bot::prompts::Page, String>>,
+    ),
     Device(e_client::devices::DeviceCommand),
     RemoteBranch(
         e_client::directory::WorkspaceKey,

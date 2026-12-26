@@ -6,7 +6,7 @@ mod tool_facts;
 
 fn remove_bot_tables(sql: &rusqlite::Connection) -> Result<()> {
     sql.execute_batch(
-        "DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
+        "DROP TABLE bot_prompt_overrides; DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
     )?;
     Ok(())
 }

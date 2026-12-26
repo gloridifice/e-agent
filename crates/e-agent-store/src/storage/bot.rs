@@ -1,5 +1,6 @@
 //! Local project coordinators. Bot edits do not take over a conversation's live lease.
 mod project;
+mod prompts;
 mod tasks;
 
 use super::*;

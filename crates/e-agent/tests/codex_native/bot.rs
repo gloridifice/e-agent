@@ -12,6 +12,13 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.iter().any(|t| t["name"] == "e_bot"), coordinator);
     let mut gate = None;
+    let mut review = match text {
+        "peer prompt" => Some("review success"),
+        "wait for review" => Some("hold review"),
+        "uncertain review" => Some("lose review"),
+        "fail this task" => Some("review failure"),
+        _ => None,
+    };
     let mut number = "turn".to_owned();
     if std::path::Path::new("continuation").exists() {
         if coordinator {
@@ -89,6 +96,18 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
             assert!(text.contains("first-note") && text.ends_with("coordinate"));
             gate = Some("release-owner".into());
         }
+    } else if let Some((_, tail)) = text.split_once("<e_task_result>") {
+        let result: Value =
+            serde_json::from_str(tail.split_once("</e_task_result>").unwrap().0).unwrap();
+        if result["status"] == "Completed" {
+            assert_eq!(result["result"], "independent findings");
+            if result["label"] == "Review" {
+                review = Some("cross check");
+            }
+        } else {
+            assert_eq!(result["status"], "Failed");
+        }
+        number = format!("reviewed-{id}");
     } else {
         let guidance = p["additionalContext"].to_string();
         assert!(
@@ -99,6 +118,8 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
             "peer prompt"
                 | "continue working"
                 | "fail this task"
+                | "wait for review"
+                | "uncertain review"
                 | "finish during stop"
                 | "manual work"
         ));
@@ -117,6 +138,59 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         "turn/started",
         json!({"threadId":thread,"turn":state("inProgress")}),
     );
+    if text == "peer prompt" {
+        let (ok, caps) = tool(bridge, 3, "e_capabilities", json!({}));
+        assert!(
+            ok && caps["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["agent"] == "codex" && t["available"] == true),
+            "{caps}"
+        );
+        assert_eq!(caps["session_targets"], json!([]));
+        assert!(!tool(bridge, 4, "e_spawn_session", json!({"workspace":".","agent":"codex","model":"test/fixture-model","prompt":"illegal"})).0);
+        for (index, fields) in [
+            json!({}),
+            json!({"model":"wrong/fixture-model"}),
+            json!({"model":"test/fixture-model","reasoning_effort":"high"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut args = json!({"agent":"codex","prompt":"not authorized"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(!tool(bridge, 10 + index as u32, "e_delegate", args).0);
+        }
+    }
+    if let Some(brief) = review {
+        let label = if brief == "cross check" {
+            "Check"
+        } else {
+            "Review"
+        };
+        let (ok, task) = tool(
+            bridge,
+            5,
+            "e_delegate",
+            json!({"agent":"codex","model":"test/fixture-model","prompt":brief,"label":label}),
+        );
+        assert!(ok, "{task}");
+        assert!(
+            tool(
+                bridge,
+                6,
+                "e_task_status",
+                json!({"task_id":task["task_id"]})
+            )
+            .0
+        );
+        if text == "fail this task" {
+            wait_for_gate("review-queued");
+        }
+    }
     if let Some(gate) = gate {
         wait_for_gate(&gate);
         notify(
@@ -131,12 +205,12 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
     } else {
         notify(
             "item/completed",
-            json!({"threadId":thread,"turnId":number,"item":{"id":"output","type":"agentMessage","text":"visible peer output"}}),
+            json!({"threadId":thread,"turnId":number,"item":{"id":"output","type":"agentMessage","text":if review.is_some() {"review pending"} else {"visible peer output"}}}),
         );
     }
     notify(
         "turn/completed",
-        json!({"threadId":thread,"turn":state(if text == "fail this task" {"failed"} else {"completed"})}),
+        json!({"threadId":thread,"turn":state("completed")}),
     );
 }
 
@@ -209,6 +283,7 @@ pub(super) async fn pi() {
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("bot-pi"), []).unwrap();
+    fs::write(cwd.join("workspace-bot"), []).unwrap();
     fs::write(cwd.join("fail-first-start"), []).unwrap();
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let store = Store::open(Some(endpoint.state_dir().into()))
@@ -220,21 +295,12 @@ pub(super) async fn pi() {
         .unwrap()
         .selected
         .unwrap();
-    let route = Route {
-        backend: BackendId::Pi,
-        model: Some(ModelSelection {
-            provider: "test".into(),
-            model: "pi-fixture".into(),
-            reasoning_effort: Some("off".into()),
-        }),
-    };
     store
         .bot_request(Request::Routes {
-            routes: vec![Choice {
-                route,
-                note: String::new(),
-                enabled: true,
-            }],
+            routes: vec![
+                continuation::choice(BackendId::Pi, "pi-fixture", "off"),
+                continuation::choice(BackendId::Codex, "fixture-model", "high"),
+            ],
         })
         .await
         .unwrap();
@@ -296,6 +362,17 @@ pub(super) async fn pi() {
         ["new brief", "finish review"]
     );
     assert_eq!(state.facts[0].text, "confirmed Pi callback");
+    let children = Store::read_task_list(
+        endpoint.state_dir().into(),
+        ConversationId::parse(&state.tasks[0].target).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        children[0].delivery_state,
+        e_server::storage::TaskDeliveryState::Consumed
+    );
     server.kill().await.unwrap();
 }
 
@@ -343,17 +420,51 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
         json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":text}]}}),
     );
     emit(json!({"type":"turn_start"}));
-    let status = std::process::Command::new("node").args(["--input-type=module","-e",r#"
+    let mut node = std::process::Command::new("node").args(["--input-type=module","-e",r#"
         import assert from 'node:assert/strict';
         import { pathToFileURL } from 'node:url';
-        const [path,session,role] = process.argv.slice(1);
+        const [path,session,role,phase] = process.argv.slice(1);
         const { registerManagedDelegation } = await import(pathToFileURL(path));
         const tools = new Map();
-        registerManagedDelegation({on(){},registerCommand(){},registerTool(t){tools.set(t.name,t)}});
+        const handlers = new Map();
+        const emit = event => console.log(JSON.stringify(event));
+        function finish(text) {
+            const message = {role:'assistant',content:[{type:'text',text}],stopReason:'stop'};
+            emit({type:'message_end',message});
+            emit({type:'turn_end',message});
+            emit({type:'agent_settled'});
+        }
+        let file = session;
+        const ctx = {
+            sessionManager:{getSessionFile:()=>file,getSessionId:()=> 'routed-fixture'},isIdle:()=>true,
+            tools:[{name:'bash'}],executeTool(){assert.fail('unexpected command')},
+            ui:{setStatus(statusKey,statusText){if (!statusKey.endsWith('-bridge')) emit({type:'extension_ui_request',id:'notice',method:'setStatus',statusKey,statusText})}}
+        };
+        registerManagedDelegation({on(name,fn){handlers.set(name,[...handlers.get(name)??[],fn])},registerCommand(){},registerTool(t){tools.set(t.name,t)},
+            sendMessage(message){
+                assert.match(message.content,/independent findings/);
+                emit({type:'agent_start'});
+                emit({type:'message_start',message:{...message,role:'custom'}});
+                emit({type:'turn_start'});
+                finish('Pi peer settled');
+                for (const end of handlers.get('agent_end')) end({messages:[message]},ctx);
+                file = 'closed';
+            }
+        });
         assert.equal(tools.has('e_bot'),role !== 'peer');
-        if (role !== 'peer') {
+        if (phase === 'delegate') {
+            const call = async (name, args) => JSON.parse((await tools.get(name).execute(name,args,undefined,null,ctx)).content[0].text);
+            const caps = await call('e_capabilities',{});
+            assert(!caps.commands && !caps.session_targets.length);
+            const route = caps.enabled_routes.find(r=>r.agent==='codex' && r.model==='test/fixture-model');
+            assert.equal(route.reasoning_effort,'high');
+            await assert.rejects(call('e_command',{command:'echo forbidden'}), /unavailable/);
+            const task = await call('e_delegate',{...route,prompt:'review success',label:'Review'});
+            assert.equal(task.status,'running');
+            for (const start of handlers.get('session_start')) start({},ctx);
+            finish('Pi review pending');
+        } else if (role !== 'peer') {
             for (const forbidden of ['e_spawn_session','e_delegate','e_command']) assert(!tools.has(forbidden));
-            const ctx = {sessionManager:{getSessionFile:()=>session}};
             let args = role === 'wake' ? {operation:'remember',text:'confirmed Pi callback'} :
                 {operation:'launch',agent:'pi',provider:'test',model:'pi-fixture',reasoning_effort:'off',work:'parser',role:'review',title:'Pi peer',prompt:'inspect peer'};
             if (role !== 'owner') {
@@ -375,8 +486,12 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             assert(JSON.parse(result.content[0].text)[role === 'wake' ? 'saved' : 'queued']);
         }
     "#]).arg(std::path::Path::new(hook).with_file_name("pie-subagents.mjs")).arg(session)
-        .arg(role).status().unwrap();
-    assert!(status.success());
+        .arg(role).arg(if text == "finish review" { "delegate" } else { "direct" }).spawn().unwrap();
+    if text == "finish review" {
+        std::thread::spawn(move || assert!(node.wait().unwrap().success()));
+        return;
+    }
+    assert!(node.wait().unwrap().success());
     let partial = text == "new brief";
     let answer = json!({"role":"assistant","content":[{"type":"text","text":if bot {"Pi coordinator"} else if partial {"partial review"} else {"Pi peer settled"}}],"stopReason":if partial {"length"} else {"stop"}});
     emit(json!({"type":"message_end","message":answer}));
@@ -455,13 +570,15 @@ async fn restored(endpoint: &Endpoint, log: &std::path::Path, owner: &str, live:
             card(2),
             "reply callback-1".into(),
             card(3),
-            "reply callback-2".into(),
             card(4),
-            "reply callback-3".into(),
+            "reply callback-2".into(),
             card(5),
-            "reply callback-4".into(),
+            "reply callback-3".into(),
             card(6),
+            "reply callback-4".into(),
+            card(7),
             "reply callback-5".into(),
+            card(8),
             "reply callback-6".into()
         ]
     );
@@ -683,6 +800,13 @@ pub(super) async fn run() {
             .unwrap()
             .is_empty()
     );
+    let children = Store::read_task_list(endpoint.state_dir().into(), target_id)
+        .await
+        .unwrap();
+    assert_eq!(children.len(), 2);
+    assert!(children
+        .iter()
+        .all(|c| c.delivery_state == e_server::storage::TaskDeliveryState::Consumed));
     let (ok, next) = bot(
         13,
         json!({"operation":"follow_up","task_id":task["task_id"],"prompt":"continue working"}),
@@ -771,15 +895,35 @@ pub(super) async fn run() {
     let (ok, failed) = bot(19, failing);
     assert!(ok, "{failed}");
     live.push(dispatch(&mut client, &id, failed["conversation"].as_str().unwrap()).await);
+    wait_running(&bridge, 58, &failed).await;
+    let (ok, queued) = bot(
+        59,
+        json!({"operation":"follow_up","task_id":failed["task_id"],"prompt":"must not run after a failed review"}),
+    );
+    assert!(ok, "{queued}");
+    live.push(dispatch(&mut client, &id, failed["conversation"].as_str().unwrap()).await);
+    fs::write(cwd.join("review-queued"), []).unwrap();
     fs::write(cwd.join("release-2"), []).unwrap();
     admitted(&mut client).await;
     let mut manual = launch;
-    manual["prompt"] = json!("continue working");
+    manual["prompt"] = json!("wait for review");
     let (ok, active) = bot(30, manual.clone());
     assert!(ok, "{active}");
     live.push(dispatch(&mut client, &id, active["conversation"].as_str().unwrap()).await);
-    wait_running(&bridge, 31, &active).await;
-    let current = catalog_target(&endpoint, active["conversation"].as_str().unwrap()).await;
+    let active_id = active["conversation"].as_str().unwrap();
+    let current = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if cwd.join("review-started").exists() {
+                let target = catalog_target(&endpoint, active_id).await;
+                if target.activity == e_runtime::bot::Activity::Background {
+                    break target;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("assignment should wait for its child after the first turn");
     let stop = current.stop.unwrap();
     assert_eq!(stop.owner, id);
     assert_eq!(stop.task, active["task_id"]);
@@ -871,6 +1015,17 @@ pub(super) async fn run() {
     assert!(ok, "{status}");
     assert_eq!(status["task"]["state"], "failed");
     assert_eq!(status["task"]["delivered"], true);
+    let stopped = Store::read_task_list(
+        endpoint.state_dir().into(),
+        ConversationId::parse(active_id).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stopped[0].child_state,
+        e_server::storage::TaskChildState::Cancelled
+    );
+    manual["prompt"] = json!("continue working");
     let (ok, direct) = bot(33, manual.clone());
     assert!(ok, "{direct}");
     let direct_id = direct["conversation"].as_str().unwrap();
@@ -982,6 +1137,34 @@ pub(super) async fn run() {
     .await;
     fs::write(cwd.join("release-5"), []).unwrap();
     admitted(&mut client).await;
+    let (ok, uncertain) = bot(
+        60,
+        json!({"operation":"launch","agent":"codex","provider":"test","model":"fixture-model","title":"Lost worker","prompt":"uncertain review"}),
+    );
+    assert!(ok, "{uncertain}");
+    let lost = uncertain["conversation"].as_str().unwrap();
+    live.push(dispatch(&mut client, &id, lost).await);
+    let lost = ConversationId::parse(lost).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let task = store.bot_task_for(lost.clone()).await.unwrap().unwrap();
+            if task.state != TaskState::Running {
+                assert_eq!(task.state, TaskState::Uncertain);
+                assert!(!task.delivered);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !bot(
+            61,
+            json!({"operation":"follow_up","task_id":uncertain["task_id"],"prompt":"illegal"})
+        )
+        .0
+    );
     fs::write(cwd.join("release-6"), []).unwrap();
     settled(&mut client).await;
     assert!(!bot(18, json!({"operation":"remember","text":"idle"})).0);
@@ -995,7 +1178,7 @@ pub(super) async fn run() {
         .any(|p| p.id == owner.as_str() && p.hidden));
     assert_eq!(state.facts.len(), 1);
     assert_eq!(state.facts[0].text, "updated-note");
-    assert_eq!(state.tasks.len(), 8);
+    assert_eq!(state.tasks.len(), 9);
     assert!(state.tasks.iter().all(|task| task.summary.is_empty()));
     for (assignment, outcome) in [
         (&task, TaskState::Completed),

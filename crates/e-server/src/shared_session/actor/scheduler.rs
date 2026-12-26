@@ -118,6 +118,17 @@ impl Actor {
 
     pub(super) fn callback_dispatch(&self) -> Option<Delivery> {
         let facts = self.facts();
+        // An assignment's callbacks finish its current brief before any queued input.
+        if self
+            .assignment
+            .as_ref()
+            .is_some_and(|job| job.has_children())
+        {
+            return facts
+                .check(Operation::DrainResult)
+                .ok()
+                .map(|_| Delivery::Input);
+        }
         let idle = if self.needs_refresh() {
             Operation::DrainResult
         } else {

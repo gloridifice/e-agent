@@ -1,6 +1,7 @@
 use std::{io, time::Duration};
 
 use e_runtime::{
+    bot::prompts::Action,
     local_catalog::{Reply, Request, Window},
     local_ipc::Connection,
 };
@@ -24,14 +25,18 @@ impl Service {
         let mut stop = self.0.lifecycle.stop_signal();
         // A submitted edit can commit even if the caller disconnects. Finish it
         // and invalidate other local views; native probes are still cancellable.
-        let editing = matches!(&request, Request::Bot(bot) if bot.is_edit());
+        let editing = match &request {
+            Request::Bot(bot) => bot.is_edit(),
+            Request::BotPrompts(request) => matches!(request.action, Action::Save(_)),
+            _ => false,
+        };
         let reply = tokio::select! {
             biased;
             _ = stop.wait_for(|stopping| *stopping) => return Ok(()),
             _ = connection.recv::<serde::de::IgnoredAny>(), if !editing => return Ok(()),
             result = timeout(Duration::from_secs(180), self.catalog_reply(request)) => result??,
         };
-        if editing && matches!(reply, Reply::Bot(Ok(_))) {
+        if editing && matches!(reply, Reply::Bot(Ok(_)) | Reply::BotPrompts(Ok(_))) {
             self.0.catalog_changed.send_replace(());
         }
         timeout(WRITE_TIMEOUT, connection.send(&reply)).await?
@@ -39,6 +44,13 @@ impl Service {
 
     async fn catalog_reply(&self, request: Request) -> io::Result<Reply> {
         Ok(match request {
+            Request::BotPrompts(request) => Reply::BotPrompts(
+                self.prompts()
+                    .await?
+                    .bot_page(&self.0.store, request)
+                    .await
+                    .map_err(|error| error.to_string()),
+            ),
             Request::Bot(request) => Reply::Bot(
                 self.0
                     .store

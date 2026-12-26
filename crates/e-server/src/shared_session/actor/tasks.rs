@@ -13,7 +13,7 @@ use e_runtime::{
         InteractionEvent, ModelSelection, TimelineEvent, TimelineFact,
     },
     shared_session::{
-        ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, TaskReturn, Update,
+        ChildDecision, ChildResponse, ChildReview, ChildTaskStatus, Route, TaskReturn, Update,
     },
     AgentEvent, AgentRequest, BackendId, Binding, ExecutionBoundary, OperationId, PromptInput,
 };
@@ -49,6 +49,7 @@ pub(super) struct Tasks {
     awaiting_run: Option<AwaitingRun>,
     pub aliases: Option<Snapshot>,
     pending_results: bool,
+    receiver_deadline: Option<tokio::time::Instant>,
     pub(super) callbacks_paused: bool,
     stopping: std::collections::HashSet<String>,
     started: bool,
@@ -223,6 +224,9 @@ impl Tasks {
             .pending_task_result(parent.binding.clone(), parent.epoch as i64)
             .await?
             .is_some();
+        if !self.pending_results {
+            self.receiver_deadline = None;
+        }
         Ok(())
     }
 
@@ -254,7 +258,10 @@ impl Tasks {
     }
 
     pub(super) fn delivery_deadline(&self) -> Option<tokio::time::Instant> {
-        self.delivery.as_ref().map(|delivery| delivery.deadline)
+        self.delivery
+            .as_ref()
+            .map(|delivery| delivery.deadline)
+            .or(self.receiver_deadline)
     }
 
     pub(super) fn owns_delivery(&self, operation: Option<OperationId>) -> bool {
@@ -272,7 +279,7 @@ impl Tasks {
         })
     }
 
-    fn active_callback(&self) -> Option<&TaskId> {
+    pub(super) fn active_callback(&self) -> Option<&TaskId> {
         self.coordinator.active_callback().or_else(|| {
             self.delivery
                 .as_ref()
@@ -293,6 +300,7 @@ impl Tasks {
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
         self.pending_results = false;
+        self.receiver_deadline = None;
         self.callbacks_paused = false;
     }
 }
@@ -367,6 +375,10 @@ impl Actor {
         ensure!(
             self.bot.is_none(),
             "Workspace Bot requires e_bot assignments"
+        );
+        ensure!(
+            self.assignment.is_none(),
+            "Wait for the assigned session to finish before starting manual tasks"
         );
         ensure!(
             !self.operations.busy(),
@@ -556,6 +568,47 @@ impl Actor {
         self.discard_callbacks(vec![task])
     }
 
+    pub(super) async fn stop_assignment_children(
+        &mut self,
+        ids: Vec<TaskId>,
+    ) -> anyhow::Result<()> {
+        self.tasks.receiver_deadline = None;
+        let parent = self.task_parent()?;
+        let lease = self
+            .lease
+            .as_ref()
+            .context("Missing assignment lease")?
+            .clone();
+        let mut retired = Vec::new();
+        for id in ids {
+            if self.tasks.stopping.contains(id.as_str()) {
+                continue;
+            }
+            let Some(row) = self
+                .tasks
+                .displays
+                .rows
+                .iter()
+                .find(|r| r.task == id.as_str())
+            else {
+                continue;
+            };
+            let task = self.owned_task(&parent, id.as_str()).await?;
+            if row.returning() {
+                lease.retire_task_result(id.clone()).await?;
+                retired.push(id);
+            } else {
+                self.tasks.coordinator.cancel(&lease, &task).await?;
+                self.tasks.stopping.insert(id.as_str().into());
+            }
+        }
+        if !retired.is_empty() {
+            self.tasks.refresh_results(&lease, &parent).await?;
+            self.discard_callbacks(retired)?;
+        }
+        self.sync_child_decisions()
+    }
+
     pub(super) async fn stop_children(&mut self) -> anyhow::Result<()> {
         let mut result = self.retire_pending_task_results().await;
         let ids: Vec<_> = self
@@ -599,7 +652,12 @@ impl Actor {
             && tokio::time::Instant::now() < wait.deadline
         {
             if let Some(log) = &self.log {
-                if log.admitted_prompt() == Some(owner.operation) || self.bot_turn() {
+                if log.admitted_prompt() == Some(owner.operation)
+                    || self.bot_turn()
+                    || (self.assignment.is_some()
+                        && self.tasks.owns_delivery(Some(owner.operation))
+                        && self.tasks.active_callback().is_some())
+                {
                     self.bridge_request(owner.binding, wait.request).await;
                     return;
                 }
@@ -641,6 +699,28 @@ impl Actor {
             action,
             reply,
         } = request;
+        let managed = matches!(
+            action,
+            Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. }
+        );
+        let independent = matches!(
+            action,
+            Action::SpawnSession { .. }
+                | Action::Command { .. }
+                | Action::CommandStatus { .. }
+                | Action::CommandCancel { .. }
+                | Action::CommandWatch { .. }
+                | Action::CommandOutput { .. }
+        );
+        if (self.bot.is_some() && managed)
+            || (independent && (self.bot.is_some() || self.last_assignment.is_some()))
+        {
+            let _ = reply.send(Response::error(
+                403,
+                "Tool unavailable for this project role",
+            ));
+            return;
+        }
         if matches!(action, Action::Receive) && matches!(caller, Caller::Pi { .. }) {
             self.tasks.coordinator.register_receiver(reply);
             return;
@@ -693,15 +773,6 @@ impl Actor {
         let log = self.log.as_ref().expect("owned parent binding");
         let ordinary_run = (!self.tasks.delivering() || self.scheduler.callback_steer.is_some())
             && log.ordinary_admitted();
-        if (self.bot.is_some() || self.last_assignment.is_some())
-            && matches!(
-                action,
-                Action::Delegate { .. } | Action::SpawnSession { .. } | Action::Command { .. }
-            )
-        {
-            let _ = reply.send(Response::error(403, "Only e_bot may assign project work"));
-            return;
-        }
         let allowed = match &action {
             Action::Bot { .. } => self.bot_turn(),
             Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
@@ -724,10 +795,13 @@ impl Actor {
             if let Some(owner) = self.scheduler.foreground.filter(|owner| {
                 matches!(caller, Caller::Mcp)
                     && self.tasks.awaiting_run.is_none()
-                    && !self.tasks.delivering()
                     && owner.binding == binding
-                    && (self.scheduler.prompt() == Some(owner.operation)
-                        || self.bot_wake(Some(owner.operation)))
+                    && ((!self.tasks.delivering()
+                        && (self.scheduler.prompt() == Some(owner.operation)
+                            || self.bot_wake(Some(owner.operation))))
+                        || (self.assignment.is_some()
+                            && managed
+                            && self.tasks.owns_delivery(Some(owner.operation))))
                     && log.awaiting_admission(owner.operation)
             }) {
                 self.tasks.awaiting_run = Some(AwaitingRun {
@@ -743,6 +817,17 @@ impl Actor {
             }
             let _ = reply.send(Response::run_pending());
             return;
+        }
+        if managed && self.last_assignment.is_some() {
+            let callback = self.tasks.active_callback();
+            if !self
+                .assignment
+                .as_ref()
+                .is_some_and(|job| job.permits_task(&parent, callback, &action))
+            {
+                let _ = reply.send(Response::error(403, "No matching assignment or child task"));
+                return;
+            }
         }
         if matches!(
             action,
@@ -905,7 +990,10 @@ impl Actor {
                     .await?;
                 Ok(json!({}))
             }
-            Action::Capabilities if self.bot.is_some() || self.last_assignment.is_some() => {
+            Action::Capabilities
+                if self.bot.is_some()
+                    || (self.last_assignment.is_some() && self.assignment.is_none()) =>
+            {
                 Ok(json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some()}))
             }
             Action::Capabilities => {
@@ -924,18 +1012,21 @@ impl Actor {
                             .executable_available())
                     },
                 );
+                result["model_alias"] = json!("resolve_model_alias");
+                result["history"] = json!(["e_history_search", "e_history_read"]);
+                if self.assignment.is_some() {
+                    return self.assignment_capabilities(result).await;
+                }
                 if self.backend == BackendId::Pi {
                     result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
                 }
                 result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
-                result["history"] = json!(["e_history_search", "e_history_read"]);
                 result["observation"] = json!([
                     "e_session_list",
                     "e_session_status",
                     "e_session_search",
                     "e_session_read"
                 ]);
-                result["model_alias"] = json!("resolve_model_alias");
                 Ok(result)
             }
             Action::Command {
@@ -1064,6 +1155,18 @@ impl Actor {
                         .is_none_or(|(_, original)| *original == execution),
                     "Application tool call identity was already used with another execution limit"
                 );
+                let assigned_route = if let Some(job) = &self.assignment {
+                    ensure!(model.is_some(), "Specify an exact enabled agent, provider/model-id and effort from e_capabilities");
+                    let selection = Route {
+                        backend,
+                        model: route.clone(),
+                    };
+                    job.check_child_route(&id, &selection)?;
+                    self.require_enabled_route(&selection).await?;
+                    Some(selection)
+                } else {
+                    None
+                };
                 let result = self
                     .admit_child(
                         parent,
@@ -1072,6 +1175,9 @@ impl Actor {
                         branch,
                     )
                     .await?;
+                if let (Some(job), Some(route)) = (&mut self.assignment, assigned_route) {
+                    job.track_child(id.clone(), route);
+                }
                 self.tasks.limits.insert(id, (scope, execution));
                 Ok(result)
             }
@@ -1398,6 +1504,7 @@ impl Actor {
             .tasks
             .displays
             .entered(self.tasks.coordinator.enter_pi_callback(task, receipt));
+        self.observe_assignment_callback();
         self.publish_callbacks(rows).await
     }
 
@@ -1476,6 +1583,9 @@ impl Actor {
                 }
                 return Err(error.into());
             }
+            Progress::NativeDeliveryExpired if self.assignment.is_some() => {
+                anyhow::bail!("Assignment callback delivery timed out")
+            }
             Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,
             Progress::ReceiptExpired => {
                 let discarded = self
@@ -1548,6 +1658,7 @@ impl Actor {
         let lease = self.lease.as_ref().expect("committed lease");
         if mode == Delivery::Input && self.backend == BackendId::Pi {
             if self.tasks.coordinator.can_offer() {
+                self.tasks.receiver_deadline = None;
                 let discarded = self
                     .tasks
                     .coordinator
@@ -1555,6 +1666,10 @@ impl Actor {
                     .await?;
                 self.tasks.refresh_results(lease, &parent).await?;
                 self.discard_callbacks(discarded)?;
+            } else if self.assignment.is_some() {
+                self.tasks.receiver_deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(60)
+                });
             }
             return Ok(());
         }
@@ -1581,6 +1696,14 @@ impl Actor {
         Ok(())
     }
 
+    fn observe_assignment_callback(&mut self) {
+        if let (Some(job), Some(id)) = (&mut self.assignment, self.tasks.active_callback()) {
+            if let Some(run) = self.log.as_ref().and_then(|log| log.task_parent().1) {
+                job.callback_run(id, run);
+            }
+        }
+    }
+
     pub(super) async fn observe_task_result(
         &mut self,
         operation: Option<OperationId>,
@@ -1593,6 +1716,7 @@ impl Actor {
                 .entered(delivery.enter(operation, event));
             self.publish_callbacks(rows).await?;
         }
+        self.observe_assignment_callback();
         let callback_event = self.tasks.owns_delivery(operation)
             || self.tasks.coordinator.active_callback().is_some();
         if callback_event
@@ -1644,6 +1768,7 @@ impl Actor {
             }
         }
         self.tasks.pending_results = false;
+        self.tasks.receiver_deadline = None;
         self.set_callbacks_paused(false)?;
         self.sync_child_decisions()
     }

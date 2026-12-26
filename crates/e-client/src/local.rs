@@ -107,7 +107,10 @@ mod tests {
     #[tokio::test]
     async fn bot_edits_refresh_the_catalog_without_a_worker(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use e_runtime::bot::Request;
+        use e_runtime::bot::{
+            prompts::{Action, Edit, Override, Request as PromptRequest},
+            Request,
+        };
         use e_server::{shared_session::Service, storage::Store};
         use tokio::{
             task::JoinSet,
@@ -145,6 +148,37 @@ mod tests {
             assert!(listed.facts.is_empty());
             let selected = client.bot(Request::Get { id: id.clone() }).await?;
             assert_eq!(selected.facts[0].text, "Verify the report");
+            let query = |action| PromptRequest {
+                id: id.clone(),
+                action,
+            };
+            let page = client.bot_prompts(query(Action::Load)).await?;
+            let save = |module: &str, text: &str| {
+                let mut after = page.settings.clone();
+                after.global.insert(
+                    module.into(),
+                    Override {
+                        enabled: true,
+                        text: Some(text.into()),
+                    },
+                );
+                query(Action::Save(Edit {
+                    before: page.settings.clone(),
+                    after,
+                }))
+            };
+            for bad in [
+                save("identity", "override"),
+                save("unknown", "test"),
+                save("history", &"🦀".repeat(1001)),
+            ] {
+                assert!(client.bot_prompts(bad).await.is_err());
+            }
+            let updated = client
+                .bot_prompts(save("custom", "Local test instruction"))
+                .await?;
+            assert!(updated.preview.ends_with("Local test instruction"));
+            assert_eq!(observer.recv::<()>().await?, Some(()));
             let (_session, attached) = session_client::attach(
                 client.endpoint.connect().await?,
                 AttachTarget::Existing {

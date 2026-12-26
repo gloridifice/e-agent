@@ -468,6 +468,9 @@ impl Demo {
         let mut batch = Vec::new();
         match command {
             Command::Bot(request) => batch.push(self.bots.apply(request, &mut self.rows)),
+            Command::BotPrompts(request, reply) => {
+                let _ = reply.send(self.bots.prompts(request));
+            }
             Command::UsageStatistics(scope, reply) => {
                 let _ = reply.send(Ok(statistics::sample(self, scope)));
             }

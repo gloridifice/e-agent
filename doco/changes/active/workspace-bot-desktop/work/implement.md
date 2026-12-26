@@ -14,6 +14,8 @@ Project right-click: Add Bot or Hide/Show Bot. Bot row: Open, Profile, Hide. No 
 
 Keep the Bot activity badge in the scrollable transcript footer, after the flexible space in short conversations. Share the sidebar's activity and motion treatment without changing the sidebar. Distinguish a still-running assignment owned by this Bot from the target's general activity. For draft presence, use a latest-value signal scoped to one local controlling subscription and generation, independent of the two command queues. Retire it on loss of control or disconnect and publish the current composer state to the replacement.
 
+At aa6619d3 only the transcript tail considers active independent assignments. Derive a shared activity for the sidebar and tail. Use live reply status for unread; exclude intermediate replies during assignments, visible replies and replay. Add a profile page backed by the local catalog in doco:workspace-bot-coordination. Show service metadata, maintain a local unsaved draft for both layers and use the service for preview and save. Isolate late replies from other profiles.
+
 ## 5. Fixed decisions and discretion
 The scope, authorization boundaries, cross-team APIs and persistence rules above are fixed. Local helper names, layout details and test fixtures are discretionary. No new runtime, network authority or TUI workflow. The integration owner synchronizes shared architecture and reviews inter-package behavior. Blocked: none.
 

@@ -1950,6 +1950,19 @@ impl Render for Desktop {
                 && let Some(chat) = self.chats.get_mut(&d.active)
             {
                 chat.panels.resize(rect.w);
+                // Clear before painting any sidebar or tab, even when it precedes the chat.
+                if chat.session.status == Status::Unread
+                    && w.is_window_active()
+                    && chat.remote.is_none()
+                    && !chat.panels_full()
+                    && self
+                        .bots
+                        .profiles
+                        .iter()
+                        .any(|p| p.id == chat.session.info.id)
+                {
+                    chat.session.status = Status::Idle;
+                }
                 if let Some(feedback) = &chat.composer.feedback {
                     if !feedback.active(Instant::now()) {
                         chat.set_feedback(None);

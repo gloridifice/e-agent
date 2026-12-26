@@ -20,6 +20,7 @@ pub struct Window {
 #[serde(deny_unknown_fields)]
 pub enum Request {
     Bot(crate::bot::Request),
+    BotPrompts(crate::bot::prompts::Request),
     Installed,
     Models {
         backend: BackendId,
@@ -39,6 +40,7 @@ pub enum Request {
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
     Bot(Result<crate::bot::Snapshot, String>),
+    BotPrompts(Result<crate::bot::prompts::Page, String>),
     Installed(Vec<BackendId>),
     Models(Result<Vec<ModelProvider>, RuntimeErrorKind>),
     Usage(Option<Vec<Window>>),
