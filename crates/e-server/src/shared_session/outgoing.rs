@@ -16,8 +16,7 @@ mod streams;
 use streams::{Active, Mounts};
 
 const OWNERS: usize = 32;
-pub(super) const ACTIVITY_READERS: usize =
-    OWNERS * e_runtime::lan::streams::activity::READERS as usize;
+pub(super) const ACTIVITY_READERS: usize = OWNERS * super::activity::ReaderSlots::CAPACITY;
 
 pub(super) struct Outgoing {
     owners: Semaphore,

@@ -1,6 +1,7 @@
 mod activity;
 mod branch;
 use super::content::Streams;
+use crate::shared_session::activity::ReaderSlots;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 use super::{RemoteHold, Scope, Service};
@@ -30,17 +31,29 @@ struct Mounted {
     catalog_generation: u64,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Revision {
+    mount: u64,
+    visibility: u64,
+}
+
+enum Retirement {
+    Unmount(u64),
+    Unavailable(u64),
+    Excluded,
+}
+
 #[derive(Default)]
 struct Mounts {
     active: HashMap<WorkspaceId, Mounted>,
-    revisions: HashMap<WorkspaceId, u64>,
+    revisions: HashMap<WorkspaceId, Revision>,
     closed: bool,
     catalog_dirty: bool,
 }
 
 impl Mounts {
     fn revision(&self, id: &WorkspaceId) -> u64 {
-        self.revisions.get(id).copied().unwrap_or_default()
+        self.revisions.get(id).map_or(0, |r| r.mount)
     }
 }
 
@@ -89,18 +102,26 @@ impl Link {
     }
 
     pub async fn exclude(&self, id: &WorkspaceId) {
-        self.retire(id, None).await;
+        self.retire(id, Retirement::Excluded).await;
     }
 
-    async fn retire(&self, id: &WorkspaceId, expected: Option<u64>) -> u64 {
+    async fn retire(&self, id: &WorkspaceId, reason: Retirement) -> u64 {
         let (removed, revision) = {
             let mut mounts = self.mounts.lock().unwrap();
-            let current = mounts.revision(id);
-            if expected.is_some_and(|r| r != current || !mounts.active.contains_key(id)) {
-                return current;
+            if let Retirement::Unmount(expected) | Retirement::Unavailable(expected) = reason {
+                let current = mounts.revision(id);
+                if current != expected || !mounts.active.contains_key(id) {
+                    return current;
+                }
             }
-            mounts.revisions.insert(id.clone(), current + 1);
-            (mounts.active.remove(id), current + 1)
+            let revision = mounts.revisions.entry(id.clone()).or_default();
+            revision.mount += 1;
+            // A visitor unmount invalidates access, not the host's directory listing.
+            if !matches!(reason, Retirement::Unmount(_)) {
+                revision.visibility += 1;
+            }
+            let next = revision.mount;
+            (mounts.active.remove(id), next)
         };
         if let Some(mount) = removed {
             self.retired.send_replace(());
@@ -134,26 +155,31 @@ impl Link {
                 let rows = self.catalog.list_workspaces().await?;
                 for id in active {
                     if !rows.iter().any(|row| row.id == id) {
-                        self.retire(&id, Some(before.get(&id).copied().unwrap_or_default()))
-                            .await;
+                        let revision = before.get(&id).map_or(0, |r| r.mount);
+                        self.retire(&id, Retirement::Unavailable(revision)).await;
                     }
                 }
                 let mounts = self.mounts.lock().unwrap();
-                let listings =
-                    rows.into_iter()
-                        .filter_map(|workspace| {
-                            let revision = mounts.revision(&workspace.id);
-                            (before.get(&workspace.id).copied().unwrap_or_default() == revision)
-                                .then(|| Listing {
-                                    catalog_generation: mounts
-                                        .active
-                                        .get(&workspace.id)
-                                        .map_or(0, |m| m.catalog_generation),
-                                    workspace,
-                                    revision,
-                                })
-                        })
-                        .collect();
+                let listings = rows
+                    .into_iter()
+                    .filter_map(|workspace| {
+                        let revision = mounts
+                            .revisions
+                            .get(&workspace.id)
+                            .copied()
+                            .unwrap_or_default();
+                        (before.get(&workspace.id).map_or(0, |r| r.visibility)
+                            == revision.visibility)
+                            .then(|| Listing {
+                                catalog_generation: mounts
+                                    .active
+                                    .get(&workspace.id)
+                                    .map_or(0, |m| m.catalog_generation),
+                                workspace,
+                                revision: revision.mount,
+                            })
+                    })
+                    .collect();
                 Ok(Reply::Directory(listings))
             }
             Request::Mount {
@@ -190,7 +216,7 @@ impl Link {
                 workspace,
                 revision,
             } => Ok(Reply::Unmounted {
-                revision: self.retire(&workspace, Some(revision)).await,
+                revision: self.retire(&workspace, Retirement::Unmount(revision)).await,
             }),
             Request::Conversations {
                 workspace,
@@ -262,7 +288,7 @@ impl Link {
     async fn checked<T>(&self, id: &WorkspaceId, revision: u64, result: Result<T>) -> Result<T> {
         if matches!(&result, Err(error) if error.is::<crate::host_catalog::WorkspaceUnavailable>())
         {
-            self.retire(id, Some(revision)).await;
+            self.retire(id, Retirement::Unavailable(revision)).await;
         }
         result
     }
@@ -295,7 +321,7 @@ impl Link {
                     if scope.check(None).await.is_err() { break; }
                 }
             } => {
-                self.retire(&scope.id, Some(revision)).await;
+                self.retire(&scope.id, Retirement::Unavailable(revision)).await;
             }
         }
         Ok(())
@@ -305,6 +331,7 @@ impl Link {
     /// applies even to a device that never opens a conversation.
     pub async fn run(self: &Arc<Self>, connection: &Connection) -> bool {
         let streams = Streams::default();
+        let readers = Arc::new(ReaderSlots::new());
         let mut activity = JoinSet::new();
         let mut bulk = JoinSet::new();
         let mut tasks = JoinSet::new();
@@ -344,8 +371,11 @@ impl Link {
                             let streams = streams.clone();
                             tasks.spawn(async move { let _ = link.subscribe(stream, streams).await; });
                         }
-                        Incoming::Activity(mounts, send) if activity.len() < streams::activity::READERS as usize => {
-                            activity.spawn(async move { let _ = link.activity(mounts, send).await; });
+                        Incoming::Activity(mounts, send) if activity.len() < ReaderSlots::CAPACITY => {
+                            let readers = readers.clone();
+                            activity.spawn(async move {
+                                let _ = link.activity(&readers, mounts, send).await;
+                            });
                         }
                         Incoming::Content(transfer) if bulk.len() < 2 => {
                             let streams = streams.clone();

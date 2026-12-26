@@ -57,9 +57,13 @@ async fn activity_stream_requires_current_mount_and_only_exposes_live_members() 
         .await?;
     let catalog = HostCatalog::open(Some(state), root.path().join("config.toml")).await?;
     let workspace = catalog.register(path.clone()).await?;
+    let sibling_path = root.path().join("sibling");
+    std::fs::create_dir(&sibling_path)?;
+    let sibling = catalog.register(sibling_path).await?;
     let service = Service::new(store);
-    let link = Link::new(service.clone(), catalog, "visitor")?;
-    let handler = tokio::spawn(async move { link.run(&server).await });
+    let link = Link::new(service.clone(), catalog.clone(), "visitor")?;
+    let serving = link.clone();
+    let handler = tokio::spawn(async move { serving.run(&server).await });
     let transport = Transport::from(&client);
     let mounts = [Mount {
         workspace: workspace.clone(),
@@ -113,12 +117,63 @@ async fn activity_stream_requires_current_mount_and_only_exposes_live_members() 
         matches!(change.changes.as_slice(), [(k, Some(next))] if k == key && next.stream != sample.stream)
     );
     replacement.publish(&path, true, Activity::Failed);
-    let mut resumed = transport.activity(&mounts).await?;
+    assert!(matches!(
+        call(
+            &client,
+            Request::Mount {
+                workspace: sibling.clone(),
+                revision: 0
+            }
+        )
+        .await?,
+        Reply::Ok
+    ));
+    // Hold the replacement in membership validation as a sibling retires.
+    let mut opened = None;
+    let directory = link.request(Request::Directory);
+    tokio::pin!(directory);
+    crate::host_catalog::tests::while_catalog_busy(&catalog, &workspace, async {
+        assert!(futures_util::poll!(&mut directory).is_pending());
+        let mut reader = transport.activity(&mounts).await?;
+        assert!(timeout(Duration::from_millis(100), reader.next())
+            .await
+            .is_err());
+        assert!(matches!(
+            call(
+                &client,
+                Request::Unmount {
+                    workspace: sibling.clone(),
+                    revision: 0
+                }
+            )
+            .await?,
+            Reply::Unmounted { revision: 1 }
+        ));
+        opened = Some(reader);
+        Ok(())
+    })
+    .await?;
+    assert!(
+        matches!(directory.await?, Reply::Directory(rows) if rows.iter().any(|row| row.workspace.id == sibling && row.revision == 1))
+    );
+    let mut resumed = opened.unwrap();
     let snapshot = timeout(wait, resumed.next()).await??;
     assert_eq!(snapshot.sequence, 0);
     assert!(
         matches!(snapshot.changes.as_slice(), [(k, Some(next))] if k == key && next.state == Activity::Failed)
     );
+    // The request can arrive before the previous reader's STOP_SENDING.
+    let mut next = transport.activity(&mounts).await?;
+    assert!(timeout(Duration::from_millis(100), next.next())
+        .await
+        .is_err());
+    drop(stream);
+    let snapshot = timeout(wait, next.next()).await??;
+    assert_eq!(snapshot.sequence, 0);
+    assert!(
+        matches!(snapshot.changes.as_slice(), [(k, Some(next))] if k == key && next.state == Activity::Failed)
+    );
+    drop(next);
     assert!(matches!(
         call(
             &client,
@@ -143,7 +198,6 @@ async fn activity_stream_requires_current_mount_and_only_exposes_live_members() 
         .await?,
         Reply::Ok
     ));
-    drop(stream);
     drop(resumed);
     let mut stale = transport.activity(&mounts).await?;
     assert!(timeout(wait, stale.next()).await?.is_err());

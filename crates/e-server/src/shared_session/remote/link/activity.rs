@@ -9,7 +9,23 @@ use e_runtime::{
 };
 
 impl Link {
-    pub(super) async fn activity(&self, mounts: Vec<Mount>, mut output: SendStream) -> Result<()> {
+    pub(super) async fn activity(
+        &self,
+        readers: &ReaderSlots,
+        mounts: Vec<Mount>,
+        output: SendStream,
+    ) -> Result<()> {
+        tokio::select! {
+            biased;
+            _ = output.stopped() => Ok(()),
+            result = async {
+                let _slot = readers.acquire().await?;
+                self.publish_activity(mounts, output).await
+            } => result,
+        }
+    }
+
+    async fn publish_activity(&self, mounts: Vec<Mount>, mut output: SendStream) -> Result<()> {
         let mut retired = self.retired.subscribe();
         let mut scopes = HashMap::new();
         for mount in mounts {
@@ -18,8 +34,6 @@ impl Link {
         }
         let mut updates = self.service.0.activity.subscribe();
         let mut cursor = Cursor::default();
-        let stopped = output.stopped();
-        tokio::pin!(stopped);
         loop {
             retired.borrow_and_update();
             scopes.retain(|_, m| self.scope(&m.workspace, m.revision).is_ok());
@@ -71,17 +85,26 @@ impl Link {
                     self.checked(&mount.workspace, mount.revision, check)
                         .await?;
                 }
-                if retired.has_changed()? {
-                    anyhow::bail!("mount retired during publication");
-                }
+                // A link-wide notification must only cancel writes exposing a retired grant.
+                // Leave it pending on the main receiver so the next diff emits removals.
+                let mut guard = retired.clone();
+                let revoked = guard.wait_for(|_| {
+                    let mounts = self.mounts.lock().unwrap();
+                    frame.changes.iter().any(|(key, value)| {
+                        value.is_some()
+                            && key.mount.as_ref().is_none_or(|m| {
+                                !mounts.active.contains_key(&m.workspace)
+                                    || mounts.revision(&m.workspace) != m.revision
+                            })
+                    })
+                });
                 tokio::select! {
                     biased;
-                    _ = retired.changed() => return Ok(()),
+                    _ = revoked => return Ok(()),
                     result = timeout(WRITE_TIMEOUT, streams::activity::send(&mut output, &frame)) => result??,
                 }
             }
             tokio::select! {
-                _ = &mut stopped => return Ok(()),
                 _ = retired.changed() => (),
                 result = updates.changed() => result?,
             }

@@ -20,6 +20,35 @@ use tokio::{
 
 pub(super) const LOCAL_READERS: usize = 32;
 
+// A replacement request can overtake STOP_SENDING or the closing IPC pipe.
+// Allow one pending handoff, not an extra subscription or an unbounded queue.
+#[cfg(feature = "lan")]
+pub(super) struct ReaderSlots {
+    active: Semaphore,
+    handoff: Semaphore,
+}
+
+#[cfg(feature = "lan")]
+impl ReaderSlots {
+    const ACTIVE: usize = e_runtime::lan::streams::activity::READERS as usize;
+    pub(super) const CAPACITY: usize = Self::ACTIVE + 1;
+
+    pub(super) fn new() -> Self {
+        Self {
+            active: Semaphore::new(Self::ACTIVE),
+            handoff: Semaphore::new(1),
+        }
+    }
+
+    pub(super) async fn acquire(&self) -> anyhow::Result<tokio::sync::SemaphorePermit<'_>> {
+        if let Ok(permit) = self.active.try_acquire() {
+            return Ok(permit);
+        }
+        let _pending = self.handoff.try_acquire()?;
+        Ok(timeout(Duration::from_secs(1), self.active.acquire()).await??)
+    }
+}
+
 pub(super) struct Hub {
     current: watch::Sender<HashMap<ConversationId, Arc<Live>>>,
     local: Semaphore,

@@ -1,4 +1,5 @@
 use super::WRITE_TIMEOUT;
+use crate::shared_session::activity::ReaderSlots;
 use anyhow::{ensure, Context, Result};
 use e_runtime::{
     host_catalog::WorkspaceId,
@@ -39,7 +40,7 @@ pub(super) struct Active {
     connection: Access,
     mounts: Mounts,
     sessions: Mutex<HashMap<u64, Lifetime>>,
-    activity: tokio::sync::Semaphore,
+    activity: ReaderSlots,
     retired: watch::Sender<bool>,
 }
 
@@ -85,7 +86,7 @@ impl Active {
             connection,
             mounts,
             sessions: Mutex::default(),
-            activity: tokio::sync::Semaphore::new(streams::activity::READERS as usize),
+            activity: ReaderSlots::new(),
             retired: watch::channel(false).0,
         }
     }
@@ -95,13 +96,17 @@ impl Active {
         ipc: local_ipc::Connection,
         mounts: Vec<e_runtime::session_activity::Mount>,
     ) -> Result<()> {
-        let _permit = self.activity.try_acquire()?;
         streams::activity::validate(&mounts)?;
+        let (mut reader, mut writer) = ipc.split();
+        let _permit = tokio::select! {
+            biased;
+            _ = reader.recv::<()>() => return Ok(()),
+            permit = self.activity.acquire() => permit?,
+        };
         let mut tickets = mounts
             .iter()
             .map(|m| self.mounts.live(&m.workspace, m.revision))
             .collect::<Result<Vec<_>>>()?;
-        let (mut reader, mut writer) = ipc.split();
         tokio::select! {
             biased;
             // One retired mount must not disconnect the other readers on this transport.
