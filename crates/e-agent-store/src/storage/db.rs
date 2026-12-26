@@ -11,6 +11,8 @@ use rusqlite::{
 
 use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 
+#[cfg(feature = "host")]
+use super::bot;
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
@@ -269,6 +271,8 @@ impl Database {
             tx.commit()?;
             root::sync_parent(&root.join("history.sqlite3"))?;
         }
+        #[cfg(feature = "host")]
+        sql.execute_batch(include_str!("bot/results.sql"))?;
         Ok(Self { sql, root })
     }
 
@@ -784,6 +788,8 @@ impl Database {
         }
         let mark = append_record(&tx, &dir, id, record)?;
         if context_excluded {
+            #[cfg(feature = "host")]
+            bot::results::admit(&tx, id, operation)?;
             tx.execute(
                 "UPDATE records SET context_excluded = 1 WHERE seq = ?",
                 [mark.0],
@@ -1046,6 +1052,21 @@ impl Database {
         delivery: Delivery,
     ) -> Result<()> {
         let tx = self.sql.transaction_with_behavior(Immediate)?;
+        Self::insert_delivery(&tx, id, delivery)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn insert_delivery(
+        tx: &Transaction<'_>,
+        id: &ConversationId,
+        delivery: Delivery,
+    ) -> Result<()> {
+        if delivery.state != DeliveryState::Prepared {
+            return Err(Error::Invalid(
+                "a new delivery must be prepared, not accepted",
+            ));
+        }
         let (run, handoff) = match delivery.kind {
             DeliveryKind::Input { run } => {
                 tx.execute(
@@ -1058,7 +1079,6 @@ impl Database {
         };
         tx.execute("INSERT INTO deliveries (conversation, operation, binding, run, handoff, state) VALUES (?, ?, ?, ?, ?, ?)",
             params![id, delivery.operation, delivery.binding, run, handoff, DeliveryState::Prepared as i64])?;
-        tx.commit()?;
         Ok(())
     }
 

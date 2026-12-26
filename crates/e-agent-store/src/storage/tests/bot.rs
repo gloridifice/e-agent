@@ -20,6 +20,18 @@ fn choice() -> Choice {
     }
 }
 
+// A temporary directory inside a build tree otherwise inherits the source checkout's Bot.
+fn isolate_project(path: &Path) {
+    if path.ancestors().skip(1).any(|p| p.join(".git").exists()) {
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(path)
+            .status()
+            .unwrap()
+            .success());
+    }
+}
+
 async fn create(store: &Store, cwd: &Path) -> Result<String> {
     Ok(store
         .bot_request(Request::Create {
@@ -34,7 +46,12 @@ async fn create(store: &Store, cwd: &Path) -> Result<String> {
 async fn v25_migrates_on_write_and_protects_the_saved_bot_from_offline_deletion() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let state = tmp.path().join("state");
-    let cwd = tmp.path().canonicalize()?;
+    isolate_project(tmp.path());
+    let cwd = match crate::worktrees::checkout(tmp.path()).await.unwrap() {
+        Some((root, _)) => root,
+        None => tmp.path().canonicalize()?,
+    };
+    assert_eq!(cwd.canonicalize()?, tmp.path().canonicalize()?);
     let prior = ConversationId::random()?;
     let store = Store::open(Some(state.clone())).await?;
     store
@@ -184,6 +201,7 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
     let store = Store::open(Some(state.clone())).await?;
     let other = tmp.path().join("other");
     fs::create_dir(&other)?;
+    isolate_project(&other);
     let id = create(&store, tmp.path()).await?;
     let foreign = create(&store, &other).await?;
     store
@@ -389,7 +407,11 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
     let owner = ConversationId::parse(&id)?;
     let task = job(&id, cwd)?;
     let target = ConversationId::parse(&task.target)?;
-    assert!(a.reserve_bot_task(task.clone()).await.is_err());
+    let scope = BotScope::random()?;
+    assert!(a
+        .reserve_bot_task(task.clone(), scope.clone())
+        .await
+        .is_err());
     a.bot_request(Request::Routes {
         routes: vec![choice()],
     })
@@ -425,7 +447,7 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
         },
     ] {
         assert!(matches!(
-            a.reserve_bot_task(denied).await,
+            a.reserve_bot_task(denied, scope.clone()).await,
             Err(Error::Invalid(_))
         ));
     }
@@ -436,10 +458,13 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
         .as_mut()
         .unwrap()
         .reasoning_effort = None;
-    assert!(a.reserve_bot_task(different_effort).await.is_err());
+    assert!(a
+        .reserve_bot_task(different_effort, scope.clone())
+        .await
+        .is_err());
     let (one, two) = tokio::join!(
-        a.reserve_bot_task(task.clone()),
-        b.reserve_bot_task(task.clone())
+        a.reserve_bot_task(task.clone(), scope.clone()),
+        b.reserve_bot_task(task.clone(), scope.clone())
     );
     assert_ne!(one?, two?);
     assert_eq!(b.bot_task_for(target.clone()).await?, Some(task.clone()));
@@ -447,7 +472,10 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
         id: TaskId::random()?.as_str().into(),
         ..task.clone()
     };
-    assert!(a.reserve_bot_task(follow.clone()).await.is_err());
+    assert!(a
+        .reserve_bot_task(follow.clone(), scope.clone())
+        .await
+        .is_err());
     a.create(target.clone(), cwd.into(), "Independent".into())
         .await?;
     assert!(matches!(
@@ -466,15 +494,107 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
         !b.transition_bot_task(task.id.clone(), Running, Stopped, "late".into(), true)
             .await?
     );
-    assert!(!a.confirm_bot_delivery(task.id.clone(), Failed).await?);
+    assert!(b
+        .pending_bot_result(owner.clone(), BotScope::random()?)
+        .await?
+        .is_none());
+    let ready = b
+        .pending_bot_result(owner.clone(), scope.clone())
+        .await?
+        .unwrap();
+    assert_eq!(ready.summary, "done");
+    assert!(!ready.delivered);
+    let chat = a.acquire(owner.clone()).await?;
+    let binding = BindingId::random()?;
+    chat.add_binding(Binding {
+        id: binding.clone(),
+        agent_instance: "pi".into(),
+        compatibility: "test".into(),
+        native: None,
+    })
+    .await?;
+    chat.activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let make_delivery = || -> Result<Delivery> {
+        Ok(Delivery {
+            operation: OperationId::random()?,
+            binding: binding.clone(),
+            kind: DeliveryKind::Input {
+                run: RunId::random()?,
+            },
+            state: DeliveryState::Prepared,
+        })
+    };
+    let offer = BotOffer {
+        scope: scope.clone(),
+        task: TaskId::parse(&task.id)?,
+    };
+    let withdrawn = make_delivery()?;
+    let claim = chat
+        .prepare_bot_delivery(withdrawn.clone(), offer.clone())
+        .await?;
+    chat.transition_delivery(
+        withdrawn.operation.clone(),
+        DeliveryState::Prepared,
+        DeliveryState::Uncertain,
+    )
+    .await?;
+    assert!(b
+        .pending_bot_result(owner.clone(), scope.clone())
+        .await?
+        .is_none());
+    chat.withdraw_bot_offer(claim, None).await?;
+    let first = make_delivery()?;
+    let second = make_delivery()?;
     let (one, two) = tokio::join!(
-        a.confirm_bot_delivery(task.id.clone(), Completed),
-        b.confirm_bot_delivery(task.id.clone(), Completed)
+        chat.prepare_bot_delivery(first.clone(), offer.clone()),
+        chat.prepare_bot_delivery(second.clone(), offer.clone())
     );
-    assert_ne!(one?, two?);
-    assert!(a.reserve_bot_task(follow.clone()).await.is_err());
+    assert_ne!(one.is_ok(), two.is_ok());
+    let claimed = if one.is_ok() { first } else { second };
+    assert!(b
+        .pending_bot_result(owner.clone(), scope.clone())
+        .await?
+        .is_none());
+    assert!(!b.bot_task_for(target.clone()).await?.unwrap().delivered);
+    chat.transition_delivery(
+        claimed.operation.clone(),
+        DeliveryState::Prepared,
+        DeliveryState::Uncertain,
+    )
+    .await?;
+    drop(one.or(two)?);
+    let DeliveryKind::Input { run } = claimed.kind else {
+        unreachable!()
+    };
+    chat.accept_input_with_model(
+        claimed.operation,
+        Record {
+            id: RecordId::random()?,
+            binding: binding.clone(),
+            run: Some(run),
+            native_item: None,
+            content: RecordContent::User {
+                text: "result".into(),
+            },
+            attachments: vec![],
+        },
+        None,
+        true,
+    )
+    .await?;
+    assert!(b.bot_task_for(target.clone()).await?.unwrap().delivered);
+    assert!(chat
+        .prepare_bot_delivery(make_delivery()?, offer)
+        .await
+        .is_err());
+    drop(chat);
+    assert!(a
+        .reserve_bot_task(follow.clone(), scope.clone())
+        .await
+        .is_err());
     assert!(
-        a.continue_bot_task(follow.clone(), TaskId::parse(&task.id)?)
+        a.continue_bot_task(follow.clone(), TaskId::parse(&task.id)?, scope.clone())
             .await?
     );
     drop(a);
@@ -495,19 +615,151 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
     assert!(history[1].delivered);
     assert_eq!(history[1].summary, "done");
     assert_eq!(store.bot_task_for(target).await?.unwrap(), history[0]);
-    assert!(!store.reserve_bot_task(follow.clone()).await?);
+    assert!(
+        !store
+            .reserve_bot_task(follow.clone(), scope.clone())
+            .await?
+    );
     let uncertain_retry = Task {
         id: TaskId::random()?.as_str().into(),
         ..follow
     };
     assert!(store
-        .continue_bot_task(uncertain_retry, TaskId::parse(&history[0].id)?)
+        .continue_bot_task(uncertain_retry, TaskId::parse(&history[0].id)?, scope)
         .await
         .is_err());
     assert!(store
         .transition_bot_task(task.id, Completed, Running, "".into(), false)
         .await
         .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_retires_unsent_results_without_replaying_unconfirmed_or_legacy_inputs(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let store = Store::open(Some(state.clone())).await?;
+    let id = create(&store, tmp.path()).await?;
+    let owner = ConversationId::parse(&id)?;
+    store
+        .bot_request(Request::Routes {
+            routes: vec![choice()],
+        })
+        .await?;
+    let scope = BotScope::random()?;
+    let attempted = job(&id, tmp.path())?;
+    let unsent = job(&id, tmp.path())?;
+    let refused = job(&id, tmp.path())?;
+    for task in [&attempted, &refused, &unsent] {
+        assert!(store.reserve_bot_task(task.clone(), scope.clone()).await?);
+        assert!(
+            store
+                .transition_bot_task(task.id.clone(), Running, Completed, "kept".into(), false)
+                .await?
+        );
+    }
+    let chat = store.acquire(owner.clone()).await?;
+    let binding = BindingId::random()?;
+    chat.add_binding(Binding {
+        id: binding.clone(),
+        agent_instance: "pi".into(),
+        compatibility: "test".into(),
+        native: None,
+    })
+    .await?;
+    chat.activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let rejected = OperationId::random()?;
+    let claim = chat
+        .prepare_bot_delivery(
+            Delivery {
+                operation: rejected.clone(),
+                binding: binding.clone(),
+                kind: DeliveryKind::Input {
+                    run: RunId::random()?,
+                },
+                state: DeliveryState::Prepared,
+            },
+            BotOffer {
+                scope: scope.clone(),
+                task: TaskId::parse(&refused.id)?,
+            },
+        )
+        .await?;
+    chat.transition_delivery(
+        rejected.clone(),
+        DeliveryState::Prepared,
+        DeliveryState::Uncertain,
+    )
+    .await?;
+    chat.transition_delivery(rejected, DeliveryState::Uncertain, DeliveryState::Rejected)
+        .await?;
+    assert!(chat.withdraw_bot_offer(claim, None).await.is_err());
+    let operation = OperationId::random()?;
+    let offer = BotOffer {
+        scope: scope.clone(),
+        task: TaskId::parse(&attempted.id)?,
+    };
+    chat.prepare_bot_delivery(
+        Delivery {
+            operation: operation.clone(),
+            binding,
+            kind: DeliveryKind::Input {
+                run: RunId::random()?,
+            },
+            state: DeliveryState::Prepared,
+        },
+        offer,
+    )
+    .await?;
+    chat.transition_delivery(operation, DeliveryState::Prepared, DeliveryState::Uncertain)
+        .await?;
+    drop(chat);
+    drop(store);
+    let store = Store::open(Some(state.clone())).await?;
+    assert_eq!(
+        store
+            .pending_bot_result(owner.clone(), scope.clone())
+            .await?
+            .unwrap()
+            .id,
+        unsent.id
+    );
+    store.recover_bot_tasks().await?;
+    assert!(store
+        .pending_bot_result(owner.clone(), scope.clone())
+        .await?
+        .is_none());
+    let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    for (task, phase) in [
+        (&attempted, "uncertain"),
+        (&unsent, "retired"),
+        (&refused, "rejected"),
+    ] {
+        assert_eq!(
+            sql.query_row(
+                "SELECT phase FROM bot_result_outbox WHERE task=?",
+                [&task.id],
+                |r| r.get::<_, String>(0)
+            )?,
+            phase
+        );
+    }
+    drop(store);
+    sql.execute_batch("DROP TABLE bot_result_outbox")?;
+    drop(sql);
+    let legacy = Store::open(Some(state)).await?;
+    assert!(legacy
+        .pending_bot_result(owner.clone(), scope)
+        .await?
+        .is_none());
+    let tasks = legacy.bot_tasks(owner).await?;
+    assert_eq!(tasks.len(), 3);
+    assert!(tasks
+        .iter()
+        .all(|t| t.state == Completed && !t.delivered && t.summary == "kept"));
     Ok(())
 }
 
@@ -580,7 +832,11 @@ async fn legacy_delivery_preserves_the_summary_without_guessing_an_outcome() -> 
         })
         .await?;
     let task = job(&owner, tmp.path())?;
-    assert!(store.reserve_bot_task(task.clone()).await?);
+    assert!(
+        store
+            .reserve_bot_task(task.clone(), BotScope::random()?)
+            .await?
+    );
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
     sql.execute_batch(
@@ -625,7 +881,9 @@ async fn v27_keeps_the_target_without_inventing_positions_or_user_cancellation()
         .await?;
     let task = job(&owner, tmp.path())?;
     let target = ConversationId::parse(&task.target)?;
-    store.reserve_bot_task(task.clone()).await?;
+    store
+        .reserve_bot_task(task.clone(), BotScope::random()?)
+        .await?;
     store
         .create(
             target.clone(),
@@ -642,9 +900,9 @@ async fn v27_keeps_the_target_without_inventing_positions_or_user_cancellation()
             false,
         )
         .await?;
-    store.confirm_bot_delivery(task.id, Stopped).await?;
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    sql.execute_batch("DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1;")?;
     sql.execute_batch(
         "DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work;
          DROP INDEX bot_legacy; ALTER TABLE bot_tasks DROP COLUMN legacy;
@@ -679,7 +937,11 @@ async fn v28_continues_the_same_session_without_inventing_a_responsibility() -> 
         .await?;
     let task = job(&owner, temp.path())?;
     let target = ConversationId::parse(&task.target)?;
-    assert!(store.reserve_bot_task(task.clone()).await?);
+    assert!(
+        store
+            .reserve_bot_task(task.clone(), BotScope::random()?)
+            .await?
+    );
     let lease = store
         .create(target.clone(), temp.path().into(), "Peer".into())
         .await?;
@@ -692,10 +954,9 @@ async fn v28_continues_the_same_session_without_inventing_a_responsibility() -> 
             .transition_bot_task(task.id.clone(), Running, Stopped, "cancelled".into(), true)
             .await?
     );
-    assert!(store.confirm_bot_delivery(task.id.clone(), Stopped).await?);
     drop(store);
     rusqlite::Connection::open(root.join("history.sqlite3"))?.execute_batch(
-        "DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work; PRAGMA user_version=28;"
+        "DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1; DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work; PRAGMA user_version=28;"
     )?;
     let store = Store::open(Some(root.clone())).await?;
     let old = store
@@ -715,7 +976,8 @@ async fn v28_continues_the_same_session_without_inventing_a_responsibility() -> 
                     id: TaskId::random()?.as_str().into(),
                     ..task
                 },
-                TaskId::parse(&old.id)?
+                TaskId::parse(&old.id)?,
+                BotScope::random()?
             )
             .await?
     );
@@ -734,7 +996,12 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
         })
         .await?;
     let running = job(&owner, cwd)?;
-    assert!(store.reserve_bot_task(running.clone()).await?);
+    let scope = BotScope::random()?;
+    assert!(
+        store
+            .reserve_bot_task(running.clone(), scope.clone())
+            .await?
+    );
     let first = Task {
         work: Some("parser".into()),
         role: Some("implement".into()),
@@ -746,7 +1013,7 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
         } else {
             job(&owner, cwd)?
         };
-        assert!(store.reserve_bot_task(task.clone()).await?);
+        assert!(store.reserve_bot_task(task.clone(), scope.clone()).await?);
         if i == 0 {
             store
                 .create(
@@ -773,10 +1040,30 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
             .state,
         Stopped
     );
-    assert!(!store.reserve_bot_task(first.clone()).await?);
+    assert!(!store.reserve_bot_task(first.clone(), scope.clone()).await?);
     drop(store);
     let store = Store::open(Some(cwd.join("state"))).await?;
     let bot = ConversationId::parse(&owner)?;
+    assert_eq!(
+        store
+            .pending_bot_result(bot.clone(), scope.clone())
+            .await?
+            .unwrap()
+            .id,
+        first.id
+    );
+    store
+        .retire_bot_scope(scope.clone(), BotRetirement::StopAll)
+        .await?;
+    assert!(
+        store
+            .transition_bot_task(running.id, Running, Completed, "late".into(), false)
+            .await?
+    );
+    assert!(store
+        .pending_bot_result(bot.clone(), scope)
+        .await?
+        .is_none());
     let found = store
         .bot_work(bot.clone(), "parser".into(), first.role.clone())
         .await?;
@@ -792,7 +1079,7 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
     };
     assert!(
         store
-            .continue_bot_task(next.clone(), TaskId::parse(&first.id)?)
+            .continue_bot_task(next.clone(), TaskId::parse(&first.id)?, BotScope::random()?)
             .await?
     );
     assert!(
@@ -805,7 +1092,7 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
         ..first.clone()
     };
     assert!(store
-        .continue_bot_task(stale, TaskId::parse(&first.id)?)
+        .continue_bot_task(stale, TaskId::parse(&first.id)?, BotScope::random()?)
         .await
         .is_err());
     let found = store.bot_work(bot, "parser".into(), None).await?;
@@ -820,6 +1107,7 @@ async fn unrelated_sessions_foreign_projects_and_non_bots_cannot_claim_jobs() ->
     let cwd = tmp.path();
     let other = cwd.join("other");
     fs::create_dir(&other)?;
+    isolate_project(&other);
     let store = Store::open(Some(cwd.join("state"))).await?;
     let owner = create(&store, cwd).await?;
     let foreign = create(&store, &other).await?;
@@ -841,9 +1129,16 @@ async fn unrelated_sessions_foreign_projects_and_non_bots_cannot_claim_jobs() ->
             ..task.clone()
         },
     ] {
-        assert!(store.reserve_bot_task(denied).await.is_err());
+        assert!(store
+            .reserve_bot_task(denied, BotScope::random()?)
+            .await
+            .is_err());
     }
-    assert!(store.reserve_bot_task(task.clone()).await?);
+    assert!(
+        store
+            .reserve_bot_task(task.clone(), BotScope::random()?)
+            .await?
+    );
     assert!(
         store
             .transition_bot_task(task.id.clone(), Running, Failed, "failed".into(), false)
@@ -853,7 +1148,10 @@ async fn unrelated_sessions_foreign_projects_and_non_bots_cannot_claim_jobs() ->
         target: task.target,
         ..job(&foreign, &other)?
     };
-    assert!(store.reserve_bot_task(takeover).await.is_err());
+    assert!(store
+        .reserve_bot_task(takeover, BotScope::random()?)
+        .await
+        .is_err());
     assert!(store
         .bot_tasks(ConversationId::parse(&foreign)?)
         .await?

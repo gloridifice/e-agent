@@ -122,6 +122,7 @@ struct Session {
     retiring: bool,
     task: JoinHandle<()>,
     presence: presence::Current,
+    bot_results: Arc<tokio::sync::Notify>,
 }
 
 impl Session {
@@ -148,7 +149,6 @@ struct ResourceAccess {
 enum Command {
     SessionCreated(String),
     BotControl(Box<actor::BotControl>),
-    BotResult(Box<e_runtime::bot::Task>),
     Start {
         assignment: Option<Box<e_runtime::bot::Task>>,
         prompt: String,
@@ -234,6 +234,7 @@ impl Registry {
         let activity = self.lifecycle.actor(instance).ok_or_else(closed_service)?;
         let (tx, rx) = mpsc::channel(QUEUE);
         let (publisher, presence) = presence::channel(self.presence_changed.clone());
+        let bot_results = Arc::new(tokio::sync::Notify::new());
         let task = tokio::spawn(actor::run(
             self.store.clone(),
             id.clone(),
@@ -242,6 +243,7 @@ impl Registry {
             branch,
             Arc::downgrade(self),
             rx,
+            bot_results.clone(),
             publisher,
             activity,
         ));
@@ -252,6 +254,7 @@ impl Registry {
                 retiring: false,
                 task,
                 presence,
+                bot_results,
             },
         );
         Ok(tx)

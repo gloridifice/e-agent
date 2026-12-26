@@ -200,6 +200,8 @@ impl Actor {
     }
 
     pub(super) async fn install_binding(&mut self, ready: bindings::Ready) -> anyhow::Result<()> {
+        self.retire_bot_scope(crate::storage::BotRetirement::BindingEnded)
+            .await?;
         let binding = ready.worker.binding();
         let switching = self.binding().is_some();
         let refresh = switching && ready.route.backend == self.backend;

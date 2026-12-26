@@ -1489,7 +1489,10 @@ impl Actor {
             }
             Progress::ActivityChanged => return self.sync_child_activity(),
         }
-        if self.tasks.callbacks_paused && !self.tasks.has_callback_work() {
+        if self.tasks.callbacks_paused
+            && !self.tasks.has_callback_work()
+            && !self.bot_has_work().await?
+        {
             self.set_callbacks_paused(false)?;
         }
         self.sync_child_decisions()

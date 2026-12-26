@@ -167,6 +167,7 @@ enum Event {
     HistoryAccessDeadline,
     RecordDeadline,
     Observation,
+    BotResults,
     HandoffDeadline,
     Candidate(Option<RuntimeEvent>),
     Command(Option<Command>),
@@ -187,6 +188,7 @@ pub(super) async fn run(
     branch: BranchLaunch,
     registry: Weak<Registry>,
     mut commands: mpsc::Receiver<Command>,
+    bot_results: Arc<tokio::sync::Notify>,
     mut presence: presence::Publisher,
     activity: lifecycle::Activity,
 ) {
@@ -274,6 +276,13 @@ pub(super) async fn run(
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
+            _ = bot_results.notified() => Event::BotResults,
+            _ = async {
+                match actor.bot.as_ref().and_then(|bot| bot.blocked.as_ref()) {
+                    Some(sender) => sender.ordinary_writable().await,
+                    None => std::future::pending().await,
+                }
+            } => Event::BotResults,
             _ = presence.observation_requested() => Event::Observation,
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             Ok(()) = permission_changes.changed() => Event::Permissions,
@@ -356,7 +365,7 @@ pub(super) async fn run(
             Event::Command(Some(Command::BotControl(control))) => {
                 actor.control_assignment(*control).await
             }
-            Event::Command(Some(Command::BotResult(task))) => actor.queue_bot_result(*task),
+            Event::BotResults => actor.bot_results_changed(),
             Event::Command(Some(Command::Start {
                 assignment,
                 prompt,
@@ -555,7 +564,7 @@ pub(super) async fn run(
                 }
             }
             actor.offer_task_result().await?;
-            actor.offer_bot_result().await?;
+            actor.offer_bot_result(&commands).await?;
             actor.dispatch_queued().await
         }
         .await
@@ -1314,7 +1323,9 @@ impl Actor {
                             } else {
                                 Ok(())
                             };
-                            if interrupt?.is_some() && self.tasks.has_callback_work() {
+                            if interrupt?.is_some()
+                                && (self.tasks.has_callback_work() || self.bot_has_work().await?)
+                            {
                                 self.set_callbacks_paused(true)?;
                             }
                             cleanup
@@ -1512,13 +1523,15 @@ impl Actor {
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
-        self.pause_bot();
+        let retirement = self
+            .retire_bot_scope(crate::storage::BotRetirement::StopAll)
+            .await;
         self.invalidate_private("Stopped all work");
         self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
             self.publish_queue()?;
         }
-        let children = self.stop_children().await;
+        let children = self.stop_children().await.and(retirement);
         if let Some(control) = self.operations.route_mut() {
             let waiting = control.submission.take().or_else(|| {
                 self.scheduler
@@ -1937,9 +1950,20 @@ impl Actor {
 
     async fn dispatch_from(
         &mut self,
-        mut request: AgentRequest,
+        request: AgentRequest,
         task_result: bool,
     ) -> anyhow::Result<OperationId> {
+        self.dispatch_native(request, task_result, None)
+            .await?
+            .context("Unexpected deferred input")
+    }
+
+    async fn dispatch_native(
+        &mut self,
+        mut request: AgentRequest,
+        task_result: bool,
+        bot_offer: Option<(crate::storage::BotOffer, &mpsc::Receiver<Command>)>,
+    ) -> anyhow::Result<Option<OperationId>> {
         ensure!(
             !self.bindings.cleanup_unconfirmed(),
             "Native process cleanup could not be verified"
@@ -1988,9 +2012,22 @@ impl Actor {
         if is_input {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
-        let permit = sender.try_reserve(e_runtime::Lane::of_agent(&request))?;
+        let permit = match sender.try_reserve(e_runtime::Lane::of_agent(&request)) {
+            Err(e_runtime::SubmitError::Full) if bot_offer.is_some() => {
+                self.bot.as_mut().context("Bot retired")?.blocked = Some(sender.clone());
+                return Ok(None);
+            }
+            result => result?,
+        };
+        let mut claim = None;
         if let Some(reference) = reference {
-            log.prepare_bot_input(operation, &mut request, &reference, task_result)
+            claim = log
+                .prepare_bot_input(
+                    operation,
+                    &mut request,
+                    &reference,
+                    bot_offer.as_ref().map(|(offer, _)| offer.clone()),
+                )
                 .await?;
         } else if task_result {
             // Steered results are reserved in the task ledger, never as user inputs.
@@ -2006,6 +2043,21 @@ impl Actor {
             }
         } else {
             log.before_send(operation, &mut request, Vec::new()).await?;
+        }
+        if let Some((_, commands)) = bot_offer {
+            let claim = claim.context("Bot delivery was not fenced")?;
+            // The actor did not process another command, but its peer or Pi fence may have changed during IO.
+            if !commands.is_empty()
+                || !self.local_controller()
+                || (self.backend == BackendId::Pi && !self.bindings.idle_confirmed())
+            {
+                self.log
+                    .as_mut()
+                    .context("Bot binding retired")?
+                    .withdraw_bot_input(operation, claim, permit)
+                    .await?;
+                return Ok(None);
+            }
         }
         let sent = (|| {
             if trust_send {
@@ -2037,13 +2089,13 @@ impl Actor {
             self.bot_dispatched(operation, task_result);
         }
         if stopping {
-            self.pause_bot();
+            self.invalidate_bot_grants();
             self.stop_attempt = Some(operation);
         }
         if trust_send {
             self.clear_workspace_trust();
         }
-        Ok(operation)
+        Ok(Some(operation))
     }
 
     async fn native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
@@ -2402,6 +2454,11 @@ impl Actor {
                         .is_some_and(|log| log.matches(operation, request_id, session_id)),
                     _ => true,
                 };
+                let awaiting_bot = self.bot_wake(operation)
+                    && self
+                        .log
+                        .as_ref()
+                        .is_some_and(|log| log.owns(operation) && !log.admitted());
                 let mut admitted = false;
                 let mut handled_locally = false;
                 let mut record_echo = false;
@@ -2477,7 +2534,16 @@ impl Actor {
                         }
                     }
                 }
-                self.confirm_bot_result(operation).await?;
+                if awaiting_bot
+                    && self
+                        .log
+                        .as_ref()
+                        .is_some_and(|log| log.owns(operation) && log.admitted())
+                {
+                    if let Some(registry) = self.registry.upgrade() {
+                        registry.catalog_changed.send_replace(());
+                    }
+                }
                 if pi_finished {
                     self.settle_pi_callback().await?;
                 } else if is_pi
@@ -2558,7 +2624,12 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
-        self.invalidate_bot_grants();
+        if let Err(error) = self
+            .retire_bot_scope(crate::storage::BotRetirement::BindingEnded)
+            .await
+        {
+            let _ = self.broadcast(Update::Failure(error.to_string()));
+        }
         self.withdraw_history_access("retired");
         self.clear_workspace_trust();
         self.text.reset_binding();

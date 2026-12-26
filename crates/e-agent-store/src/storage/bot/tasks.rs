@@ -67,6 +67,24 @@ impl Store {
         .map_err(redact)
     }
 
+    pub async fn pending_bot_result(
+        &self,
+        owner: ConversationId,
+        scope: BotScope,
+    ) -> Result<Option<Task>> {
+        self.request(move |db| {
+            let mut stmt = db.sql.prepare(&format!(
+                "SELECT {FIELDS}, summary FROM bot_result_outbox o JOIN bot_tasks t ON t.id=o.task
+                 WHERE o.scope=? AND o.phase='pending' AND t.owner=? AND t.delivered=0
+                 AND t.state IN ('completed','failed','stopped') ORDER BY t.seq LIMIT 1"
+            ))?;
+            let mut rows = stmt.query(params![scope, owner])?;
+            rows.next()?.map(read).transpose()
+        })
+        .await
+        .map_err(redact)
+    }
+
     pub async fn bot_task_for(&self, target: ConversationId) -> Result<Option<Task>> {
         self.request(move |db| latest(&db.sql, &target))
             .await
@@ -116,15 +134,25 @@ impl Store {
         .map_err(redact)
     }
 
-    pub async fn reserve_bot_task(&self, task: Task) -> Result<bool> {
-        self.reserve_assignment(task, None).await
+    pub async fn reserve_bot_task(&self, task: Task, scope: BotScope) -> Result<bool> {
+        self.reserve_assignment(task, None, scope).await
     }
 
-    pub async fn continue_bot_task(&self, task: Task, previous: TaskId) -> Result<bool> {
-        self.reserve_assignment(task, Some(previous)).await
+    pub async fn continue_bot_task(
+        &self,
+        task: Task,
+        previous: TaskId,
+        scope: BotScope,
+    ) -> Result<bool> {
+        self.reserve_assignment(task, Some(previous), scope).await
     }
 
-    async fn reserve_assignment(&self, task: Task, previous: Option<TaskId>) -> Result<bool> {
+    async fn reserve_assignment(
+        &self,
+        task: Task,
+        previous: Option<TaskId>,
+        scope: BotScope,
+    ) -> Result<bool> {
         let id = TaskId::parse(&task.id)?;
         let owner = ConversationId::parse(&task.owner)?;
         let target = ConversationId::parse(&task.target)?;
@@ -168,6 +196,7 @@ impl Store {
                 "INSERT INTO bot_tasks(id,owner,target,title,cwd,route,work,role,state,summary) VALUES(?,?,?,?,?,?,?,?,'running','')",
                 params![id, owner, target, task.title, workspace_path(&task.cwd)?, serde_json::to_string(&task.route)?,task.work,task.role],
             )?;
+            tx.execute("INSERT INTO bot_result_outbox(task,scope,phase) VALUES(?,?,'armed')", params![id, scope])?;
             tx.commit()?;
             Ok(true)
         }).await.map_err(redact)
@@ -193,33 +222,30 @@ impl Store {
             return Err(Error::Invalid("invalid Bot task transition"));
         }
         self.request(move |db| {
-            Ok(db.sql.execute(
+            let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if tx.execute(
                 "UPDATE bot_tasks SET state=json_extract(?, '$'), summary=?, user_cancelled=? WHERE id=? AND state=json_extract(?, '$')",
                 params![serde_json::to_string(&to)?, summary, user_cancelled, id, serde_json::to_string(&from)?],
-            )? == 1)
-        }).await.map_err(redact)
-    }
-
-    pub async fn confirm_bot_delivery(&self, id: String, outcome: TaskState) -> Result<bool> {
-        let id = TaskId::parse(&id)?;
-        if matches!(outcome, TaskState::Running | TaskState::Uncertain) {
-            return Err(Error::Invalid("invalid Bot delivery outcome"));
-        }
-        self.request(move |db| {
-            Ok(db.sql.execute(
-                "UPDATE bot_tasks SET delivered=1 WHERE id=? AND state=json_extract(?, '$') AND delivered=0",
-                params![id, serde_json::to_string(&outcome)?],
-            )? == 1)
+            )? != 1 { return Ok(false); }
+            let (phase, reason) = if to == Uncertain { ("retired", Some("unknown_outcome")) } else { ("pending", None) };
+            tx.execute("UPDATE bot_result_outbox SET phase=?, retirement=? WHERE task=? AND phase='armed'", params![phase,reason,id])?;
+            tx.commit()?;
+            Ok(true)
         }).await.map_err(redact)
     }
 
     /// Only the service holding the exclusive startup guard may reconcile abandoned work.
     pub async fn recover_bot_tasks(&self) -> Result<()> {
         self.request(|db| {
-            db.sql.execute(
+            let tx = db
+                .sql
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
                 "UPDATE bot_tasks SET state='uncertain' WHERE state='running'",
                 [],
             )?;
+            results::retire(&tx, None, "restart")?;
+            tx.commit()?;
             Ok(())
         })
         .await

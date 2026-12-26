@@ -424,7 +424,7 @@ impl LiveTranscript {
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
         {
-            self.prepare_native_input(op, request, artifacts, false, None)
+            self.prepare_native_input(op, request, artifacts, false, None, None)
                 .await?;
         } else if self.backend == BackendId::Pi {
             // This is attribution for observed finalized messages, not admission.
@@ -519,10 +519,36 @@ impl LiveTranscript {
         op: OperationId,
         request: &mut AgentRequest,
         reference: &str,
-        callback: bool,
+        offer: Option<storage::BotOffer>,
+    ) -> storage::Result<Option<storage::BotClaim>> {
+        self.prepare_native_input(
+            op,
+            request,
+            Vec::new(),
+            offer.is_some(),
+            Some(reference),
+            offer,
+        )
+        .await
+    }
+
+    pub(crate) async fn withdraw_bot_input(
+        &mut self,
+        op: OperationId,
+        claim: storage::BotClaim,
+        permit: e_runtime::CommandPermit<'_>,
     ) -> storage::Result<()> {
-        self.prepare_native_input(op, request, Vec::new(), callback, Some(reference))
-            .await
+        drop(permit);
+        let input = self
+            .native_input
+            .as_ref()
+            .filter(|i| i.op == op && i.context_excluded && i.state == DeliveryState::Uncertain)
+            .ok_or(storage::Error::Conflict("No matching prepared Bot input"))?;
+        self.conversation
+            .withdraw_bot_offer(claim, input.context.clone())
+            .await?;
+        self.native_input = None;
+        Ok(())
     }
 
     async fn prepare_native_input(
@@ -532,7 +558,8 @@ impl LiveTranscript {
         artifacts: Vec<storage::ArtifactId>,
         context_excluded: bool,
         reference: Option<&str>,
-    ) -> storage::Result<()> {
+        offer: Option<storage::BotOffer>,
+    ) -> storage::Result<Option<storage::BotClaim>> {
         let record = matches!(request, AgentRequest::Record { .. });
         let body = match request {
             AgentRequest::Record { request, .. } => request.as_mut(),
@@ -543,7 +570,7 @@ impl LiveTranscript {
             AgentRequest::Command { line, images } if record && images.is_empty() => {
                 e_runtime::PromptInput::text(line.clone())
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         if self.native_input.is_some() {
             return Err(storage::Error::Conflict(
@@ -608,16 +635,25 @@ impl LiveTranscript {
             artifacts,
             context,
         };
-        self.conversation
-            .prepare_delivery(Delivery {
-                operation: input.delivery.clone(),
-                binding: self.binding.clone(),
-                kind: DeliveryKind::Input {
-                    run: input.run.clone(),
-                },
-                state: DeliveryState::Prepared,
-            })
-            .await?;
+        let prepared = Delivery {
+            operation: input.delivery.clone(),
+            binding: self.binding.clone(),
+            kind: DeliveryKind::Input {
+                run: input.run.clone(),
+            },
+            state: DeliveryState::Prepared,
+        };
+        let claim = match offer {
+            Some(offer) => Some(
+                self.conversation
+                    .prepare_bot_delivery(prepared, offer)
+                    .await?,
+            ),
+            None => {
+                self.conversation.prepare_delivery(prepared).await?;
+                None
+            }
+        };
         let delivery = input.delivery.clone();
         let context = input.context.clone();
         self.partial_replies.clear();
@@ -633,7 +669,7 @@ impl LiveTranscript {
         if let AgentRequest::Input { prompt } = body {
             *prompt = e_runtime::PromptInput::text(wire_text);
         }
-        Ok(())
+        Ok(claim)
     }
 
     pub async fn verify_dispatch_artifacts(&self, op: OperationId) -> storage::Result<()> {
@@ -659,8 +695,9 @@ impl LiveTranscript {
                 "Task results cannot carry pending conversation context",
             ));
         }
-        self.prepare_native_input(op, request, Vec::new(), true, None)
+        self.prepare_native_input(op, request, Vec::new(), true, None, None)
             .await
+            .map(|_| ())
     }
 
     pub(crate) async fn settle_unobserved_cancellation(

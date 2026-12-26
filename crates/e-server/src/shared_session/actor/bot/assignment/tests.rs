@@ -49,7 +49,11 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
         user_cancelled: false,
         summary: String::new(),
     };
-    assert!(store.reserve_bot_task(task.clone()).await?);
+    assert!(
+        store
+            .reserve_bot_task(task.clone(), BotScope::random()?)
+            .await?
+    );
     store
         .create(target.clone(), cwd, "peer".into())
         .await?
@@ -84,6 +88,7 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
     let (_grant, grant) = watch::channel(());
     let (reply, _rx) = oneshot::channel();
     let mut command = BotControl {
+        scope: BotScope::random()?,
         task,
         route: route.clone(),
         key: TaskId::random()?,
