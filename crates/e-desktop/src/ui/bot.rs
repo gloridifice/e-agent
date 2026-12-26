@@ -183,7 +183,7 @@ const HEAD_GAP: f32 = 6.;
 const HEAD_TOP: f32 = 5.;
 const FADE: f32 = 28.;
 
-fn halftone(bounds: Bounds<Pixels>, face: f32, panel: u32, ink: u32, w: &mut Window) {
+fn halftone(bounds: Bounds<Pixels>, face: f32, panel: u32, w: &mut Window) {
     // Sample both silhouettes on one staggered screen so the dots meet without a seam.
     let half = f32::from(bounds.size.width) / 2.;
     let height = f32::from(bounds.size.height);
@@ -209,8 +209,7 @@ fn halftone(bounds: Bounds<Pixels>, face: f32, panel: u32, ink: u32, w: &mut Win
                 center - point(radius, radius),
                 gpui::size(radius * 2., radius * 2.),
             );
-            let color = mix(panel, ink, 0.24 * t).opacity((5. * (1. - t)).min(1.));
-            w.paint_quad(gpui::fill(dot, color).corner_radii(radius));
+            w.paint_quad(gpui::fill(dot, rgb(panel)).corner_radii(radius));
         }
     }
 }
@@ -232,7 +231,7 @@ pub(super) fn head(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, w, _| {
-                    halftone(bounds, size, c.panel, c.text, w);
+                    halftone(bounds, size, c.panel, w);
                 },
             )
             .absolute()
