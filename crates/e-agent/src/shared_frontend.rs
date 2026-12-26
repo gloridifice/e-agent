@@ -746,7 +746,14 @@ const CALLBACKS_PAUSED: &str =
 
 fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item = ChildTaskStatus>) {
     let now = Instant::now();
-    for task in tasks.into_iter().filter(|task| !task.returning()) {
+    for task in tasks {
+        if task.watch_target.is_some() {
+            state.session.start_session_watch(&task, now);
+            continue;
+        }
+        if task.returning() {
+            continue;
+        }
         let mut label = task.label;
         if let Some(branch) = task.worktree_branch {
             label.push_str(" ⑂ ");
@@ -1660,21 +1667,35 @@ impl Client {
                     project_child_tasks(&mut self.state.lock().unwrap(), [task]);
                 }
                 Update::ChildSettled {
-                    task, succeeded, ..
+                    task,
+                    succeeded,
+                    finished_unix_ms,
+                    ..
                 } => {
-                    self.state.lock().unwrap().session.settle_app_task(
-                        &task,
-                        succeeded,
-                        Instant::now(),
-                    );
+                    let mut state = self.state.lock().unwrap();
+                    if finished_unix_ms.is_none() {
+                        state.session.remove_session_watch(&task);
+                    }
+                    state
+                        .session
+                        .settle_app_task(&task, succeeded, Instant::now());
                 }
                 Update::CallbackEntered(rows) => {
-                    self.state.lock().unwrap().push_callback_batch(&rows)
+                    let mut state = self.state.lock().unwrap();
+                    state.push_callback_batch(&rows);
+                    for row in rows {
+                        state.session.remove_session_watch(&row.task);
+                    }
                 }
                 Update::CallbackSilence { remove, add } => {
                     self.state.lock().unwrap().callback_silence(remove, add)
                 }
-                Update::CallbackDiscarded(_) => (),
+                Update::CallbackDiscarded(tasks) => {
+                    let mut state = self.state.lock().unwrap();
+                    for id in tasks {
+                        state.session.remove_session_watch(&id);
+                    }
+                }
                 Update::Submissions(entries) => self.install_submissions(entries),
                 Update::SubmissionEcho { submission, record } => {
                     self.state.lock().unwrap().routed_echo(submission, record);

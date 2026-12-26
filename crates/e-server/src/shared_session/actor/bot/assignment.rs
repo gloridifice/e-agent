@@ -330,7 +330,7 @@ impl Actor {
             || self.status != AgentStatus::Idle
         {
             Activity::Working
-        } else if self.tasks.holds_shutdown() {
+        } else if self.tasks.real_work() {
             Activity::Background
         } else {
             Activity::Idle
@@ -347,7 +347,8 @@ impl Actor {
         Some(Target { activity, stop })
     }
 
-    pub(in crate::shared_session::actor) fn user_interrupted_assignment(&mut self) {
+    pub(in crate::shared_session::actor) fn user_interrupt_requested(&mut self) {
+        self.work.user_stop = true;
         if let Some(job) = &mut self.assignment {
             if job.stopping.is_none()
                 && (job.run.is_some()
@@ -387,7 +388,7 @@ impl Actor {
         self.assignment
             .as_ref()
             .is_some_and(|job| job.has_children() && job.settled.is_some())
-            && self.tasks.has_callback_work()
+            && self.tasks.has_owned_jobs()
             && !self.tasks.delivering()
             && self.scheduler.foreground.is_none()
             && self.status == AgentStatus::Idle
@@ -748,7 +749,7 @@ impl Actor {
             Some(outcome) => outcome,
             None => run_outcome(lease, run).await,
         };
-        if job.has_children() && (self.tasks.has_callback_work() || self.tasks.delivering()) {
+        if job.has_children() && (self.tasks.has_owned_jobs() || self.tasks.delivering()) {
             job.settled = Some((parent_state, summary));
             if !self.tasks.delivering() && (job.stopping.is_some() || parent_state != Completed) {
                 let ids = job.children.keys().cloned().collect::<Vec<_>>();

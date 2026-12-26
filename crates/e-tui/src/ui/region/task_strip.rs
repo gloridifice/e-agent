@@ -41,7 +41,9 @@ pub(super) fn fit<'a>(entries: &[&'a DelegatedTask], budget: usize) -> Strip<'a>
             for entry in entries.iter().copied().filter(|e| {
                 matches!(
                     e.status,
-                    DelegatedStatus::Running | DelegatedStatus::Retrying
+                    DelegatedStatus::Running
+                        | DelegatedStatus::Retrying
+                        | DelegatedStatus::Watching
                 ) == running
             }) {
                 if strip.width + width(entry) <= budget {
@@ -67,15 +69,23 @@ impl Strip<'_> {
                 spans.push(Span::raw(" "));
             } else {
                 spans.push(Span::styled(
-                    "■ ",
+                    match e.status {
+                        DelegatedStatus::Watching => "◉ ",
+                        DelegatedStatus::WatchQueued => "↩ ",
+                        _ => "■ ",
+                    },
                     Style::default().fg(theme.task_color(e.slot)),
                 ));
             }
             let style = match e.status {
-                DelegatedStatus::Running | DelegatedStatus::Retrying => {
+                DelegatedStatus::Running
+                | DelegatedStatus::Retrying
+                | DelegatedStatus::Watching => {
                     Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
                 }
-                DelegatedStatus::Done => Style::default().fg(theme.dim),
+                DelegatedStatus::Done | DelegatedStatus::WatchQueued => {
+                    Style::default().fg(theme.dim)
+                }
                 DelegatedStatus::Failed => Style::default()
                     .fg(theme.err)
                     .add_modifier(Modifier::UNDERLINED),

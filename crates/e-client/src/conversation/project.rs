@@ -158,13 +158,12 @@ fn history_tool(
 
 fn callback_result(row: TaskReturn, tasks: &[ChildTaskStatus]) -> Item {
     // Visitor callbacks omit log paths. Use the live task identity before eviction.
-    let command = tasks
-        .iter()
-        .find(|task| task.task == row.task)
-        .map_or_else(|| row.command_log.is_some(), |task| task.command);
+    let task = tasks.iter().find(|task| task.task == row.task);
+    let command = task.map_or_else(|| row.command_log.is_some(), |task| task.command);
     Item::ChildResult {
         task: Some(row.task),
         batch: row.batch,
+        watch: task.is_some_and(|t| t.watch_target.is_some()),
         command,
         command_log: row.command_log,
         label: row.label,
@@ -1700,6 +1699,7 @@ mod tests {
     #[test]
     fn callback_kind_follows_task_identity_even_without_a_log() {
         let task = |id: &str, command| ChildTaskStatus {
+            watch_target: None,
             task: id.into(),
             label: "Task".into(),
             backend: e_runtime::BackendId::Pi,

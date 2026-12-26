@@ -1153,7 +1153,9 @@ impl ChatFrame {
                         .map(|badge| badge.mt(px(24.)).h(px(20.))),
                 )
                 .children(queue::strip(k, c, w, cx))
-                .children(child_rows(k, c, &transcript.callbacks, w, cx))
+                .when(deck.bot.is_none(), |column| {
+                    column.children(child_rows(k, c, &transcript.callbacks, w, cx))
+                })
                 .children(questions::panel(k, c, size(width, self.height), w, cx))
                 .child(if c.session.observing() {
                     takeover_bar(k, &c.session.takeover, w, cx)
@@ -1306,8 +1308,18 @@ fn child_rows(
             continue;
         }
         let can_act = active && c.session.connected && c.session.controller;
+        let watching = task.watch_target.is_some();
         let icon = if returning {
-            content::callback::marker(task.command, colors.warning, cx)
+            content::callback::marker(
+                content::callback::Marker::for_task(task.command, watching),
+                colors.warning,
+                cx,
+            )
+        } else if watching {
+            row()
+                .flex_none()
+                .justify_center()
+                .child(glyph(Glyph::Eye, 14.).text_color(rgb(colors.text_muted)))
         } else if waiting {
             status_icon(Status::Blocked, cx)
         } else if task.command {
@@ -1317,6 +1329,8 @@ fn child_rows(
         };
         let state = if returning {
             tr("排队中", "Queued")
+        } else if watching {
+            tr("等待中", "Watching")
         } else if waiting {
             tr("等待输入", "Waiting for input")
         } else if task.retrying {
@@ -1355,13 +1369,30 @@ fn child_rows(
                         .child(content::activity_icon(icon, cx))
                         .child(
                             div()
-                                .max_w(relative(0.35))
+                                .max_w(relative(if watching { 0.6 } else { 0.35 }))
+                                .min_w_0()
                                 .truncate()
                                 .text_color(rgb(colors.text))
-                                .child(task.label.clone()),
+                                .child(task.label.clone())
+                                .id(SharedString::from(format!("task-title-{k}-{id}")))
+                                .when_some(
+                                    task.watch_target
+                                        .clone()
+                                        .filter(|_| active && c.remote.is_none()),
+                                    |title, target| {
+                                        title
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(rgb(colors.accent)))
+                                            .on_click(click(cx, move |s, w, cx| {
+                                                s.open_assignment(&target, w, cx)
+                                            }))
+                                    },
+                                ),
                         )
                         .child(div().ml(px(8.)).flex_1().min_w_0().truncate().map(|line| {
-                            if let Some(path) =
+                            if watching {
+                                line.into_any_element()
+                            } else if let Some(path) =
                                 task.command_log.clone().filter(|_| c.remote.is_none())
                             {
                                 line.id(SharedString::from(format!("command-log-{k}-{id}")))
@@ -1412,6 +1443,8 @@ fn child_rows(
                                         "{}: {}",
                                         if returning {
                                             tr("丢弃回调", "Discard callback")
+                                        } else if watching {
+                                            tr("取消等待（不停止目标会话）", "Cancel watch only")
                                         } else if task.command {
                                             tr("停止命令", "Stop command")
                                         } else {

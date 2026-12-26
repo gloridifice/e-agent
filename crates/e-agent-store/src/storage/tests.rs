@@ -558,6 +558,27 @@ async fn active_task_limit_is_shared_across_conversations() -> Result<()> {
     };
     let (first, a) = create_parent().await?;
     let (second, b) = create_parent().await?;
+    let wait = |binding: &BindingId| -> Result<TaskAdmission> {
+        Ok(TaskAdmission {
+            target_agent: WATCH_TARGET.into(),
+            ..admission(binding)?
+        })
+    };
+    for _ in 0..WATCH_LIMIT {
+        first.queue_watch(wait(&a)?).await?;
+    }
+    assert!(matches!(
+        first.queue_watch(wait(&a)?).await,
+        Err(Error::Limit(_))
+    ));
+    second.queue_watch(wait(&b)?).await?;
+    assert_eq!(second.recover_tasks().await?, 1);
+    assert!(!second.has_unsettled_tasks().await?);
+    let expired = second.session_watches().await?.pop().unwrap();
+    assert!(expired.child_conversation.is_none());
+    assert_eq!(expired.child_state, TaskChildState::Uncertain);
+    assert_eq!(expired.delivery_state, TaskDeliveryState::Unreconciled);
+    assert!(second.pending_task_result(b.clone(), 1).await?.is_none());
     for _ in 0..15 {
         first.queue_task(admission(&a)?).await?;
     }

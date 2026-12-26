@@ -56,7 +56,7 @@ impl Desktop {
         })
     }
 
-    pub(super) fn open_assignment(&mut self, target: &str, w: &mut Window, cx: &mut Cx) {
+    pub(in crate::ui) fn open_assignment(&mut self, target: &str, w: &mut Window, cx: &mut Cx) {
         if let Some(key) = self
             .local_session(target)
             .filter(|&key| self.bot_profile(key).is_none())

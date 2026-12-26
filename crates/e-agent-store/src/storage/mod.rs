@@ -28,7 +28,7 @@ pub use error::{ConflictReason, Error, Result};
 pub use model::*;
 pub use tasks::{
     AppTask, TaskAdmission, TaskChildState, TaskDeliveryState, TaskDetails, TaskTranscript,
-    ACTIVE_TASK_LIMIT, COMMAND_LIMIT,
+    ACTIVE_TASK_LIMIT, COMMAND_LIMIT, WATCH_LIMIT, WATCH_TARGET,
 };
 
 use std::{

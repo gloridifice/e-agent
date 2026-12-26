@@ -255,7 +255,7 @@ impl Actor {
             && self.approval.is_none()
             && self.question.is_none()
             && !self.history_access.reviewing()
-            && !self.tasks.delivering()
+            && (!self.tasks.delivering() || self.tasks.watch_callback())
             && self
                 .scheduler
                 .foreground
@@ -299,11 +299,23 @@ impl Actor {
         ))
     }
 
+    pub(super) async fn awaiting_assignment(
+        &self,
+        target: &ConversationId,
+    ) -> anyhow::Result<bool> {
+        let scope = self.bot.as_ref().and_then(|bot| bot.scope.clone());
+        Ok(self
+            .store
+            .awaiting_bot_assignment(self.id.clone(), target.clone(), scope)
+            .await?)
+    }
+
     pub(super) async fn check_project_observation(&self, action: &Tool) -> anyhow::Result<()> {
         if self.bot.is_none() {
             return Ok(());
         }
         let cwd = match action {
+            Tool::SessionUnwatch { .. } | Tool::SessionWatches {} => self.cwd.clone(),
             Tool::SessionList(list) => {
                 ensure!(!list.all_workspaces, "Bot discovery is project-scoped");
                 list.workspace

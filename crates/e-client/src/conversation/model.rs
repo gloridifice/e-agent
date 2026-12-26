@@ -95,6 +95,8 @@ pub enum Item {
         #[serde(skip)]
         batch: Option<String>,
         #[serde(skip)]
+        watch: bool,
+        #[serde(skip)]
         command: bool,
         #[serde(skip)]
         command_log: Option<std::path::PathBuf>,

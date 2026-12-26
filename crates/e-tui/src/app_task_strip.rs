@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::agent::{DelegatedStatus, DelegatedTask};
 
-const CAPACITY: usize = 12;
+const CAPACITY: usize = 36;
 const SETTLED_DISPLAY: Duration = Duration::from_secs(2);
 pub(crate) const RETRY_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
@@ -18,6 +18,22 @@ struct Entry {
     id: String,
     task: DelegatedTask,
     expires: Option<Instant>,
+    watch: Option<Watch>,
+}
+
+#[derive(Debug)]
+struct Watch {
+    title: String,
+    initial: Duration,
+    seen: Instant,
+    next: Option<Instant>,
+}
+
+impl Watch {
+    fn label(&self, now: Instant) -> String {
+        let seconds = (self.initial + now.saturating_duration_since(self.seen)).as_secs();
+        format!("{} {}:{:02}", self.title, seconds / 60, seconds % 60)
+    }
 }
 
 impl AppTaskStrip {
@@ -48,7 +64,47 @@ impl AppTaskStrip {
                 status: DelegatedStatus::Running,
             },
             expires: None,
+            watch: None,
         });
+    }
+
+    pub(crate) fn watch(
+        &mut self,
+        task: &e_runtime::shared_session::ChildTaskStatus,
+        now: Instant,
+    ) {
+        let ms = task.finished_unix_ms.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        });
+        let watch = Watch {
+            title: task.label.chars().take(20).collect(),
+            initial: Duration::from_millis(ms.saturating_sub(task.started_unix_ms)),
+            seen: now,
+            next: (!task.returning()).then(|| now + Duration::from_secs(1)),
+        };
+        self.start(task.task.clone(), watch.label(now));
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == task.task) {
+            entry.task.status = if task.returning() {
+                DelegatedStatus::WatchQueued
+            } else {
+                DelegatedStatus::Watching
+            };
+            entry.watch = Some(watch);
+        }
+    }
+
+    pub(crate) fn is_watch(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id == id && entry.watch.is_some())
+    }
+
+    pub(crate) fn remove_watch(&mut self, id: &str) {
+        self.entries
+            .retain(|entry| entry.id != id || entry.watch.is_none());
     }
 
     pub(crate) fn set_retrying(&mut self, id: &str, retrying: bool, next_frame: Instant) {
@@ -73,6 +129,12 @@ impl AppTaskStrip {
             .entries
             .iter_mut()
             .find(|entry| entry.id == id && entry.expires.is_none())?;
+        if let Some(watch) = entry.watch.as_mut() {
+            watch.next = None;
+            entry.task.label = watch.label(now);
+            entry.task.status = DelegatedStatus::WatchQueued;
+            return Some(entry.task.slot);
+        }
         entry.task.status = if succeeded {
             DelegatedStatus::Done
         } else {
@@ -113,7 +175,7 @@ impl AppTaskStrip {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.entries
             .iter()
-            .filter_map(|entry| entry.expires)
+            .filter_map(|entry| entry.expires.or_else(|| entry.watch.as_ref()?.next))
             .chain(self.retry_due)
             .min()
     }
@@ -127,6 +189,18 @@ impl AppTaskStrip {
             self.retry_frame = (self.retry_frame + 1) % RETRY_FRAMES.len();
             self.retry_due = Some(now + interval);
         }
-        advance || before != self.entries.len()
+        let mut changed = advance || before != self.entries.len();
+        for entry in &mut self.entries {
+            if let Some(watch) = entry
+                .watch
+                .as_mut()
+                .filter(|w| w.next.is_some_and(|due| due <= now))
+            {
+                entry.task.label = watch.label(now);
+                watch.next = Some(now + Duration::from_secs(1));
+                changed = true;
+            }
+        }
+        changed
     }
 }

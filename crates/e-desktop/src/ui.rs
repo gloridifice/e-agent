@@ -610,7 +610,9 @@ impl Desktop {
                                 .session
                                 .children
                                 .iter()
-                                .filter(|child| !child.task.command)
+                                .filter(|child| {
+                                    !child.task.command && child.task.watch_target.is_none()
+                                })
                                 .map(move |child| ((key, Some(child.task.task.clone())), 0.));
                             std::iter::once(((key, None), 0.)).chain(agents)
                         }),

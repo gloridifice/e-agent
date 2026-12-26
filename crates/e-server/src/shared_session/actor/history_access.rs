@@ -75,7 +75,9 @@ impl Actor {
             && self.binding() == Some(scope.binding)
             && self.log.as_ref().is_some_and(|log| {
                 let (binding, run) = log.task_parent();
-                log.admitted() && binding == scope.stored && run.as_ref() == Some(&scope.run)
+                (log.admitted() || self.tasks.coordinator.watch_callback())
+                    && binding == scope.stored
+                    && run.as_ref() == Some(&scope.run)
             })
     }
 

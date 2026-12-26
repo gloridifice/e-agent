@@ -77,6 +77,21 @@ pub(super) fn retire(sql: &Connection, scope: Option<BotScope>, reason: &str) ->
 }
 
 impl Store {
+    pub async fn awaiting_bot_assignment(
+        &self,
+        owner: ConversationId,
+        target: ConversationId,
+        scope: Option<BotScope>,
+    ) -> Result<bool> {
+        self.request(move |db| {
+            Ok(db.sql.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_tasks t LEFT JOIN bot_result_outbox o ON o.task=t.id
+                 WHERE t.owner=? AND t.target=? AND (t.state='running' OR (o.scope=? AND o.phase='pending')))",
+                params![owner, target, scope], |row| row.get(0),
+            )?)
+        }).await.map_err(redact)
+    }
+
     pub async fn bot_scope_has_work(&self, scope: BotScope) -> Result<bool> {
         self.request(move |db| Ok(db.sql.query_row(
             "SELECT EXISTS(SELECT 1 FROM bot_result_outbox WHERE scope=? AND phase IN ('armed','pending'))",

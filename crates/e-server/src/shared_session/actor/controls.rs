@@ -171,7 +171,7 @@ impl Actor {
         let lease = self.lease.as_ref().context("No attached conversation")?;
         ensure!(
             !self.tasks.has_callback_work()
-                && !self.tasks.holds_shutdown()
+                && !self.tasks.real_work()
                 && !lease.has_unsettled_tasks().await?,
             "Wait for tasks and callbacks to settle"
         );

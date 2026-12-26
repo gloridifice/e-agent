@@ -233,6 +233,7 @@ async fn rejects_inconsistent_preambles_before_publication() -> io::Result<()> {
             ServerMessage::SnapshotChildTasks {
                 callbacks_paused: true,
                 tasks: vec![ChildTaskStatus {
+                    watch_target: None,
                     task: "child".into(),
                     label: "worker".into(),
                     command_log: None,

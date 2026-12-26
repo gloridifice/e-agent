@@ -223,6 +223,7 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
         .send(&ServerMessage::SnapshotChildTasks {
             callbacks_paused: false,
             tasks: vec![ChildTaskStatus {
+                watch_target: None,
                 task: "child".into(),
                 label: "task".into(),
                 backend: BackendId::Pi,

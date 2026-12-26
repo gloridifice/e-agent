@@ -253,6 +253,10 @@ impl LiveTranscript {
         self.context.is_some()
     }
 
+    pub(crate) fn run_outcome(&self) -> Option<RunOutcome> {
+        self.outcome
+    }
+
     pub fn switch_ready(&self) -> bool {
         !self.failed
             && self.native_input.is_none()

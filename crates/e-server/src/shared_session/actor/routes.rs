@@ -206,6 +206,7 @@ impl Actor {
         }
         self.resolve_follow_up("retired")?;
         self.reset_dispatch();
+        self.close_watches(false).await?;
         self.log = Some(ready.log);
         self.discard_returning()?;
         self.tasks

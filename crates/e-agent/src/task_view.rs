@@ -13,7 +13,14 @@ fn line(task: &AppTask) -> String {
             ""
         },
     );
-    if let Some(workspace) = &task.workspace {
+    if task.target_agent == e_agent::storage::WATCH_TARGET {
+        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&task.prompt_summary) {
+            line.push_str(&format!(
+                " · ◉ {}",
+                meta["title"].as_str().unwrap_or_default()
+            ));
+        }
+    } else if let Some(workspace) = &task.workspace {
         line.push_str(&format!(" · {workspace}"));
     }
     if let Some(child) = &task.child_conversation {
@@ -37,6 +44,16 @@ pub(crate) async fn show(
     TaskDetails { task, history }: TaskDetails,
 ) -> anyhow::Result<String> {
     let mut details = line(&task);
+    if task.target_agent == e_agent::storage::WATCH_TARGET {
+        let data = task
+            .result_summary
+            .as_deref()
+            .unwrap_or(&task.prompt_summary);
+        return Ok(format!(
+            "{details}\n{data}\n/tasks cancel {} cancels only this pending watch.",
+            task.id.as_str()
+        ));
+    }
     if task.target_agent == "command" {
         details.push_str(&format!("\nCommand: {}", task.prompt_summary));
         if let Some(result) = task

@@ -158,6 +158,18 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
             )
             .await?;
             assert!(unavailable.unwrap_err().contains("live local controller"));
+            for (name, args) in [
+                (
+                    "e_session_watch",
+                    json!({"conversation_id":ConversationId::random()?,"purpose":"wait"}),
+                ),
+                ("e_session_watches", json!({})),
+                ("e_session_unwatch", json!({"watch_id":"not-owned"})),
+            ] {
+                let denied =
+                    call(&mut actor, &mut out, name, args, ApprovalDecision::Approve).await?;
+                assert!(denied.unwrap_err().contains("live local controller"));
+            }
             actor.subscriptions.take_control(7)?;
             let mut facts = Vec::new();
             for (id, name) in [("lookup", "e_session_read"), ("ordinary", "ordinary_tool")] {
@@ -283,6 +295,17 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
             let service = crate::shared_session::Service::new(actor.store.clone());
             actor.registry = Arc::downgrade(&service.0);
             drop(target);
+            let watch = json!({"conversation_id":target_id,"purpose":"review outcome"});
+            let absent = call(
+                &mut actor,
+                &mut out,
+                "e_session_watch",
+                watch.clone(),
+                ApprovalDecision::Approve,
+            )
+            .await?
+            .unwrap();
+            assert_eq!(absent["status"], "unavailable");
             let target_tx = {
                 let mut sessions = service.0.sessions.lock().unwrap();
                 service.0.start_actor(
@@ -335,6 +358,26 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
                 .unwrap()
                 .is_empty());
             assert!(!observed.to_string().contains(payload));
+            let idle = call(
+                &mut actor,
+                &mut out,
+                "e_session_watch",
+                watch,
+                ApprovalDecision::Approve,
+            )
+            .await?
+            .unwrap();
+            assert_eq!(idle["status"], "already_idle");
+            let watches = call(
+                &mut actor,
+                &mut out,
+                "e_session_watches",
+                json!({}),
+                ApprovalDecision::Approve,
+            )
+            .await?
+            .unwrap();
+            assert_eq!(watches["watches"], json!([]));
             let search = call(&mut actor,&mut out,"e_session_search",json!({"conversation_id":target_id,"search":{"kind":"tool_summary","limit":1,"order":"asc"}}),ApprovalDecision::Approve).await?.unwrap();
             assert_eq!(search["records"][0]["id"], json!(records[0]));
             assert!(!search["next"].is_null());

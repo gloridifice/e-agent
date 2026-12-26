@@ -96,6 +96,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         | Item::Status(_)
         | Item::TurnOutcome(_) => tr("提示", "Notice"),
         Item::Failure { .. } => tr("错误", "Error"),
+        Item::ChildResult { watch: true, .. } => tr("会话等待", "Session watch"),
         Item::ChildResult { .. } => tr("子任务", "Subtask"),
         Item::Tool { label, .. } => {
             let title = &label[..label.floor_char_boundary(512)];
@@ -554,7 +555,7 @@ pub fn transcript(
                 row.kind,
                 MessageKind::Activity(
                     Activity::Work | Activity::Detail { .. } | Activity::Progress
-                )
+                ) | MessageKind::Callback { .. }
             ) || matches!(items.get(row.items.start), Some(Item::CallbackSilent))
         };
         if deck.bot.is_some() && hidden(row) {
@@ -777,6 +778,7 @@ pub fn transcript(
             }
             Item::ChildResult {
                 task,
+                watch,
                 command,
                 command_log,
                 label,
@@ -804,7 +806,7 @@ pub fn transcript(
                         .child(
                             callback::result_head(
                                 label.clone(),
-                                *command,
+                                callback::Marker::for_task(*command, *watch),
                                 if *succeeded {
                                     colors.success
                                 } else {

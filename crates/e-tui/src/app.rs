@@ -304,11 +304,11 @@ impl SessionModel {
     }
 
     pub fn has_active_delegated_tasks(&self) -> bool {
-        use crate::agent::DelegatedStatus::{Retrying, Running};
+        use crate::agent::DelegatedStatus::{Retrying, Running, Watching};
 
         self.delegated_tasks()
             .iter()
-            .any(|task| matches!(task.status, Running | Retrying))
+            .any(|task| matches!(task.status, Running | Retrying | Watching))
     }
 
     pub(crate) fn app_task_retry_frame(&self) -> &'static str {
@@ -317,6 +317,22 @@ impl SessionModel {
 
     pub fn start_app_task(&mut self, id: String, label: String) {
         self.app_tasks.start(id, label);
+    }
+
+    pub fn start_session_watch(
+        &mut self,
+        task: &e_runtime::shared_session::ChildTaskStatus,
+        now: Instant,
+    ) {
+        self.app_tasks.watch(task, now);
+    }
+
+    pub(crate) fn is_session_watch(&self, id: &str) -> bool {
+        self.app_tasks.is_watch(id)
+    }
+
+    pub fn remove_session_watch(&mut self, id: &str) {
+        self.app_tasks.remove_watch(id);
     }
 
     pub fn settle_app_task(&mut self, id: &str, succeeded: bool, now: Instant) -> Option<usize> {
