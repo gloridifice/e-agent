@@ -522,6 +522,40 @@ impl Transcript {
 }
 
 impl Viewport {
+    // GPUI has already applied the burst to the last paint's indices and size hints.
+    pub(crate) fn hold_wheel(&mut self, top: ListOffset, distance: Pixels) {
+        let Some(list) = &self.list else { return };
+        if top.item_ix == list.item_count() {
+            list.set_follow_mode(FollowMode::Tail);
+        } else {
+            list.scroll_to(top);
+        }
+        self.deferred_wheel += distance;
+    }
+
+    pub(crate) fn replay_wheel(&mut self) {
+        let Some(list) = &self.list else { return };
+        let height = list.viewport_bounds().size.height;
+        // Advance at most one overlapping page per layout. Unmeasured history
+        // above the leading overdraw contributes nothing to GPUI's scroll range.
+        let delta = self.deferred_wheel.min(height * 0.9);
+        self.deferred_wheel -= delta;
+        self.scrolling_up = delta > px(0.);
+        if list.is_following_tail() {
+            if self.scrolling_up {
+                list.scroll_by(-height - delta);
+            }
+        } else {
+            list.scroll_by(-delta);
+        }
+        let top = list.logical_scroll_top();
+        // An event before the next paint still targets the pre-replay anchor.
+        self.restored_top = Some(top);
+        if top.item_ix == 0 && top.offset_in_item == px(0.) {
+            self.deferred_wheel = px(0.);
+        }
+    }
+
     pub fn at_end(&self) -> bool {
         if let Some(list) = &self.list {
             return list.is_following_tail();
@@ -641,11 +675,17 @@ impl Chat {
         history: bool,
         viewport_height: Pixels,
         compact: bool,
+        bot: bool,
     ) {
         let items = &self.transcript.items;
-        let mut rows = self.transcript.grouped_rows(compact);
+        let mut rows = if bot {
+            crate::content::bot_rows(items, &self.session.info.id)
+        } else {
+            self.transcript.grouped_rows(compact)
+        };
         // Closing live work must not fold the rows under a reader back to the tail.
-        if !history
+        if !bot
+            && !history
             && !compact
             && anchor.is_some()
             && let Some(token) = self.newly_folded_in_view(&rows, first)
@@ -667,8 +707,13 @@ impl Chat {
                 && !self.gallery.active())
         {
             self.viewport.list = None;
+            self.viewport.deferred_wheel = px(0.);
         } else if let Some(list) = &self.viewport.list {
-            if count != old {
+            let previous_top = list.logical_scroll_top();
+            if history && first == 0 && count > old {
+                // Keep the old rows' size hints with the suffix, not the incoming page.
+                list.splice(0..0, count - old);
+            } else if count != old {
                 list.splice(count.min(old)..old, count.saturating_sub(old));
             }
             let unchanged = rows
@@ -681,23 +726,22 @@ impl Chat {
             list.remeasure_items(invalidated);
             if let Some((anchor, offset_in_item)) = anchor
                 && let Some(index) = anchor.restore(&self.transcript.index)
-                && let Some(item_ix) = Transcript::row_for_item(&rows, index)
             {
+                let item_ix = Transcript::row_for_item(&rows, index).unwrap_or_else(|| {
+                    rows.partition_point(|r| r.items.start < index)
+                        .min(count - 1)
+                });
                 let top = ListOffset {
                     item_ix,
                     offset_in_item,
                 };
-                if list.logical_scroll_top().item_ix != item_ix
-                    || self.viewport.restored_top.is_some()
-                {
+                if previous_top.item_ix != item_ix || self.viewport.restored_top.is_some() {
                     self.viewport.restored_top = Some(top);
                 }
                 list.scroll_to(top);
             }
         } else {
-            // Include unseen history in the thumb range until layout measures each row.
-            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height)
-                .with_uniform_item_height(px(72.));
+            let list = ListState::new(count + 1, ListAlignment::Bottom, viewport_height);
             list.set_follow_mode(FollowMode::Tail);
             if old != 0 && !self.viewport.at_end() {
                 list.scroll_to(ListOffset {

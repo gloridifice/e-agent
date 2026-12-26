@@ -223,6 +223,22 @@ impl Desktop {
         }
         if changed {
             self.list(Vec::new(), w, cx);
+            for chat in self.chats.values_mut().filter(|chat| chat.remote.is_none()) {
+                let id = &chat.session.info.id;
+                let bot = self.bots.profiles.iter().any(|p| p.id == *id);
+                if bot != previous.profiles.iter().any(|p| p.id == *id)
+                    && !chat.transcript.items.is_empty()
+                {
+                    chat.update_rows(
+                        0,
+                        chat.anchor(),
+                        false,
+                        w.viewport_size().height,
+                        self.compact_tool_calls,
+                        bot,
+                    );
+                }
+            }
             let hidden: HashSet<_> = self
                 .chats
                 .keys()

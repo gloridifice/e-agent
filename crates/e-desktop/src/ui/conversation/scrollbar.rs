@@ -86,6 +86,7 @@ pub(super) fn overlay(key: Key, chat: &Chat, held: bool, w: &mut Window, cx: &mu
             return;
         };
         chat.motion.return_to_bottom = None;
+        chat.viewport.deferred_wheel = px(0.);
         chat.motion.flight = None;
         let list = chat.viewport.list.clone();
         if let Some(list) = &list {

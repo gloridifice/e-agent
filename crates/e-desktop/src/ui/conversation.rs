@@ -309,6 +309,7 @@ fn return_button(
                     .on_click(click(cx, move |s, _, cx| {
                         let c = s.chats.get_mut(&k).unwrap();
                         c.show_scrollbar(k, cx);
+                        c.viewport.deferred_wheel = px(0.);
                         c.motion.return_to_bottom = Some(Transition::new(c.viewport.bottom_gap()));
                         cx.notify();
                     })),
@@ -381,17 +382,32 @@ fn chat(
 ) -> impl IntoElement + use<> {
     let k = transcript.reveal.key;
     c.viewport.restored_top = None;
-    let delta = std::mem::take(&mut c.viewport.deferred_wheel);
-    if delta != px(0.)
-        && let Some(list) = c.viewport.list.clone()
-    {
-        // The prepended rows have usable heights only after this layout.
-        cx.defer_in(w, move |_, _, cx| {
-            list.scroll_by(-delta);
-            cx.notify();
+    let button = return_button(k, c, w, cx);
+    let pending = transcript.pending_layout.clone();
+    let waiting = move |first: usize, top: ListOffset| {
+        pending
+            .borrow()
+            .iter()
+            .any(|(&i, layout)| (first..=top.item_ix).contains(&i) && !layout.ready())
+    };
+    let before = c.viewport.list.as_ref().map(ListState::logical_scroll_top);
+    let burst = std::cell::Cell::new(px(0.));
+    if c.viewport.deferred_wheel != px(0.) {
+        let waiting = waiting.clone();
+        cx.defer_in(w, move |s, _, cx| {
+            let Some(chat) = s.chats.get_mut(&k) else {
+                return;
+            };
+            let viewport = &mut chat.viewport;
+            let Some(list) = &viewport.list else { return };
+            if list.viewport_bounds().size.height > px(0.)
+                && (viewport.deferred_wheel < px(0.) || !waiting(0, list.logical_scroll_top()))
+            {
+                viewport.replay_wheel();
+                cx.notify();
+            }
         });
     }
-    let button = return_button(k, c, w, cx);
     let head = deck
         .bot
         .as_ref()
@@ -425,17 +441,21 @@ fn chat(
         .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
             let c = s.chats.get_mut(&k).unwrap();
             c.show_scrollbar(k, cx);
-            // GPUI's list handler just scrolled from the previous paint's row index.
-            if let Some(top) = c.viewport.restored_top
-                && let Some(list) = &c.viewport.list
+            let dy = event.delta.pixel_delta(px(20.)).y;
+            if let Some(list) = &c.viewport.list
+                && let Some(top) = c.viewport.restored_top.or(before)
             {
-                list.scroll_to(top);
-                c.viewport.deferred_wheel += event.delta.pixel_delta(px(20.)).y;
+                let distance = burst.get() + dy;
+                burst.set(distance);
+                if c.viewport.restored_top.is_some()
+                    || c.viewport.deferred_wheel != px(0.)
+                    || distance > list.viewport_bounds().size.height * 0.9
+                    || (distance > px(0.) && waiting(list.logical_scroll_top().item_ix, top))
+                {
+                    c.viewport.hold_wheel(top, burst.take());
+                }
             }
-            c.viewport.scrolling_up = match event.delta {
-                gpui::ScrollDelta::Lines(p) => p.y > 0.,
-                gpui::ScrollDelta::Pixels(p) => p.y > px(0.),
-            };
+            c.viewport.scrolling_up = dy > px(0.);
             c.viewport.manual_scroll = true;
             c.motion.return_to_bottom = None;
             c.motion.flight = None;
@@ -445,6 +465,16 @@ fn chat(
     let inset = f32::from(content::activity_text_inset(cx));
     let gallery_width = (pane.width.min(920.) - 2. * chat_inset(pane.width) - inset).max(1.);
     if c.gallery.width != gallery_width {
+        // Capture the reading fraction before GPUI drops its size hints on resize.
+        if let Some(list) = &c.viewport.list
+            && let Some(top) = before
+            && top.offset_in_item > px(0.)
+            && list
+                .bounds_for_item(top.item_ix)
+                .is_some_and(|b| b.size.height > list.viewport_bounds().size.height)
+        {
+            list.remeasure();
+        }
         c.gallery.width = gallery_width;
         c.gallery.heights.clear();
         c.gallery.dirty = true;
@@ -458,6 +488,8 @@ fn chat(
                 .is_none_or(|layout| layout.ready())
         });
         let view = cx.weak_entity();
+        let top = state.logical_scroll_top();
+        let known = state.bounds_for_item(top.item_ix).map(|b| b.size);
         let frame = std::rc::Rc::new(frame);
         let measure = frame.clone();
         let monitor = view.clone();
@@ -487,7 +519,7 @@ fn chat(
                                 "item"
                             };
                             w.with_element_namespace((kind, owner), |w| {
-                                column()
+                                let row = column()
                                     .w_full()
                                     .items_center()
                                     .child(frame.render(chat, Some(index), w, cx))
@@ -499,8 +531,14 @@ fn chat(
                                                 .borrow_mut()
                                                 .push((index, f32::from(bounds.size.height)));
                                         })
-                                    })
-                                    .into_any_element()
+                                    });
+                                if index == top.item_ix
+                                    && let Some(layout) =
+                                        frame.transcript.pending_layout.borrow().get(&index)
+                                {
+                                    return layout.guard(row, known, frame.width, w);
+                                }
+                                row.into_any_element()
                             })
                         })
                     })

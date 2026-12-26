@@ -119,6 +119,7 @@ impl Desktop {
         {
             chat.show_scrollbar(k, cx);
             chat.viewport.manual_scroll = true;
+            chat.viewport.deferred_wheel = px(0.);
             chat.viewport.scrolling_up = matches!(action, Action::MoveStart | Action::PageUp);
             chat.motion.flight = None;
             chat.motion.return_to_bottom = None;

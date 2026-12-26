@@ -15,8 +15,72 @@ fn opacity(t: f32) -> f32 {
     1. - (1. - t).powi(2)
 }
 
+// Keep the previous worst-case source budget, shared by replies and nested tables.
+const MAX_VIEWS: usize = 96;
+const SOURCE_BUDGET: usize = 768 * 1024;
+
 type Reply = (SharedString, Entity<base::TextViewState>);
-type Replies = Rc<std::cell::RefCell<std::collections::VecDeque<(usize, Reply)>>>;
+type ViewKey = (usize, Option<usize>);
+
+#[derive(Default)]
+pub(super) struct Replies {
+    entries: std::collections::VecDeque<(ViewKey, Reply)>,
+    bytes: usize,
+}
+
+impl Replies {
+    pub(super) fn view(
+        &mut self,
+        key: ViewKey,
+        body: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+        changed: impl FnOnce(&Entity<base::TextViewState>, Option<&SharedString>, &mut App),
+    ) -> Entity<base::TextViewState> {
+        let id = key
+            .1
+            .map_or_else(|| key.0.into(), |offset| ("table", offset).into());
+        window.with_global_id(id, |id, w| {
+            w.with_element_state(id, |last: Option<Reply>, _| {
+                if let Some(reply) = &last
+                    && reply.0 == *body
+                {
+                    return (reply.1.clone(), reply.clone());
+                }
+                let cached = self
+                    .entries
+                    .iter()
+                    .position(|(k, _)| *k == key)
+                    .and_then(|pos| self.entries.remove(pos));
+                if let Some((_, reply)) = cached {
+                    self.bytes -= reply.0.len();
+                    if last.is_none() && reply.0 == *body {
+                        self.retain(key, body, &reply.1);
+                        return (reply.1.clone(), reply);
+                    }
+                }
+                let state = last
+                    .as_ref()
+                    .map(|(_, state)| state.clone())
+                    .unwrap_or_else(|| cx.new(|cx| base::TextViewState::markdown("", cx)));
+                changed(&state, last.as_ref().map(|(text, _)| text), cx);
+                self.retain(key, body, &state);
+                (state.clone(), (body.clone(), state))
+            })
+        })
+    }
+
+    fn retain(&mut self, key: ViewKey, body: &SharedString, state: &Entity<base::TextViewState>) {
+        if body.len() <= SOURCE_BUDGET {
+            while self.entries.len() >= MAX_VIEWS || self.bytes + body.len() > SOURCE_BUDGET {
+                let (_, (body, _)) = self.entries.pop_front().unwrap();
+                self.bytes -= body.len();
+            }
+            self.bytes += body.len();
+            self.entries.push_back((key, (body.clone(), state.clone())));
+        }
+    }
+}
 
 struct InkFade {
     index: usize,
@@ -25,7 +89,7 @@ struct InkFade {
 }
 
 pub(crate) struct Reveal {
-    replies: Replies,
+    pub(super) replies: Entity<Replies>,
     pub key: u64,
     pub(super) activity: SlidingHighlights<usize>,
     ink: Rc<std::cell::RefCell<Vec<InkFade>>>,
@@ -68,7 +132,7 @@ impl Reveal {
         previous_token: usize,
         owners: &Index,
         window: &mut Window,
-        cx: &App,
+        cx: &mut App,
     ) -> Self {
         let activity =
             SlidingHighlights::new(("activity-highlights", key), selected, window).outset_y(px(2.));
@@ -101,12 +165,18 @@ impl Reveal {
             )
         });
         window.with_global_id(("visible-chat", key).into(), |id, window| {
-            window.with_element_state(id, |previous: Option<Replies>, _| {
+            window.with_element_state(id, |previous: Option<Entity<Replies>>, _| {
                 let live = previous.is_some() && !history && !cx.reduce_motion();
-                let replies = previous.unwrap_or_default();
-                replies
-                    .borrow_mut()
-                    .retain(|(token, _)| owners.resolve(*token).is_some());
+                let replies = previous.unwrap_or_else(|| cx.new(|_| Replies::default()));
+                replies.update(cx, |cache, _| {
+                    cache.entries.retain(|((token, _), (body, _))| {
+                        if owners.resolve(*token).is_some() {
+                            return true;
+                        }
+                        cache.bytes -= body.len();
+                        false
+                    });
+                });
                 (
                     Self {
                         key,
@@ -138,32 +208,8 @@ impl Reveal {
         cx: &mut App,
     ) -> Entity<base::TextViewState> {
         window.with_element_namespace(("reply-last", self.key), |window| {
-            window.with_global_id(index.into(), |id, window| {
-                window.with_element_state(id, |last: Option<Reply>, window| {
-                    if let Some(reply) = &last
-                        && reply.0 == body
-                    {
-                        return (reply.1.clone(), reply.clone());
-                    }
-                    let mut replies = self.replies.borrow_mut();
-                    if let Some(pos) = replies.iter().position(|(i, _)| *i == index)
-                        && let Some((_, reply)) = replies.remove(pos)
-                        && last.is_none()
-                        && reply.0 == body
-                    {
-                        replies.push_back((index, reply.clone()));
-                        return (reply.1.clone(), reply);
-                    }
-                    let state = last
-                        .as_ref()
-                        .map(|(_, state)| state.clone())
-                        .unwrap_or_else(|| {
-                            window.with_element_namespace(("reply-stream", self.key), |window| {
-                                window.use_keyed_state(index, cx, |_, cx| {
-                                    base::TextViewState::markdown("", cx)
-                                })
-                            })
-                        });
+            self.replies.update(cx, |cache, cx| {
+                cache.view((index, None), &body, window, cx, |state, last, cx| {
                     state.update(cx, |state, cx| {
                         let mut motion = base::TextViewMotion::default();
                         let animate = self.live && (last.is_some() || index >= self.previous_token);
@@ -173,19 +219,12 @@ impl Reveal {
                             );
                         }
                         state.set_motion(motion);
-                        if animate && last.as_ref().is_none_or(|(s, _)| s.is_empty()) {
+                        if animate && last.is_none_or(|s| s.is_empty()) {
                             state.push_str(&body, cx);
                         } else {
                             state.set_text(&body, cx);
                         }
                     });
-                    if body.len() <= 8192 {
-                        if replies.len() >= 96 {
-                            replies.pop_front();
-                        }
-                        replies.push_back((index, (body.clone(), state.clone())));
-                    }
-                    (state.clone(), (body, state))
                 })
             })
         })

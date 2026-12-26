@@ -263,12 +263,21 @@ impl Desktop {
         }
         self.compact_tool_calls = compact;
         for chat in self.chats.values_mut() {
+            if chat.remote.is_none()
+                && self
+                    .bots
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == chat.session.info.id)
+            {
+                continue;
+            }
             let anchor = chat.anchor();
             chat.transcript.expanded.clear();
             chat.motion.fold_motion = None;
             chat.gallery.heights.clear();
             chat.gallery.dirty = true;
-            chat.update_rows(0, anchor, false, w.viewport_size().height, compact);
+            chat.update_rows(0, anchor, false, w.viewport_size().height, compact, false);
         }
     }
 
@@ -2576,6 +2585,7 @@ impl Desktop {
                             } => (first, inserted),
                         };
                         if reset {
+                            c.viewport.deferred_wheel = px(0.);
                             #[cfg(feature = "tracy")]
                             crate::profile::switch::snapshot(k);
                         }
@@ -2597,6 +2607,7 @@ impl Desktop {
                                 origin == TranscriptOrigin::History,
                                 w.viewport_size().height,
                                 self.compact_tool_calls,
+                                false,
                             );
                             return;
                         }
@@ -2666,6 +2677,7 @@ impl Desktop {
                             origin == TranscriptOrigin::History,
                             w.viewport_size().height,
                             self.compact_tool_calls,
+                            bot_transcript,
                         );
                         c.invalidate_images(&evicted);
                     }
