@@ -199,7 +199,7 @@ impl Actor {
 
     pub(in crate::shared_session::actor) fn track_assignment(&mut self, task: Task) {
         let submission = self.scheduler.head().expect("accepted Bot submission").id;
-        self.last_assignment = Some(task.id.clone());
+        self.last_assignment = Some((task.id.clone(), Running));
         self.assigned_target = true;
         self.assignment = Some(Assignment {
             dispatch: task.id.clone(),
@@ -425,7 +425,10 @@ impl Actor {
             RecoveryState::Ready => true,
             RecoveryState::FreshSend => {
                 task.state == Failed
-                    && self.last_assignment.as_ref() == Some(&task.id)
+                    && self
+                        .last_assignment
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &task.id)
                     && self.assignment.is_none()
                     && self.bindings.awaiting_send()
                     && self.log.is_none()
@@ -485,7 +488,10 @@ impl Actor {
             );
             ensure!(
                 latest.state == Running
-                    && self.last_assignment.as_ref() == Some(&task.id)
+                    && self
+                        .last_assignment
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &task.id)
                     && job.generation == self.subscriptions.generation()
                     && job.dispatch == control.dispatch.as_ref().unwrap_or(&task.id).as_str()
                     && job.task.id == task.id
@@ -629,6 +635,8 @@ impl Actor {
         let Some(mut job) = self.assignment.take() else {
             return;
         };
+        // A successful final callback can still settle a failed child assignment.
+        self.last_assignment = Some((job.task.id.clone(), state));
         job.task.user_cancelled =
             state == Stopped && job.run.is_some() && job.stopping == Some(StopSource::User);
         if let Some((id, _)) = job.queued {

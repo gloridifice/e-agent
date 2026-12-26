@@ -555,6 +555,7 @@ async fn expect_activity(
 ) {
     let mut reader = endpoint.connect().await.unwrap();
     reader.send(&ClientMessage::WatchActivity).await.unwrap();
+    let mut observed = None;
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
             let frame = reader
@@ -564,15 +565,18 @@ async fn expect_activity(
                 .unwrap();
             assert!(frame.valid_for(&[]));
             assert!(frame.changes.iter().all(|(key, _)| key.conversation != bot));
-            if frame.changes.iter().any(|(key, sample)| {
-                key.conversation == target && sample.as_ref().is_some_and(|s| s.state == state)
-            }) {
-                return;
+            for (key, sample) in &frame.changes {
+                if key.conversation == target {
+                    observed = sample.as_ref().map(|s| s.state);
+                    if observed == Some(state) {
+                        return;
+                    }
+                }
             }
         }
     })
     .await
-    .expect("missing ordinary target activity");
+    .unwrap_or_else(|_| panic!("expected {state:?} for {target}, last activity: {observed:?}"));
 }
 
 async fn catalog_target(endpoint: &Endpoint, id: &str) -> e_runtime::bot::Target {

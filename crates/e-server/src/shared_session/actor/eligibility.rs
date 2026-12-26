@@ -106,7 +106,9 @@ pub(super) struct Facts {
 
 impl Actor {
     pub(super) fn activity(&self) -> e_runtime::session_activity::Activity {
-        use e_runtime::{session_activity::Activity, shared_session::RecoveryState};
+        use e_runtime::{
+            bot::TaskState, session_activity::Activity, shared_session::RecoveryState,
+        };
         let facts = self.facts();
         if facts.decision
             || facts.child_decision
@@ -141,7 +143,10 @@ impl Actor {
             Activity::Working
         } else if facts.task_work {
             Activity::Background
-        } else if self
+        } else if matches!(
+            self.last_assignment,
+            Some((_, TaskState::Failed | TaskState::Uncertain))
+        ) || self
             .log
             .as_ref()
             .is_some_and(LiveTranscript::last_run_failed)

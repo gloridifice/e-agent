@@ -142,7 +142,7 @@ struct Actor {
     bot: Option<bot::Coordinator>,
     assigned_target: bool,
     assignment: Option<bot::Assignment>,
-    last_assignment: Option<String>,
+    last_assignment: Option<(String, e_runtime::bot::TaskState)>,
     last_intervention: Option<Instant>,
     assignment_input: bool,
 }

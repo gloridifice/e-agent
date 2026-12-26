@@ -115,7 +115,7 @@ Desktop manages local workspace Bots through the same negotiated catalog channel
 
 ## Session activity stream
 
-An ordinary main-session actor owns its current display state: idle, working, blocked, background work only or failed. It derives the state from work, decisions, recovery and outcomes, regardless of who launched the session or controls it now. The stream reports the actor incarnation and elapsed active time, pausing at waits. Retirement removes the incarnation without asserting success. A disconnected or missing actor supplies no result.
+An ordinary main-session actor owns its current display state: idle, working, blocked, background work only or failed. It derives the state from work, decisions, recovery and outcomes, regardless of who launched the session or controls it now. A failed or uncertain assignment remains failed even if its final child-result callback ran successfully. A subsequent assignment or admitted manual input supersedes that outcome. The stream reports the actor incarnation and elapsed active time, pausing at waits. Retirement removes the incarnation without asserting success. A disconnected or missing actor supplies no result.
 
 A same-user IPC watch and a dedicated LAN stream each start with a bounded replacement snapshot at sequence zero. Subsequent frames contain only changes and removals. Coalesce before sequencing; do not emit tokens or clock ticks. A reader ignores old frames, discards its view on a gap or disconnect and starts again from a snapshot. A retired reader must not overwrite its replacement. Bound readers and writes separately from full subscriptions. Watching neither opens a session nor keeps its actor alive. It grants no rights to send, stop, claim control or read history.
 

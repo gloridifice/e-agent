@@ -1,7 +1,7 @@
 # Implementation design
 
 ## 1. Baseline and goals
-At 49837b18, `actor::run` invalidates the catalog for Bot target status. The local and remote Desktop catalogs create idle rows and Bot cards have a separate fallback. IPC 64 is reserved by parallel work outside this tree. Use 65 and a matching LAN ALPN bump, without a storage change.
+At 49837b18, `actor::run` invalidates the catalog for Bot target status. The local and remote Desktop catalogs create idle rows and Bot cards have a separate fallback. Use combined IPC 66 for activity, session watches and Bot prompt editing, and LAN ALPN e-remote/11. The activity stream requires no storage change.
 
 ## 2. Overall approach
 `e-server` samples ordinary main actors at reduction boundaries. A latest-value registry publishes changes without holding actor command senders. Bot ownership and interrupt fences stay local. `e-runtime` defines a closed wire vocabulary. One dedicated QUIC stream per visiting device multiplexes confirmed mount revisions, through either direct access or the visiting service. Never dispatch peer activity as session messages.
