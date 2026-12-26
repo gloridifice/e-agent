@@ -1,6 +1,7 @@
 //! Local project coordinators. Bot edits do not take over a conversation's live lease.
 mod project;
 mod prompts;
+pub(super) mod results;
 mod tasks;
 
 use super::*;

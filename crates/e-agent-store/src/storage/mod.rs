@@ -924,11 +924,6 @@ impl Conversation {
     }
 
     pub async fn prepare_delivery(&self, delivery: Delivery) -> Result<()> {
-        if delivery.state != DeliveryState::Prepared {
-            return Err(Error::Invalid(
-                "a new delivery must be prepared, not accepted",
-            ));
-        }
         self.request(move |db, id| db.prepare_delivery(id, delivery))
             .await
     }
@@ -945,10 +940,16 @@ impl Conversation {
             return Err(Error::Invalid("invalid delivery state transition"));
         }
         self.request(move |db, id| {
-            if db.sql.execute("UPDATE deliveries SET state = ? WHERE conversation = ? AND operation = ? AND state = ?",
+            let tx = db.sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if tx.execute("UPDATE deliveries SET state = ? WHERE conversation = ? AND operation = ? AND state = ?",
                 params![next as i64, id, operation, expected as i64])? != 1 {
                 return Err(Error::Conflict("delivery is missing or no longer in the expected state"));
             }
+            #[cfg(feature = "host")]
+            if next == DeliveryState::Rejected {
+                bot::results::reject(&tx, id, &operation)?;
+            }
+            tx.commit()?;
             Ok(())
         }).await
     }

@@ -171,6 +171,50 @@ pub(super) async fn run(
         assert_ne!(job["task_id"], last);
         last = job["task_id"].clone();
         sequences.push(dispatch(&mut client, owner, target).await);
+        if i == 0 {
+            drop(client);
+            let _watch = wait_for_detach(endpoint, owner).await;
+            fs::write(cwd.join("complete-detached"), []).unwrap();
+            let peer = ConversationId::parse(target).unwrap();
+            tokio::time::timeout(Duration::from_secs(7), async {
+                loop {
+                    let task = store.bot_task_for(peer.clone()).await.unwrap().unwrap();
+                    if task.state != TaskState::Running {
+                        assert!(task.state == TaskState::Completed && !task.delivered);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            client = endpoint.connect().await.unwrap();
+            client.send(&attach(owner)).await.unwrap();
+            let ServerMessage::Attached {
+                control, binding, ..
+            } = shared_message(&mut client).await
+            else {
+                panic!()
+            };
+            assert!(control.controller);
+            let binding = match binding {
+                Some(b) => Some(b),
+                None => Some(shared_routes::binding(&mut client).await),
+            };
+            request(
+                &mut client,
+                control,
+                binding,
+                1,
+                submit("human handover", PromptDelivery::AfterTurn),
+                None,
+            )
+            .await;
+            fs::write(cwd.join("resume-0"), []).unwrap();
+            admitted(&mut client).await;
+            fs::write(cwd.join("priority"), []).unwrap();
+            settled(&mut client).await;
+        }
         if i == 2 {
             wait_running(&bridge, 100, &job).await;
             let (control, binding) = local.unwrap();
@@ -215,7 +259,9 @@ pub(super) async fn run(
             break;
         }
         fs::write(cwd.join(format!("resume-{i}")), []).unwrap();
-        admitted(&mut client).await;
+        tokio::time::timeout(Duration::from_secs(6), admitted(&mut client))
+            .await
+            .unwrap_or_else(|_| panic!("missing callback {i} after owner settled"));
         let (ok, status) = bot(
             80 + i as u32,
             json!({"operation":"status","conversation":target}),

@@ -151,22 +151,16 @@ pub(in crate::shared_session::actor) async fn finish(
     let Ok(owner) = ConversationId::parse(&task.owner) else {
         return;
     };
-    let tx = registry
+    let wake = registry
         .sessions
         .lock()
         .unwrap()
         .entries
         .get(&owner)
         .filter(|s| !s.retiring)
-        .map(|s| s.tx.clone());
-    if let Some(tx) = tx {
-        if let Err(mpsc::error::TrySendError::Full(command)) =
-            tx.try_send(Command::BotResult(Box::new(task)))
-        {
-            tokio::spawn(async move {
-                let _ = tx.send(command).await;
-            });
-        }
+        .map(|s| s.bot_results.clone());
+    if let Some(wake) = wake {
+        wake.notify_one();
     }
 }
 
@@ -574,7 +568,11 @@ impl Actor {
             next.user_cancelled = false;
             ensure!(
                 self.store
-                    .continue_bot_task(next.clone(), TaskId::parse(&task.id)?)
+                    .continue_bot_task(
+                        next.clone(),
+                        TaskId::parse(&task.id)?,
+                        control.scope.clone()
+                    )
                     .await?,
                 "Duplicate follow-up"
             );
@@ -662,13 +660,18 @@ impl Actor {
 
     pub(in crate::shared_session::actor) async fn advance_assignment(&mut self) {
         if let Some(bot) = &mut self.bot {
+            if bot
+                .wake
+                .is_some_and(|op| self.log.as_ref().is_none_or(|log| !log.owns(Some(op))))
+            {
+                bot.wake = None;
+            }
             if bot.turn.as_ref().is_some_and(|turn| {
                 self.log
                     .as_ref()
                     .is_none_or(|log| !log.owns(Some(turn.operation)))
             }) {
                 bot.turn = None;
-                bot.receipt = None;
             }
         }
         let Some(job) = &mut self.assignment else {

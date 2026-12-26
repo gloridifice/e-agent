@@ -4,6 +4,8 @@ use shared_children::{mcp, request, tool};
 
 #[path = "bot/continuation.rs"]
 mod continuation;
+#[path = "bot/delivery.rs"]
+mod delivery;
 
 pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, results: &mut i32) {
     let text = p["input"][0]["text"].as_str().unwrap();
@@ -20,6 +22,9 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         _ => None,
     };
     let mut number = "turn".to_owned();
+    if std::path::Path::new("outbox").exists() {
+        return delivery::native_start(id, text, thread, results);
+    }
     if std::path::Path::new("continuation").exists() {
         if coordinator {
             if text.contains("<e_bot_result>") {
@@ -28,14 +33,20 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                 assert!(text.contains("\"work\":\"parser\""));
                 assert!(text.contains("\"state\":\"completed\""));
             }
-            number = format!("resume-{results}");
+            number = if text.ends_with("human handover") {
+                assert_eq!(*results, 0, "callback overtook queued user input");
+                "priority".into()
+            } else {
+                format!("resume-{results}")
+            };
             gate = Some(number.clone());
         } else {
             assert!(!p["additionalContext"].to_string().contains("Workspace Bot"));
             let step = text.lines().next().unwrap();
             match step {
                 "cold follow" => {
-                    assert!(text.contains("visible peer output"), "lost context: {text}")
+                    assert!(text.contains("visible peer output"), "lost context: {text}");
+                    gate = Some("complete-detached".into());
                 }
                 "switch model" | "inherit route" => {
                     assert!(std::path::Path::new("live-settings").exists())
@@ -282,6 +293,7 @@ pub(super) async fn pi() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
+    init_project(&cwd);
     fs::write(cwd.join("bot-pi"), []).unwrap();
     fs::write(cwd.join("workspace-bot"), []).unwrap();
     fs::write(cwd.join("fail-first-start"), []).unwrap();
@@ -585,10 +597,20 @@ async fn restored(endpoint: &Endpoint, log: &std::path::Path, owner: &str, live:
     server.kill().await.unwrap();
 }
 
+fn init_project(cwd: &std::path::Path) {
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(cwd)
+        .status()
+        .unwrap()
+        .success());
+}
+
 pub(super) async fn run() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
+    init_project(&cwd);
     for file in ["managed-fixture", "workspace-bot"] {
         fs::write(cwd.join(file), []).unwrap();
     }
@@ -660,9 +682,16 @@ pub(super) async fn run() {
         user_cancelled: false,
         summary: String::new(),
     };
-    assert!(store.reserve_bot_task(abandoned.clone()).await.unwrap());
+    assert!(store
+        .reserve_bot_task(
+            abandoned.clone(),
+            e_server::storage::BotScope::random().unwrap()
+        )
+        .await
+        .unwrap());
     let other = temp.path().join("other");
     fs::create_dir(&other).unwrap();
+    init_project(&other);
     let foreign_owner = store
         .bot_request(Request::Create { cwd: other.clone() })
         .await
@@ -676,7 +705,13 @@ pub(super) async fn run() {
         owner: foreign_owner.clone(),
         ..abandoned.clone()
     };
-    assert!(store.reserve_bot_task(foreign.clone()).await.unwrap());
+    assert!(store
+        .reserve_bot_task(
+            foreign.clone(),
+            e_server::storage::BotScope::random().unwrap()
+        )
+        .await
+        .unwrap());
     let (mut server, mut client) =
         start_shared_server(&endpoint, &temp.path().join("server.log")).await;
     assert_eq!(
@@ -1205,4 +1240,5 @@ pub(super) async fn run() {
     server.kill().await.unwrap();
     restored(&endpoint, &temp.path().join("restarted.log"), &id, &live).await;
     continuation::run(&endpoint, &store, &cwd, &id, &next).await;
+    delivery::run(&endpoint, &store, &cwd, &id).await;
 }

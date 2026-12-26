@@ -163,6 +163,10 @@ impl CommandSender {
     pub fn capacity(&self) -> usize {
         self.ordinary.capacity()
     }
+    /// Readiness hint only. Recheck eligibility and reserve again before submission.
+    pub async fn ordinary_writable(&self) {
+        drop(self.ordinary.reserve().await);
+    }
     pub fn try_reserve(&self, lane: Lane) -> Result<CommandPermit<'_>, SubmitError> {
         let port = match lane {
             Lane::Ordinary => &self.ordinary,

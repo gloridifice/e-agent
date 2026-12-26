@@ -62,6 +62,30 @@ id!(RecordId);
 id!(HandoffId);
 id!(OperationId);
 id!(TaskId);
+#[cfg(feature = "host")]
+id!(BotScope);
+
+#[cfg(feature = "host")]
+#[derive(Clone, Copy, Debug)]
+pub enum BotRetirement {
+    StopAll,
+    BindingEnded,
+    ProjectChanged,
+}
+
+#[cfg(feature = "host")]
+#[derive(Clone, Debug)]
+pub struct BotOffer {
+    pub scope: BotScope,
+    pub task: TaskId,
+}
+
+/// Held only during preparation; never reconstructed from stored operations.
+#[cfg(feature = "host")]
+pub struct BotClaim {
+    pub(super) offer: BotOffer,
+    pub(super) operation: OperationId,
+}
 
 pub const MAX_TEXT_BYTES: usize = 128 * 1024;
 pub const MAX_SAVED_COMPOSER_BYTES: usize = MAX_TEXT_BYTES * 8;
