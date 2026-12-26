@@ -30,10 +30,19 @@ pub(super) fn pages() -> [(Glyph, &'static str); 8] {
     ]
 }
 
+fn settings_surfaces(cx: &App) -> (u32, u32) {
+    let colors = theme::colors(cx);
+    if theme::is_light(cx) {
+        (colors.surface, colors.panel)
+    } else {
+        (colors.panel, colors.surface)
+    }
+}
+
 impl Desktop {
     pub(in crate::ui) fn settings_exit(&self, page: usize, t: f32, w: &Window, cx: &App) -> Div {
         let (width, height, rail, compact) = self.sidebar_dialog_size(w);
-        let colors = theme::colors(cx);
+        let (rail_bg, body_bg) = settings_surfaces(cx);
         let title = pages()[page].1;
         row()
             .absolute()
@@ -43,9 +52,10 @@ impl Desktop {
             .child(dialog_backdrop(t).bottom(self.key_hint_height(w)))
             .child(
                 dialog(width, height, t, cx)
+                    .bg(rgb(body_bg))
                     .items_start()
                     .opacity(t)
-                    .child(div().h_full().w(rail).flex_none().bg(rgb(colors.panel)))
+                    .child(div().h_full().w(rail).flex_none().bg(rgb(rail_bg)))
                     .child(
                         div()
                             .px(px(if compact { 14. } else { 24. }))
@@ -617,7 +627,7 @@ impl Desktop {
     }
 
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &Cx) -> Div {
-        let colors = theme::colors(cx);
+        let (rail_bg, body_bg) = settings_surfaces(cx);
         let radius = theme::radius(cx);
         let page = self.menu_index;
         let pages = pages();
@@ -628,7 +638,7 @@ impl Desktop {
             .flex_none()
             .w(rail)
             .h_full()
-            .bg(rgb(colors.panel))
+            .bg(rgb(rail_bg))
             .rounded_l(px(radius.xl.into()))
             .p(px(if compact { 8. } else { 12. }))
             .gap(px(4.))
@@ -736,6 +746,7 @@ impl Desktop {
             )
             .child(
                 dialog(width, height, progress, cx)
+                    .bg(rgb(body_bg))
                     .opacity(0.65 + 0.35 * progress)
                     .occlude()
                     .child(nav)

@@ -37,6 +37,7 @@ pub struct Themes {
     ferra: ThemeValues,
     dark: ThemeValues,
     light: ThemeValues,
+    light_control_fill: u32,
 }
 
 impl Default for Themes {
@@ -52,12 +53,27 @@ impl Themes {
     }
 
     pub fn new(source: &str) -> anyhow::Result<Self> {
+        Self::with_daylight(None, source)
+    }
+
+    pub fn with_daylight(palette: Option<&str>, source: &str) -> anyhow::Result<Self> {
+        let light = parse(
+            include_str!("../assets/themes/light.toml"),
+            &[palette.unwrap_or_default(), source],
+        )?;
+        // Daylight uses activity as readable ink, not an opaque selection background.
+        let light_control_fill = if palette.is_some() {
+            light.colors.active
+        } else {
+            light.colors.activity
+        };
         Ok(Self {
             markdown: OnceCell::new(),
             selected: Preset::default(),
-            ferra: parse(include_str!("../assets/themes/ferra.toml"), source)?,
-            dark: parse(include_str!("../assets/themes/dark.toml"), source)?,
-            light: parse(include_str!("../assets/themes/light.toml"), source)?,
+            ferra: parse(include_str!("../assets/themes/ferra.toml"), &[source])?,
+            dark: parse(include_str!("../assets/themes/dark.toml"), &[source])?,
+            light,
+            light_control_fill,
         })
     }
 
@@ -133,6 +149,14 @@ pub fn colors(cx: &App) -> Colors {
     palette(selected(cx), cx)
 }
 
+pub fn control_selection(cx: &App) -> u32 {
+    let themes = cx.global::<Themes>();
+    match themes.selected {
+        Preset::Light => themes.light_control_fill,
+        preset => themes.get(preset).colors.activity,
+    }
+}
+
 pub fn radius(cx: &App) -> Radius {
     cx.global::<Themes>().get(selected(cx)).radius
 }
@@ -192,8 +216,7 @@ pub fn markdown_style(cx: &App) -> &base::TextViewStyle {
     })
 }
 
-fn parse(base: &str, source: &str) -> anyhow::Result<ThemeValues> {
-    let mut theme: toml::Table = toml::from_str(base)?;
+fn overlay(theme: &mut toml::Table, source: &str) -> anyhow::Result<()> {
     for (section, entries) in toml::from_str::<toml::Table>(source)? {
         let defaults = theme
             .get_mut(&section)
@@ -206,6 +229,14 @@ fn parse(base: &str, source: &str) -> anyhow::Result<ThemeValues> {
             ensure!(defaults.contains_key(&key), "unknown key `{section}.{key}`");
             defaults.insert(key, value);
         }
+    }
+    Ok(())
+}
+
+fn parse(base: &str, sources: &[&str]) -> anyhow::Result<ThemeValues> {
+    let mut theme: toml::Table = toml::from_str(base)?;
+    for source in sources {
+        overlay(&mut theme, source)?;
     }
     for (key, value) in theme["colors"].as_table_mut().unwrap() {
         let hex = value

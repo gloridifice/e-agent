@@ -706,6 +706,7 @@ fn coverage(cx: &App) -> Div {
 
 fn stat_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let c = crate::theme::colors(cx);
+    let fill = crate::theme::control_selection(cx);
     row()
         .id(id)
         .flex_none()
@@ -713,10 +714,8 @@ fn stat_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div>
         .px(px(8.))
         .rounded(px(5.))
         .cursor_pointer()
-        .when(selected, |row| {
-            row.bg(rgb(c.activity)).text_color(rgb(c.accent))
-        })
-        .hover(|row| row.bg(rgb(if selected { c.activity } else { c.hover })))
+        .when(selected, |row| row.bg(rgb(fill)).text_color(rgb(c.accent)))
+        .hover(|row| row.bg(rgb(if selected { fill } else { c.hover })))
 }
 
 fn series_color(index: usize, cx: &App) -> Rgba {

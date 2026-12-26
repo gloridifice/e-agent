@@ -188,7 +188,7 @@ impl Segments {
             .inset_stroke(cx)
             .child(self.highlights.layer(
                 rgb(c.text).opacity(0.07),
-                rgb(c.activity),
+                rgb(theme::control_selection(cx)),
                 ControlSize::Compact.radius(cx),
             ))
     }
@@ -265,7 +265,7 @@ pub fn choice_button(
         .max_w_full()
         .gap(px(6.))
         .text_color(mix(c.text, c.accent, t))
-        .bg(rgb(c.activity).opacity(t))
+        .bg(rgb(theme::control_selection(cx)).opacity(t))
         .active(|s| s.bg(rgb(c.active)))
         .child(
             div()

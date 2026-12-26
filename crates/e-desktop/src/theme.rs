@@ -2,20 +2,26 @@ pub use e_native_ui::theme::*;
 use std::{fs, io::ErrorKind, path::Path};
 use yummy_gpui::kit::App;
 
+const LIGHT: &str = include_str!("../assets/themes/light.toml");
+
+fn builtins() -> Themes {
+    Themes::with_daylight(Some(LIGHT), "").expect("embedded desktop themes")
+}
+
 fn load(path: &Path) -> Themes {
     let result = match fs::read_to_string(path) {
-        Ok(source) => Themes::new(&source),
-        Err(e) if e.kind() == ErrorKind::NotFound => Themes::new(""),
+        Ok(source) => Themes::with_daylight(Some(LIGHT), &source),
+        Err(e) if e.kind() == ErrorKind::NotFound => return builtins(),
         Err(e) => Err(e.into()),
     };
     result.unwrap_or_else(|error| {
         eprintln!("{}: {error:#}; using built-in themes", path.display());
-        Themes::default()
+        builtins()
     })
 }
 
 pub fn configured(config_dir: Option<&Path>) -> Themes {
-    config_dir.map_or_else(Themes::default, |dir| load(&dir.join("desktop-theme.toml")))
+    config_dir.map_or_else(builtins, |dir| load(&dir.join("desktop-theme.toml")))
 }
 
 pub fn install(preset: Preset, themes: Themes, cx: &mut App) {

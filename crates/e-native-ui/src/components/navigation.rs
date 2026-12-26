@@ -26,7 +26,7 @@ pub fn navigation<const N: usize>(
         .gap(px(4.))
         .child(highlights.layer(
             super::motion::navigation_hover(cx),
-            rgb(colors.activity),
+            rgb(theme::control_selection(cx)),
             px(theme::radius(cx).sm.into()),
         ));
     for (i, (icon, label)) in pages.into_iter().enumerate() {

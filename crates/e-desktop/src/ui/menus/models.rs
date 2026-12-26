@@ -493,7 +493,7 @@ impl Desktop {
                     .min_h_0()
                     .child(highlight.paint(
                         rgb(colors.hover).opacity(NAV_HOVER),
-                        rgb(colors.activity),
+                        rgb(crate::theme::control_selection(cx)),
                         radius,
                         Some(scroll.clone()),
                         true,
@@ -807,7 +807,7 @@ impl Desktop {
                             .min_h_0()
                             .child(providers_highlight.paint(
                                 rgb(colors.hover).opacity(NAV_HOVER),
-                                rgb(colors.activity),
+                                rgb(crate::theme::control_selection(cx)),
                                 px(radius.sm.into()),
                                 Some(p.providers_scroll.clone()),
                                 true,
@@ -825,7 +825,7 @@ impl Desktop {
                         .opacity(0.55 + 0.45 * opacity)
                         .child(model_highlight.paint(
                             rgb(colors.hover).opacity(NAV_HOVER),
-                            rgb(colors.activity),
+                            rgb(crate::theme::control_selection(cx)),
                             px(radius.sm.into()),
                             Some(p.models_scroll.clone()),
                             true,
