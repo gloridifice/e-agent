@@ -161,6 +161,7 @@ pub struct Desktop {
     pub mask_sensitive_previews: bool,
     pub compact_tool_calls: bool,
     pub show_activity_icons: bool,
+    pub align_chat_with_sidebar: bool,
     pub focus: FocusHandle,
     default_dir: PathBuf,
     next: Key,
@@ -553,6 +554,7 @@ impl Desktop {
             mask_sensitive_previews: initial.as_ref().is_none_or(|s| s.mask_sensitive_previews),
             compact_tool_calls: initial.as_ref().is_some_and(|s| s.compact_tool_calls),
             show_activity_icons: initial.as_ref().is_none_or(|s| s.show_activity_icons),
+            align_chat_with_sidebar: initial.as_ref().is_none_or(|s| s.align_chat_with_sidebar),
             focus,
             default_dir: cwd,
             next: 1,
@@ -715,6 +717,7 @@ impl Desktop {
             mask_sensitive_previews: self.mask_sensitive_previews,
             compact_tool_calls: self.compact_tool_calls,
             show_activity_icons: self.show_activity_icons,
+            align_chat_with_sidebar: self.align_chat_with_sidebar,
             language: self
                 .setup
                 .as_ref()

@@ -129,6 +129,28 @@ impl Layout {
         self.focused
     }
 
+    pub fn single_column_beside_projects(&self) -> bool {
+        fn stacked(node: &Node, sidebar: &mut bool) -> bool {
+            let Node::Split {
+                vertical, children, ..
+            } = node
+            else {
+                return true;
+            };
+            if *vertical {
+                if !matches!(&children[0], Node::Dock(d) if d.active == PROJECTS && d.folded.is_none())
+                {
+                    return false;
+                }
+                *sidebar = true;
+            }
+            children.iter().all(|child| stacked(child, sidebar))
+        }
+
+        let mut sidebar = false;
+        self.maximized.is_none() && stacked(&self.root, &mut sidebar) && sidebar
+    }
+
     pub fn maximized(&self) -> Option<Id> {
         self.maximized
     }
