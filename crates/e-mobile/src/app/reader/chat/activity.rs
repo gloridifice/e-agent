@@ -109,7 +109,7 @@ impl Mobile {
             {
                 let start = end;
                 end += activity::group_len(&items[start..], grouping);
-                if !matches!(&items[start], Item::Thinking(s) if s.trim().is_empty()) {
+                if !matches!(&items[start], Item::Thinking(s) if s.text.trim().is_empty()) {
                     lines.push(start..end);
                 }
             }
@@ -242,7 +242,7 @@ impl Mobile {
             let excerpt;
             let (verb, operand, skill, status) = match item {
                 Item::Thinking(body) => {
-                    excerpt = rich::thinking_excerpt(body, i, w);
+                    excerpt = rich::thinking_excerpt(&body.text, i, w);
                     ("Thinking", excerpt.as_ref(), None, ToolStatus::Unknown)
                 }
                 Item::Progress(label) => (label.as_str(), "", None, ToolStatus::Unknown),
@@ -329,7 +329,7 @@ impl Mobile {
                             && let Item::Thinking(body) = &r.items[at]
                         {
                             dismiss(w, cx);
-                            r.preview = Some(body.clone());
+                            r.preview = Some(body.text.clone());
                             r.resource = Some(source);
                             r.image = None;
                             cx.notify();

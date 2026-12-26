@@ -137,7 +137,14 @@ impl Desktop {
                 style: self.attachment_style,
                 images: self.card_images.clone(),
             };
-            let frame = transcript_frame(k, c, self.message_clock.clone(), w, cx);
+            let frame = transcript_frame(
+                k,
+                c,
+                self.show_activity_icons,
+                self.message_clock.clone(),
+                w,
+                cx,
+            );
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let composer = ComposerFrame {
                 voice: self.voice.preview(k),
@@ -309,6 +316,7 @@ fn return_button(
 fn transcript_frame(
     k: Key,
     c: &mut Chat,
+    show_activity_icons: bool,
     clock: content::AnimationClock,
     w: &mut Window,
     cx: &mut Cx,
@@ -342,6 +350,7 @@ fn transcript_frame(
         reveal,
         flight,
         animate,
+        show_activity_icons,
         responding: c.show_responding(),
     }
 }
@@ -900,9 +909,16 @@ impl ChatFrame {
         };
         for index in (first..c.transcript.rows.len()).rev() {
             let row = &c.transcript.rows[index];
-            let items = &c.transcript.items[row.items.clone()];
-            if remaining < 0. || row.fold.is_none() {
-                c.gallery.expired(items, remaining, cx, &mut expired);
+            if let Some(range) = row.gallery_range() {
+                c.gallery
+                    .expired(&c.transcript.items[range], remaining, cx, &mut expired);
+            } else if remaining < 0. && !row.detail() {
+                c.gallery.expired(
+                    &c.transcript.items[row.items.clone()],
+                    remaining,
+                    cx,
+                    &mut expired,
+                );
             }
             if remaining < 0. || index == first {
                 continue;
@@ -1246,7 +1262,7 @@ fn child_rows(
         }
         let can_act = active && c.session.connected && c.session.controller;
         let icon = if returning {
-            content::callback::arrow(colors.warning)
+            content::callback::marker(task.command, colors.warning, cx)
         } else if waiting {
             status_icon(Status::Blocked, cx)
         } else if task.command {

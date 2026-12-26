@@ -1491,7 +1491,7 @@ fn virtual_tool_tail_keeps_preview_while_responding(cx: &mut TestAppContext) {
         label: "Read result.txt".into(),
         detail: "done".to_owned().into(),
         snapshot: None,
-        timing: crate::port::ToolTiming::Finished(std::time::Duration::from_millis(50)),
+        timing: crate::port::ActivityTiming::Finished(std::time::Duration::from_millis(50)),
     });
     app.tx
         .try_send(snapshot(app.k, items, false, TranscriptOrigin::Live))
@@ -1720,7 +1720,7 @@ fn grouped_history_preserves_the_selected_member_fold_and_pixel_anchor(cx: &mut 
         timing: Default::default(),
     };
     let mut items = vec![read(), read()];
-    items.extend((0..8).map(|i| Item::Thinking(format!("step {i}"))));
+    items.extend((0..8).map(|i| Item::Thinking(format!("step {i}").into())));
     items.push(Item::Answer("closed".into()));
     items.extend((0..60).map(|i| Item::User(format!("message {i}"))));
     items.push(Item::Answer("stream".into()));
@@ -1993,7 +1993,7 @@ fn paging_follows_conversation_focus(cx: &mut TestAppContext) {
         .try_send(snapshot(
             k,
             vec![
-                Item::Thinking("Preview text.\n\n".repeat(60)),
+                Item::Thinking("Preview text.\n\n".repeat(60).into()),
                 Item::Answer("Selectable reply text.\n\n".repeat(60).into()),
             ],
             false,
@@ -2063,7 +2063,7 @@ fn paging_preview_and_projects(cx: &mut TestAppContext) {
     } = open_desktop(cx);
     tx.try_send(snapshot(
         k,
-        vec![Item::Thinking("Preview text.\n\n".repeat(55))],
+        vec![Item::Thinking("Preview text.\n\n".repeat(55).into())],
         false,
         TranscriptOrigin::History,
     ))
@@ -2515,7 +2515,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     tx.try_send(snapshot(
         k,
         vec![
-            Item::Thinking("Preview heading\n\nOnly preview text. ".repeat(4)),
+            Item::Thinking("Preview heading\n\nOnly preview text. ".repeat(4).into()),
             Item::Answer("Transcript only.\n\n".repeat(12).into()),
         ],
         false,

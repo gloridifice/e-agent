@@ -59,13 +59,22 @@ export function Status({ row }: { row: Session }) {
     </span>
   )
 }
-export function Clock({ start }: { start: number }) {
+// Mirror the desktop's format_duration_ms after adding the unrounded measurements.
+export function duration(ms: number) {
+  if (ms < 1000) return ms + 'ms'
+  if (ms < 59950) return Math.round(ms / 100) / 10 + 's'
+  const seconds = Math.round(ms / 1000)
+  const hours = Math.floor(seconds / 3600)
+  return (hours ? hours + 'h ' : '') + Math.floor(seconds / 60) % 60 + 'm ' + seconds % 60 + 's'
+}
+
+export function Clock({ start, label }: { start: number; label?: string }) {
   const [now, set] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => set(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-  return <time>{Math.max(0, Math.floor((now - start) / 1000))}s</time>
+  return <time>{label && label + ' '}{Math.max(0, Math.floor((now - start) / 1000))}s</time>
 }
 export function CopyButton({ text, image }: { text?: string; image?: string }) {
   const t = useText()

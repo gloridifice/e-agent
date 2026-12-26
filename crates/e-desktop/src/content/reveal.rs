@@ -34,14 +34,31 @@ pub(crate) struct Reveal {
 }
 
 impl Reveal {
-    pub fn activity_layer(&self, cx: &App) -> impl IntoElement + use<> {
+    fn activity_fills(cx: &App) -> (Rgba, Rgba) {
         const SELECTED_ALPHA: f32 = 0.32;
         let colors = crate::theme::colors(cx);
-        self.activity.layer(
+        (
             rgb(colors.activity).opacity(SELECTED_ALPHA * 0.6),
             rgb(colors.panel).blend(rgb(colors.activity).opacity(SELECTED_ALPHA)),
-            px(crate::theme::radius(cx).sm.into()),
         )
+    }
+
+    pub(super) fn activity_background(&self, index: usize, selected: bool, cx: &App) -> Rgba {
+        let (hover, selection) = Self::activity_fills(cx);
+        let base = rgb(crate::theme::colors(cx).panel);
+        if selected {
+            selection
+        } else if self.activity.hovered() == Some(index) {
+            base.blend(hover)
+        } else {
+            base
+        }
+    }
+
+    pub fn activity_layer(&self, cx: &App) -> impl IntoElement + use<> {
+        let (hover, selection) = Self::activity_fills(cx);
+        self.activity
+            .layer(hover, selection, px(crate::theme::radius(cx).sm.into()))
     }
 
     pub fn new(
@@ -174,72 +191,23 @@ impl Reveal {
         })
     }
 
-    pub(super) fn tool_summary(
-        &self,
-        group: usize,
-        latest: Option<usize>,
-        label: ToolSummaryLabel,
-        animate: bool,
-        window: &mut Window,
-        render: impl Fn(&ToolSummaryLabel) -> Div,
-    ) -> Div {
-        window.with_element_namespace(("tool-summary", self.key), |window| {
-            window.with_global_id(group.into(), |id, window| {
-                window.with_element_state(id, |previous: Option<ToolSummary>, window| {
-                    let outgoing = previous.and_then(|previous| {
-                        if !animate || !self.live {
-                            None
-                        } else if previous.latest == latest {
-                            previous.outgoing
-                        } else if previous.label != label
-                            && latest.is_none_or(|latest| latest >= self.previous_token)
-                        {
-                            Some((previous.label, Instant::now()))
-                        } else {
-                            None
-                        }
-                    });
-                    let view = crate::motion::slide_label(
-                        &label,
-                        outgoing.as_ref().map(|(old, at)| (old, *at)),
-                        render,
-                        window,
-                    );
-                    (
-                        view,
-                        ToolSummary {
-                            latest,
-                            label,
-                            outgoing,
-                        },
-                    )
-                })
-            })
-        })
-    }
-
     pub(super) fn label(
         &self,
         id: (&'static str, usize),
         text: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut App,
-    ) -> StyledText {
+    ) -> activity::ActivityLabel {
         let text = text.into();
         let state = window.with_element_namespace(("text-batches", self.key), |window| {
             window.use_keyed_state(id, cx, |_, _| Label::default())
         });
         state.update(cx, |label, cx| {
             let live = self.live && (label.previous.is_some() || id.1 >= self.previous_token);
-            label.render(text, live, cx)
+            let highlights = label.highlights(&text, live, cx);
+            activity::ActivityLabel { text, highlights }
         })
     }
-}
-
-struct ToolSummary {
-    latest: Option<usize>,
-    label: ToolSummaryLabel,
-    outgoing: Option<(ToolSummaryLabel, Instant)>,
 }
 
 #[derive(Default)]
@@ -250,11 +218,16 @@ struct Label {
 }
 
 impl Label {
-    fn render(&mut self, text: SharedString, live: bool, cx: &mut Context<Self>) -> StyledText {
+    fn highlights(
+        &mut self,
+        text: &SharedString,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
         let now = Instant::now();
         if !live {
             self.ranges.clear();
-        } else if self.previous.as_ref() != Some(&text) {
+        } else if self.previous.as_ref() != Some(text) {
             let old = self.previous.as_deref().unwrap_or_default();
             if !text.starts_with(old) {
                 self.ranges.clear();
@@ -265,7 +238,7 @@ impl Label {
         self.previous = Some(text.clone());
         self.ranges.retain(|(_, at)| now.duration_since(*at) < FADE);
         if self.ranges.is_empty() {
-            return StyledText::new(text);
+            return Vec::new();
         }
         if self.tick.is_none() {
             self.tick = Some(cx.spawn(async |view, cx| {
@@ -276,15 +249,18 @@ impl Label {
                 });
             }));
         }
-        StyledText::new(text).with_highlights(self.ranges.iter().map(|(range, at)| {
-            let progress = now.duration_since(*at).as_secs_f32() / FADE.as_secs_f32();
-            (
-                range.clone(),
-                HighlightStyle {
-                    fade_out: Some(1. - opacity(progress)),
-                    ..Default::default()
-                },
-            )
-        }))
+        self.ranges
+            .iter()
+            .map(|(range, at)| {
+                let progress = now.duration_since(*at).as_secs_f32() / FADE.as_secs_f32();
+                (
+                    range.clone(),
+                    HighlightStyle {
+                        fade_out: Some(1. - opacity(progress)),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
     }
 }

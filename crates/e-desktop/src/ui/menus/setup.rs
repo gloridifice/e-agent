@@ -389,25 +389,24 @@ impl Desktop {
                 .font(mono_font(cx))
                 .text_size(mono(cx, 12.));
             if compact {
-                example = example.child(
-                    row()
-                        .gap(px(6.))
-                        .child(glyph(Glyph::ChevronRight, 14.))
-                        .child("Bash cargo check"),
-                );
+                example = example.child(crate::content::compact_example(cx));
             } else {
-                for (symbol, verb, path) in [
-                    (Glyph::Bot, "Thinking", ""),
-                    (Glyph::Search, "Read", "src/main.rs"),
-                    (Glyph::Pencil, "Edit", "src/main.rs"),
-                    (Glyph::Terminal, "Bash", "cargo check"),
+                use crate::content::StepKind;
+                for (kind, verb, path) in [
+                    (StepKind::Thought, tr("思考", "Thinking"), ""),
+                    (StepKind::Read, tr("读取", "Read"), "src/main.rs"),
+                    (StepKind::Edit, tr("编辑", "Edit"), "src/main.rs"),
+                    (StepKind::Command, "Bash", "cargo check"),
                 ] {
                     example = example.child(
                         row()
-                            .gap(px(6.))
-                            .child(glyph(symbol, 13.))
+                            .child(if self.show_activity_icons {
+                                kind.standard_marker(None, cx)
+                            } else {
+                                crate::content::activity_icon(div().text_center().child("•"), cx)
+                            })
                             .child(verb)
-                            .child(div().text_color(rgb(c.text_muted)).child(path)),
+                            .child(div().ml(px(4.)).text_color(rgb(c.text_muted)).child(path)),
                     );
                 }
             }

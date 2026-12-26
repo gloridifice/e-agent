@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
 use yummy_gpui::kit::{component::h_flex, prelude::*, *};
 
-use super::{ACTIVITY_PADDING, activity_icon};
+use super::{ACTIVITY_PADDING, Glyph, activity_icon, glyph, indicator};
 use crate::{theme::colors, typography::text as type_size};
 
 const SECONDS: f32 = 0.225;
@@ -110,11 +110,32 @@ pub(crate) fn arrow(color: u32) -> Div {
         .child("↩︎")
 }
 
-fn head(label: String, color: u32, cx: &App) -> Div {
+pub(crate) fn marker(command: bool, color: u32, cx: &App) -> Div {
+    if !command {
+        return arrow(color);
+    }
+    let palette = colors(cx);
+    let badge = arrow(color).text_size(px(9.)).line_height(px(10.));
+    // Keep the prompt's underscore above the return badge.
+    let terminal = glyph(Glyph::Terminal, 12.)
+        .relative()
+        .left(px(-1.5))
+        .top(px(-3.5))
+        .text_color(rgb(palette.text_muted));
+    h_flex()
+        .flex_none()
+        .justify_center()
+        .child(indicator::marker(
+            terminal,
+            Some((badge, rgb(palette.panel))),
+        ))
+}
+
+fn head(label: String, command: bool, color: u32, cx: &App) -> Div {
     h_flex()
         .min_w_0()
         .text_size(type_size(12.))
-        .child(activity_icon(arrow(color), cx))
+        .child(activity_icon(marker(command, color, cx), cx))
         .child(
             div()
                 .min_w_0()
@@ -130,8 +151,14 @@ impl Flight {
     }
 }
 
-pub(super) fn result_head(label: String, color: u32, flight: Option<Flight>, cx: &App) -> Div {
-    let layout = head(label.clone(), color, cx);
+pub(super) fn result_head(
+    label: String,
+    command: bool,
+    color: u32,
+    flight: Option<Flight>,
+    cx: &App,
+) -> Div {
+    let layout = head(label.clone(), command, color, cx);
     let Some(flight) = flight else { return layout };
     div().relative().min_w_0().child(layout.opacity(0.)).child(
         canvas(
@@ -146,7 +173,7 @@ pub(super) fn result_head(label: String, color: u32, flight: Option<Flight>, cx:
                     let progress = 1. - (1. - flight.progress).powi(2);
                     origin = from + (origin - from) * progress;
                 }
-                let mut header = head(label, color, cx).into_any_element();
+                let mut header = head(label, command, color, cx).into_any_element();
                 header.prepaint_as_root(origin, bounds.size.map(AvailableSpace::Definite), w, cx);
                 header
             },

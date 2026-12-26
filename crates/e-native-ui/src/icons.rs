@@ -105,4 +105,8 @@ define_icons!(
     Workflow,
     Zap;
     Todo => "conversation-todo.svg",
+    Brain => "brain.svg",
+    FilePenLine => "file-pen-line.svg",
+    TestTubeDiagonal => "test-tube-diagonal.svg",
+    Wrench => "wrench.svg",
 );

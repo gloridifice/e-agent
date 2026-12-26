@@ -5,6 +5,10 @@ use e_runtime::{
     shared_session::{BtwExchange, BtwState},
     tool_observation::PROTECTED_DETAIL,
 };
+mod compact;
+pub(crate) use compact::example as compact_example;
+mod step;
+pub(crate) use step::StepKind;
 mod failure;
 mod file_label;
 mod indicator;
@@ -18,10 +22,12 @@ mod rows;
 pub use rows::{Fold, Row, rows};
 mod send;
 mod status;
+mod sweep;
 pub(crate) use reveal::Reveal;
 pub(crate) use rich::{MarkdownWorkspace, ReplyBlocks, reveal_line};
 pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
+use sweep::Sweep;
 
 use std::{borrow::Cow, path::Path, rc::Rc, sync::Arc, time::Duration};
 
@@ -39,7 +45,7 @@ use crate::port::{
 };
 use e_native_ui::components::{
     glyph,
-    motion::{entrance, fade, hover_state, mix},
+    motion::{entrance, fade, hover_state},
     surface::Surface,
 };
 
@@ -68,7 +74,7 @@ pub(crate) fn install(cx: &mut App) {
 pub fn auto_preview(item: &Item) -> bool {
     match item {
         Item::Tool { .. } => true,
-        Item::Thinking(body) => !body.trim().is_empty(),
+        Item::Thinking(thought) => !thought.text.trim().is_empty(),
         _ => false,
     }
 }
@@ -110,7 +116,7 @@ pub fn text(item: &Item) -> &str {
         Item::Btw(BtwExchange { question: s, .. })
         | Item::User(s)
         | Item::Answer(crate::port::Answer { text: s, .. })
-        | Item::Thinking(s)
+        | Item::Thinking(crate::port::Thought { text: s, .. })
         | Item::Notice(s)
         | Item::Failure { text: s, .. }
         | Item::Progress(s)
@@ -157,7 +163,7 @@ fn activity_marker(indicator: impl MessageIndicator, clock: &AnimationClock, cx:
     activity_icon(div().flex_none().child(indicator.render(clock, cx)), cx)
 }
 
-fn progress(label: impl IntoElement, clock: &AnimationClock, cx: &App) -> Div {
+fn progress(label: impl Into<SharedString>, clock: &AnimationClock, cx: &App) -> Div {
     h_flex()
         .pl(px(ACTIVITY_PADDING))
         .font(mono_font(cx))
@@ -165,7 +171,7 @@ fn progress(label: impl IntoElement, clock: &AnimationClock, cx: &App) -> Div {
         .line_height(mono(cx, ACTIVITY_HEIGHT))
         .text_color(rgb(crate::theme::colors(cx).activity_detail))
         .child(activity_marker(WorkingIndicator, clock, cx))
-        .child(label)
+        .child(Sweep::new(true, clock, cx).text(label))
 }
 
 pub(crate) fn responding(
@@ -175,7 +181,7 @@ pub(crate) fn responding(
 ) -> (Pixels, Div) {
     use e_runtime::agent::progress::Phase;
     let gap = MessageKind::Activity(Activity::Responding).gap_after(chat.transcript.rows.last());
-    let label = match chat.session.model_progress {
+    let line = match chat.session.model_progress {
         Some(p) => {
             let zh = match p.phase {
                 Phase::Waiting => "等待模型回复",
@@ -186,14 +192,14 @@ pub(crate) fn responding(
             };
             let phase = tr(zh, p.phase.label());
             if p.seconds == 0 {
-                format!("{phase}…")
+                progress(format!("{phase}…"), clock, cx)
             } else {
-                format!("{phase} · {}s", p.seconds)
+                progress(phase, clock, cx).child(format!(" · {}s", p.seconds))
             }
         }
-        None => tr("响应中...", "Responding...").to_owned(),
+        None => progress(tr("响应中...", "Responding..."), clock, cx),
     };
-    (px(gap), progress(label, clock, cx))
+    (px(gap), line)
 }
 
 fn tool_label_parts(label: &str) -> (&str, Cow<'_, str>) {
@@ -225,18 +231,6 @@ fn tool_skill<'a>(detail: &'a ToolDetail, cwd: &'a Path) -> Option<(&'a str, Opt
     Some((name, path))
 }
 
-fn tool_duration(item: &Item) -> Option<Duration> {
-    match item {
-        Item::Tool {
-            label,
-            timing,
-            detail,
-            ..
-        } if detail.skill_read.is_none() && !foldable_file(label) => timing.elapsed(),
-        _ => None,
-    }
-}
-
 fn elapsed(duration: Duration, cx: &App) -> Div {
     activity::elapsed(
         e_runtime::format_duration_ms(duration.as_millis() as u64),
@@ -246,13 +240,15 @@ fn elapsed(duration: Duration, cx: &App) -> Div {
 
 fn activity_row(
     frame: &TranscriptFrame,
-    range: &std::ops::Range<usize>,
+    row: &Row,
     width: Pixels,
     chat: &crate::desktop::Chat,
     preview: &Preview,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let nested = row.detail();
+    let range = &row.items;
     let first = range.start;
     let items = &chat.transcript.items[range.clone()];
     let reveal = &frame.reveal;
@@ -268,15 +264,30 @@ fn activity_row(
     } else {
         px(0.)
     };
-    let mut row = activity::line(indent, cx);
-    let active = items
-        .iter()
-        .any(|item| matches!(item, Item::Tool { timing, .. } if timing.active()));
+    let mut row = activity::line(indent, cx).when(nested, |el| {
+        el.ml(marker_inset(cx))
+            .pr(px(ACTIVITY_PADDING))
+            .text_size(compact::detail_size(cx))
+    });
+    let working = |item: &Item| {
+        matches!(item, Item::Tool { timing, .. } if timing.active()) || item.is_streaming_thought()
+    };
+    let active = items.iter().any(working);
     let failed = items.iter().any(|item| {
         matches!(item, Item::Tool { detail, .. } if detail.facts.status == ToolStatus::Failed)
     });
     let duration = match items {
-        [item] => tool_duration(item),
+        [
+            Item::Tool {
+                label,
+                timing,
+                detail,
+                ..
+            },
+        ] if (nested && active) || (detail.skill_read.is_none() && !foldable_file(label)) => {
+            timing.elapsed_at(clock.now)
+        }
+        [Item::Thinking(thought)] => thought.timing.elapsed_at(clock.now),
         _ => None,
     };
     for (offset, item) in items.iter().enumerate() {
@@ -287,11 +298,16 @@ fn activity_row(
         };
         let excerpt;
         let (verb, arg) = match item {
-            Item::Thinking(body) => {
+            Item::Thinking(thought) => {
                 excerpt = window.with_element_namespace(("thinking", reveal.key), |window| {
-                    rich::thinking_excerpt(body, index, window)
+                    rich::thinking_excerpt(&thought.text, index, window)
                 });
-                (tr("思考", "Thinking"), Cow::Borrowed(excerpt.as_ref()))
+                let label = if active && !nested {
+                    tr("思考中", "Thinking")
+                } else {
+                    tr("思考", "Thinking")
+                };
+                (label, Cow::Borrowed(excerpt.as_ref()))
             }
             Item::Tool { label, .. } => tool_label_parts(label),
             _ => continue,
@@ -308,20 +324,24 @@ fn activity_row(
         } else {
             format!("{verb} {arg}")
         };
-        let emphasis = if selected == Some(index) {
+        let emphasis = if selected == Some(index) || (nested && active) {
             1.
         } else {
             reveal.ink(index)
         };
         let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(emphasis));
-        let detail_color = ink(colors.activity_detail, colors.message_secondary);
+        let detail_color = if nested && failed {
+            rgb(colors.error)
+        } else {
+            ink(colors.activity_detail, colors.message_secondary)
+        };
         let text_color = ink(colors.activity, colors.message);
         let separator = offset + 1 < items.len();
         let target = reveal
             .activity
             .item(index, target(index, preview))
             .when(thinking, |item| item.w_full())
-            .when(duration.is_some(), |item| item.flex_1())
+            .when(duration.is_some() || nested, |item| item.flex_1())
             .flex()
             .items_center()
             .min_w_0()
@@ -331,16 +351,39 @@ fn activity_row(
             .px(px(ACTIVITY_PADDING))
             .text_color(text_color)
             .tooltip(e_native_ui::components::tooltip(tooltip))
-            .when(offset == 0, |this| {
+            .when(offset == 0 && !nested, |this| {
                 let this = this.ml(-indent);
-                if active {
-                    return this.child(activity_marker(WorkingIndicator, clock, cx));
-                }
-                if let Item::Tool { detail, .. } = item
+                if !active
                     && skill.is_some()
+                    && let Item::Tool { detail, .. } = item
                     && detail.facts.status == ToolStatus::Cancelled
                 {
                     return this.child(activity_marker(Symbol("–"), clock, cx));
+                }
+                if frame.show_activity_icons
+                    && let Some(kind) = StepKind::of(item)
+                {
+                    let working = active.then(|| {
+                        (
+                            clock,
+                            reveal.activity_background(
+                                index,
+                                chat.preview.selected == Some(index),
+                                cx,
+                            ),
+                        )
+                    });
+                    let color = if failed {
+                        rgb(colors.error)
+                    } else if active {
+                        rgb(colors.text_secondary)
+                    } else {
+                        detail_color
+                    };
+                    return this.child(kind.standard_marker(working, cx).text_color(color));
+                }
+                if active {
+                    return this.child(activity_marker(WorkingIndicator, clock, cx));
                 }
                 let color = if failed {
                     colors.error
@@ -371,6 +414,7 @@ fn activity_row(
             row = row.child(target.aria_label(format!("{verb} {operand}")).child(label));
             continue;
         }
+        let sweep = Sweep::new(working(item), clock, cx);
         row = row.child(
             target
                 .child(
@@ -379,19 +423,16 @@ fn activity_row(
                         .max_w_full()
                         .truncate()
                         .text_color(detail_color)
-                        .child(reveal.label(
+                        .child(sweep.label(reveal.label(
                             ("verb", index),
                             if skill.is_some() { "read" } else { verb }.to_owned(),
                             window,
                             cx,
-                        )),
+                        ))),
                 )
                 .when_some(skill.as_ref(), |this, (name, path)| {
-                    this.child(div().ml(px(4.)).min_w_0().truncate().child(skill_identity(
-                        name,
-                        path.as_deref(),
-                        colors,
-                        detail_color,
+                    this.child(div().ml(px(4.)).min_w_0().truncate().child(sweep.label(
+                        activity::skill_label(name, path.as_deref(), colors, detail_color),
                     )))
                 })
                 .when(skill.is_none() && !operand.is_empty(), |this| {
@@ -401,106 +442,66 @@ fn activity_row(
                             .min_w_0()
                             .when(thinking, |d| d.flex_1())
                             .truncate()
-                            .child(reveal.label(
+                            .child(sweep.label(reveal.label(
                                 ("operand", index),
                                 operand.to_owned(),
                                 window,
                                 cx,
-                            )),
+                            ))),
                     )
                 })
                 .when(separator, |this| this.child(div().flex_none().child(";"))),
         );
     }
-    if let Some(duration) = duration {
-        row = row.flex_nowrap().w_full().child(elapsed(duration, cx));
+    if active && clock.moving() && (nested || items.len() > 1) {
+        // The marker can be outside the viewport when a grouped row wraps.
+        row = clock.animate(row);
+    }
+    if nested && active {
+        let mut label = tr("运行中", "Running").to_owned();
+        if let Some(d) = duration {
+            label.push(' ');
+            label.push_str(&e_runtime::format_duration_ms(d.as_millis() as u64));
+        }
+        row = row.flex_nowrap().child(
+            activity::elapsed(label, cx)
+                .text_size(compact::time_size(cx))
+                .text_color(rgb(colors.text_secondary)),
+        );
+        if !clock.moving() {
+            row = clock.wake_after(row, Duration::from_millis(100));
+        }
+    } else if let Some(duration) = duration {
+        row = row
+            .flex_nowrap()
+            .when(!nested, |r| r.w_full())
+            .child(elapsed(duration, cx).when(nested, |el| el.text_size(compact::time_size(cx))));
+        if active && !clock.moving() {
+            row = clock.wake_after(row, Duration::from_millis(100));
+        }
     }
     row
 }
 
 pub(crate) mod callback;
 
-#[derive(PartialEq)]
-struct ToolSummaryLabel {
-    verb: SharedString,
-    operand: SharedString,
-    skill: Option<(SharedString, Option<SharedString>)>,
-}
-
-impl ToolSummaryLabel {
-    fn new(item: &Item, cwd: &Path) -> Self {
-        let Item::Tool { label, detail, .. } = item else {
-            unreachable!("tool summary must point to a call");
-        };
-        let (verb, arg) = tool_label_parts(label);
-        let skill = tool_skill(detail, cwd).map(|(name, path)| (name.into(), path.map(Into::into)));
-        Self {
-            verb: if skill.is_some() { "read" } else { verb }.into(),
-            operand: if skill.is_some() {
-                SharedString::default()
-            } else {
-                arg.into_owned().into()
-            },
-            skill,
-        }
-    }
-
-    fn count(count: usize) -> Self {
-        let unit = if count == 1 {
-            "tool call"
-        } else {
-            "tool calls"
-        };
-        Self {
-            verb: count.to_string().into(),
-            operand: tr("工具调用", unit).into(),
-            skill: None,
-        }
-    }
-
-    fn text(&self) -> String {
-        if let Some((name, path)) = &self.skill {
-            path.as_ref().map_or_else(
-                || format!("{} [skill] {name}", self.verb),
-                |path| format!("{} [skill] {name} at {path}", self.verb),
-            )
-        } else if self.operand.is_empty() {
-            self.verb.to_string()
-        } else {
-            format!("{} {}", self.verb, self.operand)
-        }
-    }
-
-    fn render(&self, verb: Rgba, cx: &App) -> Div {
-        let colors = crate::theme::colors(cx);
-        h_flex()
-            .min_w_0()
-            .child(
-                div()
-                    .flex_none()
-                    .max_w_full()
-                    .truncate()
-                    .text_color(verb)
-                    .child(self.verb.clone()),
-            )
-            .when_some(self.skill.as_ref(), |row, (name, path)| {
-                row.child(div().ml(px(4.)).min_w_0().truncate().child(skill_identity(
-                    name,
-                    path.as_deref(),
-                    colors,
-                    verb,
-                )))
-            })
-            .when(!self.operand.is_empty(), |row| {
-                row.child(
-                    div()
-                        .ml(px(4.))
-                        .min_w_0()
-                        .truncate()
-                        .child(self.operand.clone()),
-                )
-            })
-    }
+fn fold_target(
+    line: Div,
+    key: u64,
+    token: usize,
+    open: bool,
+    cx: &mut Context<crate::desktop::Desktop>,
+) -> Stateful<Div> {
+    line.id(("fold", token))
+        .role(Role::Button)
+        .aria_expanded(open)
+        .cursor_pointer()
+        .on_click(cx.listener(move |s, _, _, cx| {
+            if let Some(chat) = s.chats.get_mut(&key) {
+                chat.toggle_fold(token);
+                cx.notify();
+            }
+        }))
 }
 
 pub(crate) struct TranscriptFrame {
@@ -511,6 +512,7 @@ pub(crate) struct TranscriptFrame {
     pub reveal: Reveal,
     pub flight: Option<BubbleFrame>,
     pub animate: bool,
+    pub show_activity_icons: bool,
     pub responding: bool,
 }
 
@@ -554,133 +556,29 @@ pub fn transcript(
                 (changed.start == i || changed.contains(&i)).then_some(*at)
             });
         let opacity = 0.60 + 0.40 * entrance(local, 150., window, cx);
-        if let Some(fold) = row.fold {
+        if let Some(Fold::Middle(count)) = row.fold {
             let open = range.is_empty();
-            let mut summary = None;
-            let (marker, label) = match fold {
-                Fold::Tools { count, latest } => {
-                    let latest = latest.filter(|_| !open);
-                    let caption = match latest {
-                        Some(latest) => {
-                            ToolSummaryLabel::new(&items[latest], &chat.session.info.cwd)
-                        }
-                        None => ToolSummaryLabel::count(count),
-                    };
-                    let label = caption.text();
-                    summary = Some((latest, caption));
-                    (None, label)
-                }
-                Fold::Middle(_) if open => (Some("⌃"), tr("收起", "Collapse").to_owned()),
-                Fold::Middle(count) => (
-                    Some("…"),
+            let (marker, label) = if open {
+                ("⌃", tr("收起", "Collapse").to_owned())
+            } else {
+                (
+                    "…",
                     format!("{} {count} {}", tr("展开", "Show"), tr("行", "more")),
-                ),
-                Fold::Entries { count, live } => {
-                    let unit = if count == 1 {
-                        tr("个条目", "entry")
-                    } else {
-                        tr("个条目", "entries")
-                    };
-                    let (marker, action) = if open {
-                        ("⌃", tr(" · 收起", " · Collapse"))
-                    } else if live {
-                        ("›", tr(" · 展开全部", " · Show all"))
-                    } else {
-                        ("›", "")
-                    };
-                    (Some(marker), format!("{count} {unit}{action}"))
-                }
-            };
-            let label: SharedString = label.into();
-            let is_summary = summary.is_some();
-            let mut hit = div().id(("fold", token));
-            let emphasis = if is_summary {
-                let (amount, change) =
-                    window.with_element_namespace(("tool-fold-hover", key), |w| {
-                        let id = token.into();
-                        let (over, change) = hover_state(&id, w);
-                        (fade(("ink", token), over, 150., w, cx), change)
-                    });
-                hit = hit.on_hover(change);
-                amount * 0.25
-            } else {
-                hit = hit.hover(|s| s.text_color(rgb(colors.message)));
-                0.
-            };
-            let verb = mix(colors.activity_detail, colors.message_secondary, emphasis);
-            let render = |label: &ToolSummaryLabel| label.render(verb, cx);
-            let working = matches!(summary, Some((Some(_), _)))
-                && chat.session.status == crate::port::Status::Working;
-            let marker = if let Some(symbol) = marker {
-                activity_marker(Symbol(symbol), &frame.clock, cx)
-            } else {
-                let angle = window.with_element_namespace(("tool-fold-chevron", key), |w| {
-                    fade(token, open, 150., w, cx)
-                });
-                if working && angle == 0. {
-                    activity_marker(WorkingIndicator, &frame.clock, cx)
-                } else {
-                    activity_icon(
-                        h_flex().justify_center().child(
-                            glyph(Glyph::ChevronRight, 13.)
-                                .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
-                        ),
-                        cx,
-                    )
-                }
-            };
-            let (text, duration) = match summary {
-                Some((_, caption)) if open => (render(&caption), None),
-                Some((latest, caption)) => {
-                    let text = reveal
-                        .tool_summary(
-                            token,
-                            latest.map(|i| chat.transcript.index.token(i)),
-                            caption,
-                            frame.animate,
-                            window,
-                            render,
-                        )
-                        .flex_1();
-                    (text, latest.and_then(|i| tool_duration(&items[i])))
-                }
-                None => (div().child(label.clone()), None),
+                )
             };
             stack = stack.child(
-                hit.role(Role::Button)
-                    .aria_expanded(open)
+                fold_target(div(), key, token, open, cx)
                     .aria_label(label.clone())
-                    .when(!matches!(fold, Fold::Middle(_)), |el| {
-                        el.font(mono_font(cx))
-                            .text_color(rgb(colors.message_secondary))
-                    })
                     .flex()
                     .items_center()
                     .pl(px(ACTIVITY_PADDING))
-                    .child(marker)
+                    .child(activity_marker(Symbol(marker), &frame.clock, cx))
                     .opacity(opacity)
-                    .cursor_pointer()
                     .text_size(type_size(13.))
                     .line_height(type_size(ACTIVITY_HEIGHT))
-                    .when(matches!(fold, Fold::Middle(_)), |el| {
-                        el.text_color(rgb(colors.activity_detail))
-                    })
-                    .when(is_summary, |el| {
-                        el.text_size(mono(cx, 13.))
-                            .line_height(mono(cx, ACTIVITY_HEIGHT))
-                            .text_color(mix(colors.activity, colors.message, emphasis))
-                    })
-                    .when(is_summary && !open, |el| {
-                        el.tooltip(e_native_ui::components::tooltip(label))
-                    })
-                    .child(text)
-                    .when_some(duration, |el, duration| el.child(elapsed(duration, cx)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(chat) = s.chats.get_mut(&key) {
-                            chat.toggle_fold(token);
-                            cx.notify();
-                        }
-                    })),
+                    .text_color(rgb(colors.activity_detail))
+                    .hover(|s| s.text_color(rgb(colors.message)))
+                    .child(label),
             );
             transcript = transcript.child(stack);
             continue;
@@ -832,6 +730,7 @@ pub fn transcript(
             }
             Item::ChildResult {
                 task,
+                command,
                 command_log,
                 label,
                 succeeded,
@@ -858,6 +757,7 @@ pub fn transcript(
                         .child(
                             callback::result_head(
                                 label.clone(),
+                                *command,
                                 if *succeeded {
                                     colors.success
                                 } else {
@@ -1049,13 +949,38 @@ pub fn transcript(
                 );
             }
             Item::Thinking(_) | Item::Tool { .. } => {
-                stack = stack.child(
-                    activity_row(frame, range, px(deck.width), chat, &preview, window, cx)
-                        .opacity(opacity),
-                );
-                if let Some(gallery) =
-                    crate::ui::activity_gallery(chat, key, range.clone(), window, cx)
-                {
+                let step = matches!(row.fold, Some(Fold::Step { .. }));
+                if let Some(Fold::Step { kind, end, .. }) = row.fold {
+                    stack = stack.child(compact::header(
+                        frame,
+                        chat,
+                        i..end,
+                        kind,
+                        range.is_empty(),
+                        window,
+                        cx,
+                    ));
+                } else {
+                    stack = stack.child(
+                        activity_row(frame, row, px(deck.width), chat, &preview, window, cx)
+                            .opacity(opacity),
+                    );
+                }
+                let gallery = row
+                    .gallery_range()
+                    .and_then(|r| crate::ui::activity_gallery(chat, key, r, window, cx));
+                if step || row.detail() {
+                    let connected =
+                        |r: &Row| r.detail() || matches!(r.fold, Some(Fold::Step { .. }));
+                    stack = compact::connect(
+                        stack,
+                        row.detail(),
+                        rows[..index].last().is_some_and(connected),
+                        gallery.is_some() || rows.get(index + 1).is_some_and(connected),
+                        cx,
+                    );
+                }
+                if let Some(gallery) = gallery {
                     stack = stack.child(div().pl(activity_text_inset(cx)).child(gallery));
                 }
             }

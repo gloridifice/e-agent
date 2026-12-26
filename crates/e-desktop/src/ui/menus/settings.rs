@@ -276,8 +276,8 @@ impl Desktop {
                     .child(description(
                         if self.compact_tool_calls {
                             tr(
-                                "进行中显示最近一次工具调用，分组结束后显示调用数。点击展开。",
-                                "Show the latest tool call until the group closes, then show its count. Click to expand.",
+                                "按顺序合并相邻的同类操作，显示累计耗时。点击条目查看明细。",
+                                "Group consecutive actions of the same kind and show their total time. Click a step for details.",
                             )
                         } else {
                             tr(
@@ -286,7 +286,21 @@ impl Desktop {
                             )
                         },
                         cx,
-                    )),
+                    ))
+                    .when(!self.compact_tool_calls, |group| {
+                        group.child(
+                            Toggle::new(
+                                "settings-activity-icons",
+                                tr("显示操作图标", "Show activity icons"),
+                                self.show_activity_icons,
+                            )
+                            .on_toggle(
+                                w,
+                                cx,
+                                click(cx, |s, _, _| s.show_activity_icons = !s.show_activity_icons),
+                            ),
+                        )
+                    }),
             )
             .child(self.font_settings(narrow, w, cx))
             .child(

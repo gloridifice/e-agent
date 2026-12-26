@@ -54,15 +54,32 @@ pub fn tool_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolDet
     })
 }
 
-pub fn tool_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolTiming, D::Error> {
+fn activity_timing<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ActivityTiming, D::Error> {
     #[derive(Deserialize)]
     enum Timing {
         Running,
         Finished(u64),
     }
     Ok(match Timing::deserialize(input)? {
-        Timing::Running => ToolTiming::Running(std::time::Instant::now()),
-        Timing::Finished(ms) => ToolTiming::Finished(Duration::from_millis(ms)),
+        Timing::Running => ActivityTiming::Running(std::time::Instant::now()),
+        Timing::Finished(ms) => ActivityTiming::Finished(Duration::from_millis(ms)),
+    })
+}
+
+fn thought<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Thought, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Reasoning {
+        Plain(String),
+        Timed {
+            text: String,
+            #[serde(deserialize_with = "activity_timing")]
+            timing: ActivityTiming,
+        },
+    }
+    Ok(match Reasoning::deserialize(input)? {
+        Reasoning::Plain(text) => text.into(),
+        Reasoning::Timed { text, timing } => Thought { text, timing },
     })
 }
 
@@ -78,15 +95,15 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
             original: String,
         },
         Answer(#[serde(deserialize_with = "answer")] Answer),
-        Thinking(String),
+        Thinking(#[serde(deserialize_with = "thought")] Thought),
         Tool {
             label: String,
             #[serde(deserialize_with = "tool_detail")]
             detail: ToolDetail,
             #[serde(skip)]
             snapshot: Option<std::sync::Arc<Snapshot>>,
-            #[serde(default, deserialize_with = "tool_timing")]
-            timing: ToolTiming,
+            #[serde(default, deserialize_with = "activity_timing")]
+            timing: ActivityTiming,
         },
         Notice(String),
         CallbackSilent,
@@ -102,6 +119,8 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
             task: Option<String>,
             #[serde(skip)]
             batch: Option<String>,
+            #[serde(default)]
+            command: bool,
             #[serde(skip)]
             command_log: Option<std::path::PathBuf>,
             label: String,
@@ -803,7 +822,7 @@ impl Demo {
                     && matches!(
                         r.items.last(),
                         Some(Item::Tool {
-                            timing: ToolTiming::Finished(_),
+                            timing: ActivityTiming::Finished(_),
                             ..
                         })
                     )
@@ -1080,6 +1099,7 @@ impl Demo {
                         r.items.push(Item::ChildResult {
                             task: Some(task.task.clone()),
                             batch: None,
+                            command: task.command,
                             command_log: task.command_log.clone(),
                             label: task.label.clone(),
                             succeeded: true,
@@ -1122,7 +1142,8 @@ impl Demo {
                     Item::ChildResult {
                         task: None,
                         batch: None,
-                        command_log: None,
+                        command: task.command,
+                        command_log: task.command_log,
                         label: task.label,
                         succeeded: false,
                         summary: tr("已停止", "Stopped").into(),
@@ -1176,10 +1197,10 @@ impl Demo {
                 self.rows[i].status = Status::Idle;
                 let view = self.views.get_mut(&key).unwrap();
                 for (stamp, item) in view.rows.iter_mut().zip(&mut self.rows[i].items) {
-                    if let Item::Tool { timing, .. } = item
-                        && let ToolTiming::Running(start) = *timing
+                    if let Item::Tool { timing, .. } | Item::Thinking(Thought { timing, .. }) = item
+                        && let ActivityTiming::Running(start) = *timing
                     {
-                        *timing = ToolTiming::Finished(start.elapsed());
+                        *timing = ActivityTiming::Finished(start.elapsed());
                         stamp.revision += 1;
                     }
                 }

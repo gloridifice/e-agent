@@ -1066,6 +1066,7 @@ struct Client {
     uploading: Option<String>,
     staging: JoinSet<std::io::Result<session_client::StagedFiles>>,
     history_remaining: usize,
+    history_times: std::collections::BTreeMap<u64, Option<Duration>>,
     transcript: Transcript,
     waiting: Vec<Arc<Queued>>,
     decisions: Decisions,
@@ -1164,6 +1165,7 @@ impl Client {
             uploading: None,
             staging: JoinSet::new(),
             history_remaining: HISTORY_BATCH.saturating_sub(entries.len()),
+            history_times: Default::default(),
             transcript,
             waiting: vec![],
             decisions: Decisions::default(),
@@ -1195,7 +1197,7 @@ impl Client {
         if matches!(client.origin, Origin::Visitor(_)) {
             client.session.cwd.clear();
         }
-        client.transcript.history(entries, before.is_some());
+        client.history(entries, before.is_some()).await;
         client.transcript.restoring = true;
         for event in events {
             client.agent_event(event).await?;
@@ -1857,11 +1859,49 @@ impl Client {
         Ok(())
     }
 
+    async fn history(
+        &mut self,
+        entries: Vec<e_runtime::shared_session::HistoryEntry>,
+        older: bool,
+    ) {
+        use e_runtime::shared_session::HistoryFact;
+        let Origin::Local { snapshots, .. } = &self.origin else {
+            self.transcript.history(entries, older);
+            return;
+        };
+        // A wire page can split a run. Keep only the unconsumed observations.
+        for entry in entries.iter().rev() {
+            if matches!(
+                entry.fact,
+                HistoryFact::Tool { .. } | HistoryFact::ToolSnapshot { .. }
+            ) && !self.history_times.contains_key(&entry.sequence)
+            {
+                let inspection = Inspection::new(Some(snapshots.to_path_buf()));
+                if let Ok(times) = inspection
+                    .tool_durations(&self.session.id, entry.sequence)
+                    .await
+                {
+                    self.history_times.extend(times);
+                }
+            }
+        }
+        let first = entries.first().map(|entry| entry.sequence);
+        self.transcript
+            .history_with_durations(entries, older, |seq| {
+                self.history_times.get(&seq).copied().flatten()
+            });
+        if !older {
+            self.history_times.clear();
+        } else if let Some(first) = first {
+            self.history_times.retain(|seq, _| *seq < first);
+        }
+    }
+
     async fn inbound(&mut self, message: ServerMessage) -> Result<()> {
         match message {
             ServerMessage::History { before, entries } => {
                 self.history_remaining = self.history_remaining.saturating_sub(entries.len());
-                self.transcript.history(entries, before.is_some());
+                self.history(entries, before.is_some()).await;
             }
             ServerMessage::Update { update, .. } => {
                 self.update(update).await?;
@@ -2104,21 +2144,20 @@ impl Client {
                 self.tasks_changed = true;
             }
             Update::CallbackEntered(results) => {
-                self.tasks
-                    .retain(|row| !results.iter().any(|result| result.task == row.task));
-                let animate = if self.transcript.replaying {
-                    Vec::new()
-                } else {
-                    results.iter().map(|result| result.task.clone()).collect()
-                };
-                self.transcript.callback(results);
+                let mut entered: Vec<_> =
+                    results.iter().map(|result| result.task.clone()).collect();
+                self.transcript.callback(results, &self.tasks);
+                self.tasks.retain(|row| !entered.contains(&row.task));
+                if self.transcript.replaying {
+                    entered.clear();
+                }
                 let rows = self.child_rows();
                 let batch = self.batch(false);
                 self.out
                     .send(Event::Responding(key, self.transcript.responding()))
                     .await?;
                 self.out
-                    .send(Event::Callback(key, rows, batch, animate))
+                    .send(Event::Callback(key, rows, batch, entered))
                     .await?;
                 self.tasks_changed = false;
             }

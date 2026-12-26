@@ -42,6 +42,23 @@ impl<T: Into<String>> From<T> for Answer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Thought {
+    pub text: String,
+    #[serde(skip)]
+    pub timing: ActivityTiming,
+}
+
+impl<T: Into<String>> From<T> for Thought {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            timing: ActivityTiming::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Item {
     Btw(e_runtime::shared_session::BtwExchange),
@@ -52,14 +69,14 @@ pub enum Item {
         original: String,
     },
     Answer(Answer),
-    Thinking(String),
+    Thinking(Thought),
     Tool {
         label: String,
         detail: ToolDetail,
         #[serde(skip)]
         snapshot: Option<Arc<Snapshot>>,
         #[serde(skip)]
-        timing: ToolTiming,
+        timing: ActivityTiming,
     },
     Notice(String),
     CallbackSilent,
@@ -77,6 +94,8 @@ pub enum Item {
         #[serde(skip)]
         batch: Option<String>,
         #[serde(skip)]
+        command: bool,
+        #[serde(skip)]
         command_log: Option<std::path::PathBuf>,
         label: String,
         succeeded: bool,
@@ -85,7 +104,7 @@ pub enum Item {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ToolTiming {
+pub enum ActivityTiming {
     #[default]
     Unknown,
     Preparing,
@@ -93,14 +112,18 @@ pub enum ToolTiming {
     Finished(Duration),
 }
 
-impl ToolTiming {
+impl ActivityTiming {
     pub fn active(self) -> bool {
         matches!(self, Self::Preparing | Self::Running(_))
     }
 
     pub fn elapsed(self) -> Option<Duration> {
+        self.elapsed_at(Instant::now())
+    }
+
+    pub fn elapsed_at(self, now: Instant) -> Option<Duration> {
         match self {
-            Self::Running(start) => Some(start.elapsed()),
+            Self::Running(start) => Some(now.saturating_duration_since(start)),
             Self::Finished(duration) => Some(duration),
             _ => None,
         }
@@ -165,6 +188,10 @@ impl ToolDetail {
 }
 
 impl Item {
+    pub fn is_streaming_thought(&self) -> bool {
+        matches!(self, Self::Thinking(thought) if thought.timing.active())
+    }
+
     pub fn remote_image(&self) -> Option<&e_runtime::remote_resources::Occurrence> {
         match self {
             Self::Tool { label, detail, .. } if label == "Image" && detail.succeeded => {

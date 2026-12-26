@@ -45,6 +45,10 @@ impl AnimationClock {
         !self.reduced
     }
 
+    pub(super) fn sweep_phase(&self) -> f32 {
+        self.phase(self.epoch, Duration::from_millis(2500))
+    }
+
     pub(super) fn phase(&self, start: Instant, period: Duration) -> f32 {
         if self.reduced {
             return 0.;
@@ -66,6 +70,14 @@ impl AnimationClock {
             } else {
                 Duration::from_nanos(nanos.into())
             };
+        self.wake_at(row, at)
+    }
+
+    pub(super) fn wake_after(&self, row: Div, after: Duration) -> Div {
+        self.wake_at(row, self.now + after)
+    }
+
+    fn wake_at(&self, row: Div, at: Instant) -> Div {
         let countdown = self.countdown.clone();
         row.on_prepaint(move |bounds, w, cx| {
             if !bounds.intersects(&w.content_mask().bounds)
@@ -111,11 +123,39 @@ impl MessageIndicator for Symbol {
 
 pub(super) struct WorkingIndicator;
 
+impl WorkingIndicator {
+    fn spinner(clock: &AnimationClock, draw: impl FnOnce(f32) -> Div) -> Div {
+        let angle = TAU * clock.phase(clock.epoch, Duration::from_millis(1257));
+        draw(angle).when(clock.moving(), |icon| clock.animate(icon))
+    }
+
+    pub(super) fn badge(clock: &AnimationClock, cx: &App) -> Div {
+        Self::spinner(clock, |angle| activity::spinner_at_size(angle, 8., cx))
+    }
+}
+
+pub(super) fn marker(icon: Icon, badge: Option<(Div, Rgba)>) -> Div {
+    h_flex()
+        .justify_center()
+        .relative()
+        .flex_none()
+        .size(px(14.))
+        .child(icon)
+        .when_some(badge, |icon, (badge, background)| {
+            icon.child(
+                badge
+                    .absolute()
+                    .right(px(-3.))
+                    .bottom(px(-3.))
+                    .size(px(10.))
+                    .rounded_full()
+                    .bg(background),
+            )
+        })
+}
+
 impl MessageIndicator for WorkingIndicator {
     fn render(&self, clock: &AnimationClock, cx: &App) -> AnyElement {
-        let angle = TAU * clock.phase(clock.epoch, Duration::from_millis(1257));
-        activity::spinner(angle, cx)
-            .when(clock.moving(), |icon| clock.animate(icon))
-            .into_any_element()
+        Self::spinner(clock, |angle| activity::spinner(angle, cx)).into_any_element()
     }
 }

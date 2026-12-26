@@ -1,3 +1,5 @@
+mod timing;
+
 use e_runtime::usage_stats::{Call, Cursor, Detail, Entry, Page, Query, Scope, Session, Turn};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 

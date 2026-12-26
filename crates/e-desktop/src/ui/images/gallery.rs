@@ -279,7 +279,7 @@ impl Gallery {
     }
 
     fn tiles(&self, items: &[Item], cx: &App) -> (Vec<Tile>, f32) {
-        if !self.active() || items.first().is_none_or(|i| i.read_images().is_empty()) {
+        if !self.active() || items.iter().all(|i| i.read_images().is_empty()) {
             return (Vec::new(), 0.);
         }
         let photos: Vec<_> = items
@@ -458,7 +458,10 @@ impl Chat {
             return;
         }
         for (index, row) in self.transcript.rows.iter().enumerate() {
-            if self.transcript.items[row.items.clone()]
+            let Some(range) = row.gallery_range() else {
+                continue;
+            };
+            if self.transcript.items[range]
                 .iter()
                 .flat_map(Item::read_images)
                 .any(|r| ids.contains(&r.id))

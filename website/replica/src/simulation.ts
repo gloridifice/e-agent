@@ -22,11 +22,18 @@ export type Activity = {
   image?: string
   thinking?: boolean
   timing?: 'Running' | { Finished: number }
+  startedAt?: number
+  trace?: {
+    operation: 'command' | 'edit' | 'read' | 'search' | 'custom'
+    position: number
+    startMs: number
+    failed: boolean
+  }
 }
 export type Diagnostic = { text: string; code?: string }
 export type Item =
   | { User: string }
-  | { Thinking: string }
+  | { Thinking: string | { text: string; timing: Activity['timing']; startedAt?: number } }
   | { Tool: Activity }
   | { Failure: Diagnostic }
   | { Answer: string | { text: string; completed?: string } }
@@ -34,10 +41,12 @@ export type Fixture = {
   id: string
   cwd: string
   title: string
-  gallery?: boolean
+  gallery?: boolean | 'staged'
   context?: string
   route: { backend: Agent; model: null | { model: string; reasoning_effort?: string } }
   items?: Item[]
+  samplePreview?: number
+  started?: number
   status?: 'Working' | 'Blocked' | 'Idle' | 'Unread'
   worktree_count?: number
   children?: {
@@ -109,12 +118,13 @@ export interface Session extends SessionState {
   items: Item[]
   preview: number
 }
-export const activity = (item: Item): Activity | undefined =>
-  'Tool' in item
-    ? item.Tool
-    : 'Thinking' in item
-      ? { label: '', detail: item.Thinking, thinking: true }
-      : undefined
+export function activity(item: Item): Activity | undefined {
+  if ('Tool' in item) return item.Tool
+  if (!('Thinking' in item)) return
+  const thought = item.Thinking
+  if (typeof thought === 'string') return { label: '', detail: thought, thinking: true }
+  return { label: '', detail: thought.text, thinking: true, timing: thought.timing, startedAt: thought.startedAt }
+}
 export const busy = (s: Session) => s.status === 'Working' || !!s.children?.length
 export const stopChild = (s: Session, id: string) => ({ tasks: s.tasks?.filter((task) => task !== id) })
 
@@ -147,9 +157,9 @@ function gallery(input: string, t: Translate, showImages: boolean): Item[] {
   ]
 }
 // Keep user input and stream progress independent of the displayed language.
-export function localizedRows(rows: SessionState[], language: Language): Session[] {
+export function localizedRows(rows: SessionState[], language: Language, samples = fixtures[language]): Session[] {
   const t = translate(language)
-  const examples = new Map(fixtures[language].map((row) => [row.id, row]))
+  const examples = new Map(samples.map((row) => [row.id, row]))
   return rows.map((s) => {
     const example = examples.get(s.id)
     const items: Item[] = (example?.items ?? []).map((item) =>
@@ -162,8 +172,11 @@ export function localizedRows(rows: SessionState[], language: Language): Session
       items.push({ User: t('showIllustrations') }, ...gallery('6', t, lastUnload < 0))
     for (const [index, turn] of s.turns.entries()) {
       items.push({ User: turn.input })
-      if (s.gallery) items.push(...gallery(turn.input, t, index > lastUnload))
-      else {
+      if (s.gallery) {
+        const result = gallery(turn.input, t, index > lastUnload)
+        if (s.pending && index === s.turns.length - 1) result.pop()
+        items.push(...result)
+      } else {
         const text = reply.slice(0, turn.chunks).map(t).join('')
         items.push({ Answer: { text, completed: turn.completed } })
       }
@@ -189,20 +202,27 @@ function session(row: Omit<Fixture, 'title'>, now: number): SessionState {
     gallery: row.gallery,
     tasks: row.children?.map((child) => child.task),
     turns: [],
-    started: now,
+    started: row.started ?? now,
     agent: row.route.backend,
     model: row.route.model?.model,
     effort: row.route.model?.reasoning_effort,
     draft: '',
     settled: false,
+    samplePreview: row.samplePreview,
+    preview: row.samplePreview,
     hidden: false,
     fraction: 0.4,
   }
 }
-export function initial({ language, showDiff }: { language: Language; showDiff: boolean }) {
-  const examples = fixtures[language]
+export function initial({ language, showDiff, initialTabs, samples }: {
+  language: Language
+  showDiff: boolean
+  initialTabs?: string[]
+  samples?: Fixture[]
+}) {
+  const examples = samples ?? fixtures[language]
   const rows = examples.map((row) => session(row, Date.now()))
-  const tabs = rows.slice(0, 2).map((s) => s.id)
+  const tabs = initialTabs ?? rows.slice(0, 2).map((s) => s.id)
   if (showDiff) {
     for (const [i, row] of rows.entries()) {
       const index = examples[i].items?.findIndex(
@@ -213,7 +233,7 @@ export function initial({ language, showDiff }: { language: Language; showDiff: 
       return { rows, tabs: [row.id, ...tabs.filter((id) => id !== row.id)], active: row.id }
     }
   }
-  return { rows, tabs, active: rows[0].id }
+  return { rows, tabs, active: tabs[0] }
 }
 type Workspace = ReturnType<typeof initial>
 export type Action =
@@ -229,7 +249,11 @@ function send(s: SessionState, now: number): SessionState {
   if (!input || s.status === 'Working' || s.status === 'Blocked') return s
   const turns = [...s.turns, { input, chunks: 0 }]
   const next = { ...s, turns, draft: '', started: now }
-  if (s.gallery) return { ...next, preview: undefined }
+  if (s.gallery) {
+    const images = { ...next, preview: undefined }
+    if (s.gallery !== 'staged' || !/^[1-6]$/.test(input)) return images
+    return { ...images, status: 'Working', pending: true }
+  }
   return { ...next, status: 'Working', pending: true }
 }
 

@@ -12,8 +12,8 @@ use std::{path::PathBuf, sync::Arc};
 
 pub const MAX_OPEN_SESSIONS: usize = 64;
 pub use e_client::conversation::{
-    Answer, Item, Queued, ReadImage, Section, Snapshot, Status, ToolDetail, ToolTiming,
-    TranscriptOrigin, status, transcript,
+    ActivityTiming, Answer, Item, Queued, ReadImage, Section, Snapshot, Status, Thought,
+    ToolDetail, TranscriptOrigin, status, transcript,
 };
 
 pub type Key = u64;

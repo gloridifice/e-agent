@@ -108,6 +108,8 @@ Settings → General → Mask sensitive previews controls [protected tool previe
 
 Settings → Appearance → Activity display switches tool and thinking groups in all desktop conversations, including loaded history, between Standard and Compact immediately. Desktop state saves `compact_tool_calls` on normal shutdown. A missing or false value selects Standard.
 
+In Standard, Show activity icons switches the leading markers immediately. Desktop saves `show_activity_icons` independently on normal shutdown. The default is enabled, including for existing layouts without this field. Compact always shows type icons.
+
 Settings → Appearance → Show keyboard shortcut hints controls the [window hint row](presentation.md#native-desktop-workspace). It takes effect immediately. Desktop state saves `show_key_hints` on normal shutdown; a missing value means enabled. Menu shortcuts remain visible independently.
 
 In Settings > Appearance, select Ferra, Dark or Light. The desktop saves `theme` (`ferra`, `dark` or `light`) in its [desktop state](#desktop-state) and applies the choice immediately. Missing or unknown names select Ferra. Live and demo state keep separate choices. The terminal theme is unaffected.
@@ -237,7 +239,9 @@ Desktop writes bounded JSON atomically on orderly close and when hiding a conver
 
 The private SQLite store records a bounded usage summary and call descriptions with a settled delivery in the same transaction. The record belongs to that conversation, binding and run, and keeps the project identity at execution. Branch prefixes copy transcript context, not usage rows. Deleted or delegated conversations do not appear in usage queries. Independently admitted conversations own their own rows. Migration does not reconstruct older measurements.
 
-Usage records store numeric observations, confirmed model identities, safe tool names and outcomes, not copies of user or model messages, attachments, tool arguments, output, or subscription data. A conversation-detail query may include a short excerpt from the corresponding saved user record. Range queries do not read per-turn excerpts or call bodies. They use the same saved or inferred conversation title as the history list, bounded for display. Each read uses a finite ledger watermark and bounded pages, separate from transcript paging.
+Usage records store numeric observations, confirmed model identities, safe tool names and outcomes, not copies of user or model messages, attachments, tool arguments, output, or subscription data. A conversation-detail query may include a short excerpt from the corresponding saved user record. Range queries do not read per-turn excerpts or call bodies. They use the same saved or inferred conversation title as the history list, bounded for display. Statistics queries use a finite ledger watermark and bounded pages, separate from transcript paging.
+
+For local history, Desktop can recover individual tool durations from the existing usage intervals. Match only records from the same conversation, binding and run. Match completion order to recorded outcomes and operations, leaving ambiguous or incomplete matches untimed. This read never loads tool payloads, adds a stored aggregate or queries local data for a remote session.
 
 ## Execution history
 

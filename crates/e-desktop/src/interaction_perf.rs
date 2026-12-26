@@ -1,7 +1,9 @@
 //! Opt-in CPU-side interaction workload. See doco/guides/performance.md.
 use crate::{
     desktop::{Desktop, Startup},
-    port::{Command, Event, Item, Session, ToolTiming, TranscriptOrigin, transcript::Publisher},
+    port::{
+        ActivityTiming, Command, Event, Item, Session, TranscriptOrigin, transcript::Publisher,
+    },
     ui::Menu,
 };
 use e_runtime::{BackendId, shared_session::Route, transcript_key::Scope};
@@ -252,7 +254,7 @@ fn history() -> Vec<Item> {
                 label: format!("{verb} {path}"),
                 detail: path.into(),
                 snapshot: None,
-                timing: ToolTiming::Unknown,
+                timing: ActivityTiming::Unknown,
             });
         }
         items.push(Item::Answer(format!("**Batch {turn}** completed. The layout keeps its selection.\n\n- Validate the settings interactions.\n- Inspect `activity_row` and the retained viewport.\n\n```rust\nfn example() {{ let value = {turn}; }}\n```\n").into()));

@@ -1655,7 +1655,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 continue;
             }
             assert!(
-                matches!(items, [Item::Thinking(reason), Item::Answer(_)] if reason == "thinking")
+                matches!(items, [Item::Thinking(reason), Item::Answer(_)] if reason.text == "thinking")
             );
             break;
         }

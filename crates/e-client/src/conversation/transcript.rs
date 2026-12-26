@@ -423,8 +423,8 @@ impl Index {
             match patch.content {
                 Content::Replace(item) => items[patch.at] = *item,
                 Content::Suffix(text) => {
-                    let (Item::Answer(super::Answer { text: body, .. }) | Item::Thinking(body)) =
-                        &mut items[patch.at]
+                    let (Item::Answer(super::Answer { text: body, .. })
+                    | Item::Thinking(super::Thought { text: body, .. })) = &mut items[patch.at]
                     else {
                         unreachable!()
                     };

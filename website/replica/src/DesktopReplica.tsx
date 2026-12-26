@@ -8,6 +8,7 @@ import {
   useMemo,
   type CSSProperties,
   type MouseEvent,
+  type ReactNode,
 } from 'react'
 import {
   Check,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react'
 import * as themes from 'desktop:themes'
 import logo from '../../../readme/logo.png'
-import { initial, localizedRows, update, models, type Agent, type Session } from './simulation'
+import { initial, localizedRows, update, models, type Agent, type Fixture, type Session } from './simulation'
 import { languages, languageNames, translate, type Language } from './i18n'
 import { Palette } from './RichText'
 import { AgentIcon, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
@@ -33,7 +34,7 @@ import { SessionRow } from './SessionRow'
 import { Conversation } from './Conversation'
 import './desktop.css'
 
-function themeStyle(preset: keyof typeof themes) {
+export function themeStyle(preset: keyof typeof themes) {
   const { colors, radius } = themes[preset]
   return Object.fromEntries([
     ...Object.entries(colors).map(([k, v]) => [`--${k}`, v]),
@@ -48,6 +49,9 @@ export function DesktopReplica({
   maskPreviews,
   onMaskChange,
   showDiff = false,
+  initialTabs,
+  samples,
+  toolbar,
   launch,
 }: {
   theme: keyof typeof themes
@@ -57,12 +61,15 @@ export function DesktopReplica({
   maskPreviews: boolean
   onMaskChange: (enabled: boolean) => void
   showDiff?: boolean
+  initialTabs?: string[]
+  samples?: Fixture[]
+  toolbar?: (current: Session | undefined, change: (patch: Partial<Session>) => void) => ReactNode
   launch?: { session?: string; image?: string }
 }) {
   const t = useMemo(() => translate(lang), [lang])
-  const [state, dispatch] = useReducer(update, { language: lang, showDiff }, initial)
+  const [state, dispatch] = useReducer(update, { language: lang, showDiff, initialTabs, samples }, initial)
   const { tabs, active } = state
-  const rows = useMemo(() => localizedRows(state.rows, lang), [state.rows, lang])
+  const rows = useMemo(() => localizedRows(state.rows, lang, samples), [state.rows, lang, samples])
   const current = rows.find((s) => s.id === active)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
@@ -304,6 +311,7 @@ export function DesktopReplica({
   return (
     <Locale.Provider value={t}>
       <Palette.Provider value={theme}>
+        {toolbar?.(current, change)}
         <div
           ref={root}
           className="e-replica"

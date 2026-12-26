@@ -1,13 +1,18 @@
 import { useRef, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { activity, protectedDetail, type Item, type Activity } from './simulation'
-import { CopyButton, useText, useWidth } from './controls'
+import { Clock, CopyButton, duration, useText, useWidth } from './controls'
 
-interface Call {
+export interface Call {
   index: number
   value: Activity
 }
 const isFile = (a: Activity) => /^(read|edit|读取|编辑)\s/i.test(a.label)
+function sameRow(a: Activity, b: Activity) {
+  if (a.image || b.image) return !!a.image && !!b.image
+  return isFile(a) && isFile(b)
+}
+
 export function groups(items: Item[]) {
   const result: ({ index: number; message: Item } | { index: number; rows: Call[][]; closed: boolean })[] = []
   for (let i = 0; i < items.length;) {
@@ -22,7 +27,7 @@ export function groups(items: Item[]) {
       const value = activity(items[i])
       if (!value) break
       const last = rows.at(-1)
-      if (last && isFile(value) && isFile(last[0].value)) last.push({ index: i, value })
+      if (last && sameRow(last[0].value, value)) last.push({ index: i, value })
       else rows.push([{ index: i, value }])
     }
     result.push({ index, rows, closed: i < items.length && 'Answer' in items[i] })
@@ -40,14 +45,19 @@ export function Label({ value }: { value: Activity }) {
     </>
   )
 }
-function Gallery({ photos, zoom }: { photos: Activity[]; zoom: (src: string) => void }) {
+export function ActivityGallery({ calls, zoom }: { calls: Call[]; zoom: (src: string) => void }) {
+  const photos = calls.filter(c => c.value.image)
+  return photos.length ? <Gallery photos={photos} zoom={zoom} /> : null
+}
+
+function Gallery({ photos, zoom }: { photos: Call[]; zoom: (src: string) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const width = useWidth(ref)
   const [ratios, setRatios] = useState<Record<string, number>>({})
   const count = Math.min(photos.length, Math.max(1, Math.round((width + 6) / 226)))
   const col = Math.min(480, (width + 6) / count - 6)
   const heights = Array<number>(count).fill(0)
-  const tiles = photos.map(({ image, detail }) => {
+  const tiles = photos.map(({ index, value: { image, detail } }) => {
     const ratio = ratios[image!] ?? 1
     const top = Math.min(...heights),
       slot = heights.indexOf(top),
@@ -55,7 +65,7 @@ function Gallery({ photos, zoom }: { photos: Activity[]; zoom: (src: string) => 
       height = w * ratio
     heights[slot] += height + 6
     return (
-      <div key={image} style={{ left: slot * (col + 6), top, width: w, height }}>
+      <div key={index} style={{ left: slot * (col + 6), top, width: w, height }}>
         <button onClick={() => zoom(image!)}>
           <img
             src={image}
@@ -76,6 +86,45 @@ function Gallery({ photos, zoom }: { photos: Activity[]; zoom: (src: string) => 
     </div>
   )
 }
+export function CallRow({ row, selected, pick, marker = true }: {
+  row: Call[]
+  selected: number
+  pick: (index: number, expand: boolean) => void
+  marker?: boolean
+}) {
+  const t = useText()
+  const running = row.some(c => c.value.timing === 'Running')
+  const timing = row[0].value.timing
+  return (
+    <div className={'calls' + (row.length === 1 ? ' single' : '')}>
+      {row.map(({ value, index }, n) => (
+        <button
+          key={index}
+          title={value.label.replace(protectedDetail, t('protectedDetail')) || value.detail}
+          className={index === selected ? 'selected' : ''}
+          data-position={value.trace?.position}
+          data-failed={value.trace?.failed || undefined}
+          data-running={value.timing === 'Running' || undefined}
+          onClick={(e) => pick(index, e.detail === 2)}
+        >
+          {marker && n === 0 && (running ? <LoaderCircle className="spin" size={12} /> : <i>•</i>)}
+          <span>
+            <Label value={value} />
+            {n < row.length - 1 ? ';' : ''}
+          </span>
+          {!marker && value.timing === 'Running' && (
+            value.startedAt === undefined ? <time>{t('running')}</time> :
+              <Clock key={value.startedAt} start={value.startedAt} label={t('running')} />
+          )}
+          {row.length === 1 && !isFile(value) && timing && timing !== 'Running' && (
+            <time>{marker ? (timing.Finished / 1000).toFixed(1) + 's' : duration(timing.Finished)}</time>
+          )}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Activities({
   rows,
   closed,
@@ -98,9 +147,6 @@ export function Activities({
       {rows.map((row, i) => {
         if (fold && !expanded && i > 3 && i < rows.length - 3) return null
         const appear = !fold || expanded || i !== 3
-        const photos = row.map((c) => c.value).filter((v) => v.image)
-        const running = row.some((c) => c.value.timing === 'Running')
-        const timing = row[0].value.timing
         return (
           <div key={row[0].index}>
             {fold && i === 3 && (
@@ -109,27 +155,9 @@ export function Activities({
               </button>
             )}
             {appear && (
-              <div className={'calls' + (row.length === 1 ? ' single' : '')}>
-                {row.map(({ value, index }, n) => (
-                  <button
-                    key={index}
-                    title={value.label.replace(protectedDetail, t('protectedDetail')) || value.detail}
-                    className={index === selected ? 'selected' : ''}
-                    onClick={(e) => pick(index, e.detail === 2)}
-                  >
-                    {n === 0 && (running ? <LoaderCircle className="spin" size={12} /> : <i>•</i>)}
-                    <span>
-                      <Label value={value} />
-                      {n < row.length - 1 ? ';' : ''}
-                    </span>
-                    {row.length === 1 && !isFile(value) && timing && timing !== 'Running' && (
-                      <time>{(timing.Finished / 1000).toFixed(1)}s</time>
-                    )}
-                  </button>
-                ))}
-              </div>
+              <CallRow row={row} selected={selected} pick={pick} />
             )}
-            {appear && photos.length > 0 && <Gallery photos={photos} zoom={zoom} />}
+            {appear && <ActivityGallery calls={row} zoom={zoom} />}
           </div>
         )
       })}

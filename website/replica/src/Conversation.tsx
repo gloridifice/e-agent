@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import {
+  createContext, useContext, useLayoutEffect, useRef, useState,
+  type ComponentProps, type ComponentType, type MouseEvent,
+} from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -17,6 +20,18 @@ import { activity, protectedDetail, stopChild, type Activity, type Session } fro
 import { Answer, Source } from './RichText'
 import { Failure } from './Failure'
 import './conversation.css'
+
+export type ActivityProps = ComponentProps<typeof Activities> & {
+  started: number
+  previewOpen: boolean
+  samplePreview?: number
+}
+export const ActivityView = createContext<ComponentType<ActivityProps>>(Activities)
+export const TraceView = createContext<ComponentType<{
+  value: Activity
+  zoom: (url: string) => void
+  close: () => void
+}> | null>(null)
 
 interface Props {
   row: Session
@@ -158,6 +173,8 @@ function Preview({ selected, mask, children }: { selected: Activity; mask: boole
 }
 
 export function Conversation(props: Props) {
+  const ActivityList = useContext(ActivityView)
+  const Trace = useContext(TraceView)
   const { row: s, change, zoom, full, setFull, scrolls } = props
   const t = useText()
   const body = useRef<HTMLDivElement>(null),
@@ -165,6 +182,7 @@ export function Conversation(props: Props) {
   const width = useWidth(body)
   const [back, setBack] = useState(false)
   const selected = s.items[s.preview] && activity(s.items[s.preview])
+  const samplePreview = s.gallery ? s.preview : s.samplePreview
   const narrow = width < 520
   const expanded = !!selected && !s.hidden && full
   const previewWidth =
@@ -207,8 +225,11 @@ export function Conversation(props: Props) {
             {groups(s.items).map((group) => {
               if ('rows' in group)
                 return (
-                  <Activities
+                  <ActivityList
                     key={group.index}
+                    started={s.started}
+                    previewOpen={previewWidth > 0}
+                    samplePreview={s.turns.length ? undefined : samplePreview}
                     rows={group.rows}
                     closed={group.closed}
                     selected={s.preview}
@@ -286,24 +307,28 @@ export function Conversation(props: Props) {
       )}
       {selected && previewWidth > 0 && (
         <section className="preview" style={{ width: previewWidth }}>
-          <Preview
-            key={`${s.preview}:${props.maskPreviews}`}
-            selected={selected}
-            mask={props.maskPreviews}
-          >
-            <button
-              className="icon"
-              title={expanded ? t('restore') : t('maximize')}
-              onClick={() => (narrow ? toggle() : setFull(!full))}
+          {Trace && (selected.trace || selected.image) ? (
+            <Trace key={s.preview} value={selected} close={toggle} zoom={zoom} />
+          ) : (
+            <Preview
+              key={`${s.preview}:${props.maskPreviews}`}
+              selected={selected}
+              mask={props.maskPreviews}
             >
-              {expanded ? <Minimize /> : <Maximize />}
-            </button>
-            {narrow && (
-              <button className="icon" title={t('close')} onClick={toggle}>
-                <X />
+              <button
+                className="icon"
+                title={expanded ? t('restore') : t('maximize')}
+                onClick={() => (narrow ? toggle() : setFull(!full))}
+              >
+                {expanded ? <Minimize /> : <Maximize />}
               </button>
-            )}
-          </Preview>
+              {narrow && (
+                <button className="icon" title={t('close')} onClick={toggle}>
+                  <X />
+                </button>
+              )}
+            </Preview>
+          )}
         </section>
       )}
     </div>

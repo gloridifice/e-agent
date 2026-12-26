@@ -12,8 +12,8 @@ use e_runtime::{
         ActivityState, TimelineFact, TimelineRecord, ToolActivity, ToolReference,
     },
     shared_session::{
-        BtwExchange, BtwState, HistoryEntry, HistoryFact, Submission, SubmissionPhase,
-        SubmissionProgress, TaskReturn, ToolFacts, ToolStatus,
+        BtwExchange, BtwState, ChildTaskStatus, HistoryEntry, HistoryFact, Submission,
+        SubmissionPhase, SubmissionProgress, TaskReturn, ToolFacts, ToolStatus,
     },
     tool_snapshot::ToolSnapshot,
     transcript_key::{RowKey, Scope},
@@ -24,7 +24,7 @@ use super::{
     status::{Phase, Status},
     tool,
     transcript::{Batch, Publisher},
-    Answer, Item, Presentation, Queued, Section, Snapshot, ToolDetail, ToolTiming,
+    ActivityTiming, Answer, Item, Presentation, Queued, Section, Snapshot, Thought, ToolDetail,
     TranscriptOrigin,
 };
 
@@ -94,6 +94,7 @@ pub struct Transcript {
     turn: bool,
     cancellation: Option<Cancellation>,
     pending_answer: bool,
+    thinking: Option<RowKey>,
     tool_failure: Option<(ActivityState, String)>,
     pub result: crate::conversation::Status,
     pub replaying: bool,
@@ -150,15 +151,21 @@ fn history_tool(
             raw,
             ..Default::default()
         },
-        timing: ToolTiming::Unknown,
+        timing: ActivityTiming::Unknown,
         snapshot,
     }
 }
 
-fn callback_result(row: TaskReturn) -> Item {
+fn callback_result(row: TaskReturn, tasks: &[ChildTaskStatus]) -> Item {
+    // Visitor callbacks omit log paths. Use the live task identity before eviction.
+    let command = tasks
+        .iter()
+        .find(|task| task.task == row.task)
+        .map_or_else(|| row.command_log.is_some(), |task| task.command);
     Item::ChildResult {
         task: Some(row.task),
         batch: row.batch,
+        command,
         command_log: row.command_log,
         label: row.label,
         succeeded: row.succeeded,
@@ -255,6 +262,15 @@ impl Transcript {
     }
 
     pub fn history(&mut self, entries: Vec<HistoryEntry>, has_older: bool) {
+        self.history_with_durations(entries, has_older, |_| None);
+    }
+
+    pub fn history_with_durations(
+        &mut self,
+        entries: Vec<HistoryEntry>,
+        has_older: bool,
+        duration: impl Fn(u64) -> Option<Duration>,
+    ) {
         self.origin = TranscriptOrigin::History;
         self.has_older = has_older && !self.clipped;
         for entry in entries.into_iter().rev() {
@@ -265,7 +281,7 @@ impl Transcript {
                         self.rows.push_front(Row::new(
                             self.scope.local(),
                             Id::Fixed,
-                            callback_result(row),
+                            callback_result(row, &[]),
                         ));
                     }
                     continue;
@@ -289,6 +305,12 @@ impl Transcript {
                 } => history_tool(tool, summary, facts, self.snapshot(snapshot)),
                 HistoryFact::Notice(text) => Item::Notice(text),
             };
+            if !self.remote
+                && let Item::Tool { timing, .. } = &mut item
+                && let Some(elapsed) = duration(entry.sequence)
+            {
+                *timing = ActivityTiming::Finished(elapsed);
+            }
             if self.remote
                 && let Item::Tool { detail, .. } = &mut item
             {
@@ -393,7 +415,7 @@ impl Transcript {
                     } => name.len() + message.len() + original.len(),
                     Item::User(t)
                     | Item::Answer(Answer { text: t, .. })
-                    | Item::Thinking(t)
+                    | Item::Thinking(Thought { text: t, .. })
                     | Item::Notice(t)
                     | Item::Progress(t)
                     | Item::TurnOutcome(t) => t.len(),
@@ -533,7 +555,37 @@ impl Transcript {
         self.response = ResponsePhase::Idle;
     }
 
+    fn start_thought(&mut self, turn: Option<u64>, step: Option<u64>) {
+        let Some(at) = self.locate(&Id::Stream(turn, step, true)) else {
+            return;
+        };
+        if self.thinking.as_ref() == Some(&self.rows[at].key) {
+            return;
+        }
+        let now = Instant::now();
+        self.finish_thought(now);
+        let row = &mut self.rows[at];
+        if let Item::Thinking(thought) = row.change() {
+            thought.timing = ActivityTiming::Running(now);
+            self.thinking = Some(row.key.clone());
+        }
+    }
+
+    fn finish_thought(&mut self, now: Instant) {
+        let Some(key) = self.thinking.take() else {
+            return;
+        };
+        if let Some(row) = self.rows.iter_mut().rev().find(|row| row.key == key)
+            && let Item::Thinking(thought) = row.change()
+            && let ActivityTiming::Running(start) = thought.timing
+        {
+            thought.timing = ActivityTiming::Finished(now.saturating_duration_since(start));
+            self.dirty();
+        }
+    }
+
     fn finish_step(&mut self) {
+        self.finish_thought(Instant::now());
         let mut changed = self.response.available();
         if std::mem::take(&mut self.pending_answer)
             && let Some(row) = self.rows.iter_mut().rev().find(|row| {
@@ -561,7 +613,7 @@ impl Transcript {
             if matches!(&row.item, Item::Tool { timing, .. } if timing.active())
                 && let Item::Tool { timing, .. } = row.change()
             {
-                *timing = ToolTiming::Unknown;
+                *timing = ActivityTiming::Unknown;
                 changed = true;
             }
             // A retry outcome can follow TurnEnd. Keep its identity for that update.
@@ -613,7 +665,7 @@ impl Transcript {
         self.dirty();
     }
 
-    pub fn callback(&mut self, results: Vec<TaskReturn>) {
+    pub fn callback(&mut self, results: Vec<TaskReturn>, tasks: &[ChildTaskStatus]) {
         if results.is_empty() {
             return;
         }
@@ -625,7 +677,7 @@ impl Transcript {
             };
         }
         for row in results {
-            self.fixed(callback_result(row));
+            self.fixed(callback_result(row, tasks));
         }
         self.dirty();
     }
@@ -804,6 +856,9 @@ impl Transcript {
         if let Some(index) = self.locate(&id) {
             let row = &mut self.rows[index];
             let old = row.change();
+            if let (Item::Thinking(previous), Item::Thinking(next)) = (&*old, &mut item) {
+                next.timing = previous.timing;
+            }
             if let (
                 Item::Tool {
                     snapshot: kept,
@@ -821,7 +876,7 @@ impl Transcript {
                     && (!previous.active()
                         || matches!(
                             (*previous, *timing),
-                            (ToolTiming::Preparing, ToolTiming::Running(_))
+                            (ActivityTiming::Preparing, ActivityTiming::Running(_))
                         ))
                 {
                     self.response.tool_started();
@@ -829,11 +884,11 @@ impl Transcript {
                 if new.is_none() {
                     *new = kept.take();
                 }
-                if let ToolTiming::Running(start) = *previous {
+                if let ActivityTiming::Running(start) = *previous {
                     if timing.active() {
                         *timing = *previous;
                     } else if !self.restoring {
-                        *timing = ToolTiming::Finished(start.elapsed());
+                        *timing = ActivityTiming::Finished(start.elapsed());
                     }
                 }
             }
@@ -863,8 +918,8 @@ impl Transcript {
         if !done
             && let Some(index) = self.locate(&id)
             && self.rows[index].correlation == id
-            && let Item::Answer(Answer { text: body, .. }) | Item::Thinking(body) =
-                self.rows[index].change()
+            && let Item::Answer(Answer { text: body, .. })
+            | Item::Thinking(Thought { text: body, .. }) = self.rows[index].change()
         {
             body.push_str(&text);
             return;
@@ -878,7 +933,7 @@ impl Transcript {
         self.put(
             id,
             if thinking {
-                Item::Thinking(text)
+                Item::Thinking(text.into())
             } else if done {
                 Item::Answer(Answer {
                     saved_sequence,
@@ -893,8 +948,10 @@ impl Transcript {
 
     fn call(&mut self, tool: ToolActivity) {
         let timing = match tool.state {
-            ActivityState::Running | ActivityState::Waiting => ToolTiming::Running(Instant::now()),
-            _ => ToolTiming::Unknown,
+            ActivityState::Running | ActivityState::Waiting => {
+                ActivityTiming::Running(Instant::now())
+            }
+            _ => ActivityTiming::Unknown,
         };
         let mut detail = tool::call(&tool, self.presentation.translate);
         let status = tool_status(tool.state);
@@ -962,7 +1019,7 @@ impl Transcript {
         let mut missing = Item::Tool {
             label: tr("工具", "Tool").into(),
             detail: ToolDetail::default(),
-            timing: ToolTiming::Unknown,
+            timing: ActivityTiming::Unknown,
             snapshot: None,
         };
         let index = self.locate(&key);
@@ -989,7 +1046,7 @@ impl Transcript {
                     None if self.restoring => None,
                     None => timing.elapsed(),
                 };
-                *timing = duration.map_or(ToolTiming::Unknown, ToolTiming::Finished);
+                *timing = duration.map_or(ActivityTiming::Unknown, ActivityTiming::Finished);
             }
             detail.restored = false;
             detail.facts.status = tool_status(state);
@@ -1077,14 +1134,14 @@ impl Transcript {
                     .rev()
                     .find(|(_, row)| row.correlation == id)
                     .and_then(|(index, row)| match &row.item {
-                        Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)
-                            if !body.trim().is_empty() =>
-                        {
-                            match self.pending_append {
-                                Some((old, start)) => (old == index).then_some((index, start)),
-                                None => Some((index, body.len())),
-                            }
-                        }
+                        Item::Answer(Answer { text: body, .. })
+                        | Item::Thinking(Thought {
+                            text: body,
+                            timing: ActivityTiming::Running(_),
+                        }) if !body.trim().is_empty() => match self.pending_append {
+                            Some((old, start)) => (old == index).then_some((index, start)),
+                            None => Some((index, body.len())),
+                        },
                         _ => None,
                     })
             }
@@ -1114,7 +1171,7 @@ impl Transcript {
 
     fn take_append(&mut self) -> Option<(usize, String)> {
         let (index, start) = self.pending_append.take()?;
-        let (Item::Answer(Answer { text: body, .. }) | Item::Thinking(body)) =
+        let (Item::Answer(Answer { text: body, .. }) | Item::Thinking(Thought { text: body, .. })) =
             &self.rows.get(index)?.item
         else {
             return None;
@@ -1150,6 +1207,16 @@ impl Transcript {
         }
         let before = self.response;
         self.response.observe(&fact);
+        if matches!(
+            &fact,
+            AssistantMessage { .. }
+                | RetryScheduled { .. }
+                | RetryStarted { .. }
+                | RetryProgress { .. }
+        ) || matches!(&fact, AssistantChunk { text, .. } if !text.is_empty())
+        {
+            self.finish_thought(Instant::now());
+        }
         if self.response != before {
             self.dirty();
         }
@@ -1201,7 +1268,15 @@ impl Transcript {
                 step,
                 ..
             } => {
+                let streaming = self.response == ResponsePhase::Output
+                    && !self.restoring
+                    && !self.replaying
+                    && text.is_empty()
+                    && !reasoning.trim().is_empty();
                 self.assistant(turn, step, true, reasoning, false, None);
+                if streaming {
+                    self.start_thought(turn, step);
+                }
                 self.assistant(turn, step, false, text, false, None);
             }
             AssistantMessage {
@@ -1300,9 +1375,9 @@ impl Transcript {
                 Item::Tool {
                     snapshot: None,
                     timing: if matches!(state, ActivityState::Waiting | ActivityState::Running) {
-                        ToolTiming::Preparing
+                        ActivityTiming::Preparing
                     } else {
-                        ToolTiming::Unknown
+                        ActivityTiming::Unknown
                     },
                     label: name,
                     detail: format!(
@@ -1366,7 +1441,7 @@ impl Transcript {
                     snapshot: None,
                     label: name,
                     detail: args.unwrap_or_default().into(),
-                    timing: ToolTiming::Running(Instant::now()),
+                    timing: ActivityTiming::Running(Instant::now()),
                 },
                 false,
             ),
@@ -1551,6 +1626,10 @@ impl Transcript {
             ModeChanged { mode } | SessionState { state: mode } => self.notice(mode),
             _ => {}
         }
+        if self.thinking.is_some() && (self.response != ResponsePhase::Output || self.compacting())
+        {
+            self.finish_thought(Instant::now());
+        }
     }
 }
 
@@ -1571,6 +1650,49 @@ mod tests {
     use super::*;
     fn tr(_: &'static str, en: &'static str) -> &'static str {
         en
+    }
+
+    #[test]
+    fn callback_kind_follows_task_identity_even_without_a_log() {
+        let task = |id: &str, command| ChildTaskStatus {
+            task: id.into(),
+            label: "Task".into(),
+            backend: e_runtime::BackendId::Pi,
+            model: None,
+            command_log: None,
+            worktree_branch: None,
+            started_unix_ms: 1,
+            retrying: false,
+            command,
+            finished_unix_ms: Some(2),
+        };
+        let tasks = [task("agent", false), task("command", true)];
+        let result = |id: &str, command_log| TaskReturn {
+            task: id.into(),
+            batch: Some("batch".into()),
+            label: "Task".into(),
+            succeeded: true,
+            first_line: None,
+            command_log,
+        };
+        let mut transcript = Transcript::default();
+        transcript.callback(vec![result("command", None), result("agent", None)], &tasks);
+        assert!(matches!(
+            transcript.rows[0].item,
+            Item::ChildResult {
+                command: true,
+                command_log: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            transcript.rows[1].item,
+            Item::ChildResult { command: false, .. }
+        ));
+        assert!(matches!(
+            callback_result(result("history", Some("test.log".into())), &[]),
+            Item::ChildResult { command: true, .. }
+        ));
     }
 
     #[test]
@@ -1951,7 +2073,7 @@ mod tests {
         assert!(matches!(
             &view[53],
             Item::Tool {
-                timing: ToolTiming::Finished(_),
+                timing: ActivityTiming::Finished(_),
                 ..
             }
         ));
@@ -2065,11 +2187,11 @@ mod tests {
             t.items().as_slice(),
             [
                 Item::Tool {
-                    timing: ToolTiming::Running(_),
+                    timing: ActivityTiming::Running(_),
                     ..
                 },
                 Item::Tool {
-                    timing: ToolTiming::Finished(_),
+                    timing: ActivityTiming::Finished(_),
                     ..
                 }
             ]
@@ -2112,6 +2234,139 @@ mod tests {
         assert!(
             matches!(transcript.items().as_slice(), [Item::Notice(text)] if text == "Extension ready")
         );
+    }
+
+    #[test]
+    fn streaming_thought_follows_live_chunks_and_stops_at_the_next_action() {
+        use super::super::{Applied, Index};
+        use TimelineFact::*;
+        let chunk = |text: &str, reasoning: &str| TimelineRecord {
+            sequence: None,
+            time_ms: None,
+            surface: None,
+            source_sequences: vec![],
+            fact: AssistantChunk {
+                text: text.into(),
+                reasoning: reasoning.into(),
+                turn: Some(1),
+                step: Some(0),
+                usage: None,
+            },
+        };
+        let mut t = Transcript::default();
+        let mut index = Index::default();
+        let mut items = Vec::new();
+        t.fact(TurnStart);
+        t.append(chunk("", "first"));
+        index.apply(&mut items, t.publish(false));
+        let Item::Thinking(Thought {
+            timing: ActivityTiming::Running(start),
+            ..
+        }) = items[0]
+        else {
+            panic!("live reasoning must start the clock");
+        };
+        assert!(!t.responding());
+        t.append(chunk("", " more"));
+        assert!(matches!(
+            index.apply(&mut items, t.publish(false)),
+            Applied::Suffix(0)
+        ));
+        assert!(
+            matches!(&items[0], Item::Thinking(t) if t.timing == ActivityTiming::Running(start))
+        );
+        t.fact(CommandStarted {
+            id: "a".into(),
+            name: "read".into(),
+            args: None,
+        });
+        index.apply(&mut items, t.publish(false));
+        assert!(matches!(
+            &items[0],
+            Item::Thinking(Thought {
+                timing: ActivityTiming::Finished(_),
+                ..
+            })
+        ));
+
+        for replaying in [true, false] {
+            let mut t = Transcript {
+                replaying,
+                ..Default::default()
+            };
+            let mut index = Index::default();
+            let mut items = Vec::new();
+            t.fact(TurnStart);
+            t.append(chunk("", "reason"));
+            index.apply(&mut items, t.publish(false));
+            assert_eq!(
+                items.iter().position(Item::is_streaming_thought),
+                (!replaying).then_some(0)
+            );
+            t.append(chunk("answer", ""));
+            index.apply(&mut items, t.publish(false));
+            assert_eq!(items.iter().position(Item::is_streaming_thought), None);
+        }
+    }
+
+    #[test]
+    fn completed_and_restored_reasoning_never_start_a_working_indicator() {
+        use super::super::Index;
+        use TimelineFact::*;
+        let mut t = Transcript::default();
+        let mut index = Index::default();
+        let mut items = Vec::new();
+        t.fact(TurnStart);
+        let chunk = || AssistantChunk {
+            text: String::new(),
+            reasoning: "plan".into(),
+            turn: Some(1),
+            step: Some(0),
+            usage: None,
+        };
+        t.restoring = true;
+        t.fact(chunk());
+        t.finish_restore();
+        index.apply(&mut items, t.publish(false));
+        assert!(matches!(&items[0], Item::Thinking(t) if t.timing == ActivityTiming::Unknown));
+        t.fact(chunk());
+        index.apply(&mut items, t.publish(false));
+        let Item::Thinking(Thought {
+            timing: ActivityTiming::Running(start),
+            ..
+        }) = items[0]
+        else {
+            panic!("live reasoning must start the clock");
+        };
+        let observed = Duration::from_millis(2460);
+        t.finish_thought(start + observed);
+        t.fact(AssistantMessage {
+            saved_sequence: None,
+            text: String::new(),
+            reasoning: "plan".into(),
+            turn: Some(1),
+            step: Some(0),
+            content: vec![],
+            usage: None,
+        });
+        index.apply(&mut items, t.publish(false));
+        assert!(
+            matches!(&items[0], Item::Thinking(t) if t.timing == ActivityTiming::Finished(observed))
+        );
+        assert_eq!(
+            serde_json::to_value(&items[0]).unwrap(),
+            serde_json::json!({"Thinking":"plan"})
+        );
+        t.fact(chunk());
+        t.idle();
+        index.apply(&mut items, t.publish(false));
+        assert!(matches!(
+            &items[0],
+            Item::Thinking(Thought {
+                timing: ActivityTiming::Finished(_),
+                ..
+            })
+        ));
     }
 
     #[test]

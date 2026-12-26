@@ -81,8 +81,12 @@ pub fn line(indent: Pixels, cx: &App) -> Div {
 }
 
 pub fn spinner(angle: f32, cx: &App) -> Div {
+    spinner_at_size(angle, 13., cx)
+}
+
+pub fn spinner_at_size(angle: f32, size: f32, cx: &App) -> Div {
     div().flex().items_center().justify_center().child(
-        glyph(Glyph::LoaderCircle, 13.)
+        glyph(Glyph::LoaderCircle, size)
             .rotate(Radians(angle))
             .text_color(rgb(crate::theme::colors(cx).warning)),
     )
@@ -96,12 +100,37 @@ pub fn elapsed(label: String, cx: &App) -> Div {
         .child(label)
 }
 
+pub struct ActivityLabel {
+    pub text: SharedString,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+impl ActivityLabel {
+    pub fn styled(self) -> StyledText {
+        let text = StyledText::new(self.text);
+        if self.highlights.is_empty() {
+            text
+        } else {
+            text.with_highlights(self.highlights)
+        }
+    }
+}
+
 pub fn skill_identity(
     name: &str,
     path: Option<&str>,
     colors: crate::theme::Colors,
     at: Rgba,
 ) -> StyledText {
+    skill_label(name, path, colors, at).styled()
+}
+
+pub fn skill_label(
+    name: &str,
+    path: Option<&str>,
+    colors: crate::theme::Colors,
+    at: Rgba,
+) -> ActivityLabel {
     const TAG: &str = "[skill] ";
     let foreground = |color: Rgba| HighlightStyle {
         color: Some(color.into()),
@@ -118,5 +147,8 @@ pub fn skill_identity(
         spans.push((start..text.len(), foreground(at)));
         text.push_str(path);
     }
-    StyledText::new(text).with_highlights(spans)
+    ActivityLabel {
+        text: text.into(),
+        highlights: spans,
+    }
 }

@@ -121,3 +121,37 @@ fn gallery_follows_successful_live_snapshot_calls_in_call_order() {
         .collect();
     assert_eq!(groups, [vec!["a.JPEG", "b.JPEG"], vec!["c.JPEG"]]);
 }
+
+#[test]
+fn history_time_stays_with_the_measured_call_when_prepending_pages() {
+    use crate::port::ActivityTiming;
+    use std::time::Duration;
+    let mut t = Transcript::default();
+    let record = |sequence| HistoryEntry {
+        sequence,
+        fact: HistoryFact::Tool {
+            tool: "bash".into(),
+            summary: String::new(),
+            facts: ToolFacts::default(),
+        },
+    };
+    t.history_with_durations(vec![record(9), record(10)], true, |seq| {
+        (seq == 9).then_some(Duration::from_millis(125))
+    });
+    t.history_with_durations(vec![record(5)], false, |_| Some(Duration::ZERO));
+    let times = items(&mut t)
+        .into_iter()
+        .map(|item| match item {
+            Item::Tool { timing, .. } => timing,
+            _ => panic!("unexpected history item"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        times,
+        [
+            ActivityTiming::Finished(Duration::ZERO),
+            ActivityTiming::Finished(Duration::from_millis(125)),
+            ActivityTiming::Unknown
+        ]
+    );
+}

@@ -79,7 +79,7 @@ pub struct Transcript {
     pub index: Index,
     pub rows: Vec<crate::content::Row>,
     pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
-    pub(super) expanded: HashMap<usize, bool>,
+    pub(super) expanded: HashSet<usize>,
     pub expanded_failures: std::collections::HashSet<usize>,
     pub sent_files: attachments::History,
     pub citation_replies: crate::ui::citations::VisibleReplies,
@@ -467,7 +467,8 @@ impl Transcript {
     pub(super) fn disconnected(&mut self) {
         self.timing_tools = false;
         for item in &mut self.items {
-            if let Item::Tool { timing, .. } = item
+            if let Item::Tool { timing, .. } | Item::Thinking(crate::port::Thought { timing, .. }) =
+                item
                 && timing.active()
             {
                 *timing = Default::default();
@@ -487,7 +488,7 @@ impl Transcript {
         let expanded = self
             .expanded
             .iter()
-            .filter_map(|(&t, &live)| Some((self.index.resolve(t)?, live)))
+            .filter_map(|&t| self.index.resolve(t))
             .collect();
         crate::content::rows(&self.items, &expanded, compact)
     }
@@ -547,8 +548,8 @@ impl Chat {
         };
         self.motion.fold_motion = Some((self.transcript.rows[index].items.clone(), Instant::now()));
         let fold = self.transcript.rows[index].fold.unwrap();
-        if self.transcript.expanded.remove(&token).is_none() {
-            self.transcript.expanded.insert(token, fold.live());
+        if !self.transcript.expanded.remove(&token) {
+            self.transcript.expanded.insert(token);
         }
         let compact = !matches!(fold, crate::content::Fold::Middle(_));
         let rows = self.transcript.grouped_rows(compact);
@@ -562,17 +563,7 @@ impl Chat {
                 index + 1..index + 1 + old.saturating_sub(rows.len()),
                 rows.len().saturating_sub(old),
             );
-            let end = if compact {
-                index
-                    + 1
-                    + rows[index + 1..]
-                        .iter()
-                        .take_while(|r| r.is_activity())
-                        .count()
-            } else {
-                index + 1
-            };
-            list.remeasure_items(index..end);
+            list.remeasure_items(index..index + 1);
         }
         self.transcript.rows = rows;
         self.gallery.heights.clear();
@@ -632,18 +623,13 @@ impl Chat {
             && anchor.is_some()
             && let Some(token) = self.newly_folded_in_view(&rows, first)
         {
-            self.transcript.expanded.insert(token, false);
+            self.transcript.expanded.insert(token);
             rows = self.transcript.grouped_rows(compact);
         }
         self.transcript.expanded = rows
             .iter()
             .filter(|row| row.items.is_empty())
-            .filter_map(|row| {
-                Some((
-                    self.transcript.index.token(row.items.start),
-                    row.fold?.live(),
-                ))
-            })
+            .map(|row| self.transcript.index.token(row.items.start))
             .collect();
         let old = self.transcript.rows.len();
         let count = rows.len();
@@ -701,8 +687,17 @@ impl Chat {
         self.transcript.rows = rows;
     }
     pub(crate) fn show_responding(&self) -> bool {
+        let progress = self.session.model_progress.is_some_and(|p| {
+            p.phase != e_runtime::agent::progress::Phase::Thinking
+                || !self
+                    .transcript
+                    .items
+                    .iter()
+                    .rev()
+                    .any(Item::is_streaming_thought)
+        });
         self.session.status == Status::Working
-            && (self.session.responding || self.session.model_progress.is_some())
+            && (self.session.responding || progress)
             && !self.session.compacting
             && self.viewport.at_end()
     }
