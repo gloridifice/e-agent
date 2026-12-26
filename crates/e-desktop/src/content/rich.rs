@@ -7,16 +7,62 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Default)]
-pub(crate) struct PendingLayout(Arc<AtomicBool>);
+#[derive(Clone)]
+pub(crate) struct PendingLayout {
+    pending: Arc<AtomicBool>,
+    replies: WeakEntity<reveal::Replies>,
+    token: usize,
+}
 
 impl PendingLayout {
-    pub(crate) fn ready(&self) -> bool {
-        !self.0.load(Ordering::Relaxed)
+    pub(super) fn new(reveal: &Reveal, token: usize, pending: bool) -> Self {
+        Self {
+            pending: Arc::new(AtomicBool::new(pending)),
+            replies: reveal.replies.downgrade(),
+            token,
+        }
     }
 
-    pub(super) fn mark(&self) {
-        self.0.store(true, Ordering::Relaxed);
+    pub(crate) fn ready(&self) -> bool {
+        !self.pending.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn guard(
+        &self,
+        row: Div,
+        measured: Option<Size<Pixels>>,
+        width: f32,
+        window: &mut Window,
+    ) -> AnyElement {
+        // After a provisional pass bounds_for_item no longer exposes the previous size.
+        let measured = window.with_global_id("measured-reply".into(), |id, w| {
+            w.with_element_state(id, |last: Option<Option<Size<Pixels>>>, _| {
+                let size = measured
+                    .or(last.flatten())
+                    .filter(|s| (f32::from(s.width) - width).abs() < 1.);
+                (size, size)
+            })
+        });
+        let Some(size) = measured else {
+            return row.into_any_element();
+        };
+        div()
+            .flex()
+            .w_full()
+            .child(row)
+            .child(HeightGuard(self.clone(), size.height))
+            .into_any_element()
+    }
+}
+
+// Request layout after the Markdown subtree: only then have nested tables reported
+// readiness. GPUI uses even a provisional size as the next wheel event's size hint.
+#[derive(IntoElement)]
+struct HeightGuard(PendingLayout, Pixels);
+
+impl RenderOnce for HeightGuard {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().w_0().h(if self.0.ready() { px(0.) } else { self.1 })
     }
 }
 
@@ -80,8 +126,28 @@ impl rich::Host for Resources {
 
     fn table_pending(&self) {
         if let Some(layout) = &self.layout {
-            layout.mark();
+            layout.pending.store(true, Ordering::Relaxed);
         }
+    }
+
+    fn table_state(
+        &self,
+        offset: usize,
+        display: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<base::TextViewState>> {
+        let layout = self.layout.as_ref()?;
+        let cache = layout.replies.upgrade()?;
+        Some(cache.update(cx, |cache, cx| {
+            cache.view(
+                (layout.token, Some(offset)),
+                display,
+                window,
+                cx,
+                |_, _, _| {},
+            )
+        }))
     }
 
     fn table(

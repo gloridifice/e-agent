@@ -19,6 +19,7 @@ pub(crate) mod links;
 mod reveal;
 mod rich;
 mod rows;
+pub(crate) use rows::bot_rows;
 pub use rows::{Fold, Row, rows};
 mod send;
 mod status;
@@ -550,23 +551,7 @@ pub fn transcript(
     let visible = row_index.map_or(0..rows.len(), |i| i..i + 1);
     for index in visible {
         let row = &rows[index];
-        let hidden = |row: &Row| {
-            matches!(
-                row.kind,
-                MessageKind::Activity(
-                    Activity::Work | Activity::Detail { .. } | Activity::Progress
-                ) | MessageKind::Callback { .. }
-            ) || matches!(items.get(row.items.start), Some(Item::CallbackSilent))
-        };
-        if deck.bot.is_some() && hidden(row) {
-            continue;
-        }
-        let previous = if deck.bot.is_some() {
-            rows[..index].iter().rev().find(|r| !hidden(r))
-        } else {
-            rows[..index].last()
-        };
-        let gap = row.kind.gap_after(previous);
+        let gap = row.kind.gap_after(rows[..index].last());
         let mut stack = v_flex().min_w_0().w_full().flex_none().mt(px(gap));
         let range = &row.items;
         let i = range.start;
@@ -927,10 +912,7 @@ pub fn transcript(
                     if !pending && !tables {
                         return None;
                     }
-                    let layout = rich::PendingLayout::default();
-                    if pending {
-                        layout.mark();
-                    }
+                    let layout = rich::PendingLayout::new(reveal, token, pending);
                     frame
                         .pending_layout
                         .borrow_mut()

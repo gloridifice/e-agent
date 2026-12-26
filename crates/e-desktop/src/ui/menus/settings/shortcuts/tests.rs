@@ -1800,10 +1800,66 @@ fn snapshot(k: u64, items: Vec<Item>, older: bool, origin: TranscriptOrigin) -> 
     Driver::default().send(k, 1, &items, older, origin)
 }
 
+fn bot_catalog(app: &OpenDesktop) -> Event {
+    use e_runtime::bot::{Profile, Request, Snapshot};
+    Event::Bots(
+        Request::List,
+        Ok(Snapshot {
+            profiles: vec![Profile {
+                id: "test".into(),
+                root: app._dir.path().into(),
+                name: "Nova".into(),
+                hidden: false,
+                shape: Default::default(),
+                tone: Default::default(),
+            }],
+            ..Default::default()
+        }),
+    )
+}
+
+#[gpui::test]
+fn scrollback_omits_hidden_bot_activity_even_when_the_catalog_arrives_late(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let mut items = vec![Item::User("first".into())];
+    items.extend((0..40).map(|i| Item::Thinking(format!("work {i}").into())));
+    items.extend([Item::Progress("pending".into()), Item::CallbackSilent]);
+    items.extend((0..40).map(|i| Item::User(format!("message {i}"))));
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let list = cx.update(|cx| {
+        let chat = &app.view.read(cx).chats[&app.k];
+        let list = chat.viewport.list.clone().unwrap();
+        let index = chat
+            .transcript
+            .rows
+            .iter()
+            .position(|r| r.items.start == 44)
+            .unwrap();
+        list.scroll_to(gpui::ListOffset {
+            item_ix: index,
+            offset_in_item: px(11.),
+        });
+        list
+    });
+    app.tx.try_send(bot_catalog(&app)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        list.item_count(),
+        42,
+        "41 visible bubbles plus the composer"
+    );
+    assert_eq!(list.logical_scroll_top().item_ix, 2);
+    assert_eq!(list.logical_scroll_top().offset_in_item, px(11.));
+}
+
 #[gpui::test]
 fn workspace_bot_read_time_follows_only_the_latest_unanswered_live_bubble(cx: &mut TestAppContext) {
     use TranscriptOrigin::{History, Live};
-    use e_runtime::bot::{Profile, Request, Snapshot};
     let app = open_desktop(cx);
     let k = app.k;
     let mut driver = Driver::default();
@@ -1825,23 +1881,7 @@ fn workspace_bot_read_time_follows_only_the_latest_unanswered_live_bubble(cx: &m
             ))
         })
     };
-    send(
-        cx,
-        Event::Bots(
-            Request::List,
-            Ok(Snapshot {
-                profiles: vec![Profile {
-                    id: "test".into(),
-                    root: app._dir.path().into(),
-                    name: "Nova".into(),
-                    hidden: false,
-                    shape: Default::default(),
-                    tone: Default::default(),
-                }],
-                ..Default::default()
-            }),
-        ),
-    );
+    send(cx, bot_catalog(&app));
     send(cx, driver.send(k, 1, &items, false, History));
     assert_eq!(shown(cx, 600), None);
     items.push(Item::User("quick".into()));
@@ -2109,29 +2149,188 @@ fn scrollback_crosses_long_replies_without_skipping_pixels(cx: &mut TestAppConte
     cx.run_until_parked();
     let k = app.k;
     let list = cx.update(|cx| app.view.read(cx).chats[&k].viewport.list.clone().unwrap());
-    let position = list.viewport_bounds().center();
-    let step = 190.;
-    for i in 1..=24 {
+    let mut expected = 0.;
+    for ticks in [1, 1, 6, 1, 1, 6, 1, 1, 6] {
         cx.update_window(app.handle, |_, w, cx| {
-            w.dispatch_event(
-                PlatformInput::Scroll(gpui::ScrollEvent {
-                    position,
-                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(step))),
-                    ..Default::default()
-                }),
-                cx,
-            );
+            for _ in 0..ticks {
+                wheel(w, cx, &list, 190.);
+            }
         })
         .unwrap();
         cx.run_until_parked();
         let gap = cx.update(|cx| app.view.read(cx).chats[&k].viewport.bottom_gap());
-        let expected = step * i as f32;
+        expected += 190. * ticks as f32;
         assert!(
             (gap - expected).abs() < 1.,
             "expected {expected}px, got {gap}px"
         );
     }
     assert_eq!(list.logical_scroll_top().item_ix, 1);
+}
+
+fn wheel(w: &mut gpui::Window, cx: &mut gpui::App, list: &gpui::ListState, dy: f32) {
+    w.dispatch_event(
+        PlatformInput::Scroll(gpui::ScrollEvent {
+            position: list.viewport_bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn scrollback_reentry_keeps_the_next_message_on_every_frame(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let prose = format!(
+        "## 方案\n\n{}\n\n---\n\n",
+        "重复滚动时，下一条消息必须保持在视口里。".repeat(6)
+    )
+    .repeat(32);
+    let table = "| Step | Description |\n|---|---|\n".to_owned()
+        + &"| Build | This nested table needs a separate background parse. |\n".repeat(80);
+    let mut items = vec![Item::User("start".into())];
+    for body in [prose, table] {
+        items.push(Item::Answer(format!("{body}\n\n~~end~~").into()));
+        items.push(Item::Answer("~~next~~".into()));
+    }
+    items.extend((0..36).map(|i| Item::User(format!("message {i}"))));
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let list = cx.update(|cx| {
+        app.view.read(cx).chats[&app.k]
+            .viewport
+            .list
+            .clone()
+            .unwrap()
+    });
+    for next in [4, 2] {
+        let show_next = || {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: next,
+                offset_in_item: px(0.),
+            })
+        };
+        show_next();
+        cx.update_window(app.handle, |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(app.handle, |_, w, cx| {
+            list.set_follow_mode(gpui::FollowMode::Tail);
+            w.draw(cx).clear(cx);
+            show_next();
+            w.draw(cx).clear(cx);
+            let range = list.max_offset_for_scrollbar().y;
+            let mut offset = 0.;
+            for dy in [150., 100., -100., -150., 150.] {
+                wheel(w, cx, &list, dy);
+                w.draw(cx).clear(cx);
+                offset += dy;
+                assert_eq!(
+                    list.max_offset_for_scrollbar().y,
+                    range,
+                    "next {next}, dy {dy}"
+                );
+                assert_eq!(
+                    list.bounds_for_item(next).unwrap().top(),
+                    list.viewport_bounds().top() + px(offset)
+                );
+                assert!(w.painted_underlines().len() >= if offset > 0. { 2 } else { 1 });
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let wide = list.bounds_for_item(1).unwrap().size.height;
+    for width in [720., 1200.] {
+        cx.simulate_window_resize(app.handle, size(px(width), px(800.)));
+        cx.run_until_parked();
+        let bounds = list.bounds_for_item(1).unwrap();
+        assert_eq!(bounds.size.height > wide, width < 1200.);
+        assert!(
+            bounds.bottom() > list.viewport_bounds().top()
+                && bounds.bottom() < list.viewport_bounds().bottom(),
+            "lost the end of the reply after resizing to {width}px: {bounds:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn scrollback_into_a_cold_table_keeps_wheel_input(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let table = "| Step | Description |\n|---|---|\n".to_owned()
+        + &"| Build | This nested table needs a separate background parse. |\n".repeat(180);
+    let mut items = vec![Item::User("start".into()), Item::Answer(table.into())];
+    items.extend((0..36).map(|i| Item::User(format!("message {i}"))));
+    app.tx
+        .try_send(snapshot(app.k, items, false, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let list = cx.update(|cx| {
+        app.view.read(cx).chats[&app.k]
+            .viewport
+            .list
+            .clone()
+            .unwrap()
+    });
+    cx.update_window(app.handle, |_, w, cx| {
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.),
+        });
+        w.draw(cx).clear(cx);
+        // The cold overdraw must not delay input within the already measured messages.
+        wheel(w, cx, &list, -150.);
+        w.draw(cx).clear(cx);
+        wheel(w, cx, &list, 150.);
+        w.draw(cx).clear(cx);
+        assert_eq!(
+            list.bounds_for_item(2).unwrap().top(),
+            list.viewport_bounds().top()
+        );
+        for dy in [150., 120., 120.] {
+            wheel(w, cx, &list, dy);
+            w.draw(cx).clear(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        list.bounds_for_item(2).unwrap().top(),
+        list.viewport_bounds().top() + px(390.)
+    );
+    // Hide the entire transcript for a frame. Only the list's measurements survive.
+    cx.update_window(app.handle, |_, w, cx| {
+        list.set_follow_mode(gpui::FollowMode::Tail);
+        for full in [true, false] {
+            app.view.update(cx, |s, cx| {
+                s.chats.get_mut(&app.k).unwrap().panels.full = full;
+                cx.notify();
+            });
+            w.draw(cx).clear(cx);
+        }
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.),
+        });
+        w.draw(cx).clear(cx);
+        let range = list.max_offset_for_scrollbar().y;
+        for _ in 0..3 {
+            wheel(w, cx, &list, 130.);
+            w.draw(cx).clear(cx);
+            assert_eq!(list.max_offset_for_scrollbar().y, range);
+            assert!(list.bounds_for_item(2).unwrap().top() >= list.viewport_bounds().top());
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        list.bounds_for_item(2).unwrap().top(),
+        list.viewport_bounds().top() + px(390.)
+    );
 }
 
 #[gpui::test]

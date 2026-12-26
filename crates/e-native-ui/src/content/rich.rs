@@ -24,6 +24,16 @@ pub trait Host: Clone + Send + Sync + 'static {
 
     fn table_pending(&self) {}
 
+    fn table_state(
+        &self,
+        _offset: usize,
+        _display: &SharedString,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Entity<base::TextViewState>> {
+        None
+    }
+
     fn table(
         &self,
         raw: SharedString,
@@ -277,9 +287,14 @@ impl<H: Host> MarkdownPlugin for Table<H> {
         let (display, extensions) =
             self.0
                 .table(raw.clone(), inner_extensions(), offset, window, cx);
-        let state = window.use_keyed_state(("table", offset), cx, |_, cx| {
-            base::TextViewState::markdown("", cx)
-        });
+        let state = self
+            .0
+            .table_state(offset, &display, window, cx)
+            .unwrap_or_else(|| {
+                window.use_keyed_state(("table", offset), cx, |_, cx| {
+                    base::TextViewState::markdown("", cx)
+                })
+            });
         state.update(cx, |state, cx| state.set_text(&display, cx));
         if !display.is_empty() && state.read(cx).rendered_text().source().is_empty() {
             self.0.table_pending();

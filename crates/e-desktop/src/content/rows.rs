@@ -122,6 +122,29 @@ impl Row {
     }
 }
 
+pub(crate) fn bot_rows(items: &[Item], owner: &str) -> Vec<Row> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let kind = MessageKind::classify(item, items[..i].last())?;
+            if matches!(
+                kind,
+                MessageKind::Activity(_) | MessageKind::Callback { .. }
+            ) || matches!(item, Item::CallbackSilent)
+                || matches!(item, Item::BotDispatch(link) if link.owner != owner)
+            {
+                return None;
+            }
+            Some(Row {
+                items: i..i + 1,
+                fold: None,
+                kind,
+            })
+        })
+        .collect()
+}
+
 // Standard mode folds only the middle of a closed activity block.
 fn fold_middle(rows: &mut Vec<Row>, start: usize, expanded: &HashSet<usize>) {
     let work = |r: &Row| r.kind == MessageKind::Activity(Activity::Work);
