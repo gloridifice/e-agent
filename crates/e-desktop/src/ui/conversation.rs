@@ -392,16 +392,18 @@ fn chat(
         });
     }
     let button = return_button(k, c, w, cx);
-    let head = deck
+    let (head, head_inset) = deck
         .bot
         .as_ref()
-        .filter(|_| c.session.decision.is_none() && pane.height >= 310.)
-        .map(|bot| bot::head(k, bot, pane.width, w, cx));
+        .filter(|_| c.session.decision.is_none() && pane.height >= 400.)
+        .map(|bot| bot::head(k, bot, pane.width, w, cx))
+        .unzip();
     let frame = ChatFrame {
         composer,
         k,
         width: pane.width,
         height: pane.height,
+        head_inset,
         deck,
         transcript,
         visible_heights: Default::default(),
@@ -543,8 +545,19 @@ fn chat(
             }
         }))
         .children(workspace_trust(k, c, w, cx))
-        .children(head)
-        .child(viewport)
+        .child(match head {
+            Some(head) => column()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .overflow_hidden()
+                .child(viewport)
+                .child(head)
+                .into_any_element(),
+            None => viewport.into_any_element(),
+        })
         .children(button)
 }
 
@@ -901,6 +914,7 @@ struct ChatFrame {
     k: Key,
     width: f32,
     height: f32,
+    head_inset: Option<Pixels>,
     deck: Deck,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
@@ -994,7 +1008,8 @@ impl ChatFrame {
             .when(row_index.is_none(), |s| s.min_h_full())
             .flex_shrink_0()
             .px(px(inset))
-            .when(first, |s| s.pt(px(9.)))
+            // Keep the clearance in the first scrollable row, not above the viewport.
+            .when(first, |s| s.pt(self.head_inset.unwrap_or(px(9.))))
             .when(footer, |s| {
                 s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
             })

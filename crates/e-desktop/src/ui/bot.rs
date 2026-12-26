@@ -178,20 +178,73 @@ impl Desktop {
     }
 }
 
-pub(super) fn head(k: Key, bot: &BotFrame, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
+const NAME_HEIGHT: f32 = 29.;
+const HEAD_GAP: f32 = 6.;
+const HEAD_TOP: f32 = 5.;
+const FADE: f32 = 28.;
+
+fn halftone(bounds: Bounds<Pixels>, face: f32, panel: u32, ink: u32, w: &mut Window) {
+    // Sample both silhouettes on one staggered screen so the dots meet without a seam.
+    let half = f32::from(bounds.size.width) / 2.;
+    let height = f32::from(bounds.size.height);
+    let origin = point(bounds.center().x, bounds.top());
+    let pitch = 5.;
+    let step = pitch * 0.866;
+    let r = NAME_HEIGHT / 2.;
+    let columns = ((half + FADE) / pitch).ceil() as i32;
+    for row in -2..=((height + FADE) / step).ceil() as i32 {
+        let y = row as f32 * step;
+        for col in -columns..=columns {
+            let x = (col as f32 + (row & 1) as f32 * 0.5) * pitch;
+            let avatar = x.hypot(y - face / 2.) - face / 2.;
+            let name = (x.abs() - half + r).max(0.).hypot(y - height + r) - r;
+            let distance = avatar.min(name);
+            if !(-4.0..FADE).contains(&distance) {
+                continue;
+            }
+            let t = ((distance - 5.) / (FADE - 5.)).clamp(0., 1.);
+            let radius = px(3.5 * (1. - t));
+            let center = origin + point(px(x), px(y));
+            let dot = Bounds::new(
+                center - point(radius, radius),
+                gpui::size(radius * 2., radius * 2.),
+            );
+            let color = mix(panel, ink, 0.24 * t).opacity((5. * (1. - t)).min(1.));
+            w.paint_quad(gpui::fill(dot, color).corner_radii(radius));
+        }
+    }
+}
+
+pub(super) fn head(
+    k: Key,
+    bot: &BotFrame,
+    width: f32,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> (Div, Pixels) {
     let c = crate::theme::colors(cx);
     let size = if width < 440. { 42. } else { 50. };
     let icon = avatar(&bot.profile, bot.activity.mood, size, w, cx);
-    column()
-        .flex_none()
-        .pt(px(5.))
-        .pb(px(4.))
+    let controls = column()
+        .absolute()
+        .top(px(HEAD_TOP))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    halftone(bounds, size, c.panel, c.text, w);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .items_center()
-        .gap(px(6.))
+        .gap(px(HEAD_GAP))
         .max_w(px((width * 0.44).min(180.)))
         .child(
             div()
                 .id(("bot-head-face", k))
+                .block_mouse_except_scroll()
                 .rounded_full()
                 .bg(rgb(c.panel))
                 .cursor_pointer()
@@ -204,9 +257,10 @@ pub(super) fn head(k: Key, bot: &BotFrame, width: f32, w: &mut Window, cx: &mut 
         .child(
             row()
                 .id(("bot-head-name", k))
+                .block_mouse_except_scroll()
                 .rounded_full()
                 .max_w_full()
-                .h(px(29.))
+                .h(px(NAME_HEIGHT))
                 .pl(px(12.))
                 .pr(px(7.))
                 .gap(px(3.))
@@ -222,5 +276,9 @@ pub(super) fn head(k: Key, bot: &BotFrame, width: f32, w: &mut Window, cx: &mut 
                 .on_click(click(cx, move |s, w, cx| {
                     s.open_bot_profile(k, false, w, cx)
                 })),
-        )
+        );
+    (
+        controls,
+        px(HEAD_TOP + size + HEAD_GAP + NAME_HEIGHT + FADE),
+    )
 }
