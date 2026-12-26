@@ -1,5 +1,6 @@
 use super::*;
 use crate::port::Item;
+use e_native_ui::content::rich::BlockView;
 use e_runtime::reply_citations::{self as quotes, Citation, Reference};
 use std::{
     cell::{Cell, RefCell},
@@ -93,7 +94,8 @@ pub(crate) struct VisibleReplies(Rc<RefCell<Vec<VisibleReply>>>);
 #[derive(Clone)]
 struct VisibleReply {
     token: usize,
-    view: Entity<TextViewState>,
+    block: Option<usize>,
+    view: BlockView,
     clip: Bounds<Pixels>,
 }
 
@@ -102,12 +104,103 @@ impl VisibleReplies {
         self.0.borrow_mut().clear();
     }
 
-    pub(crate) fn painted(&self, token: usize, view: &Entity<TextViewState>, clip: Bounds<Pixels>) {
-        self.0.borrow_mut().push(VisibleReply {
+    pub(crate) fn painted(
+        &self,
+        token: usize,
+        view: &Entity<TextViewState>,
+        blocks: Option<Entity<crate::content::ReplyBlocks>>,
+        clip: Bounds<Pixels>,
+        cx: &App,
+    ) {
+        let mut replies = self.0.borrow_mut();
+        replies.push(VisibleReply {
             token,
-            view: view.clone(),
+            view: BlockView::Text(view.clone()),
+            block: None,
             clip,
         });
+        if let Some(blocks) = blocks {
+            // Decorations can move source offsets. Persist document order, not those offsets.
+            for (index, view) in blocks.read(cx).views.values().enumerate() {
+                replies.push(VisibleReply {
+                    token,
+                    view: view.clone(),
+                    block: Some(index),
+                    clip,
+                });
+            }
+        }
+    }
+}
+
+impl VisibleReply {
+    fn locator(&self, id: &str) -> String {
+        let Some(index) = self.block else {
+            return id.to_owned();
+        };
+        let kind = match self.view {
+            BlockView::Code(_) => "code",
+            BlockView::Text(_) => "table",
+        };
+        format!("{id}/{kind}/{index}")
+    }
+
+    fn has_selection(&self, cx: &App) -> bool {
+        match &self.view {
+            BlockView::Text(view) => !view.read(cx).selected_text().trim().is_empty(),
+            BlockView::Code(code) => {
+                let code = code.read(cx);
+                code.selected_range()
+                    .and_then(|r| code.text().get(r))
+                    .is_some_and(|s| !s.trim().is_empty())
+            }
+        }
+    }
+
+    fn snapshot(&self, conversation: String, id: &str, cx: &App) -> Option<Citation> {
+        let reply = self.locator(id);
+        match &self.view {
+            BlockView::Text(view) => {
+                let view = view.read(cx);
+                snapshot(
+                    &view.rendered_text(),
+                    view.selected_source_range()?,
+                    conversation,
+                    reply,
+                )
+            }
+            BlockView::Code(code) => {
+                let code = code.read(cx);
+                Citation::snapshot(
+                    conversation,
+                    reply,
+                    code.text(),
+                    code.selected_range()?,
+                    true,
+                )
+            }
+        }
+    }
+}
+
+fn record_id(quote: &Citation) -> &str {
+    quote
+        .reply
+        .split_once('/')
+        .map_or(&quote.reply, |(id, _)| id)
+}
+
+fn locate(view: &BlockView, quote: &Citation, cx: &App) -> Option<Range<usize>> {
+    match view {
+        BlockView::Text(view) => quote.locate(view.read(cx).rendered_text().as_str()),
+        BlockView::Code(code) => quote.locate(code.read(cx).text()),
+    }
+}
+
+fn clear_highlight(view: BlockView, cx: &mut App) {
+    match view {
+        BlockView::Text(view) => view.update(cx, |v, cx| v.clear_range_highlights(cx)),
+        BlockView::Code(code) => code.update(cx, |v, cx| v.clear_highlight(cx)),
     }
 }
 
@@ -176,7 +269,7 @@ fn identity(chat: &crate::desktop::Chat, at: usize, mock: bool) -> Option<String
 struct Offer {
     key: Key,
     source: crate::port::transcript::Source,
-    view: Entity<TextViewState>,
+    view: BlockView,
     editor: Entity<TextareaState>,
     quote: Citation,
     caret: usize,
@@ -217,6 +310,7 @@ struct Jump {
 
 #[derive(Default)]
 pub(crate) struct CitationUi {
+    pub(super) pending_selection: Option<Point<Pixels>>,
     offer: Option<Offer>,
     offer_focus: Option<FocusHandle>,
     offer_hit: Option<Bounds<Pixels>>,
@@ -228,7 +322,7 @@ pub(crate) struct CitationUi {
     opening: Option<Task<()>>,
     closing: Option<Task<()>>,
     jump: Option<Jump>,
-    highlight: Option<Entity<TextViewState>>,
+    highlight: Option<BlockView>,
     highlight_timer: Option<Task<()>>,
 }
 
@@ -244,11 +338,13 @@ impl CitationUi {
     }
 
     pub(super) fn dismiss(&mut self) -> bool {
+        self.pending_selection = None;
         self.offer_hit = None;
         self.offer.take().is_some() | self.clear_peek()
     }
 
     pub(super) fn press(&mut self, at: Point<Pixels>) -> bool {
+        self.pending_selection = None;
         if self.offer_hit.is_some_and(|bounds| bounds.contains(&at))
             || self.panel_hit.is_some_and(|bounds| bounds.contains(&at))
         {
@@ -270,7 +366,7 @@ impl CitationUi {
 }
 
 impl Desktop {
-    pub(super) fn capture_citation(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+    fn capture_citation(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
         let Some(pane) = self.selection_owner else {
             return;
         };
@@ -281,7 +377,8 @@ impl Desktop {
         else {
             return;
         };
-        cx.on_next_frame(w, move |s, w, cx| {
+        // Plain runs project the released endpoint during paint, after frame callbacks.
+        cx.defer_in(w, move |s, w, cx| {
             if s.selection_owner != Some(pane)
                 || s.selecting_text
                 || s.drag.is_some()
@@ -296,31 +393,23 @@ impl Desktop {
                 return;
             };
             let replies = chat.transcript.citation_replies.0.borrow();
-            let mut selected = replies
-                .iter()
-                .filter(|r| !r.view.read(cx).selected_text().trim().is_empty());
+            let mut selected = replies.iter().filter(|r| r.has_selection(cx));
             let Some(reply) = selected.next() else { return };
             if selected.next().is_some() || !reply.clip.contains(&p) {
                 return;
             }
-            let selection = TextSelection::selected_text(w, cx);
-            let view = reply.view.read(cx);
-            if view.selected_text().trim() != selection.trim() {
-                return;
-            }
-            let Some(source) = view.selected_source_range() else {
-                return;
-            };
-            let rendered = view.rendered_text();
             let Some(at) = chat.transcript.index.resolve(reply.token) else {
                 return;
             };
             let Some(id) = identity(chat, at, s.demo) else {
                 return;
             };
-            let Some(quote) = snapshot(&rendered, source, chat.session.info.id.clone(), id) else {
+            let Some(quote) = reply.snapshot(chat.session.info.id.clone(), &id, cx) else {
                 return;
             };
+            if quote.selected.trim() != TextSelection::selected_text(w, cx).trim() {
+                return;
+            }
             let caret = editor.read(cx).cursor();
             s.citations.offer = Some(Offer {
                 key,
@@ -354,10 +443,7 @@ impl Desktop {
         if chat.input_editor() != Some(&offer.editor)
             || chat.session.info.id != offer.quote.conversation
             || chat.transcript.index.current(offer.source).is_none()
-            || offer
-                .quote
-                .locate(offer.view.read(cx).rendered_text().as_str())
-                .is_none()
+            || locate(&offer.view, &offer.quote, cx).is_none()
         {
             return;
         }
@@ -450,6 +536,8 @@ impl Desktop {
             || self.context_menu.is_some();
         if blocked {
             self.citations.dismiss();
+        } else if let Some(p) = self.citations.pending_selection.take() {
+            self.capture_citation(p, w, cx);
         }
         if self.citations.offer.as_ref().is_some_and(|o| {
             o.viewport != w.viewport_size()
@@ -788,9 +876,10 @@ impl Desktop {
         if chat.session.info.id != quote.conversation {
             return None;
         }
+        let record = record_id(quote);
         chat.transcript.items.iter().enumerate().find_map(|(at, item)| {
             matches!(item, Item::Answer(a) if !a.text.ends_with("\n[truncated by application transcript]"))
-                .then(|| identity(chat, at, self.demo).filter(|id| *id == quote.reply).map(|_| at)).flatten()
+                .then(|| identity(chat, at, self.demo).filter(|id| id == record).map(|_| at)).flatten()
         })
     }
 
@@ -833,31 +922,49 @@ impl Desktop {
             .0
             .borrow()
             .iter()
-            .find(|r| r.token == token)
+            .find(|r| r.token == token && r.locator(record_id(&jump.quote)) == jump.quote.reply)
             .map(|r| r.view.clone());
-        if let Some(view) = visible {
-            let rendered = view.read(cx).rendered_text();
-            if let Some(range) = jump.quote.locate(rendered.as_str()) {
-                if let Some(old) = self.citations.highlight.replace(view.clone()) {
-                    old.update(cx, |v, cx| v.clear_range_highlights(cx));
-                }
-                self.citations.highlight_timer = Some(cx.spawn(async |desktop, cx| {
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
-                    let _ = desktop.update(cx, |s, cx| {
-                        if let Some(view) = s.citations.highlight.take() {
-                            view.update(cx, |v, cx| v.clear_range_highlights(cx));
-                        }
-                        cx.notify();
-                    });
-                }));
-                let color = rgb(crate::theme::colors(cx).accent).opacity(0.38);
-                view.update(cx, |v, cx| {
+        if let Some(view) = visible
+            && let Some(range) = locate(&view, &jump.quote, cx)
+        {
+            if let Some(old) = self.citations.highlight.replace(view.clone()) {
+                clear_highlight(old, cx);
+            }
+            self.citations.highlight_timer = Some(cx.spawn(async |desktop, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = desktop.update(cx, |s, cx| {
+                    if let Some(view) = s.citations.highlight.take() {
+                        clear_highlight(view, cx);
+                    }
+                    cx.notify();
+                });
+            }));
+            let color = rgb(crate::theme::colors(cx).accent).opacity(0.38);
+            match view {
+                BlockView::Text(view) => view.update(cx, |v, cx| {
                     let _ = v.set_range_highlights([RangeHighlight::new(range.clone(), color)], cx);
                     let _ = v.reveal_range(range, cx);
-                });
-                cx.notify();
-                return;
+                }),
+                BlockView::Code(code) => {
+                    let scroll = chat
+                        .viewport
+                        .list
+                        .is_none()
+                        .then(|| chat.viewport.scroll.clone());
+                    code.update(cx, |v, cx| {
+                        v.highlight(
+                            range,
+                            color.into(),
+                            Box::new(move |line, w, _| {
+                                crate::content::reveal_line(scroll.as_ref(), line, w)
+                            }),
+                            cx,
+                        )
+                    });
+                }
             }
+            cx.notify();
+            return;
         }
         if let Some(list) = &chat.viewport.list
             && let Some(row) = chat

@@ -1805,7 +1805,7 @@ impl Render for Desktop {
             let was_selecting = s.selecting_text;
             s.finish_selection(w, cx);
             if was_selecting && s.drag.is_none() {
-                s.capture_citation(e.position, w, cx);
+                s.citations.pending_selection = Some(e.position);
             }
             if matches!(s.drag, Some(Drag::Sidebar(_) | Drag::Thumb(_))) {
                 s.release(e, w, cx);

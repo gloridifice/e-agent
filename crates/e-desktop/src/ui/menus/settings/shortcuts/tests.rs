@@ -1433,6 +1433,54 @@ fn selectable_reply(
 }
 
 #[gpui::test]
+fn quote_selected_code_and_table_text_from_history(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    for (index, body) in [
+        "```rust\nlet selected_value = selected_value;\n```",
+        "| **selected_value** |\n| --- |\n| `selected_value` |",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.tx
+            .try_send(snapshot(
+                app.k,
+                vec![Item::Answer(body.into())],
+                false,
+                TranscriptOrigin::History,
+            ))
+            .unwrap();
+        window.run_until_parked();
+        let bounds =
+            window.update(|_, cx| app.view.read(cx).chats[&app.k].viewport.scroll.bounds());
+        let start = selectable_reply(&mut window, bounds);
+        let end = start + gpui::point(px(45.), px(0.));
+        let left = gpui::MouseButton::Left;
+        window.simulate_mouse_down(start, left, Default::default());
+        window.simulate_mouse_move(end, left, Default::default());
+        window.simulate_mouse_up(end, left, Default::default());
+        window.update(|w, cx| w.simulate_next_frame(cx));
+        window.run_until_parked();
+        let selected = window.update(|w, cx| kit::base::TextSelection::selected_text(w, cx));
+        assert!(
+            !selected.trim().is_empty() && body.contains(selected.trim()),
+            "{selected:?} in {body}"
+        );
+        press(app.handle, &mut window, "tab", false);
+        press(app.handle, &mut window, "enter", false);
+        window.update(|_, cx| {
+            let chat = &app.view.read(cx).chats[&app.k];
+            let editor = chat.input_editor().unwrap().read(cx);
+            let tokens = editor.tokens();
+            assert_eq!(tokens.len(), index + 1, "{body}");
+            let quote = crate::ui::citations::token_quote(tokens[index].token()).unwrap();
+            assert_eq!(quote.selected, selected.trim_end_matches('\n'));
+        });
+    }
+}
+
+#[gpui::test]
 fn virtual_tool_tail_keeps_preview_while_responding(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     let mut items: Vec<_> = (0..60)

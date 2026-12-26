@@ -19,7 +19,7 @@ pub use rows::{Fold, Row, rows};
 mod send;
 mod status;
 pub(crate) use reveal::Reveal;
-pub(crate) use rich::MarkdownWorkspace;
+pub(crate) use rich::{MarkdownWorkspace, ReplyBlocks, reveal_line};
 pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
 
@@ -966,23 +966,26 @@ pub fn transcript(
                 });
                 let replies = chat.transcript.citation_replies.clone();
                 let measured = state.clone();
-                let scroll = chat.viewport.scroll.clone();
                 let non_virtual = chat.viewport.list.is_none();
+                let scroll = non_virtual.then(|| chat.viewport.scroll.clone());
+                let blocks = (!answer.unfinished
+                    && (prose.contains(['|', '\t'])
+                        || prose.contains("```")
+                        || prose.contains("~~~")
+                        || prose.contains("    ")))
+                .then(|| {
+                    let blocks = window.use_keyed_state(("reply-blocks", token), cx, |_, _| {
+                        ReplyBlocks::default()
+                    });
+                    blocks.update(cx, |blocks, _| {
+                        blocks.views.clear();
+                        blocks.scroll = scroll.clone();
+                    });
+                    blocks
+                });
+                let painted_blocks = blocks.clone();
                 let reply = base::TextView::new(&state).on_reveal(move |line, w, _| {
-                    let viewport = scroll.bounds();
-                    let delta = if line.top() < viewport.top() {
-                        viewport.top() - line.top()
-                    } else if line.bottom() > viewport.bottom() {
-                        viewport.bottom() - line.bottom()
-                    } else {
-                        px(0.)
-                    };
-                    if delta != px(0.) {
-                        let mut offset = scroll.offset();
-                        offset.y += delta;
-                        scroll.set_offset(offset);
-                        w.refresh();
-                    }
+                    reveal_line(scroll.as_ref(), line, w);
                 });
                 let copy_body = body.clone();
                 stack = stack.child(
@@ -1004,10 +1007,10 @@ pub fn transcript(
                         )
                         .w_full()
                         .min_w_0()
-                        .on_prepaint(move |bounds, w, _| {
+                        .on_prepaint(move |bounds, w, cx| {
                             let clip = w.content_mask().bounds;
                             if non_virtual || bounds.intersects(&clip) {
-                                replies.painted(token, &measured, clip);
+                                replies.painted(token, &measured, painted_blocks, clip, cx);
                             }
                         })
                         .when_some(images.clone(), |row, images| {
@@ -1017,7 +1020,10 @@ pub fn transcript(
                                 }
                             })
                         })
-                        .child(chat.markdown().reply(reply, icons, images, layout, cx)),
+                        .child(
+                            chat.markdown()
+                                .reply(reply, icons, images, layout, blocks, cx),
+                        ),
                 );
                 stack = stack.child(
                     h_flex()

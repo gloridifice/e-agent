@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
+use yummy_gpui::kit::base::{
+    ElementExt, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
+};
 use yummy_gpui::kit::{
     component::{h_flex, v_flex},
     *,
@@ -55,12 +58,45 @@ struct RecentFences(VecDeque<(SharedString, SharedString, Rc<code::Spans>)>);
 impl Global for RecentFences {}
 
 #[derive(Default)]
-struct Fence {
+pub struct Fence {
     language: SharedString,
     raw: SharedString,
     display: SharedString,
     spans: Rc<code::Spans>,
     parse: Option<Task<()>>,
+    selected: Rc<RefCell<Option<Range<usize>>>>,
+    highlight: Option<(Range<usize>, Hsla)>,
+    reveal: Option<Reveal>,
+}
+
+type Reveal = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
+
+impl Fence {
+    pub fn text(&self) -> &str {
+        &self.display
+    }
+
+    pub fn selected_range(&self) -> Option<Range<usize>> {
+        self.selected.borrow().clone()
+    }
+
+    pub fn highlight(
+        &mut self,
+        range: Range<usize>,
+        color: Hsla,
+        reveal: Reveal,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlight = Some((range, color));
+        self.reveal = Some(reveal);
+        cx.notify();
+    }
+
+    pub fn clear_highlight(&mut self, cx: &mut Context<Self>) {
+        self.highlight = None;
+        self.reveal = None;
+        cx.notify();
+    }
 }
 
 pub(super) fn fence(
@@ -69,11 +105,14 @@ pub(super) fn fence(
     body: &str,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement + use<> {
+) -> Entity<Fence> {
     let view = window.use_keyed_state(id, cx, |_, _| Fence::default());
     let language = language.split_whitespace().next().unwrap_or_default();
     if view.read(cx).language != language || view.read(cx).raw != body {
         view.update(cx, |state, cx| {
+            state.selected.borrow_mut().take();
+            state.highlight = None;
+            state.reveal = None;
             state.raw = body.to_owned().into();
             let display: SharedString = if body.contains(['\r', '\t']) {
                 body.replace("\r\n", "\n").replace('\t', "    ").into()
@@ -128,8 +167,103 @@ pub(super) fn fence(
     view
 }
 
+fn background(layout: &TextLayout, range: Range<usize>, color: Hsla, w: &mut Window) {
+    let (Some(a), Some(b)) = (
+        layout.position_for_index(range.start),
+        layout.position_for_index(range.end),
+    ) else {
+        return;
+    };
+    let bounds = layout.bounds();
+    let h = layout.line_height();
+    let mut paint = |a, b| w.paint_quad(fill(Bounds::from_corners(a, b), color));
+    if a.y == b.y {
+        paint(a, point(b.x, b.y + h));
+    } else {
+        paint(a, point(bounds.right(), a.y + h));
+        if a.y + h < b.y {
+            paint(point(bounds.left(), a.y + h), point(bounds.right(), b.y));
+        }
+        paint(point(bounds.left(), b.y), point(b.x, b.y + h));
+    }
+}
+
+impl Fence {
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Keep the projected UTF-8 range from the same run used for painting and copy.
+        let participant = window.use_keyed_state("code-selection", cx, |w, cx| {
+            let handle = TextSelectionHandle::new("", cx);
+            let refresh = handle.refresh_window_on_change(w, cx);
+            (handle, refresh)
+        });
+        let handle = participant.read(cx).0.clone();
+        let text = self.display.clone();
+        let styled = StyledText::new(text.clone())
+            .with_highlights(code::styled(&self.spans, crate::theme::is_light(cx)));
+        let layout = styled.layout().clone();
+        let reveal_layout = layout.clone();
+        let selected = self.selected.clone();
+        let highlight = self.highlight.clone();
+        let reveal = self
+            .reveal
+            .take()
+            .zip(highlight.as_ref().map(|(r, _)| r.start));
+        div()
+            .relative()
+            .w_full()
+            .child(
+                canvas(
+                    move |bounds, w, cx| {
+                        let hit = w.insert_hitbox(bounds, HitboxBehavior::Normal);
+                        let registration = TextSelectionRegistration::new(hit, bounds)
+                            .with_text_bounds(vec![bounds])
+                            .with_rendered_element(&handle, w, cx);
+                        handle.register(registration, w, cx);
+                        handle
+                    },
+                    move |_, handle, w, cx| {
+                        let run = TextSelectionRun::new(text, layout.clone(), layout.bounds());
+                        let projection = handle.update_runs(&[run], cx);
+                        let range = projection.ranges()[0].clone();
+                        if *selected.borrow() != range {
+                            selected.replace(range.clone());
+                            w.refresh();
+                        }
+                        if let Some((range, color)) = highlight {
+                            background(&layout, range, color, w);
+                        }
+                        if let Some(range) = range {
+                            background(
+                                &layout,
+                                range,
+                                base::Theme::global(cx).tokens.colors.selection,
+                                w,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(styled)
+            .on_prepaint(move |bounds, w, cx| {
+                if let Some((reveal, at)) = reveal
+                    && let Some(p) = reveal_layout.position_for_index(at)
+                {
+                    let line = Bounds::new(
+                        point(bounds.left(), p.y),
+                        size(bounds.size.width, reveal_layout.line_height()),
+                    );
+                    w.request_autoscroll(line);
+                    reveal(line, w, cx);
+                }
+            })
+    }
+}
+
 impl Render for Fence {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.body(window, cx);
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let block = v_flex()
@@ -169,10 +303,7 @@ impl Render for Fence {
                     .text_size(code_size(cx, 13.))
                     .line_height(code_size(cx, 22.))
                     .text_color(rgb(colors.message))
-                    .child(
-                        base::SelectableText::new("code", self.display.clone())
-                            .highlights(code::styled(&self.spans, crate::theme::is_light(cx))),
-                    ),
+                    .child(body),
             );
         super::controls::block_copy(
             "code-block",

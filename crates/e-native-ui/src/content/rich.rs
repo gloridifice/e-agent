@@ -3,12 +3,24 @@ use base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugi
 use markdown::mdast::Node;
 use std::sync::LazyLock;
 
+pub use super::fence::Fence;
+
+#[derive(Clone)]
+pub enum BlockView {
+    Code(Entity<Fence>),
+    Text(Entity<base::TextViewState>),
+}
+
 /// The same host handles the outer document and nested table views. Markdown
 /// destinations are display data, never authority to fetch or open a resource.
 pub trait Host: Clone + Send + Sync + 'static {
     fn links(&self, view: base::TextView) -> base::TextView {
         view
     }
+
+    fn block_view(&self, _offset: usize, _view: BlockView, _cx: &mut App) {}
+
+    fn reveal(&self, _line: Bounds<Pixels>, _window: &mut Window, _cx: &mut App) {}
 
     fn table_pending(&self) {}
 
@@ -36,7 +48,9 @@ pub struct Markdown<H> {
 
 impl<H: Host> Markdown<H> {
     pub fn new(host: H) -> Self {
-        let extensions = inner_extensions().plugin(Table(host.clone()));
+        let extensions = inner_extensions()
+            .plugin(Block(host.clone()))
+            .plugin(Table(host.clone()));
         Self { host, extensions }
     }
 
@@ -78,7 +92,6 @@ fn inner_extensions() -> MarkdownExtensions {
     static INNER: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         MarkdownExtensions::default()
             .raw_html(false)
-            .plugin(Block)
             .plugin(InlineMath)
     });
     INNER.clone()
@@ -271,24 +284,30 @@ impl<H: Host> MarkdownPlugin for Table<H> {
         if !display.is_empty() && state.read(cx).rendered_text().source().is_empty() {
             self.0.table_pending();
         }
+        self.0
+            .block_view(offset, BlockView::Text(state.clone()), cx);
+        let host = self.0.clone();
         let table = view(
-            base::TextView::new(&state).table_actions(|_, window, cx| {
-                // gpui-base 0.11 keys the handle by source start. This nested view
-                // contains just the table, so its local start is always zero.
-                let scroll = window
-                    .use_keyed_state(("table-scroll", 0usize), cx, |_, _| ScrollHandle::default());
-                let bark = rgb(crate::theme::colors(cx).activity_detail);
-                div().relative().w_full().mt(-rems(0.25)).h(px(12.)).child(
-                    base::Scrollbar::horizontal(scroll.read(cx))
-                        .viewport_from_layout()
-                        .mode(base::ScrollbarMode::Always)
-                        .styles(|styles| {
-                            styles
-                                .track(|track| track.width(px(12.)))
-                                .thumb(|thumb| thumb.width(px(3.)).radius(px(1.5)).bg(bark))
-                        }),
-                )
-            }),
+            base::TextView::new(&state)
+                .on_reveal(move |line, w, cx| host.reveal(line, w, cx))
+                .table_actions(|_, window, cx| {
+                    // gpui-base 0.11 keys the handle by source start. This nested view
+                    // contains just the table, so its local start is always zero.
+                    let scroll = window.use_keyed_state(("table-scroll", 0usize), cx, |_, _| {
+                        ScrollHandle::default()
+                    });
+                    let bark = rgb(crate::theme::colors(cx).activity_detail);
+                    div().relative().w_full().mt(-rems(0.25)).h(px(12.)).child(
+                        base::Scrollbar::horizontal(scroll.read(cx))
+                            .viewport_from_layout()
+                            .mode(base::ScrollbarMode::Always)
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| track.width(px(12.)))
+                                    .thumb(|thumb| thumb.width(px(3.)).radius(px(1.5)).bg(bark))
+                            }),
+                    )
+                }),
             &self.0,
             extensions,
             cx,
@@ -319,8 +338,8 @@ fn formula(node: &MarkdownNode, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-struct Block;
-impl MarkdownPlugin for Block {
+struct Block<H>(H);
+impl<H: Host> MarkdownPlugin for Block<H> {
     fn name(&self) -> &str {
         "desktop-block"
     }
@@ -387,7 +406,9 @@ impl MarkdownPlugin for Block {
                 )
                 .into_any_element();
             }
-            fence::fence(id.into(), language, node.as_text(), window, cx).into_any_element()
+            let code = fence::fence(id.into(), language, node.as_text(), window, cx);
+            self.0.block_view(id.1, BlockView::Code(code.clone()), cx);
+            code.into_any_element()
         } else {
             formula(node, cx)
         }
