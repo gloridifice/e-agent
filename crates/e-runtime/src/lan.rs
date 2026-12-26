@@ -37,7 +37,7 @@ pub mod visit;
 pub use quinn;
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
-const ALPN: &[u8] = b"e-remote/10";
+const ALPN: &[u8] = b"e-remote/11";
 
 #[derive(Debug)]
 pub struct IncompatibleAdmission;
@@ -66,7 +66,7 @@ fn provider() -> Arc<CryptoProvider> {
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut config = quinn::TransportConfig::default();
     config
-        .max_concurrent_bidi_streams(32u32.into())
+        .max_concurrent_bidi_streams((32 + streams::activity::READERS).into())
         .max_concurrent_uni_streams(8u32.into())
         .receive_window((8u32 * 1024 * 1024).into());
     Arc::new(config)

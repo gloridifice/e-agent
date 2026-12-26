@@ -111,6 +111,7 @@ pub struct OpenStream {
 #[serde(deny_unknown_fields)]
 pub enum Operation {
     Call(Request),
+    Activity(Vec<crate::session_activity::Mount>),
     Session,
     Content(TransferRequest),
 }
@@ -206,7 +207,7 @@ impl Transport {
         }
     }
 
-    pub(crate) fn same(&self, other: &Self) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Direct(a), Self::Direct(b)) => a.stable_id() == b.stable_id(),
             #[cfg(feature = "local")]

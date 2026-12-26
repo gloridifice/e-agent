@@ -223,6 +223,18 @@ pub(super) async fn run(
                 return;
             }
         };
+    let mut publisher = actor
+        .registry
+        .upgrade()
+        .filter(|_| actor.bot.is_none())
+        .map(|registry| {
+            super::activity::Publisher::new(
+                registry.activity.clone(),
+                actor.id.clone(),
+                actor.subscriptions.stream().into(),
+            )
+        });
+    let mut listed = actor.catalogued;
     presence.observe(actor.observation());
     let mut detached_deadline = None;
     let mut pending: tool_preview::Pending = None;
@@ -232,7 +244,19 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
-        if presence.publish_target(actor.target_activity()) {
+        let state = actor.activity();
+        if let Some(publisher) = &mut publisher {
+            if actor.catalogued || actor.assigned_target {
+                publisher.publish(&actor.cwd, actor.catalogued && !actor.temporary, state);
+            }
+        }
+        if actor.catalogued && !listed {
+            listed = true;
+            if let Some(registry) = actor.registry.upgrade() {
+                registry.catalog_changed(&actor.cwd);
+            }
+        }
+        if presence.publish_target(actor.assignment_target(state)) {
             if let Some(registry) = actor.registry.upgrade() {
                 registry.catalog_changed.send_replace(());
             }
@@ -567,6 +591,7 @@ pub(super) async fn run(
     actor
         .abandon_assignment("Service stopped before confirmed settlement")
         .await;
+    drop(publisher);
     if presence.publish_target(None) {
         if let Some(registry) = actor.registry.upgrade() {
             registry.catalog_changed.send_replace(());
@@ -2524,12 +2549,7 @@ impl Actor {
                     self.scheduler.clear_echo();
                     self.consumed_submission()?;
                 } else if admitted {
-                    if !self.catalogued {
-                        self.catalogued = true;
-                        if let Some(registry) = self.registry.upgrade() {
-                            registry.catalog_changed(&self.cwd);
-                        }
-                    }
+                    self.catalogued = true;
                     self.scheduler.admitted();
                     self.scheduler.finish_flight();
                     self.record_consumed();

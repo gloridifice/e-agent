@@ -1,3 +1,4 @@
+mod activity;
 mod branch;
 use super::content::Streams;
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -49,6 +50,7 @@ pub(crate) struct Link {
     service: Service,
     catalog: HostCatalog,
     mounts: Mutex<Mounts>,
+    retired: tokio::sync::watch::Sender<()>,
     _hold: RemoteHold,
 }
 
@@ -59,6 +61,7 @@ impl Link {
             service,
             catalog,
             mounts: Mutex::default(),
+            retired: tokio::sync::watch::channel(()).0,
             _hold: hold,
         }))
     }
@@ -100,6 +103,7 @@ impl Link {
             (mounts.active.remove(id), current + 1)
         };
         if let Some(mount) = removed {
+            self.retired.send_replace(());
             self.service.release_remote(&mount.hold.name).await;
         }
         revision
@@ -111,6 +115,7 @@ impl Link {
             mounts.closed = true;
             std::mem::take(&mut mounts.active)
         };
+        self.retired.send_replace(());
         for mount in mounts.values() {
             self.service.release_remote(&mount.hold.name).await;
         }
@@ -163,7 +168,10 @@ impl Link {
                     "share retired"
                 );
                 if !mounts.active.contains_key(&workspace) {
-                    ensure!(mounts.active.len() < 128, "too many mounts");
+                    ensure!(
+                        mounts.active.len() < e_runtime::session_activity::MAX_MOUNTS,
+                        "too many mounts"
+                    );
                     let name = ConversationId::random()?;
                     let hold = self.service.hold_remote(name.as_str())?;
                     mounts.active.insert(
@@ -297,6 +305,7 @@ impl Link {
     /// applies even to a device that never opens a conversation.
     pub async fn run(self: &Arc<Self>, connection: &Connection) -> bool {
         let streams = Streams::default();
+        let mut activity = JoinSet::new();
         let mut bulk = JoinSet::new();
         let mut tasks = JoinSet::new();
         let mut headers = JoinSet::new();
@@ -308,6 +317,7 @@ impl Link {
                 _ = tokio::time::sleep_until(last_ping + Duration::from_secs(9)) => break,
                 Some(_) = tasks.join_next() => (),
                 Some(_) = bulk.join_next() => (),
+                Some(_) = activity.join_next() => (),
                 Some(result) = headers.join_next() => {
                     let Ok(Ok(stream)) = result else { continue };
                     let link = self.clone();
@@ -333,6 +343,9 @@ impl Link {
                         Incoming::Session(stream) if tasks.len() < 28 => {
                             let streams = streams.clone();
                             tasks.spawn(async move { let _ = link.subscribe(stream, streams).await; });
+                        }
+                        Incoming::Activity(mounts, send) if activity.len() < streams::activity::READERS as usize => {
+                            activity.spawn(async move { let _ = link.activity(mounts, send).await; });
                         }
                         Incoming::Content(transfer) if bulk.len() < 2 => {
                             let streams = streams.clone();

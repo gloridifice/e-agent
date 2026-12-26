@@ -6,6 +6,21 @@ use e_client::{
 };
 use e_runtime::{host_catalog::ConversationCursor, session_client::ResumePoint};
 
+pub(super) fn track(
+    fleet: Option<&Fleet>,
+    activity: &mut e_client::activity::Monitor,
+) -> Option<e_client::devices::Devices> {
+    let fleet = fleet?;
+    let devices = fleet.view();
+    activity.remote(
+        devices
+            .projects
+            .iter()
+            .filter_map(|project| fleet.workspace(&project.key)?.borrow().clone()),
+    );
+    Some(devices)
+}
+
 pub(super) async fn publish(
     devices: Option<e_client::devices::Devices>,
     event: fleet::Event,
@@ -79,6 +94,7 @@ pub(super) async fn publish(
 
 pub(super) async fn list(
     mut changes: WorkspaceUpdates,
+    mut activity: tokio::sync::watch::Receiver<e_client::activity::View>,
     workspace: WorkspaceKey,
     cursor: Option<ConversationCursor>,
     request: u64,
@@ -93,6 +109,9 @@ pub(super) async fn list(
         _ = async {
             let result = tokio::try_join!(mount.conversations(cursor), mount.models())
                 .map_err(|_| tr("无法读取远程会话", "Cannot read remote sessions").into());
+            if result.is_ok() {
+                let _ = super::before_list(&mut activity, Some(&workspace), &out).await;
+            }
             if mount.live() {
                 let _ = out.send(Event::RemoteList { workspace, request, result }).await;
             }

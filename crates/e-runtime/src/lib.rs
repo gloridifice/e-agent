@@ -4,7 +4,6 @@
 
 pub mod action;
 pub mod agent;
-#[cfg(feature = "local")]
 pub mod bot;
 pub mod delegation_guidance;
 mod duration;
@@ -33,6 +32,7 @@ pub mod remote;
 pub mod remote_resources;
 pub mod reply_citations;
 pub mod resume;
+pub mod session_activity;
 #[cfg(any(unix, windows))]
 pub mod session_client;
 pub mod session_diagnostics;

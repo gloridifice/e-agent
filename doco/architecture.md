@@ -75,6 +75,10 @@ Desktop requests [temporary workspace allocation and deletion](specs/configurati
 
 Desktop owns selection and navigation for [reply references](specs/interaction-and-sessions.md#desktop-reply-references). The service qualifies live reply locators with the committed assistant record sequence; replay supplies the same sequence. `e-runtime` owns the bounded reversible text representation and provider projection. The service preserves the original submission for queue editing and history while sending only the provider projection to native workers.
 
+### Session activity
+
+Ordinary main-session actors publish [display activity](specs/runtime-and-adapters.md#session-activity-stream) to a bounded latest-value registry in `e-server`. It holds no actor command handles. Catalogs discover names and membership; full subscriptions carry history, input and control. Neither is needed to observe activity. `e-client` projects one local stream and one per visiting transport across its confirmed mounts. Desktop joins the resulting view to rows and Bot cards by identity. This lossy stream cannot drive settlement, callbacks or agent observation.
+
 ### Workspace Bots
 
 A local workspace Bot is an opt-in saved e conversation, not a new runtime. `e-agent-store` owns its project identity, profile, explicit memory and assignment ledger. Linked Git checkouts share the coordinator. Desktop manages it through the [same-user catalog](specs/runtime-and-adapters.md#desktop-catalog-requests) in `e-client`; the LAN catalog never publishes the coordinator. Hiding it changes presentation, not ownership or task lifetime.

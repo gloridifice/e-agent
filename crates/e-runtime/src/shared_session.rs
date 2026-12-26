@@ -43,6 +43,7 @@ pub enum ClientMessage {
         target: AttachTarget,
     },
     WatchCatalog,
+    WatchActivity,
     WatchPresence {
         conversations: Vec<String>,
     },

@@ -39,6 +39,7 @@ pub(super) struct Active {
     connection: Access,
     mounts: Mounts,
     sessions: Mutex<HashMap<u64, Lifetime>>,
+    activity: tokio::sync::Semaphore,
     retired: watch::Sender<bool>,
 }
 
@@ -69,6 +70,7 @@ impl Active {
                 match operation {
                     Operation::Call(request) => self.call(ipc, request).await,
                     Operation::Session => self.session(ipc).await,
+                    Operation::Activity(mounts) => self.activity(ipc, mounts).await,
                     Operation::Content(request) => {
                         let _permit = bulk.try_acquire()?;
                         self.content(ipc, request).await
@@ -83,7 +85,42 @@ impl Active {
             connection,
             mounts,
             sessions: Mutex::default(),
+            activity: tokio::sync::Semaphore::new(streams::activity::READERS as usize),
             retired: watch::channel(false).0,
+        }
+    }
+
+    async fn activity(
+        &self,
+        ipc: local_ipc::Connection,
+        mounts: Vec<e_runtime::session_activity::Mount>,
+    ) -> Result<()> {
+        let _permit = self.activity.try_acquire()?;
+        streams::activity::validate(&mounts)?;
+        let mut tickets = mounts
+            .iter()
+            .map(|m| self.mounts.live(&m.workspace, m.revision))
+            .collect::<Result<Vec<_>>>()?;
+        let (mut reader, mut writer) = ipc.split();
+        tokio::select! {
+            biased;
+            _ = futures_util::future::select_all(tickets.iter_mut().map(|ticket| Box::pin(ticket.changed()))) => Ok(()),
+            _ = reader.recv::<()>() => Ok(()),
+            result = async {
+                let transport = e_runtime::lan::visit::Transport::from(self.connection.clone());
+                let mut remote = transport.activity(&mounts).await?;
+                loop {
+                    let frame = remote.next().await?;
+                    ensure!(frame.valid_for(&mounts), "invalid activity frame");
+                    for (key, value) in &frame.changes {
+                        if value.is_some() {
+                            let mount = key.mount.as_ref().context("missing mount")?;
+                            self.mounts.live(&mount.workspace, mount.revision)?;
+                        }
+                    }
+                    timeout(WRITE_TIMEOUT, writer.send(&frame)).await??;
+                }
+            } => result,
         }
     }
 
@@ -139,7 +176,8 @@ impl Active {
                     .is_none_or(|(old, _)| *old < revision)
                 {
                     ensure!(
-                        mounts.len() < 128 || mounts.contains_key(&workspace),
+                        mounts.len() < e_runtime::session_activity::MAX_MOUNTS
+                            || mounts.contains_key(&workspace),
                         "too many mounts"
                     );
                     mounts.insert(workspace, (revision, watch::channel(()).0));

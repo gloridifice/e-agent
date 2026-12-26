@@ -15,6 +15,10 @@ use tokio::{sync::Semaphore, time::timeout};
 mod streams;
 use streams::{Active, Mounts};
 
+const OWNERS: usize = 32;
+pub(super) const ACTIVITY_READERS: usize =
+    OWNERS * e_runtime::lan::streams::activity::READERS as usize;
+
 pub(super) struct Outgoing {
     owners: Semaphore,
     links: Mutex<HashMap<String, Arc<Active>>>,
@@ -24,7 +28,7 @@ pub(super) struct Outgoing {
 impl Default for Outgoing {
     fn default() -> Self {
         Self {
-            owners: Semaphore::new(32),
+            owners: Semaphore::new(OWNERS),
             links: Mutex::default(),
             bulk: Semaphore::new(4),
         }

@@ -46,6 +46,7 @@ pub struct LiveTranscript {
     pi_verified_head: Option<Option<[u8; 32]>>,
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
+    last_run_failed: bool,
     failed: bool,
 }
 
@@ -209,6 +210,7 @@ impl LiveTranscript {
             pi_verified_head: None,
             pi_run: None,
             outcome: None,
+            last_run_failed: false,
             failed: false,
         };
         Ok((log, notice))
@@ -647,6 +649,10 @@ impl LiveTranscript {
                 .await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn last_run_failed(&self) -> bool {
+        self.last_run_failed
     }
 
     pub(crate) async fn prepare_task_result(
@@ -1136,6 +1142,7 @@ impl LiveTranscript {
             TimelineFact::RunStarted => {
                 self.partial_replies.clear();
                 self.outcome = None;
+                self.last_run_failed = false;
                 if self.backend == BackendId::Pi
                     && self.pi_run.is_none()
                     && self.native_input.is_none()
@@ -1198,6 +1205,7 @@ impl LiveTranscript {
             TimelineFact::RunFinished => {
                 self.partial_replies.clear();
                 let run = self.pi_run.take();
+                self.last_run_failed = matches!(self.outcome, Some(RunOutcome::Failed));
                 let Some(outcome) = self.outcome.take() else {
                     return Ok(());
                 };

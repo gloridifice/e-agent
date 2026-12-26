@@ -434,6 +434,12 @@ impl SessionClient {
         }
     }
 
+    /// A replacement projection is authoritative only after its replay prefix.
+    pub fn synchronized_stream(&self) -> Option<&str> {
+        (self.pending.is_none() && self.cursor.sequence >= self.replay_through)
+            .then_some(&self.cursor.stream)
+    }
+
     pub fn can_page(&self) -> bool {
         !self.older && self.cursor.before.is_some() && self.ready().is_ok()
     }

@@ -1184,7 +1184,20 @@ pub(super) async fn scoped_handoff() {
     .await;
     drop(b);
     wait_for_detach(&endpoint, &conversation).await;
+    let mut activity = endpoint.connect().await.unwrap();
+    activity.send(&ClientMessage::WatchActivity).await.unwrap();
     fs::write(cwd.join("finish-parent"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        use e_runtime::session_activity::{Activity, Frame};
+        loop {
+            let frame = activity.recv::<Frame>().await.unwrap().unwrap();
+            assert!(frame.changes.iter().all(|(key, _)| key.conversation == conversation), "child leaked into activity");
+            if matches!(frame.changes.as_slice(), [(_, Some(value))] if value.state == Activity::Background) {
+                break;
+            }
+        }
+    }).await.expect("unattended parent must still show child work");
+    drop(activity);
     fs::write(cwd.join("finish-children"), "").unwrap();
     tokio::time::timeout(Duration::from_secs(8), async {
         let id = ConversationId::parse(&conversation).unwrap();

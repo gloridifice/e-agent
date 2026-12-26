@@ -2,6 +2,7 @@ use super::*;
 use e_client::devices::{DeviceCommand as Device, Devices};
 use e_runtime::remote::HostCommand as Host;
 
+mod activity;
 mod native;
 #[path = "../../../../e-agent/tests/support/visitor_service.rs"]
 mod visitor_service;

@@ -299,6 +299,24 @@ impl HostCatalog {
         Ok(path)
     }
 
+    /// A live actor lease keeps its ordinary conversation membership stable until
+    /// a checkout change. Recheck the pinned directory without rereading history.
+    #[cfg(feature = "lan")]
+    pub(crate) async fn activity_root(&self, id: WorkspaceId, path: PathBuf) -> Result<()> {
+        let permit = self.workers.clone().acquire_owned().await?;
+        let state = self.state.clone();
+        spawn_blocking(move || {
+            let _permit = permit;
+            let current = Registry::open(state, Vec::new(), false)?.resolve(&id)?;
+            ensure!(
+                current.as_os_str() == path.as_os_str(),
+                WorkspaceUnavailable
+            );
+            Ok(())
+        })
+        .await?
+    }
+
     #[cfg(feature = "lan")]
     pub(crate) fn replace_hidden(&self, ids: HashSet<ConversationId>) {
         *self.hidden.write().unwrap() = ids;

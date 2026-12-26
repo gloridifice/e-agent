@@ -45,6 +45,13 @@ impl LocalHost {
         Ok(connection)
     }
 
+    #[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+    pub(crate) async fn watch_activity(&self) -> io::Result<e_runtime::local_ipc::Connection> {
+        let mut connection = self.endpoint.connect().await?;
+        connection.send(&ClientMessage::WatchActivity).await?;
+        Ok(connection)
+    }
+
     /// Observe an existing service without starting one to read offline history.
     pub async fn watch_catalog(&self) -> io::Result<e_runtime::local_ipc::Connection> {
         let mut connection = self.endpoint.connect().await?;
