@@ -297,14 +297,19 @@ async fn fixture() {
     assert!(!cwd.join("wire-prompts").exists());
     assert!(w.shutdown().await.is_err());
 
-    for scenario in ["wrong-uuid", "open-tool", "missing-lifecycle"] {
+    for (scenario, wait) in [
+        ("wrong-uuid", WAIT),
+        ("open-tool", WAIT),
+        // Missing evidence retires the binding only after the 60s control deadline.
+        ("missing-lifecycle", Duration::from_secs(75)),
+    ] {
         let cwd = root.join(format!("dispatch-sdk-{scenario}"));
         fs::create_dir(&cwd).unwrap();
         let mut w = worker(cwd.clone(), exe.clone());
         ready(&mut w).await;
         text_input(&w, 1, scenario);
         loop {
-            let Some(ev) = timeout(WAIT, w.recv()).await.unwrap() else {
+            let Some(ev) = timeout(wait, w.recv()).await.expect(scenario) else {
                 break;
             };
             if let E::Operations(batch) = ev.kind {
@@ -448,9 +453,12 @@ pub(super) fn peer(session: &str, cwd: &Path) {
                 json!({"claude_code_version":"2.1.330","session_state":"idle","models":[{"value":"fixture-default","resolvedModel":"fixture-default"},{"value":"fixture-alias","resolvedModel":"fixture-exact","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}),
             ),
             ("control_request", Some("get_settings")) => {
-                ack(id, json!({"applied":{"model":current,"effort":effort}}))
+                ack(id, json!({"applied":{"model":current,"effort":effort}}));
+                emit(json!({"type":"system","subtype":"unknown_progress"}));
             }
             ("control_request", Some("set_model")) => {
+                emit(json!({"type":"unknown_notice"}));
+                emit(json!({"type":"system","subtype":"unknown_progress"}));
                 assert_eq!(msg["request"]["model"], "fixture-alias");
                 assert!(pending_route.replace(id.clone()).is_none());
                 current = "fixture-exact";

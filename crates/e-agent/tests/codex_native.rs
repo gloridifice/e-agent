@@ -1468,7 +1468,10 @@ fn server() {
         let p = &msg["params"];
         let id = &msg["id"];
         match msg["method"].as_str() {
-            Some("initialize") => reply(id, json!({"userAgent":"codex-fixture"})),
+            Some("initialize") => {
+                notify("extension/ready", json!({}));
+                reply(id, json!({"userAgent":"codex-fixture"}));
+            }
             Some("initialized") => initialized = true,
             Some("thread/read") => {
                 let source = p["threadId"].as_str().unwrap();
@@ -1712,6 +1715,10 @@ fn server() {
                 shared_routes::native_settings(id, p, &thread)
             }
             Some("turn/start") => {
+                notify(
+                    "turn/futureProgress",
+                    json!({"threadId":thread,"turnId":"turn"}),
+                );
                 let text = p["input"][0]["text"].as_str().unwrap();
                 if text == "fixture-route-drift" {
                     reply(id, json!({"turn":turn("inProgress")}));

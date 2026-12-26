@@ -1951,6 +1951,7 @@ fn peer() {
         };
         match req["method"].as_str() {
             Some("initialize") => {
+                out(json!({"method":"extension/ready","params":{}}));
                 if fs::remove_file(cwd.join("slow-start")).is_ok() {
                     std::thread::sleep(Duration::from_secs(32));
                 }
@@ -2046,6 +2047,7 @@ fn peer() {
             }
             Some("session/prompt") => {
                 assert_eq!(params["sessionId"], json!(session));
+                update(json!({"sessionUpdate":"future_progress"}));
                 let input = params["prompt"][0]["text"].as_str().unwrap();
                 let input = input
                     .split_once("<user_request>\n")

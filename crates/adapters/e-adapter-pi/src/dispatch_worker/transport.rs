@@ -735,31 +735,26 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Selector
             _ => Selector::Notice,
         };
     }
-    let message = record.field("message");
     match record.kind.as_str() {
-        "message_start" | "message_update" | "message_end"
-            if message.is_some_and(|message| {
-                message["role"] == "custom" && message["customType"] == steering::CUSTOM
-            }) =>
-        {
-            Selector::SteerMessage
+        "message_start" | "message_update" | "message_end" => {
+            let Some(message) = record.field("message") else {
+                return Selector::Stream;
+            };
+            let finished = record.kind == "message_end";
+            match message["role"].as_str() {
+                Some("custom") if message["customType"] == steering::CUSTOM => {
+                    Selector::SteerMessage
+                }
+                Some("custom") if message["customType"] == protocol::TASK_RESULT_TYPE => {
+                    Selector::CallbackMessage
+                }
+                Some("user") if finished => Selector::Run,
+                Some("user" | "assistant" | "toolResult") | None => Selector::Stream,
+                Some(role) if role.trim().is_empty() => Selector::Stream,
+                _ if finished => Selector::Notice,
+                _ => Selector::Ignored,
+            }
         }
-        "message_start" | "message_update" | "message_end"
-            if message.is_some_and(|message| {
-                message["role"] == "custom" && message["customType"] == protocol::TASK_RESULT_TYPE
-            }) =>
-        {
-            Selector::CallbackMessage
-        }
-        "message_end" if message.is_some_and(|message| message["role"] == "custom") => {
-            Selector::Notice
-        }
-        "message_start" | "message_update"
-            if message.is_some_and(|message| message["role"] == "custom") =>
-        {
-            Selector::Ignored
-        }
-        "message_end" if message.is_some_and(|message| message["role"] == "user") => Selector::Run,
         "agent_start" | "agent_end" | "agent_settled" => Selector::Run,
         "compaction_start" | "compaction_end" if record.string("reason") == Some("manual") => {
             Selector::ManualCompaction
@@ -774,9 +769,6 @@ pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Selector
         }
         "turn_start"
         | "turn_end"
-        | "message_start"
-        | "message_update"
-        | "message_end"
         | "tool_execution_start"
         | "tool_execution_end"
         | "compaction_start"

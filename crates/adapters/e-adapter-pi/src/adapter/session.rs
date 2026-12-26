@@ -204,9 +204,6 @@ pub(super) fn live_message(adapter: &mut PiAdapter, message: &Value) -> AdapterO
             }
             output
         }
-        Some("custom") => super::notice::custom_message(message)
-            .map(|fact| adapter.timeline(fact))
-            .unwrap_or_default(),
         // `tool_execution_end` carries the same result immediately
         // before Pi appends its durable `toolResult` message. The former
         // owns live tool projection; suppress the latter duplicate.
@@ -221,7 +218,9 @@ pub(super) fn live_message(adapter: &mut PiAdapter, message: &Value) -> AdapterO
                 adapter.timeline(tool::tool_result_fact(message))
             }
         }
-        _ => AdapterOutput::default(),
+        _ => super::notice::message_notice(message)
+            .map(|fact| adapter.timeline(fact))
+            .unwrap_or_default(),
     }
 }
 
@@ -256,10 +255,6 @@ pub(super) fn snapshot_message(
             }
             records
         }
-        Some("custom") => super::notice::custom_message(message)
-            .map(|fact| adapter.record_fact(fact))
-            .into_iter()
-            .collect(),
         Some("toolResult") => vec![adapter.record_fact(tool::tool_result_fact(message))],
         Some("compactionSummary") => vec![adapter.record_fact(TimelineFact::CompactionSummary {
             id: "pi-compaction".into(),
@@ -277,7 +272,10 @@ pub(super) fn snapshot_message(
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         })],
-        _ => Vec::new(),
+        _ => super::notice::message_notice(message)
+            .map(|fact| adapter.record_fact(fact))
+            .into_iter()
+            .collect(),
     }
 }
 

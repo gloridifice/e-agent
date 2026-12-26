@@ -1,4 +1,5 @@
 use super::*;
+use crate::transport::FrameKind;
 use e_agent_adapter::{dispatch as d, jsonl};
 use e_agent_kernel::{timing::route_confirmation_budget, turn::Settlement};
 use e_runtime::operation::{Attempt, DecisionKey, DecisionKind, Fact, Refusal, Scope, Target};
@@ -409,9 +410,9 @@ pub(super) async fn drive(
                 biased;
                 frame = output.recv() => {
                     let frame = frame.ok_or_else(invalid)??;
-                    let msg = match text(&frame, "type") {
-                        Some("keep_alive") => continue,
-                        Some("control_response") => {
+                    let msg = match transport::classify(&frame, &session_id)? {
+                        FrameKind::Ignore => continue,
+                        FrameKind::Response => {
                             let id = text(&frame["response"], "request_id").filter(|s| valid_id(s)).ok_or_else(invalid)?;
                             match id.strip_prefix(&namespace).and_then(|suffix| suffix.as_bytes().first()) {
                                 Some(b'1') => d::Incoming::Notification(vec![Select::InterruptAck], Message::Wire(frame, None)),
@@ -419,20 +420,15 @@ pub(super) async fn drive(
                                 _ => continue, // Late startup or tool-only traffic cannot resolve a live RPC.
                             }
                         }
-                        Some("control_request") => d::Incoming::Reverse(vec![Select::Reverse], Message::Wire(frame, None)),
-                        Some("control_cancel_request") => d::Incoming::Notification(vec![Select::Withdraw], Message::Wire(frame, None)),
-                        Some("user") if transport::model_notice(&frame).is_some()
+                        FrameKind::Request => d::Incoming::Reverse(vec![Select::Reverse], Message::Wire(frame, None)),
+                        FrameKind::Cancel => d::Incoming::Notification(vec![Select::Withdraw], Message::Wire(frame, None)),
+                        FrameKind::Turn if transport::model_notice(&frame).is_some()
                             && !text(&frame, "uuid").is_some_and(|id| id.starts_with(&namespace)) =>
                             d::Incoming::Notification(vec![Select::ModelNotice], Message::Wire(frame, None)),
-                        Some("system" | "command_lifecycle" | "tool_progress" | "tool_use_summary"
-                            | "rate_limit_event" | "user" | "stream_event" | "assistant" | "result") => {
+                        FrameKind::Turn => {
                             let workspace = reported_workspace(&frame).await;
                             d::Incoming::Notification(vec![Select::Run], Message::Wire(frame, workspace))
                         }
-                        Some(kind) if !kind.trim().is_empty() && !kind.starts_with("control_")
-                            && frame.get("request_id").is_none()
-                            && frame.get("session_id").is_none_or(|id| id == &session_id) => continue,
-                        _ => return Err(invalid()),
                     };
                     msg
                 }
@@ -846,10 +842,7 @@ fn native(
     let Some(key) = state.active(view) else {
         if text(frame, "type") == Some("system")
             && text(frame, "session_id") == Some(&state.session.session)
-            && matches!(
-                text(frame, "subtype"),
-                Some("status" | "ui_invalidate" | "local_command_output")
-            )
+            && text(frame, "subtype") == Some("local_command_output")
         {
             return Ok(vec![]);
         }

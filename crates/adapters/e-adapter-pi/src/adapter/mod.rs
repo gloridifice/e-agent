@@ -581,6 +581,12 @@ mod tests {
             json!({"role":"custom", "customType":"pie-app-task-result", "content":"private"}),
             json!({"role":"custom", "customType":"pie-side-v1", "display":true, "content":"private"}),
             json!({"role":"custom", "content":"   "}),
+            json!({"role":"futureNotice", "content":"New role"}),
+            json!({"role":"futureNotice", "display":false, "content":"private"}),
+            json!({"role":"futureNotice", "customType":"pie-app-task-result", "content":"private"}),
+            json!({"role":"futureNotice", "content":[{"type":"reasoning","text":"private"}]}),
+            json!({"role":"pie-side-internal", "content":"private"}),
+            json!({"role":"system", "content":"private"}),
         ];
         let live = messages
             .iter()
@@ -600,14 +606,16 @@ mod tests {
         else {
             panic!("Expected one native history snapshot: {restored:?}");
         };
-        let expected =
-            [("status-card", "Index built"), ("other-card", "Two\nparts")].map(|(kind, text)| {
-                TimelineFact::Custom {
-                    namespace: "pi".into(),
-                    kind: Some(kind.into()),
-                    summary: Some(text.into()),
-                }
-            });
+        let expected = [
+            ("status-card", "Index built"),
+            ("other-card", "Two\nparts"),
+            ("futureNotice", "New role"),
+        ]
+        .map(|(kind, text)| TimelineFact::Custom {
+            namespace: "pi".into(),
+            kind: Some(kind.into()),
+            summary: Some(text.into()),
+        });
         assert_eq!(live, expected);
         assert_eq!(
             records

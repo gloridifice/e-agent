@@ -1544,6 +1544,7 @@ fn fixture(trust: bool) {
         let p = &msg["params"];
         match msg["method"].as_str() {
             Some("initialize") => {
+                event(json!({"method":"extension/ready","params":{}}));
                 initialize_cursor(
                     &msg,
                     if cwd.join("version").exists() { 99 } else { 1 },
@@ -1655,6 +1656,7 @@ fn fixture(trust: bool) {
             }
             Some("session/prompt") => {
                 assert_eq!(p["sessionId"], SESSION);
+                update(json!({"sessionUpdate":"future_progress"}));
                 assert!(
                     !cancelling.load(Ordering::Acquire),
                     "input sent before native cancellation reply"

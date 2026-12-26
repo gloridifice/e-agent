@@ -323,6 +323,7 @@ async fn dispatch_passive_notices_leave_the_shared_turn_and_question_intact() {
             "Widget text",
             "Widget text",
             "Finished indexing",
+            "After settlement",
             "Idle notice"
         ],
     );
@@ -995,10 +996,10 @@ async fn dispatch_route_readback_and_handled_command() {
     worker
         .until(|p| p.key.is_some_and(|key| key.operation == OperationId(4)) && settled(p))
         .await;
-    assert!(worker
-        .seen
-        .iter()
-        .any(|p| notice(p) == Some("Command extension notice")));
+    assert_eq!(
+        worker.seen.iter().filter_map(notice).collect::<Vec<_>>(),
+        ["Command message", "Command extension notice"]
+    );
     assert!(worker.seen.iter().any(|p| matches!(
         evidence(p),
         Some(RuntimeEventKind::Agent(AgentEvent::Interaction(

@@ -292,6 +292,47 @@ pub(super) async fn set_model(
     .await
 }
 
+pub(super) enum FrameKind {
+    Response,
+    Request,
+    Cancel,
+    Turn,
+    Ignore,
+}
+
+pub(super) fn classify(frame: &Value, session: &str) -> Result<FrameKind, RuntimeError> {
+    use FrameKind::*;
+
+    let kind = text(frame, "type").ok_or_else(invalid)?;
+    let notice = match kind {
+        "control_response" => return Ok(Response),
+        "control_request" => return Ok(Request),
+        "control_cancel_request" => return Ok(Cancel),
+        "command_lifecycle" | "tool_progress" | "tool_use_summary" | "rate_limit_event"
+        | "user" | "stream_event" | "assistant" | "result" => return Ok(Turn),
+        "system" => {
+            if text(frame, "session_id") != Some(session) {
+                return Err(invalid());
+            }
+            match text(frame, "subtype").ok_or_else(invalid)? {
+                "init" | "api_retry" | "thinking_tokens" | "local_command_output" => {
+                    return Ok(Turn)
+                }
+                subtype => subtype,
+            }
+        }
+        other => other,
+    };
+    if notice.trim().is_empty()
+        || notice.starts_with("control_")
+        || frame.get("request_id").is_some()
+        || frame.get("session_id").is_some_and(|id| id != session)
+    {
+        return Err(invalid());
+    }
+    Ok(Ignore)
+}
+
 async fn exchange(
     pipe: &mut Transport,
     session: &str,
@@ -305,8 +346,11 @@ async fn exchange(
         let mut replay = replay;
         loop {
             let frame = pipe.recv().await?;
-            let kind = text(&frame, "type");
-            if kind == Some("control_response") {
+            let kind = classify(&frame, session)?;
+            if matches!(kind, FrameKind::Ignore) {
+                continue;
+            }
+            if matches!(kind, FrameKind::Response) {
                 let response = frame.get("response").ok_or_else(invalid)?;
                 if text(response, "request_id") != Some(&id) {
                     return Err(invalid());
@@ -322,11 +366,6 @@ async fn exchange(
             }
             if text(&frame, "session_id") != Some(session) {
                 return Err(invalid());
-            }
-            if kind == Some("system")
-                && matches!(text(&frame, "subtype"), Some("status" | "ui_invalidate"))
-            {
-                continue;
             }
             // A setter's local command replay does not acknowledge the model or admit a prompt.
             if replay.is_some_and(|expected| model_notice(&frame) == Some(expected)) {
@@ -373,6 +412,26 @@ fn eof() -> RuntimeError {
         RuntimeErrorKind::Transport,
         "Claude Code closed or stopped responding on its streaming connection; native work was not retried",
     )
+}
+
+#[test]
+fn passive_notices_cannot_mask_control_or_session_errors() {
+    for frame in [
+        json!({"type":"control_future"}),
+        json!({"type":"future","request_id":"pending"}),
+        json!({"type":"future","session_id":"other"}),
+        json!({"type":"system","subtype":"future","session_id":"other"}),
+        json!({"type":"system","subtype":"future","session_id":"owned","request_id":"pending"}),
+        json!({"type":"system","subtype":"future"}),
+        json!({"type":"system","session_id":"owned"}),
+        json!({"type":"system","session_id":"owned","subtype":" "}),
+    ] {
+        assert!(classify(&frame, "owned").is_err(), "{frame}");
+    }
+    for subtype in ["init", "thinking_tokens", "api_retry"] {
+        let frame = json!({"type":"system","subtype":subtype,"session_id":"owned"});
+        assert!(matches!(classify(&frame, "owned"), Ok(FrameKind::Turn)));
+    }
 }
 
 async fn read_json(

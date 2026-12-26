@@ -189,6 +189,9 @@ for await (const line of input) {
           out({type:'extension_error', event:'command', extensionPath:'command:fixture_title', error:'synthetic command failure'});
         } else {
           title = 'title from extension';
+          for (const type of ['message_start', 'message_update', 'message_end']) {
+            out({type, message:{role:'futureNotice',content:'Command message'}});
+          }
           out({type:'extension_command_update', text:'Command extension notice'});
         }
         response(command, {disposition:'handled'});
@@ -214,6 +217,7 @@ for await (const line of input) {
         // Notifications can carry an id, even one equal to a pending decision's.
         out({type:'extension_ui_request', method:'showBanner', id:'notice-question', content:[{type:'text', text:'Mid-turn banner'}]});
         out({type:'extension_ui_request', method:'cacheReady', id:'notice-question', count:128});
+        out({type:'message_end', message:{role:'futureNotice',display:false,content:'Hidden notice'}});
         out({type:'extension_ui_request', method:'setStatus', id:'notice-question', statusKey:'other', statusText:'PRIVATE STATUS', message:'PRIVATE STATUS'});
         for (const widgetLines of [['Widget text'], ['Widget text'], [], ['Widget text']]) {
           out({type:'extension_ui_request', method:'setWidget', id:'notice-question', widgetKey:'index', widgetLines});
@@ -247,6 +251,7 @@ for await (const line of input) {
       if (command.id === 'notice-question') {
         if (command.value !== 'b') process.exit(1);
         end();
+        out({type:'message_end', message:{role:'futureNotice',content:'After settlement'}});
         out({type:'extension_idle', summary:'Idle notice'});
         break;
       }

@@ -22,7 +22,7 @@ pub(crate) struct Notices {
 impl Notices {
     pub(crate) fn project(&mut self, record: &RpcRecord) -> Option<TimelineFact> {
         if record.kind == "message_end" {
-            return custom_message(record.field("message")?);
+            return message_notice(record.field("message")?);
         }
         let ui = record.kind == "extension_ui_request";
         let kind = if ui {
@@ -90,11 +90,24 @@ impl Notices {
     }
 }
 
-pub(super) fn custom_message(message: &Value) -> Option<TimelineFact> {
-    let kind = message["customType"].as_str().unwrap_or("custom-message");
-    if message["role"] != "custom" || message["display"] == false || private_kind(kind) {
+pub(super) fn message_notice(message: &Value) -> Option<TimelineFact> {
+    let role = message["role"].as_str()?;
+    if role.trim().is_empty()
+        || matches!(
+            role,
+            "system" | "bashExecution" | "compactionSummary" | "branchSummary"
+        )
+        || message["display"] == false
+        || private_kind(role)
+        || message["customType"].as_str().is_some_and(private_kind)
+    {
         return None;
     }
+    let kind = if role == "custom" {
+        message["customType"].as_str().unwrap_or("custom-message")
+    } else {
+        role
+    };
     Some(fact(
         kind,
         "custom-message",

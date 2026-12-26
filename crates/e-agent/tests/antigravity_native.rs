@@ -567,6 +567,7 @@ fn server() {
         let id = &msg["id"];
         match msg["method"].as_str() {
             Some("initialize") => {
+                notify("extension/ready", json!({}));
                 assert_eq!(p["protocolVersion"], 1);
                 assert_eq!(p["clientCapabilities"]["terminal"], false);
                 negotiated = true;
@@ -606,6 +607,10 @@ fn server() {
                 if msg["method"] == "session/load" {
                     assert!(workspace_verified);
                     assert_eq!(session, "saved");
+                    notify(
+                        "session/update",
+                        json!({"sessionId":session,"update":{"sessionUpdate":"future_progress"}}),
+                    );
                 }
                 if scenario == Some("partial-route-acp") {
                     let choice = |value| json!({"value":value,"name":value});
@@ -642,6 +647,7 @@ fn server() {
             }
             Some("session/prompt") => {
                 assert_eq!(p["sessionId"], "fixture-session");
+                update(json!({"sessionUpdate":"future_progress"}));
                 prompt_id = id.clone();
                 let input = p["prompt"][0]["text"].as_str().unwrap();
                 if parent {

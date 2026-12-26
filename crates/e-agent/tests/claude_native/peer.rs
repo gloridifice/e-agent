@@ -101,6 +101,9 @@ pub(super) fn run_with_tools(
             msg["request"]["subtype"].as_str(),
         ) {
             ("control_request", Some("initialize")) => {
+                emit(json!({"type":"keep_alive"}));
+                emit(json!({"type":"unknown_notice"}));
+                emit(json!({"type":"system","subtype":"unknown_progress"}));
                 if scenario == "prompt-refresh" {
                     let text = msg["request"]["appendSystemPrompt"].as_str().unwrap();
                     if text.contains("REJECT_FIXTURE") {
