@@ -1730,6 +1730,94 @@ fn snapshot(k: u64, items: Vec<Item>, older: bool, origin: TranscriptOrigin) -> 
     Driver::default().send(k, 1, &items, older, origin)
 }
 
+#[gpui::test]
+fn workspace_bot_read_time_follows_only_the_latest_unanswered_live_bubble(cx: &mut TestAppContext) {
+    use TranscriptOrigin::{History, Live};
+    use e_runtime::bot::{Profile, Request, Snapshot};
+    let app = open_desktop(cx);
+    let k = app.k;
+    let mut driver = Driver::default();
+    let mut items = vec![Item::User("history".into())];
+    let send = |cx: &mut TestAppContext, event| {
+        app.tx.try_send(event).unwrap();
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut TestAppContext, ms| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let chat = &app.view.read(cx).chats[&k];
+            let read = chat.motion.read_time.as_ref()?;
+            Some((
+                chat.transcript.index.resolve(read.token)?,
+                read.label.clone()?,
+            ))
+        })
+    };
+    send(
+        cx,
+        Event::Bots(
+            Request::List,
+            Ok(Snapshot {
+                profiles: vec![Profile {
+                    id: "test".into(),
+                    root: app._dir.path().into(),
+                    name: "Nova".into(),
+                    hidden: false,
+                    shape: Default::default(),
+                    tone: Default::default(),
+                }],
+                ..Default::default()
+            }),
+        ),
+    );
+    send(cx, driver.send(k, 1, &items, false, History));
+    assert_eq!(shown(cx, 600), None);
+    items.push(Item::User("quick".into()));
+    send(cx, driver.send(k, 1, &items, false, Live));
+    items.push(Item::Answer(crate::port::Answer::streaming("ok".into())));
+    send(cx, driver.send(k, 1, &items, false, Live));
+    assert_eq!(shown(cx, 600), None);
+    items.push(Item::User("retry".into()));
+    send(cx, driver.send(k, 1, &items, false, Live));
+    assert!(shown(cx, 500).is_some());
+    send(cx, Event::State(k, Status::Failed));
+    assert_eq!(shown(cx, 0), None);
+    send(cx, Event::State(k, Status::Working));
+    items.push(Item::User("repeat".into()));
+    send(cx, driver.send(k, 1, &items, false, Live));
+    assert_eq!(shown(cx, 400), None);
+    items.push(Item::User("repeat".into()));
+    send(cx, driver.send(k, 1, &items, false, Live));
+    assert_eq!(shown(cx, 499), None);
+    let read = shown(cx, 1).unwrap();
+    assert_eq!(read.0, items.len() - 1);
+    chrono::NaiveTime::parse_from_str(&read.1, "已读 %H:%M").unwrap();
+    items.extend([
+        read_image(&app),
+        Item::Answer(crate::port::Answer::streaming(" ".into())),
+    ]);
+    send(cx, driver.send(k, 1, &items, false, Live));
+    assert_eq!(shown(cx, 500), Some(read));
+    let answer = driver.scope.history(items.len() as u64);
+    let patch = driver
+        .publisher
+        .suffix(driver.scope.view(), &answer, 2, "好".into(), false)
+        .unwrap();
+    send(cx, Event::Transcript(k, patch));
+    assert_eq!(shown(cx, 0), None);
+    cx.update(|cx| {
+        assert!(
+            app.view.read(cx).chats[&k]
+                .transcript
+                .rows
+                .iter()
+                .any(|row| row.items.contains(&(items.len() - 1)))
+        )
+    });
+}
+
 fn read_image(app: &OpenDesktop) -> Item {
     use crate::port::{ReadImage, ToolDetail};
     let path = app._dir.path().join("shot.png");

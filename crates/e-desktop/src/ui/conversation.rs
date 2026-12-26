@@ -346,9 +346,20 @@ fn transcript_frame(
         c.composer.pending.is_some(),
         w,
     );
+    let read_time = bot
+        .then(|| {
+            let read = c.motion.read_time.as_ref();
+            let live = read.and_then(|r| Some((r.token, r.label.clone()?)));
+            let ((token, label), opacity, _) =
+                effects::presence(("bot-read-time", k), live, 120., w, cx)?;
+            read.is_none_or(|r| r.token == token)
+                .then_some((token, label, opacity))
+        })
+        .flatten();
     // GPUI holds the list's mutable borrow while rendering rows.
     content::TranscriptFrame {
         pending_layout: Default::default(),
+        read_time,
         callbacks: c.motion.callbacks.frame(animate && c.viewport.at_end(), w),
         clock,
         reveal,

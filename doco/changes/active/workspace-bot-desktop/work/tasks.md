@@ -9,6 +9,10 @@
   - Dependencies: 1.1
   - Acceptance: Change appearance, memory and allowed routes; switching themes retains the avatar.
 
+- [ ] 2.2 Show a transient read time under the latest live user bubble
+  - Design: [implementation](implement.md)
+  - Acceptance: Verify the [Bot read time](../../../../specs/presentation.md#native-desktop-workspace) delay, replacement, first streamed text, cancellation, isolation and layout independently of activity dots.
+
 - [ ] 3.1 Integrate chat, status and assigned session actions
   - Design: [implementation](implement.md)
   - Dependencies: 2.1

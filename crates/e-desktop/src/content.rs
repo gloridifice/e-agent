@@ -513,6 +513,7 @@ pub(crate) struct TranscriptFrame {
     pub clock: AnimationClock,
     pub reveal: Reveal,
     pub flight: Option<BubbleFrame>,
+    pub read_time: Option<(usize, SharedString, f32)>,
     pub animate: bool,
     pub show_activity_icons: bool,
     pub responding: bool,
@@ -707,7 +708,25 @@ pub fn transcript(
                             }),
                         )
                     });
-                stack = stack.child(h_flex().justify_end().child(bubble.child(surface)));
+                let mut line = h_flex().justify_end().child(bubble.child(surface));
+                if let Some((target, label, opacity)) = &frame.read_time
+                    && *target == token
+                    && matches!(item, Item::User(_))
+                {
+                    line = line.relative().child(
+                        div()
+                            .absolute()
+                            .top(relative(1.))
+                            .mt(px(4.))
+                            .right_0()
+                            .text_size(type_size(11.))
+                            .line_height(type_size(15.))
+                            .text_color(rgb(colors.text_secondary))
+                            .opacity(0.72 * opacity)
+                            .child(label.clone()),
+                    );
+                }
+                stack = stack.child(line);
                 if let Item::Btw(exchange) = item {
                     let mut reply = v_flex()
                         .min_w_0()

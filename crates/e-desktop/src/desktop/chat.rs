@@ -122,6 +122,7 @@ pub struct PreviewPane {
 }
 
 pub struct Motion {
+    pub(crate) read_time: Option<read_time::ReadTime>,
     pub old_title: Option<(SharedString, Instant)>,
     pub flight: Option<crate::content::SendFlight>,
     pub callbacks: crate::content::callback::Motion,
@@ -194,6 +195,7 @@ impl Chat {
             panels: PanelArea::default(),
             gallery: Default::default(),
             motion: Motion {
+                read_time: None,
                 old_title: None,
                 flight: None,
                 callbacks: Default::default(),

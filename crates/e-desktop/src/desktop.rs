@@ -22,6 +22,7 @@ use yummy_gpui::kit::{
 mod bots;
 mod notifications;
 mod projects;
+mod read_time;
 mod remote;
 mod setup;
 use crate::attachments;
@@ -840,6 +841,15 @@ impl Desktop {
         {
             return false;
         }
+        let stop = match &cmd {
+            Command::StopMain(k) | Command::StopAll(k) | Command::ForceEnd(k, _) => Some(*k),
+            Command::Interrupt(k) => self
+                .chats
+                .get(k)
+                .filter(|c| c.session.waiting.is_empty())
+                .map(|_| *k),
+            _ => None,
+        };
         let decision = match &cmd {
             Command::Decide(key, ..) => Some(*key),
             _ => None,
@@ -875,6 +885,9 @@ impl Desktop {
             }
             false
         } else {
+            if let Some(chat) = stop.and_then(|k| self.chats.get_mut(&k)) {
+                chat.motion.read_time = None;
+            }
             if let Some(key) = decision
                 && let Some(chat) = self.chats.get_mut(&key)
             {
@@ -2433,6 +2446,8 @@ impl Desktop {
                     | Rejected(k, ..) => *k,
                     _ => unreachable!(),
                 };
+                let bot_transcript =
+                    matches!(other, Transcript(..) | Callback(..)) && self.bot_profile(k).is_some();
                 let Some(c) = self.chats.get_mut(&k) else {
                     if let Some(held) = self.remote.values_mut().find_map(|p| p.held_chat(k)) {
                         match other {
@@ -2511,6 +2526,9 @@ impl Desktop {
                             c.composer.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
                         }
+                        if s == Status::Failed {
+                            c.motion.read_time = None;
+                        }
                         c.session.set_status(s);
                     }
                     Transcript(_, batch) => {
@@ -2530,6 +2548,18 @@ impl Desktop {
                                 .detach();
                                 return;
                             }
+                            // The first visible suffix of a blank answer needs a new row.
+                            Applied::Suffix(index)
+                                if bot_transcript
+                                    && matches!(&c.transcript.items[index], Item::Answer(a) if !a.text.trim_start().is_empty())
+                                    && chat::Transcript::row_for_item(
+                                        &c.transcript.rows,
+                                        index,
+                                    )
+                                    .is_none() =>
+                            {
+                                (index, Vec::new())
+                            }
                             Applied::Suffix(index) => {
                                 if let Some(list) = &c.viewport.list
                                     && let Some(row) =
@@ -2548,6 +2578,9 @@ impl Desktop {
                         if reset {
                             #[cfg(feature = "tracy")]
                             crate::profile::switch::snapshot(k);
+                        }
+                        if bot_transcript {
+                            c.update_read_time(k, origin, reset, &inserted, cx);
                         }
                         // A single UI update can drain both a snapshot and live changes.
                         c.motion.received(origin, reset || !inserted.is_empty());
@@ -2717,6 +2750,7 @@ impl Desktop {
                             return;
                         }
                         c.motion.flight = None;
+                        c.motion.read_time = None;
                         feedback = Some(crate::notifications::Notification::new(
                             source,
                             Kind::Input,
@@ -2728,6 +2762,7 @@ impl Desktop {
                     Disconnected(_, err) => {
                         c.motion.callbacks.cancel();
                         c.media = None;
+                        c.motion.read_time = None;
                         c.session.disconnected(err);
                         c.transcript.disconnected();
                         if let Some(edit) = &mut c.composer.queue_edit {
