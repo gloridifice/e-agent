@@ -274,6 +274,7 @@ fn queue(entries: &[Submission], receipts: Receipts<'_>) -> Vec<Submission> {
 
 fn child(task: &ChildTaskStatus) -> ChildTaskStatus {
     ChildTaskStatus {
+        watch_target: None,
         task: task.task.clone(),
         label: "Task".into(),
         backend: task.backend,

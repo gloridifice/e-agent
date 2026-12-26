@@ -18,6 +18,7 @@ const OBSERVATION_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub(super) struct Current {
+    pub(super) work: watch::Receiver<super::actor::work::Phase>,
     pub(super) target: watch::Receiver<Option<e_runtime::bot::Target>>,
     frontend: watch::Receiver<Option<FrontendPresence>>,
     observation: watch::Receiver<Option<serde_json::Value>>,
@@ -42,6 +43,7 @@ impl Current {
 }
 
 pub(super) struct Publisher {
+    pub(super) work: watch::Sender<super::actor::work::Phase>,
     target: watch::Sender<Option<e_runtime::bot::Target>>,
     current: watch::Sender<Option<FrontendPresence>>,
     observation: watch::Sender<Option<serde_json::Value>>,
@@ -51,12 +53,14 @@ pub(super) struct Publisher {
 }
 
 pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
+    let (work, interval) = watch::channel(super::actor::work::Phase::Unavailable);
     let (target, activity) = watch::channel(None);
     let (current, receiver) = watch::channel(None);
     let (observation, sampled) = watch::channel(None);
     let requested = Arc::new(Notify::new());
     (
         Publisher {
+            work,
             target,
             current,
             changed,
@@ -65,6 +69,7 @@ pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
             next_sample: Instant::now(),
         },
         Current {
+            work: interval,
             target: activity,
             frontend: receiver,
             observation: sampled,

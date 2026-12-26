@@ -122,6 +122,8 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
             #[serde(skip)]
             batch: Option<String>,
             #[serde(default)]
+            watch: bool,
+            #[serde(default)]
             command: bool,
             #[serde(skip)]
             command_log: Option<std::path::PathBuf>,
@@ -1113,6 +1115,7 @@ impl Demo {
                         r.items.push(Item::ChildResult {
                             task: Some(task.task.clone()),
                             batch: None,
+                            watch: task.watch_target.is_some(),
                             command: task.command,
                             command_log: task.command_log.clone(),
                             label: task.label.clone(),
@@ -1148,6 +1151,13 @@ impl Demo {
                     return batch;
                 };
                 let task = r.children.remove(index);
+                if task.watch_target.is_some() {
+                    batch.extend([
+                        Event::Children(key, r.child_rows()),
+                        Event::State(key, r.activity()),
+                    ]);
+                    return batch;
+                }
                 let streaming_tail =
                     matches!(r.items.last(), Some(Item::Answer(a)) if a.unfinished);
                 let position = r.items.len() - usize::from(streaming_tail);
@@ -1156,6 +1166,7 @@ impl Demo {
                     Item::ChildResult {
                         task: None,
                         batch: None,
+                        watch: false,
                         command: task.command,
                         command_log: task.command_log,
                         label: task.label,

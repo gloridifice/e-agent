@@ -67,6 +67,7 @@ mod subscriptions;
 mod tasks;
 mod text;
 mod tool_preview;
+pub(super) mod work;
 mod workspace_trust;
 use eligibility::Operation;
 use operations::{Barrier, Operations};
@@ -137,6 +138,7 @@ struct Actor {
     subscriptions: SubscriptionSet,
     live: LiveState,
     tasks: Tasks,
+    work: work::Work,
     bot: Option<bot::Coordinator>,
     assigned_target: bool,
     assignment: Option<bot::Assignment>,
@@ -173,6 +175,7 @@ enum Event {
     Bridge(Binding, crate::delegation::Request),
     BridgeDeadline,
     Task(crate::delegation::Progress),
+    Watch(TaskId, work::End),
     PiIdle,
     Native(Option<RuntimeEvent>),
     Published(Option<RuntimeEvent>),
@@ -232,6 +235,7 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
+        actor.publish_work(&presence.work, pending.is_some()).await;
         if presence.publish_target(actor.target_activity()) {
             if let Some(registry) = actor.registry.upgrade() {
                 registry.catalog_changed.send_replace(());
@@ -280,6 +284,7 @@ pub(super) async fn run(
             _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
+            (id, end) = actor.tasks.watches.next() => Event::Watch(id, end),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
         };
         if !activity.begin() {
@@ -466,6 +471,11 @@ pub(super) async fn run(
             Event::Command(None) => break,
             Event::Bridge(binding, request) => actor.bridge_request(binding, request).await,
             Event::BridgeDeadline => {}
+            Event::Watch(id, end) => {
+                if let Err(error) = actor.finish_watch(id, end).await {
+                    actor.retire(&error.to_string()).await;
+                }
+            }
             Event::Task(progress) => {
                 if let Err(error) = actor.task_progress(progress).await {
                     actor.retire(&error.to_string()).await;
@@ -549,8 +559,10 @@ pub(super) async fn run(
             if actor.scheduler.interrupt_after_steer && !actor.scheduler.steering_in_flight() {
                 actor.scheduler.interrupt_after_steer = false;
                 if actor.status != AgentStatus::Idle {
-                    if let Err(error) = actor.act(Action::Interrupt).await {
-                        actor.broadcast(Update::Failure(error.to_string()))?;
+                    match actor.act(Action::Interrupt).await {
+                        Err(error) => actor.broadcast(Update::Failure(error.to_string()))?,
+                        Ok(Some(_)) => actor.user_interrupt_requested(),
+                        Ok(None) => (),
                     }
                 }
             }
@@ -835,6 +847,7 @@ impl Actor {
             ),
             live: LiveState::default(),
             tasks: Tasks::default(),
+            work: work::Work::default(),
             bot,
             assigned_target,
             assignment: None,
@@ -1305,7 +1318,7 @@ impl Actor {
                             let stopping = matches!(action, Action::StopMain);
                             let interrupt = self.act(action).await;
                             if matches!(interrupt, Ok(Some(_))) {
-                                self.user_interrupted_assignment();
+                                self.user_interrupt_requested();
                             }
                             // Send first: candidate shutdown can wait or fail. Still discard
                             // queued input if the active worker rejected interruption.
@@ -1560,7 +1573,7 @@ impl Actor {
             || self.operations.record().is_some()
             || self.operations.control().is_some();
         if interrupt && self.act(Action::Interrupt).await?.is_some() {
-            self.user_interrupted_assignment();
+            self.user_interrupt_requested();
         }
         children
     }
@@ -2422,6 +2435,9 @@ impl Actor {
                         && log.pi_rejection(&event).await?.is_some()
                         && self.operations.record().is_none()
                     {
+                        if self.tasks.owns_delivery(operation) {
+                            return self.finish_task_delivery(false).await;
+                        }
                         if self.bot_wake(operation) {
                             return self.broadcast(Update::Failure("Pi rejected a Bot result; inspect status. It will not be replayed.".into()));
                         }
@@ -2451,6 +2467,10 @@ impl Actor {
                             provider: model.provider.clone(),
                             model: model.model.clone(),
                         });
+                    if matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record)) if matches!(record.fact, e_runtime::agent::TimelineFact::RunFinished))
+                    {
+                        self.work.finish_run(log.run_outcome());
+                    }
                     log.link_tool_preview(&mut event);
                     log.observe(operation, &event, model).await?;
                     admitted = awaiting_admission && log.admitted();
@@ -2598,6 +2618,7 @@ impl Actor {
     async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
         self.scheduler.finish_flight();
         self.withdraw_approval()?;
+        self.close_watches(false).await?;
         self.retire_pending_task_results().await?;
         self.stop_worker().await;
         self.log = None;
@@ -2612,6 +2633,15 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
+        if self.scheduler.foreground.is_some()
+            || self.tasks.delivering()
+            || self.tasks.coordinator.has_live_children()
+            || self.log.as_ref().is_some_and(|log| !log.switch_ready())
+        {
+            self.work.note(work::Outcome::Uncertain);
+        } else {
+            self.work.note(work::Outcome::Failed);
+        }
         self.native_compaction = None;
         self.finish_start(Some(error));
         self.scheduler.take_recovery();

@@ -47,7 +47,7 @@ impl Activity {
             ),
             Status::Working if chat.transcript.timing_tools => return Self::working(),
             Status::Working => (Mood::Think, "🤔", tr("正在思考…", "Thinking…").into(), true),
-            Status::ChildrenOnly => (Mood::Work, "🛠️", String::new(), false),
+            Status::ChildrenOnly => return Self::working(),
             Status::Unread => (Mood::Done, "", tr("有新消息", "New message").into(), false),
             Status::Idle if chat.composer.editor.is_none() => {
                 (Mood::Sleep, "", String::new(), false)

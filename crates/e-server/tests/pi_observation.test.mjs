@@ -27,6 +27,9 @@ test('shared Pi observation tools forward exact targets and nested history curso
     ['e_session_list', { latest: true, limit: 1 }],
     ['e_session_list', { name: 'Release', all_workspaces: true, before: { activity_unix_ms: 42, id: conversation_id } }],
     ['e_session_status', { conversation_id }],
+    ['e_session_watch', { conversation_id, purpose: 'review results' }],
+    ['e_session_watches', {}],
+    ['e_session_unwatch', { watch_id: record }],
     ['e_session_search', { conversation_id, search: { tool: 'Read', through: 4, after: 2 } }],
     ['e_session_read', { conversation_id, read: { id: record, field: 'result', grant, offset: 4 } }],
   ];

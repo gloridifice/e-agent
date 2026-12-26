@@ -1475,7 +1475,11 @@ impl Client {
             || self.transcript.busy()
         {
             Status::Working
-        } else if self.tasks.iter().any(|task| !task.returning()) {
+        } else if self
+            .tasks
+            .iter()
+            .any(|task| !task.returning() || task.watch_target.is_some())
+        {
             Status::ChildrenOnly
         } else if self.agent == AgentStatus::Error {
             Status::Failed

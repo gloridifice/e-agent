@@ -565,7 +565,12 @@ impl RuntimeState {
                         },
                     )
                 });
-            let copy_source = format!("↩︎ {} {first_line}", row.label);
+            let label = if self.session.is_session_watch(&row.task) {
+                format!("◉ {}", row.label)
+            } else {
+                row.label.clone()
+            };
+            let copy_source = format!("↩︎ {label} {first_line}");
             self.transcript.append(
                 DisplayItem::Block(TranscriptBlock {
                     id,
@@ -573,7 +578,7 @@ impl RuntimeState {
                     content: first_line,
                     format: TranscriptFormat::TaskReturn {
                         batch: row.batch.clone(),
-                        label: row.label.clone(),
+                        label,
                         slot,
                         succeeded: row.succeeded,
                     },

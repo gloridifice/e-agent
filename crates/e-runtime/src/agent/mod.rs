@@ -55,6 +55,8 @@ pub struct DelegatedTask {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DelegatedStatus {
+    Watching,
+    WatchQueued,
     Running,
     Retrying,
     Done,

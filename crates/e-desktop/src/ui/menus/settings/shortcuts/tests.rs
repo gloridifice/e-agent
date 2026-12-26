@@ -297,6 +297,7 @@ fn sidebar_reveals_an_offscreen_candidate_before_activation(cx: &mut TestAppCont
     let child = |id: &str, command: bool| crate::port::ChildRow {
         waiting: false,
         task: e_runtime::shared_session::ChildTaskStatus {
+            watch_target: None,
             task: id.into(),
             label: id.into(),
             backend: BackendId::Pi,

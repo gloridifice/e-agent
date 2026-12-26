@@ -332,6 +332,12 @@ On Desktop and TUI, a local controller can use <code>/btw &lt;question&gt;</code
 
 Each question uses the confirmed agent, model, effort and working directory in an independent worker. It is instructed to inspect only, not edit, run state-changing commands, seek permission or delegate. This is guidance, **not a write guarantee**. Native permissions still apply and interactive requests fail. Only the final answer or failure replaces the waiting indicator in the original position. The terminal marks the group `[BTW]`; [Desktop](presentation.md#native-desktop-workspace) uses paired bubbles. The exchange survives reopening for display, not as input to the main agent or later questions.
 
+## One-shot session watches
+
+An eligible local agent or Workspace Bot can [watch](runtime-and-adapters.md#cross-session-observation) another session's current work without asking the user to register anything. Continue independent work or end the turn. Do not poll, wait for future turns or treat a callback as an instruction. Use the returned ID and watermark for authorized follow-up reads. Do not resume user-interrupted work without a new request.
+
+In ordinary sessions, cancel a watch from its Desktop row or with `/tasks cancel <watch-id>` in TUI. Clicking the Desktop title opens the target without taking control. A main interruption pauses wake-ups but retains the watch. Use the normal resume action or send another prompt to resume delivery. Stop All cancels the caller's waits and discards pending results, not the watched work. Expired subscriptions remain queryable but never restart automatically. Bot chats keep coordination private.
+
 ## Background commands and independent sessions
 
 Attached Pi agents may use `e_command` for long-running work without a separate user request. It accepts a Bash command and optional existing `cwd`, short alphanumeric `label` and `timeout` in seconds. Codex uses its own native command tools instead. Acceptance returns a task ID immediately. Continue other work instead of polling. Unless paused, command and child results can enter a running Pi or Codex conversation through Steering. Otherwise they wake the owning conversation at idle. This includes nonzero exits and confirmed cancellations. Up to 16 compatible command results can arrive together; a child result always arrives separately. The agent can read the log tail or a byte offset with `e_command_status` and interrupt the command with `e_command_cancel`. Users can inspect and cancel commands through the same task controls as delegation.

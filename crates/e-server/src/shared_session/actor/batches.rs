@@ -250,6 +250,7 @@ impl Actor {
     async fn refused(&mut self, key: Attempt, reason: Refusal) -> anyhow::Result<()> {
         let op = Some(key.operation);
         if self.stop_attempt == op || self.scheduler.interrupt_operation() == op {
+            self.work.user_stop = false;
             self.stop_attempt = None;
             if self.scheduler.interrupt_operation() == op {
                 self.fail_handoff(&message(&reason), false);
@@ -315,7 +316,7 @@ impl Actor {
             .is_some_and(|owner| owner.operation == key.operation)
         {
             self.clear_mcp(Some(&detail))?;
-        } else if self.bot_wake(op) {
+        } else if self.bot_wake(op) && !self.tasks.owns_delivery(op) {
             self.log
                 .as_mut()
                 .context("Missing Bot result transcript")?

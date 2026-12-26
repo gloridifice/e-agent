@@ -31,6 +31,8 @@ use serde_json::{json, Value};
 mod idle_shutdown;
 #[path = "codex_native/policy_loopback.rs"]
 mod policy_loopback;
+#[path = "codex_native/session_watch.rs"]
+mod session_watch;
 #[path = "codex_native/shared_children.rs"]
 mod shared_children;
 #[path = "codex_native/shared_mcp.rs"]
@@ -108,6 +110,8 @@ async fn main() {
         shared_mcp::run().await;
     } else if mode.as_deref() == Some("shared-steering") {
         steering_test().await;
+    } else if mode.as_deref() == Some("session-watch") {
+        session_watch::run().await;
     } else if mode.as_deref() == Some("workspace-bot-pi") {
         workspace_bot::pi().await;
     } else if mode.as_deref() == Some("workspace-bot") {
@@ -139,6 +143,7 @@ async fn main() {
         shared_children::scoped_handoff().await;
         shared_children::callback_delegation().await;
         workspace_bot::run().await;
+        session_watch::run().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
             .await
             .expect("shared Codex queue timeout");
@@ -1721,6 +1726,9 @@ fn server() {
             }
             Some("turn/steer") if steering_fixture => shared_steering::native_steer(id, p, &thread),
             Some("turn/start") if steering_fixture => shared_steering::native_start(id, p, &thread),
+            Some("turn/start") if std::path::Path::new("watch-fixture").exists() => {
+                session_watch::native_start(id, p, &thread, &managed_bridge);
+            }
             Some("turn/start") if bot_fixture => {
                 workspace_bot::native_start(id, p, &thread, &managed_bridge, &mut result_turns)
             }
@@ -1731,7 +1739,8 @@ fn server() {
                 shared_routes::native_start(id, p, &thread);
             }
             Some("turn/interrupt")
-                if bot_fixture && matches!(p["turnId"].as_str(), Some("race" | "manual")) =>
+                if (bot_fixture && matches!(p["turnId"].as_str(), Some("race" | "manual")))
+                    || std::path::Path::new("watch-fixture").exists() =>
             {
                 let status = if p["turnId"] == "race" {
                     "completed"

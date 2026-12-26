@@ -137,7 +137,7 @@ impl Actor {
             collaboration: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
             delivery: self.tasks.delivering(),
-            task_work: self.tasks.holds_shutdown(),
+            task_work: self.tasks.holds_shutdown(self.local_controller()),
         }
     }
 }

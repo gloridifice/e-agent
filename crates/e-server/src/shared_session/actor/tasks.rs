@@ -1,4 +1,16 @@
 mod session;
+mod watches;
+use super::work::Outcome;
+
+const OBSERVATION_TOOLS: &[&str] = &[
+    "e_session_list",
+    "e_session_status",
+    "e_session_search",
+    "e_session_read",
+    "e_session_watch",
+    "e_session_unwatch",
+    "e_session_watches",
+];
 use crate::{
     delegation::command,
     storage::{Record, RecordContent, RecordId, RunId, Watermark},
@@ -34,12 +46,20 @@ use super::{activation, scheduler::Delivery, Actor};
 
 pub type Startup = Option<Result<Value, String>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingResult {
+    Job,
+    Watch,
+}
+
 #[derive(Default)]
 pub(super) struct Tasks {
     start_reply: Option<watch::Sender<Startup>>,
     launches: std::collections::HashMap<TaskId, (RunId, watch::Receiver<Startup>)>,
     limits: std::collections::HashMap<TaskId, (String, ExecutionBoundary)>,
     pub coordinator: Delegation,
+    pub(super) watches: watches::Watches,
+    pending_result: Option<PendingResult>,
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
     delivery: Option<NativeDelivery>,
@@ -48,9 +68,9 @@ pub(super) struct Tasks {
     pub bridge: Option<(Binding, Bridge)>,
     awaiting_run: Option<AwaitingRun>,
     pub aliases: Option<Snapshot>,
-    pending_results: bool,
     pub(super) callbacks_paused: bool,
     stopping: std::collections::HashSet<String>,
+    user_cancelled: std::collections::HashSet<TaskId>,
     started: bool,
 }
 
@@ -200,14 +220,40 @@ impl Tasks {
         self.delivery.is_some() || self.coordinator.awaiting_receipt()
     }
 
-    pub(super) fn holds_shutdown(&self) -> bool {
-        (self.pending_results && !self.callbacks_paused)
-            || self.delivering()
+    pub(super) fn real_work(&self) -> bool {
+        self.delivering()
+            || self.pending_result.is_some()
             || self.coordinator.has_live_children()
+            || self.watches.ready()
+    }
+
+    pub(super) fn watch_callback(&self) -> bool {
+        self.coordinator.watch_callback()
+            || self
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.watch() && d.active_callback().is_some())
+    }
+
+    fn can_wake(&self, local_controller: bool) -> bool {
+        !self.callbacks_paused
+            && match self.pending_result {
+                None => false,
+                Some(PendingResult::Watch) => local_controller,
+                Some(PendingResult::Job) => true,
+            }
+    }
+
+    pub(super) fn holds_shutdown(&self, local_controller: bool) -> bool {
+        self.can_wake(local_controller) || self.delivering() || self.coordinator.has_live_children()
     }
 
     pub(super) fn has_callback_work(&self) -> bool {
-        self.pending_results
+        self.watches.waiting() || self.has_owned_jobs()
+    }
+
+    pub(super) fn has_owned_jobs(&self) -> bool {
+        self.pending_result.is_some()
             || self
                 .bridge
                 .as_ref()
@@ -219,10 +265,16 @@ impl Tasks {
         lease: &Conversation,
         parent: &Parent,
     ) -> anyhow::Result<()> {
-        self.pending_results = lease
+        let head = lease
             .pending_task_result(parent.binding.clone(), parent.epoch as i64)
-            .await?
-            .is_some();
+            .await?;
+        self.pending_result = head.map(|task| {
+            if task.target_agent == crate::storage::WATCH_TARGET {
+                PendingResult::Watch
+            } else {
+                PendingResult::Job
+            }
+        });
         Ok(())
     }
 
@@ -241,7 +293,7 @@ impl Tasks {
         )
         .await?
         else {
-            self.pending_results = false;
+            self.pending_result = None;
             return Ok(None);
         };
         self.delivery = Some(delivery);
@@ -292,7 +344,7 @@ impl Tasks {
         self.limits.clear();
         self.bridge = bridge.map(|bridge| (binding, bridge));
         self.aliases = aliases;
-        self.pending_results = false;
+        self.pending_result = None;
         self.callbacks_paused = false;
     }
 }
@@ -509,6 +561,7 @@ impl Actor {
                 self.store.adopt_worktree(&self.id, path);
             }
             let status = ChildTaskStatus {
+                watch_target: None,
                 worktree_branch,
                 command_log: None,
                 task: result["task_id"].as_str().expect("accepted task ID").into(),
@@ -557,6 +610,7 @@ impl Actor {
     }
 
     pub(super) async fn stop_children(&mut self) -> anyhow::Result<()> {
+        self.close_watches(true).await?;
         let mut result = self.retire_pending_task_results().await;
         let ids: Vec<_> = self
             .tasks
@@ -578,10 +632,28 @@ impl Actor {
     }
 
     pub(super) async fn cancel_child(&mut self, task: &str) -> anyhow::Result<()> {
+        if self
+            .tasks
+            .displays
+            .rows
+            .iter()
+            .any(|row| row.task == task && row.watch_target.is_some())
+        {
+            return self.unwatch(task, true).await;
+        }
         // Controller cancellation follows the conversation, not the parent worker's lifetime.
         let lease = self.lease.as_ref().context("No saved application tasks")?;
         let task = delegation::lookup(lease, task).await?;
         self.tasks.coordinator.cancel(lease, &task).await?;
+        if self
+            .tasks
+            .displays
+            .rows
+            .iter()
+            .any(|row| row.task == task.id.as_str() && !row.returning())
+        {
+            self.tasks.user_cancelled.insert(task.id);
+        }
         self.sync_child_decisions()
     }
 
@@ -709,6 +781,24 @@ impl Actor {
                 ordinary_run || self.tasks.active_callback().is_some()
             }
             Action::SpawnSession { .. } => ordinary_run,
+            Action::SessionList(_)
+            | Action::SessionStatus { .. }
+            | Action::SessionSearch { .. }
+            | Action::SessionRead { .. }
+            | Action::SessionWatch { .. }
+            | Action::SessionUnwatch { .. }
+            | Action::SessionWatches {} => {
+                ordinary_run
+                    || self.tasks.watch_callback()
+                    || (!self.tasks.coordinator.awaiting_receipt() && log.admitted())
+            }
+            Action::Command { .. }
+            | Action::CommandStatus { .. }
+            | Action::CommandCancel { .. }
+                if self.tasks.watch_callback() && !ordinary_run =>
+            {
+                false
+            }
             Action::Command { .. }
             | Action::CommandStatus { .. }
             | Action::CommandCancel { .. }
@@ -748,12 +838,12 @@ impl Actor {
             action,
             Action::SessionList(_)
                 | Action::SessionStatus { .. }
+                | Action::SessionWatch { .. }
+                | Action::SessionUnwatch { .. }
+                | Action::SessionWatches {}
                 | Action::SessionSearch { .. }
                 | Action::SessionRead { .. }
-        ) && !self
-            .subscriptions
-            .live_owner()
-            .is_some_and(|(client, _)| !self.subscriptions.remote(client))
+        ) && !self.local_controller()
         {
             let _ = reply.send(Response::error(
                 403,
@@ -857,6 +947,15 @@ impl Actor {
                 list,
             )
             .await?),
+            Action::SessionWatch {
+                conversation_id,
+                purpose,
+            } => self.session_watch(parent, conversation_id, purpose).await,
+            Action::SessionUnwatch { watch_id } => {
+                self.unwatch(&watch_id, true).await?;
+                Ok(json!({"watch_id":watch_id, "status":"cancelled"}))
+            }
+            Action::SessionWatches {} => self.session_watches().await,
             Action::SessionStatus { conversation_id } => {
                 self.observe_session(conversation_id).await
             }
@@ -905,9 +1004,9 @@ impl Actor {
                     .await?;
                 Ok(json!({}))
             }
-            Action::Capabilities if self.bot.is_some() || self.last_assignment.is_some() => {
-                Ok(json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some()}))
-            }
+            Action::Capabilities if self.bot.is_some() || self.last_assignment.is_some() => Ok(
+                json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some(), "observation":OBSERVATION_TOOLS, "watch_limit":crate::storage::WATCH_LIMIT}),
+            ),
             Action::Capabilities => {
                 let lease = self.lease.as_ref().expect("committed lease");
                 let mut result = bridge.targets.capabilities(
@@ -929,12 +1028,8 @@ impl Actor {
                 }
                 result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
                 result["history"] = json!(["e_history_search", "e_history_read"]);
-                result["observation"] = json!([
-                    "e_session_list",
-                    "e_session_status",
-                    "e_session_search",
-                    "e_session_read"
-                ]);
+                result["observation"] = json!(OBSERVATION_TOOLS);
+                result["watch_limit"] = json!(crate::storage::WATCH_LIMIT);
                 result["model_alias"] = json!("resolve_model_alias");
                 Ok(result)
             }
@@ -978,6 +1073,7 @@ impl Actor {
                     .await?;
                 if started {
                     let status = ChildTaskStatus {
+                        watch_target: None,
                         task: id.as_str().into(),
                         label,
                         backend: self.backend,
@@ -1075,11 +1171,20 @@ impl Actor {
                 self.tasks.limits.insert(id, (scope, execution));
                 Ok(result)
             }
-            Action::Status { task_id } => Ok(delegation::status(
-                &self.owned_task(parent, &task_id).await?,
-            )),
+            Action::Status { task_id } => {
+                let task = self.owned_task(parent, &task_id).await?;
+                ensure!(
+                    task.target_agent != crate::storage::WATCH_TARGET,
+                    "Use e_session_watches"
+                );
+                Ok(delegation::status(&task))
+            }
             Action::Cancel { task_id } => {
                 let task = self.owned_task(parent, &task_id).await?;
+                ensure!(
+                    task.target_agent != crate::storage::WATCH_TARGET,
+                    "Use e_session_unwatch"
+                );
                 let result = self
                     .tasks
                     .coordinator
@@ -1285,6 +1390,11 @@ impl Actor {
         let Some(lead) = rows.first().and_then(|row| row.batch.as_deref()) else {
             return Ok(());
         };
+        if self.bot.is_some() {
+            return self.broadcast(Update::CallbackDiscarded(
+                rows.into_iter().map(|row| row.task).collect(),
+            ));
+        }
         let batch = TaskId::parse(lead)?;
         let binding = self
             .log
@@ -1425,6 +1535,7 @@ impl Actor {
             Progress::Child(Ok((task, backend, result))) => {
                 let epoch = self.tasks.coordinator.settled(&task);
                 let stopped = self.tasks.stopping.remove(task.as_str());
+                let user_cancelled = self.tasks.user_cancelled.remove(&task);
                 let outcome = match result {
                     Ok(outcome) => outcome,
                     Err(error) => {
@@ -1436,6 +1547,12 @@ impl Actor {
                     .task_parent()
                     .ok()
                     .filter(|parent| !stopped && Some(parent.epoch) == epoch);
+                self.work.note(match outcome.state {
+                    TaskChildState::Completed => Outcome::Completed,
+                    TaskChildState::Cancelled if user_cancelled => Outcome::UserInterrupted,
+                    TaskChildState::Failed | TaskChildState::Cancelled => Outcome::Failed,
+                    _ => Outcome::Uncertain,
+                });
                 let callback = matches!(
                     outcome.state,
                     TaskChildState::Completed | TaskChildState::Failed | TaskChildState::Cancelled
@@ -1470,14 +1587,17 @@ impl Actor {
                 }
             }
             Progress::Child(Err(error)) => {
+                self.work.note(Outcome::Uncertain);
                 if let Some(task) = self.tasks.coordinator.lost_child(error.id()) {
                     self.tasks.stopping.remove(task.as_str());
+                    self.tasks.user_cancelled.remove(&task);
                     self.settle_child_status(&task, false, None, false)?;
                 }
                 return Err(error.into());
             }
             Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,
             Progress::ReceiptExpired => {
+                self.work.note(Outcome::Uncertain);
                 let discarded = self
                     .tasks
                     .coordinator
@@ -1509,10 +1629,10 @@ impl Actor {
             .delivery
             .take()
             .context("Missing callback reservation")?;
-        delivery
-            .release(self.lease.as_ref().context("Missing callback lease")?)
-            .await?;
-        self.tasks.pending_results = true;
+        let lease = self.lease.as_ref().context("Missing callback lease")?;
+        delivery.release(lease).await?;
+        let parent = self.task_parent()?;
+        self.tasks.refresh_results(lease, &parent).await?;
         // Only StopAll drains pending callbacks. StopMain leaves them paused.
         if self.scheduler.interrupt_after_steer {
             self.retire_pending_task_results().await?;
@@ -1535,10 +1655,7 @@ impl Actor {
     }
 
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
-        if self.tasks.callbacks_paused
-            || !self.tasks.stopping.is_empty()
-            || !self.tasks.pending_results
-        {
+        if !self.tasks.stopping.is_empty() || !self.tasks.can_wake(self.local_controller()) {
             return Ok(());
         }
         let Some(mode) = self.callback_dispatch() else {
@@ -1546,7 +1663,7 @@ impl Actor {
         };
         let parent = self.task_parent()?;
         let lease = self.lease.as_ref().expect("committed lease");
-        if mode == Delivery::Input && self.backend == BackendId::Pi {
+        if mode == Delivery::Input && self.backend == BackendId::Pi && self.bot.is_none() {
             if self.tasks.coordinator.can_offer() {
                 let discarded = self
                     .tasks
@@ -1626,7 +1743,13 @@ impl Actor {
             self.finish_callback_display(consumed).await?;
             self.discard_callbacks(discarded)?;
             if !consumed {
-                self.broadcast(Update::Failure(format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())))?;
+                self.work.note(Outcome::Uncertain);
+                let message = if self.bot.is_some() {
+                    "The last request could not be confirmed. It will not be retried.".into()
+                } else {
+                    format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())
+                };
+                self.broadcast(Update::Failure(message))?;
             }
         }
         Ok(())
@@ -1639,11 +1762,15 @@ impl Actor {
                 .pending_task_result(parent.binding.clone(), parent.epoch as i64)
                 .await?
             {
-                lease.retire_task_result(task.id.clone()).await?;
+                if task.target_agent == crate::storage::WATCH_TARGET {
+                    lease.close_watch(task.id.clone(), true).await?;
+                } else {
+                    lease.retire_task_result(task.id.clone()).await?;
+                }
                 self.discard_callbacks(vec![task.id])?;
             }
         }
-        self.tasks.pending_results = false;
+        self.tasks.pending_result = None;
         self.set_callbacks_paused(false)?;
         self.sync_child_decisions()
     }

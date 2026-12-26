@@ -325,6 +325,11 @@ impl Actor {
     }
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
+        self.work.note(if uncertain {
+            work::Outcome::Uncertain
+        } else {
+            work::Outcome::Failed
+        });
         self.finish_start(Some(error));
         if let Some(id) = self
             .scheduler
@@ -542,7 +547,7 @@ impl Actor {
         let refresh = self.needs_refresh();
         if refresh
             && (!idle
-                || self.tasks.has_callback_work()
+                || self.tasks.has_owned_jobs()
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty())
         {
@@ -601,7 +606,7 @@ impl Actor {
         }
         let decision = if !refresh && self.needs_refresh() {
             if !self.verified_idle()
-                || self.tasks.has_callback_work()
+                || self.tasks.has_owned_jobs()
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty()
             {

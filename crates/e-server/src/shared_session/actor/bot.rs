@@ -173,7 +173,7 @@ fn validate_brief(prompt: &str) -> anyhow::Result<()> {
 }
 
 impl Actor {
-    fn local_controller(&self) -> bool {
+    pub(super) fn local_controller(&self) -> bool {
         self.subscriptions
             .live_owner()
             .is_some_and(|(client, _)| !self.subscriptions.remote(client))
@@ -229,7 +229,7 @@ impl Actor {
             && self.approval.is_none()
             && self.question.is_none()
             && !self.history_access.reviewing()
-            && !self.tasks.delivering()
+            && (!self.tasks.delivering() || self.tasks.watch_callback())
             && self
                 .scheduler
                 .foreground
@@ -273,11 +273,27 @@ impl Actor {
         ))
     }
 
+    pub(super) async fn awaiting_assignment(
+        &self,
+        target: &ConversationId,
+    ) -> anyhow::Result<bool> {
+        Ok(self.bot.as_ref().is_some_and(|bot| {
+            bot.pending
+                .iter()
+                .any(|task| task.target == target.as_str())
+        }) || self
+            .store
+            .bot_task_for(target.clone())
+            .await?
+            .is_some_and(|task| task.owner == self.id.as_str() && task.state == TaskState::Running))
+    }
+
     pub(super) async fn check_project_observation(&self, action: &Tool) -> anyhow::Result<()> {
         if self.bot.is_none() {
             return Ok(());
         }
         let cwd = match action {
+            Tool::SessionUnwatch { .. } | Tool::SessionWatches {} => self.cwd.clone(),
             Tool::SessionList(list) => {
                 ensure!(!list.all_workspaces, "Bot discovery is project-scoped");
                 list.workspace

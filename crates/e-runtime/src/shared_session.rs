@@ -636,6 +636,8 @@ pub struct Control {
 #[serde(deny_unknown_fields)]
 pub struct ChildTaskStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -17,7 +17,9 @@ use super::{
 
 pub const ACTIVE_TASK_LIMIT: i64 = 16;
 pub const COMMAND_LIMIT: i64 = 4;
-const COUNT_ACTIVE: &str = "SELECT count(*) FROM app_tasks WHERE target_agent <> 'command' AND child_state IN ('Queued', 'Running', 'Cancelling')";
+pub const WATCH_TARGET: &str = "session_watch";
+pub const WATCH_LIMIT: i64 = 16;
+const COUNT_ACTIVE: &str = "SELECT count(*) FROM app_tasks WHERE target_agent NOT IN ('command', 'session_watch') AND child_state IN ('Queued', 'Running', 'Cancelling')";
 const COUNT_COMMANDS: &str = "SELECT count(*) FROM app_tasks WHERE target_agent = 'command' AND child_state IN ('Queued', 'Running', 'Cancelling')";
 const MAX_ERROR_BYTES: usize = 2048;
 const COLUMNS: &str =
@@ -211,7 +213,8 @@ impl Conversation {
                  SET child_state = CASE WHEN child_state IN ('Queued', 'Running', 'Cancelling')
                         THEN 'Uncertain' ELSE child_state END,
                      error_reason = CASE WHEN child_state IN ('Queued', 'Running', 'Cancelling')
-                        THEN 'Application reopened before confirming child settlement' ELSE error_reason END,
+                        THEN CASE WHEN target_agent = 'session_watch' THEN 'Session watch expired' ELSE 'Application reopened before confirming child settlement' END ELSE error_reason END,
+                     dismissed_unix_ms = CASE WHEN target_agent = 'session_watch' THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) ELSE dismissed_unix_ms END,
                      delivery_state = 'Unreconciled', updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
                  WHERE conversation = ? AND delivery_state IN ('Pending', 'Delivered')", [id])?)
         }).await
@@ -294,7 +297,38 @@ impl Conversation {
     }
 
     pub async fn queue_command(&self, entry: TaskAdmission) -> Result<()> {
+        if entry.target_agent != "command" {
+            return Err(Error::Invalid("invalid command source"));
+        }
         self.reserve_task(entry, None).await
+    }
+
+    pub async fn queue_watch(&self, entry: TaskAdmission) -> Result<()> {
+        if entry.target_agent != WATCH_TARGET {
+            return Err(Error::Invalid("invalid watch source"));
+        }
+        self.reserve_task(entry, None).await
+    }
+
+    pub async fn session_watches(&self) -> Result<Vec<AppTask>> {
+        self.request(|db, id| {
+            let mut query = db.sql.prepare(&format!(
+                "SELECT {COLUMNS}, workspace, NULL FROM app_tasks WHERE conversation = ? AND target_agent = 'session_watch'
+                 ORDER BY (delivery_state = 'Pending') DESC, created_unix_ms DESC, id LIMIT 32"
+            ))?;
+            let rows = query.query_map([id], task_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }).await
+    }
+
+    pub async fn close_watch(&self, task: TaskId, cancelled: bool) -> Result<()> {
+        self.request(move |db, id| {
+            changed(db.sql.execute(
+                "UPDATE app_tasks SET child_state = ?, delivery_state = 'Unreconciled',
+                 updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER), dismissed_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 WHERE conversation = ? AND id = ? AND target_agent = 'session_watch' AND delivery_state = 'Pending'",
+                params![if cancelled { TaskChildState::Cancelled } else { TaskChildState::Uncertain }, id, task])?)
+        }).await
     }
 
     /// Reserve a ledger slot before launching work. The caller still owns policy
@@ -316,7 +350,7 @@ impl Conversation {
         entry: TaskAdmission,
         child: Option<(ConversationId, BindingId)>,
     ) -> Result<()> {
-        if (entry.target_agent == "command") != child.is_none() {
+        if matches!(entry.target_agent.as_str(), "command" | WATCH_TARGET) != child.is_none() {
             return Err(Error::Invalid("invalid task source"));
         }
         label(&entry.target_agent, 256)?;
@@ -334,8 +368,11 @@ impl Conversation {
                 [id], |row| row.get::<_, Option<BindingId>>(0))? != Some(entry.parent_binding.clone()) {
                 return Err(Error::Conflict("task parent binding is not active"));
             }
-            let (query, limit) = if child.is_some() { (COUNT_ACTIVE,ACTIVE_TASK_LIMIT) } else { (COUNT_COMMANDS,COMMAND_LIMIT) };
-            let active: i64 = tx.query_row(query, [], |row| row.get(0))?;
+            let (active, limit): (i64, i64) = match entry.target_agent.as_str() {
+                WATCH_TARGET => (tx.query_row("SELECT count(*) FROM app_tasks WHERE conversation = ? AND target_agent = 'session_watch' AND delivery_state IN ('Pending', 'Delivered')", [id], |row| row.get(0))?, WATCH_LIMIT),
+                "command" => (tx.query_row(COUNT_COMMANDS, [], |row| row.get(0))?, COMMAND_LIMIT),
+                _ => (tx.query_row(COUNT_ACTIVE, [], |row| row.get(0))?, ACTIVE_TASK_LIMIT),
+            };
             if active >= limit {
                 return Err(Error::Limit("active application task limit reached"));
             }
@@ -347,7 +384,7 @@ impl Conversation {
             tx.execute(
                 "INSERT INTO app_tasks (id, conversation, parent_binding, parent_epoch, parent_run,
                     target_agent, depth, child_state, delivery_state, prompt_summary, workspace, created_unix_ms, updated_unix_ms)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, 'Queued', 'Pending', ?, ?,
+                 VALUES (?, ?, ?, ?, ?, ?, 1, CASE WHEN ?6 = 'session_watch' THEN 'Running' ELSE 'Queued' END, 'Pending', ?, ?,
                     CAST(unixepoch('subsec') * 1000 AS INTEGER), CAST(unixepoch('subsec') * 1000 AS INTEGER))",
                 params![entry.id, id, entry.parent_binding, entry.parent_epoch, entry.parent_run,
                     entry.target_agent, entry.prompt_summary, workspace],

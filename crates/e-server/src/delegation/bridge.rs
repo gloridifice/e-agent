@@ -63,6 +63,14 @@ pub enum Action {
         letter: char,
     },
     SessionList(crate::storage::observation::List),
+    SessionWatch {
+        conversation_id: crate::storage::ConversationId,
+        purpose: String,
+    },
+    SessionUnwatch {
+        watch_id: String,
+    },
+    SessionWatches {},
     SessionStatus {
         conversation_id: crate::storage::ConversationId,
     },
@@ -416,6 +424,9 @@ async fn serve(
                     | Action::HistoryRead(_)
                     | Action::SessionList(_)
                     | Action::SessionStatus { .. }
+                    | Action::SessionWatch { .. }
+                    | Action::SessionUnwatch { .. }
+                    | Action::SessionWatches { .. }
                     | Action::SessionSearch { .. }
                     | Action::SessionRead { .. },
                 ..

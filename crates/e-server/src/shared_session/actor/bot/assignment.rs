@@ -210,7 +210,7 @@ impl Actor {
             || self.status != AgentStatus::Idle
         {
             Activity::Working
-        } else if self.tasks.holds_shutdown() {
+        } else if self.tasks.real_work() {
             Activity::Background
         } else {
             Activity::Idle
@@ -227,7 +227,8 @@ impl Actor {
         Some(Target { activity, stop })
     }
 
-    pub(in crate::shared_session::actor) fn user_interrupted_assignment(&mut self) {
+    pub(in crate::shared_session::actor) fn user_interrupt_requested(&mut self) {
+        self.work.user_stop = true;
         if let Some(job) = &mut self.assignment {
             if job.stopping.is_none()
                 && (job.run.is_some()

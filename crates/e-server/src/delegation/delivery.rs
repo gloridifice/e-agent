@@ -49,6 +49,7 @@ impl SessionCallback {
 pub(super) struct CallbackBatch {
     previews: Vec<CallbackPreview>,
     command: bool,
+    pub(super) watch: bool,
     entered: bool,
 }
 
@@ -61,7 +62,16 @@ pub struct CallbackPreview {
 impl CallbackPreview {
     fn from_task(task: &AppTask) -> Self {
         let result = task.result_summary.as_deref();
-        let first_line = if task.target_agent == "command" {
+        let first_line = if task.target_agent == crate::storage::WATCH_TARGET {
+            result.and_then(|s| {
+                let summary: serde_json::Value = serde_json::from_str(s).ok()?;
+                Some(format!(
+                    "Watch: {} · {}s",
+                    summary["outcome"].as_str()?,
+                    summary["elapsed_ms"].as_u64()? / 1000
+                ))
+            })
+        } else if task.target_agent == "command" {
             result.and_then(|s| {
                 let summary: serde_json::Value = serde_json::from_str(s).ok()?;
                 Some(super::command::preview(
@@ -132,6 +142,7 @@ impl CallbackBatch {
             result_prompt(task, label.map(|row| row.label.as_str()), target)
         };
         let command = head.target_agent == "command";
+        let watch = head.target_agent == crate::storage::WATCH_TARGET;
         let mut take = 1;
         let mut prompt = format(head);
         if command && head.parent_run.is_some() {
@@ -162,6 +173,7 @@ impl CallbackBatch {
             Self {
                 previews,
                 command,
+                watch,
                 entered: false,
             },
             prompt,
@@ -257,6 +269,10 @@ impl NativeDelivery {
 
     pub(crate) fn command_callback(&self) -> Option<&TaskId> {
         self.batch.command_callback()
+    }
+
+    pub(crate) fn watch(&self) -> bool {
+        self.batch.watch
     }
 
     pub(crate) fn active_callback(&self) -> Option<&TaskId> {

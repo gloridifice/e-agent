@@ -303,7 +303,18 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
     let text = text.as_str().unwrap();
     let bot = text.contains("<e_bot_data>");
     let wake = text.contains("<e_bot_result>");
-    let role = if wake {
+    let watch = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Watch peer "));
+    let role = if bot && text.contains("<e_session_watch_result>") {
+        let (_, tail) = text.split_once("<e_session_watch_result>").unwrap();
+        let result: Value =
+            serde_json::from_str(tail.split_once("</e_session_watch_result>").unwrap().0).unwrap();
+        assert_eq!(result["outcome"], "completed");
+        "watch-return"
+    } else if bot && watch.is_some() {
+        "watch"
+    } else if wake {
         let (_, tail) = text.split_once("<e_bot_result>").unwrap();
         let result: Value =
             serde_json::from_str(tail.split_once("</e_bot_result>").unwrap().0).unwrap();
@@ -354,6 +365,17 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
         if (role !== 'peer') {
             for (const forbidden of ['e_spawn_session','e_delegate','e_command']) assert(!tools.has(forbidden));
             const ctx = {sessionManager:{getSessionFile:()=>session}};
+            if (role === 'watch' || role === 'watch-return') {
+                const call = async (name, args) => JSON.parse((await tools.get(name).execute(name,args,undefined,null,ctx)).content[0].text);
+                if (role === 'watch') {
+                    const result = await call('e_session_watch',{conversation_id:process.argv[4],purpose:'check progress'});
+                    assert.equal(result.status,'watching');
+                } else {
+                    const list = await call('e_session_watches',{});
+                    assert.equal(list.watches.find(w=>w.status==='offered').outcome,'completed');
+                }
+                process.exit(0);
+            }
             let args = role === 'wake' ? {operation:'remember',text:'confirmed Pi callback'} :
                 {operation:'launch',agent:'pi',provider:'test',model:'pi-fixture',reasoning_effort:'off',work:'parser',role:'review',title:'Pi peer',prompt:'inspect peer'};
             if (role !== 'owner') {
@@ -375,7 +397,7 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             assert(JSON.parse(result.content[0].text)[role === 'wake' ? 'saved' : 'queued']);
         }
     "#]).arg(std::path::Path::new(hook).with_file_name("pie-subagents.mjs")).arg(session)
-        .arg(role).status().unwrap();
+        .arg(role).arg(watch.unwrap_or_default()).status().unwrap();
     assert!(status.success());
     let partial = text == "new brief";
     let answer = json!({"role":"assistant","content":[{"type":"text","text":if bot {"Pi coordinator"} else if partial {"partial review"} else {"Pi peer settled"}}],"stopReason":if partial {"length"} else {"stop"}});
@@ -692,6 +714,16 @@ pub(super) async fn run() {
     assert_eq!(next["conversation"], target);
     live.push(dispatch(&mut client, &id, target).await);
     wait_running(&bridge, 14, &next).await;
+    let (ok, error) = tool(
+        &bridge,
+        65,
+        "e_session_watch",
+        json!({"conversation_id":target,"purpose":"await assignment"}),
+    );
+    assert!(
+        !ok && error.as_str().unwrap().contains("Already waiting"),
+        "{error}"
+    );
     let current = catalog_target(&endpoint, target).await;
     assert_eq!(current.activity, e_runtime::bot::Activity::Working);
     assert_eq!(current.stop.unwrap().task, next["task_id"]);
