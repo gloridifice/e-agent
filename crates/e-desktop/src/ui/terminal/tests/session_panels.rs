@@ -81,6 +81,7 @@ impl Fixture {
         let sessions = [
             Session {
                 temporary: false,
+                bot_created_ms: None,
                 worktree_count: 0,
                 id: "first".into(),
                 title: "First".into(),
@@ -89,6 +90,7 @@ impl Fixture {
             },
             Session {
                 temporary: true,
+                bot_created_ms: None,
                 worktree_count: 0,
                 id: "second".into(),
                 title: "Second".into(),

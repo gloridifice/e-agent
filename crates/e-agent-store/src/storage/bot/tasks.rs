@@ -27,7 +27,8 @@ impl Conversation {
     /// A dispatch card needs a reopenable target even when the first startup fails.
     pub async fn save_assignment_target(&self, task: TaskId) -> Result<()> {
         self.request(move |db, id| {
-            let changed = db.sql.execute(
+            let tx = db.sql.transaction()?;
+            let changed = tx.execute(
                 "UPDATE conversations AS c SET saved=1, shared_route=t.route
                  FROM bot_tasks AS t WHERE c.id=?1 AND t.target=c.id AND t.id=?2
                  AND t.state='running' AND t.cwd=c.workspace AND c.saved=0 AND c.deleted=0
@@ -37,6 +38,18 @@ impl Conversation {
             if changed != 1 {
                 return Err(Error::Conflict("missing new assignment target"));
             }
+            // Optional extension: older stores have no creation markers, even on follow-up.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS bot_target_origins (
+                    target TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    created_ms INTEGER NOT NULL
+                ) STRICT;",
+            )?;
+            tx.execute(
+                "INSERT INTO bot_target_origins VALUES (?, CAST(unixepoch('subsec') * 1000 AS INTEGER))",
+                [id],
+            )?;
+            tx.commit()?;
             Ok(())
         })
         .await

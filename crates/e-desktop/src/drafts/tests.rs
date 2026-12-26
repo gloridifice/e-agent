@@ -86,6 +86,7 @@ fn desktop_release_reopens_an_unsent_draft_and_acceptance_removes_it(cx: &mut Te
         cwd: tmp.path().into(),
         title: "example".into(),
         temporary: false,
+        bot_created_ms: None,
         worktree_count: 0,
         route: Route {
             backend: BackendId::Pi,

@@ -14,6 +14,8 @@ Project right-click: Add Bot or Hide/Show Bot. Bot row: Open, Profile, Hide. No 
 
 Keep the Bot activity badge in the scrollable transcript footer, after the flexible space in short conversations. Share the sidebar's activity and motion treatment without changing the sidebar. Distinguish a still-running assignment owned by this Bot from the target's general activity. For draft presence, use a latest-value signal scoped to one local controlling subscription and generation, independent of the two command queues. Retire it on loss of control or disconnect and publish the current composer state to the replacement.
 
+For new independent targets, record creation time in an optional local store table in the same transaction that first saves the assignment target. Do not backfill or infer creation from later assignments. Enrich the completed Desktop catalog before dispatch; apply the default only on insertion. Preserve explicit restores in the private layout even after tab close. Use ordinary history, navigation and host visibility publication.
+
 ## 5. Fixed decisions and discretion
 The scope, authorization boundaries, cross-team APIs and persistence rules above are fixed. Local helper names, layout details and test fixtures are discretionary. No new runtime, network authority or TUI workflow. The integration owner synchronizes shared architecture and reviews inter-package behavior. Blocked: none.
 

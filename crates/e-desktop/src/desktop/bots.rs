@@ -174,6 +174,7 @@ impl Desktop {
                     cwd: bot.root.clone(),
                     title: bot.name.clone(),
                     temporary: false,
+                    bot_created_ms: None,
                     worktree_count: 0,
                     route: self.models.first().cloned().unwrap_or(Route {
                         backend: e_runtime::BackendId::Pi,

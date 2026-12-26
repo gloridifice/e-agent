@@ -740,6 +740,8 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
         role: Some("implement".into()),
         ..job(&owner, cwd)?
     };
+    let inspection = Inspection::new(Some(cwd.join("state")));
+    let mut created = None;
     for i in 0..65 {
         let task = if i == 0 {
             first.clone()
@@ -755,6 +757,15 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
                     "Renamed".into(),
                 )
                 .await?;
+            assert!(inspection.bot_target_origins().await?.is_empty());
+        } else if i == 1 {
+            let target = store
+                .create_provisional(ConversationId::parse(&task.target)?, cwd.into(), None, None)
+                .await?;
+            target
+                .save_assignment_target(TaskId::parse(&task.id)?)
+                .await?;
+            created = Some(task.target.clone());
         }
         assert!(
             store
@@ -811,6 +822,9 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
     let found = store.bot_work(bot, "parser".into(), None).await?;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, next.id);
+    let origins = inspection.bot_target_origins().await?;
+    assert_eq!(origins.len(), 1);
+    assert!(origins[&created.unwrap()] > 0);
     Ok(())
 }
 

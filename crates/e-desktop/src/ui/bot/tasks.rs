@@ -7,6 +7,7 @@ use std::{rc::Rc, sync::Arc};
 pub(crate) struct BotFrame {
     pub(super) profile: Profile,
     pub(super) activity: Activity,
+    assignment_working: bool,
     snapshot: Rc<Snapshot>,
     index: Rc<e_agent_store::offline::BotIndex>,
     sessions: HashMap<String, Session>,
@@ -21,6 +22,49 @@ struct Session {
 }
 
 impl Desktop {
+    // A card follows later manual work too; the Bot indicators follow only its current dispatch.
+    pub(super) fn assignment_states<'a>(
+        &'a self,
+        profile: &'a Profile,
+    ) -> impl Iterator<Item = Status> + 'a {
+        self.bots
+            .tasks
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, task)| {
+                if task.state != TaskState::Running
+                    || task.owner != profile.id
+                    || self.bots.tasks[..index]
+                        .iter()
+                        .any(|newer| newer.target == task.target)
+                {
+                    return None;
+                }
+                let live = self.bots.live.get(&task.target);
+                if live
+                    .and_then(|t| t.stop.as_ref())
+                    .is_some_and(|stop| stop.owner != task.owner || stop.task != task.id)
+                {
+                    return None;
+                }
+                match live.map(|t| t.activity) {
+                    Some(TargetActivity::Blocked) => Some(Status::Blocked),
+                    Some(TargetActivity::Failed) => Some(Status::Failed),
+                    Some(TargetActivity::Idle) => None,
+                    _ => self
+                        .local_session(&task.target)
+                        .map(|k| &self.chats[&k].session)
+                        .filter(|s| s.connected || self.demo)
+                        .map(|s| s.status)
+                        .or_else(|| {
+                            (live.is_some()
+                                || !self.bot_ui.index.last_failed.contains_key(&task.target))
+                            .then_some(Status::Working)
+                        }),
+                }
+            })
+    }
+
     pub(in crate::ui) fn bot_frame(&self, k: Key, cx: &App) -> Option<BotFrame> {
         let profile = self.bot_profile(k)?.clone();
         let sessions = self
@@ -47,7 +91,11 @@ impl Desktop {
                 )
             })
             .collect();
+        let assignment_working = self
+            .assignment_states(&profile)
+            .any(Status::session_working);
         Some(BotFrame {
+            assignment_working,
             profile,
             activity: Activity::new(&self.chats[&k]),
             snapshot: self.bots.clone(),
@@ -113,31 +161,8 @@ impl BotFrame {
         if self.activity.busy {
             return Some(self.activity.badge(key, w, cx));
         }
-        (self.activity.mood == Mood::Work || self.has_running_assignment())
+        (self.activity.mood == Mood::Work || self.assignment_working)
             .then(|| Activity::working().badge(key, w, cx))
-    }
-
-    fn has_running_assignment(&self) -> bool {
-        // Cards follow the session even during later manual work. The tail follows only
-        // the latest assignment per target, and a live dispatch must match it.
-        let tasks = &self.snapshot.tasks;
-        tasks.iter().enumerate().any(|(index, task)| {
-            task.state == TaskState::Running
-                && task.owner == self.profile.id
-                && !tasks[..index]
-                    .iter()
-                    .any(|newer| newer.target == task.target)
-                && self.snapshot.live.get(&task.target).is_none_or(|live| {
-                    matches!(
-                        live.activity,
-                        TargetActivity::Working | TargetActivity::Background
-                    ) && live
-                        .stop
-                        .as_ref()
-                        .is_none_or(|stop| stop.owner == task.owner && stop.task == task.id)
-                })
-                && self.state(&task.target).session_working()
-        })
     }
 
     fn state(&self, id: &str) -> Status {

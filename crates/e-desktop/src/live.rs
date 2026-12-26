@@ -504,6 +504,7 @@ async fn run(
                                 route,
                                 title: String::new(),
                                 temporary: true,
+                                bot_created_ms: None,
                                 worktree_count: 0,
                             },
                             dock,
@@ -1182,6 +1183,7 @@ impl Client {
             out,
             origin,
             session: Session {
+                bot_created_ms: None,
                 temporary: false,
                 worktree_count,
                 id: conversation.clone(),

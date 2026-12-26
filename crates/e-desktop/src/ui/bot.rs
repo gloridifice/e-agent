@@ -31,7 +31,11 @@ pub(super) struct Activity {
 
 impl Activity {
     fn new(chat: &Chat) -> Self {
-        let (mood, emoji, label, busy) = match chat.session.status {
+        Self::from_status(chat, chat.session.status)
+    }
+
+    fn from_status(chat: &Chat, status: Status) -> Self {
+        let (mood, emoji, label, busy) = match status {
             Status::Blocked => (
                 Mood::Wait,
                 "⏳",
@@ -133,7 +137,22 @@ impl Desktop {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let c = crate::theme::colors(cx);
-        let activity = Activity::new(&self.chats[&key]);
+        let chat = &self.chats[&key];
+        let mut activity = Activity::new(chat);
+        if !matches!(activity.mood, Mood::Wait | Mood::Error) {
+            for state in self.assignment_states(profile) {
+                if matches!(state, Status::Blocked | Status::Failed) {
+                    activity = Activity::from_status(chat, state);
+                    if state == Status::Blocked {
+                        break;
+                    }
+                } else if state.session_working()
+                    && matches!(activity.mood, Mood::Idle | Mood::Sleep | Mood::Done)
+                {
+                    activity = Activity::working();
+                }
+            }
+        }
         let badge = activity
             .badge(key, w, cx)
             .id(("bot-status", key))

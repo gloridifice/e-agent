@@ -360,6 +360,7 @@ impl Desktop {
                 route,
                 cwd: PathBuf::new(),
                 temporary: false,
+                bot_created_ms: None,
                 worktree_count: 0,
             },
             Status::Idle,

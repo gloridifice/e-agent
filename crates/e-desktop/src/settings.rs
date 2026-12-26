@@ -100,6 +100,8 @@ pub struct Saved {
     pub attachment_receipts: crate::attachments::Receipts,
     #[serde(default)]
     pub settled: HashMap<String, Settlement>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub shown_bot_targets: HashSet<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub hidden_at_ms: HashMap<String, i64>,
     #[serde(default, skip_serializing_if = "Visibility::is_empty")]

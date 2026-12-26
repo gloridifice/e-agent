@@ -487,6 +487,7 @@ impl Demo {
                     title: String::new(),
                     route,
                     temporary: true,
+                    bot_created_ms: None,
                     worktree_count: 0,
                 };
                 self.rows.push(Fixture {
@@ -785,6 +786,7 @@ impl Demo {
                     self.rows.push(Fixture {
                         info: Session {
                             temporary: false,
+                            bot_created_ms: None,
                             worktree_count: 0,
                             id,
                             cwd,

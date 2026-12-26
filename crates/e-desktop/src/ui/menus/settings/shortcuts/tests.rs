@@ -87,6 +87,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
     };
     let session = Session {
         temporary: false,
+        bot_created_ms: None,
         worktree_count: 0,
         id: "test".into(),
         cwd,
@@ -212,6 +213,7 @@ fn navigation_opens_only_the_settled_conversation(cx: &mut TestAppContext) {
     let first = cx.update(|cx| view.read(cx).chats[&k].session.info.clone());
     let rows = ["second", "collapsed", "last"].map(|id| Session {
         temporary: false,
+        bot_created_ms: None,
         worktree_count: 0,
         id: id.into(),
         cwd: first.cwd.join(id),
@@ -640,6 +642,58 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
             .find(|(_, c)| c.session.info.id == "test")
             .unwrap();
         assert!(!s.matches(hidden, "") && s.matches(hidden, "Example"));
+    });
+}
+
+#[gpui::test]
+fn workspace_bot_creation_hides_only_the_new_row_before_any_bot_snapshot(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let existing = cx.update(|cx| app.view.read(cx).chats[&app.k].session.info.clone());
+    let ordinary = Session {
+        id: "ordinary".into(),
+        ..existing.clone()
+    };
+    let target = Session {
+        id: "target".into(),
+        bot_created_ms: Some(123),
+        ..existing.clone()
+    };
+    let refresh = || Event::Sessions(vec![ordinary.clone(), target.clone(), existing.clone()]);
+    app.tx.try_send(refresh()).unwrap();
+    cx.run_until_parked();
+    assert!(app.rx.is_empty());
+    let key = cx
+        .update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                assert_eq!(s.current, app.k);
+                assert!(
+                    s.matches(app.k, "") && s.matches(s.local_session("ordinary").unwrap(), "")
+                );
+                let key = s.local_session("target").unwrap();
+                assert!(!s.is_open_chat(key) && !s.matches(key, ""));
+                assert!(s.in_project_history(key, &target.cwd) && s.matches(key, "Example"));
+                s.open_sidebar_session(key, w, cx);
+                key
+            })
+        })
+        .unwrap();
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Attach { existing: Some(id), .. }) if id == target.id)
+    );
+    let mut attached = target.clone();
+    attached.bot_created_ms = None;
+    for event in [
+        Event::Attached(key, attached),
+        Event::State(key, Status::Blocked),
+        refresh(),
+    ] {
+        app.tx.try_send(event).unwrap();
+    }
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.is_open_chat(key) && s.matches(key, ""));
+        assert!(!s.in_project_history(key, &target.cwd));
     });
 }
 
