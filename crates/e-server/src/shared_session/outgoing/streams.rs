@@ -104,20 +104,20 @@ impl Active {
         let (mut reader, mut writer) = ipc.split();
         tokio::select! {
             biased;
-            _ = futures_util::future::select_all(tickets.iter_mut().map(|ticket| Box::pin(ticket.changed()))) => Ok(()),
+            // One retired mount must not disconnect the other readers on this transport.
+            _ = futures_util::future::join_all(tickets.iter_mut().map(|ticket| ticket.changed())) => Ok(()),
             _ = reader.recv::<()>() => Ok(()),
             result = async {
                 let transport = e_runtime::lan::visit::Transport::from(self.connection.clone());
                 let mut remote = transport.activity(&mounts).await?;
                 loop {
-                    let frame = remote.next().await?;
+                    let mut frame = remote.next().await?;
                     ensure!(frame.valid_for(&mounts), "invalid activity frame");
-                    for (key, value) in &frame.changes {
-                        if value.is_some() {
-                            let mount = key.mount.as_ref().context("missing mount")?;
-                            self.mounts.live(&mount.workspace, mount.revision)?;
-                        }
-                    }
+                    frame.changes.retain(|(key, value)| {
+                        value.is_none() || key.mount.as_ref().is_some_and(|mount| {
+                            self.mounts.live(&mount.workspace, mount.revision).is_ok()
+                        })
+                    });
                     timeout(WRITE_TIMEOUT, writer.send(&frame)).await??;
                 }
             } => result,

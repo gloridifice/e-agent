@@ -12,6 +12,8 @@
 
 ## Verification
 
+- Independent acceptance follow-up: the Windows loopback probe with Alpha waiting for approval returned `ready=true` and `Blocked` immediately after removing Beta in both reruns. Six more remove/add cycles retained Alpha's incarnation and wait through each replacement snapshot (10–22 ms to the next publication after removal). The client regression `switching_mounts_keeps_only_continuous_grants_until_the_snapshot` covers delayed old output, consecutive handoffs, replacement grants, revision changes and transport changes. Scoped direct, proxy, projection and LAN authorization tests passed.
+
 - `cargo test --locked -p e-agent --no-default-features --test codex_native -- workspace-bot` and `shared-children` passed against a separate service process and the native protocol fixture. Checked assigned work before attachment, failure, subsequent manual control without an assignment Stop grant, coordinator and child exclusion, and background-only activity after parent detachment. For `shared-children`, set `GIT_CEILING_DIRECTORIES` to the disposable temporary root so it is not part of the enclosing Git project.
 - Scoped `e-server --features lan` tests passed for activity mount authorization, isolation, replacement, reconnect, retirement, zero actor allocation by the reader, assignment authority and stale recovery controls. Scoped `e-runtime --features lan` version and handshake checks passed.
 - Scoped `e-client --features lan,direct,local-catalog` tests passed for stale revisions, reordered frames, gaps, direct and proxied visitors, remount and revocation. The proxy test passed six additional consecutive runs after keeping its service alive until the host confirms disconnect.

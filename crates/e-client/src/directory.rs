@@ -136,6 +136,11 @@ impl Mount {
         self.epoch.strong_count() != 0
     }
 
+    #[cfg(any(feature = "lan", feature = "direct"))]
+    pub(crate) fn same_grant(&self, other: &Self) -> bool {
+        self.live() && self.key == other.key && Weak::ptr_eq(&self.epoch, &other.epoch)
+    }
+
     pub fn key(&self) -> &WorkspaceKey {
         &self.key
     }

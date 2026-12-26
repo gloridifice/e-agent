@@ -4,7 +4,7 @@ use crate::directory::{Host, WorkspaceKey};
 use crate::visitor::RemoteWorkspace;
 use e_runtime::session_activity::{Activity, Frame, Mount, Sample, MAX_ACTORS};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -96,6 +96,47 @@ struct Slot {
     generation: Arc<()>,
     rows: Option<Arc<Rows>>,
     mounts: Arc<HashMap<String, crate::directory::Mount>>,
+    // During a handoff only these grants already have a snapshot (possibly empty).
+    inherited: Option<Arc<HashSet<String>>>,
+}
+
+impl Slot {
+    fn covers(&self, workspace: &str) -> bool {
+        self.mounts
+            .get(workspace)
+            .is_some_and(|ticket| ticket.live())
+            && self
+                .inherited
+                .as_ref()
+                .is_none_or(|ids| ids.contains(workspace))
+    }
+
+    #[cfg(any(feature = "lan", feature = "direct"))]
+    fn inherit(&mut self, old: &Slot, previous: &[Mount], next: &[Mount]) {
+        let Some(rows) = &old.rows else { return };
+        let previous: HashSet<_> = previous.iter().collect();
+        let mut ids = HashSet::new();
+        for mount in next {
+            let id = &mount.workspace.0;
+            if previous.contains(mount)
+                && old.covers(id)
+                && old.mounts[id].same_grant(&self.mounts[id])
+            {
+                ids.insert(id.clone());
+            }
+        }
+        if !ids.is_empty() {
+            self.rows = Some(Arc::new(
+                rows.iter()
+                    .filter(|(_, (scope, _))| {
+                        scope.as_ref().is_some_and(|m| ids.contains(&m.workspace.0))
+                    })
+                    .map(|(id, row)| (id.clone(), row.clone()))
+                    .collect(),
+            ));
+            self.inherited = Some(Arc::new(ids));
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -108,11 +149,10 @@ impl View {
     pub fn ready(&self, workspace: Option<&WorkspaceKey>) -> bool {
         match workspace {
             None => self.local.as_ref(),
-            Some(key) => self.remote.get(&key.server).filter(|slot| {
-                slot.mounts
-                    .get(&key.workspace)
-                    .is_some_and(|mount| mount.live())
-            }),
+            Some(key) => self
+                .remote
+                .get(&key.server)
+                .filter(|slot| slot.covers(&key.workspace)),
         }
         .is_some_and(|slot| slot.rows.is_some())
     }
@@ -126,8 +166,7 @@ impl View {
         match (workspace, scope) {
             (None, None) => Some(reading),
             (Some(key), Some(mount))
-                if mount.workspace.0 == key.workspace
-                    && slot.mounts.get(&key.workspace)?.live() =>
+                if mount.workspace.0 == key.workspace && slot.covers(&key.workspace) =>
             {
                 Some(reading)
             }
@@ -230,12 +269,15 @@ impl Monitor {
                 .collect();
             let host = Host::Remote(server.clone());
             if matches!(self.feeds.get(&host).map(|feed| &feed.source), Some(Source::Remote(old, scopes)) if old.same(&connection) && *scopes == mounts)
-                && self.view.borrow().remote[&server]
-                    .mounts
-                    .values()
-                    .all(|m| m.live())
             {
-                continue;
+                let view = self.view.borrow();
+                let tickets = &view.remote[&server].mounts;
+                if group
+                    .iter()
+                    .all(|ws| tickets[&ws.key().workspace].same_grant(&ws.mount))
+                {
+                    continue;
+                }
             }
             let tickets = group
                 .into_iter()
@@ -256,10 +298,28 @@ impl Monitor {
             generation: generation.clone(),
             rows: None,
             mounts: Arc::new(mounts),
+            inherited: None,
         };
         self.view.send_modify(|view| match &host {
             Host::Local => view.local = Some(slot),
             Host::Remote(server) => {
+                #[cfg(any(feature = "lan", feature = "direct"))]
+                let slot = {
+                    let mut slot = slot;
+                    if let (
+                        Some(Source::Remote(old, previous)),
+                        Source::Remote(connection, next),
+                        Some(current),
+                    ) = (
+                        self.feeds.get(&host).map(|feed| &feed.source),
+                        &source,
+                        view.remote.get(server),
+                    ) && old.same(connection)
+                    {
+                        slot.inherit(current, previous, next);
+                    }
+                    slot
+                };
                 view.remote.insert(server.clone(), slot);
             }
         });
@@ -297,6 +357,7 @@ impl Output {
             {
                 return false;
             }
+            slot.inherited = None;
             slot.rows = rows.cloned().map(Arc::new);
             true
         });
