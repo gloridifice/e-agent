@@ -30,7 +30,7 @@ default-members = ["crates/e-agent"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 license = "MIT or Apache-2.0"
 repository = "https://github.com/gloridifice/e"
