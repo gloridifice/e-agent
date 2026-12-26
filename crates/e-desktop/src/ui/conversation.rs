@@ -89,7 +89,14 @@ impl Desktop {
         }
     }
 
-    pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
+    pub(super) fn conversation(
+        &mut self,
+        k: Key,
+        rect: Rect,
+        shift: f32,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
         let owner = self.selection_owner.filter(|_| self.selecting_text);
         let bot = self.bot_frame(k, cx);
         let c = self.chats.get_mut(&k).unwrap();
@@ -135,7 +142,7 @@ impl Desktop {
             let chat_width = rect.w - width;
             let deck = Deck {
                 bot,
-                width: chat_width.min(920.) - 2. * chat_inset(chat_width),
+                width: chat_width.min(CHAT_MAX) - 2. * chat_inset(chat_width),
                 style: self.attachment_style,
                 images: self.card_images.clone(),
             };
@@ -153,7 +160,20 @@ impl Desktop {
                 voice: self.voice.preview(k),
                 active: self.composer_activity.is_active(k),
             };
-            let transcript = chat(frame, c, size(chat_width, rect.h), deck, composer, w, cx);
+            // Preview consumes part of the dock's gutter, not the column's inner width.
+            let offset = if chat_width > CHAT_MAX {
+                let gutter = (chat_width - CHAT_MAX) * 0.5;
+                let progress = (shift / ((rect.w - CHAT_MAX) * 0.5)).min(1.);
+                -gutter * progress
+            } else {
+                0.
+            };
+            let pane = ChatPane {
+                width: chat_width,
+                height: rect.h,
+                offset: px(offset),
+            };
+            let transcript = chat(frame, c, pane, deck, composer, w, cx);
             let bar = scrollbar::overlay(k, c, held, w, cx);
             let ty = typography::current(cx);
             let pane = div()
@@ -255,12 +275,7 @@ impl Desktop {
     }
 }
 
-fn return_button(
-    k: Key,
-    c: &mut Chat,
-    w: &mut Window,
-    cx: &mut Cx,
-) -> Option<impl IntoElement + use<>> {
+fn return_button(k: Key, c: &mut Chat, w: &mut Window, cx: &mut Cx) -> Option<Div> {
     let gap = c.viewport.bottom_gap();
     let returning = c.motion.return_to_bottom.is_some();
     if let Some(motion) = &mut c.motion.return_to_bottom {
@@ -371,10 +386,16 @@ fn transcript_frame(
     }
 }
 
+struct ChatPane {
+    width: f32,
+    height: f32,
+    offset: Pixels,
+}
+
 fn chat(
     transcript: content::TranscriptFrame,
     c: &mut Chat,
-    pane: Size<f32>,
+    pane: ChatPane,
     deck: Deck,
     composer: ComposerFrame,
     w: &mut Window,
@@ -382,7 +403,7 @@ fn chat(
 ) -> impl IntoElement + use<> {
     let k = transcript.reveal.key;
     c.viewport.restored_top = None;
-    let button = return_button(k, c, w, cx);
+    let button = return_button(k, c, w, cx).map(|bar| bar.left(pane.offset));
     let pending = transcript.pending_layout.clone();
     let waiting = move |first: usize, top: ListOffset| {
         pending
@@ -419,6 +440,7 @@ fn chat(
         k,
         width: pane.width,
         height: pane.height,
+        offset: pane.offset,
         head_inset,
         deck,
         transcript,
@@ -465,7 +487,7 @@ fn chat(
             cx.notify();
         }));
     let inset = f32::from(content::activity_text_inset(cx));
-    let gallery_width = (pane.width.min(920.) - 2. * chat_inset(pane.width) - inset).max(1.);
+    let gallery_width = (frame.deck.width - inset).max(1.);
     if c.gallery.width != gallery_width {
         // Capture the reading fraction before GPUI drops its size hints on resize.
         if let Some(list) = &c.viewport.list
@@ -582,7 +604,7 @@ fn chat(
                 s.import_paths(k, paths.paths().to_vec(), w, cx);
             }
         }))
-        .children(workspace_trust(k, c, w, cx))
+        .children(workspace_trust(k, c, w, cx).map(|bar| bar.relative().left(pane.offset)))
         .child(match head {
             Some(head) => column()
                 .relative()
@@ -592,7 +614,15 @@ fn chat(
                 .items_center()
                 .overflow_hidden()
                 .child(viewport)
-                .child(head)
+                .child(
+                    column()
+                        .absolute()
+                        .top_0()
+                        .left(pane.offset)
+                        .w_full()
+                        .items_center()
+                        .child(head),
+                )
                 .into_any_element(),
             None => viewport.into_any_element(),
         })
@@ -877,7 +907,7 @@ fn workspace_trust(k: Key, c: &Chat, w: &mut Window, cx: &mut Cx) -> Option<Div>
     Some(
         column()
             .w_full()
-            .max_w(px(920.))
+            .max_w(px(CHAT_MAX))
             .flex_shrink_0()
             .text_size(type_size(13.))
             .px(px(12.))
@@ -952,6 +982,7 @@ struct ChatFrame {
     k: Key,
     width: f32,
     height: f32,
+    offset: Pixels,
     head_inset: Option<Pixels>,
     deck: Deck,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
@@ -1042,7 +1073,9 @@ impl ChatFrame {
         let first = row_index.is_none_or(|i| i == 0);
         let mut stack = column()
             .w_full()
-            .max_w(px(920.))
+            .max_w(px(CHAT_MAX))
+            .relative()
+            .left(self.offset)
             .when(row_index.is_none(), |s| s.min_h_full())
             .flex_shrink_0()
             .px(px(inset))

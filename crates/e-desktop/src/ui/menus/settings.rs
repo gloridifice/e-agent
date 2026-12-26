@@ -354,9 +354,28 @@ impl Desktop {
                     .flex_none()
                     .gap(px(6.))
                     .child(section(tr("其他", "Other"), cx))
-                    .child(motion)
+                    .child(motion),
+            )
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(section(tr("工作区布局", "Workspace layout"), cx))
                     .child(
-                        setting_row(tr("工作区布局", "Workspace layout")).child(
+                        Toggle::new(
+                            "settings-align-chat",
+                            tr(
+                                "侧边栏展开时左对齐会话",
+                                "Left-align conversations when the sidebar is expanded",
+                            ),
+                            self.align_chat_with_sidebar,
+                        )
+                        .on_toggle(w, cx, click(cx, |s, _, _| {
+                            s.align_chat_with_sidebar = !s.align_chat_with_sidebar;
+                        })),
+                    )
+                    .child(
+                        row().child(
                             button(w, cx, "settings-reset")
                                 .child(glyph(Glyph::RotateCcw, 14.))
                                 .child(tr("恢复默认布局", "Reset layout"))

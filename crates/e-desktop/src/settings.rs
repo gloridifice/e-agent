@@ -129,6 +129,8 @@ pub struct Saved {
     pub compact_tool_calls: bool,
     #[serde(default = "enabled_by_default")]
     pub show_activity_icons: bool,
+    #[serde(default = "enabled_by_default")]
+    pub align_chat_with_sidebar: bool,
     #[serde(flatten)]
     pub attachment_style: AttachmentStyle,
     #[serde(default)]
@@ -217,6 +219,7 @@ mod tests {
         assert!(saved.mask_sensitive_previews);
         assert!(!saved.compact_tool_calls);
         assert!(saved.show_activity_icons);
+        assert!(saved.align_chat_with_sidebar);
         assert!(!saved.attachment_style.thumbnails);
         assert!(saved.attachment_style.rotate_attachments);
         assert!(saved.attachment_style.align_attachment_badges);
@@ -224,6 +227,7 @@ mod tests {
         saved.mask_sensitive_previews = false;
         saved.compact_tool_calls = true;
         saved.show_activity_icons = false;
+        saved.align_chat_with_sidebar = false;
         saved.attachment_style.align_attachment_badges = false;
         saved.save(&path).unwrap();
         let restored = Saved::load(&path).unwrap();
@@ -231,6 +235,7 @@ mod tests {
         assert!(!restored.mask_sensitive_previews);
         assert!(restored.compact_tool_calls);
         assert!(!restored.show_activity_icons);
+        assert!(!restored.align_chat_with_sidebar);
         let restored = restored.attachment_style;
         assert!(!restored.thumbnails);
         assert!(restored.rotate_attachments);

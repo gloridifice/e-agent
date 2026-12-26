@@ -169,6 +169,7 @@ fn worktree_label(
 }
 
 pub(crate) const CHAT_MIN: f32 = 360.;
+const CHAT_MAX: f32 = 920.;
 pub(crate) const PREVIEW_MIN: f32 = 160.;
 fn action_inset(radius: crate::theme::Radius) -> Pixels {
     px(16.).max(px(radius.xl.into()))
@@ -2007,6 +2008,9 @@ impl Render for Desktop {
             self.branches.invalidate();
             self.usage.stop_reset_wake();
         }
+        const DOCK_MOTION_MS: f32 = 210.;
+        let align_left =
+            self.align_chat_with_sidebar && self.layout.single_column_beside_projects();
         let mut corners = Vec::with_capacity(geo.docks.len());
         for (id, goal) in geo.docks {
             let d = self.layout.dock(id).unwrap().clone();
@@ -2014,7 +2018,7 @@ impl Render for Desktop {
                 .bounds
                 .entry(id)
                 .or_insert_with(|| Transition::new(goal))
-                .sample(goal, 210., animate, w);
+                .sample(goal, DOCK_MOTION_MS, animate, w);
             if let Some(edge) = d.folded {
                 root = root.child(self.folded(id, edge, goal, w, cx));
                 continue;
@@ -2029,7 +2033,21 @@ impl Render for Desktop {
             } else if let Some(panel) = self.panels.get(&key) {
                 Self::terminal_body(key, panel, cx)
             } else {
-                self.conversation(key, rect, w, cx)
+                // Interpolate pixels alongside the dock. Multiplying a moving gutter by
+                // a moving percentage can reverse the column mid-slide.
+                let shift = e_native_ui::components::motion::scalar_when(
+                    ("chat-column-shift", id),
+                    if align_left {
+                        (goal.w - CHAT_MAX).max(0.) * 0.5
+                    } else {
+                        0.
+                    },
+                    DOCK_MOTION_MS,
+                    animate,
+                    w,
+                    cx,
+                );
+                self.conversation(key, rect, shift, w, cx)
             };
             root = root.child(
                 place(rect)

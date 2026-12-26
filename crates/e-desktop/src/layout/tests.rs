@@ -59,6 +59,30 @@ fn terminal_splits_the_focused_dock_then_reuses_it_even_when_folded() {
 }
 
 #[test]
+fn sidebar_alignment_requires_one_column_across_the_entire_workspace() {
+    let mut layout = Layout::new(vec![1, 2, 3, 4]);
+    let main = layout.focused();
+    let projects = layout.docks()[0].id;
+    assert!(layout.single_column_beside_projects());
+    layout.toggle_fold(projects);
+    assert!(!layout.single_column_beside_projects());
+    layout.toggle_fold(projects);
+    layout.toggle_max(main);
+    assert!(!layout.single_column_beside_projects());
+    layout.toggle_max(main);
+    for (tab, target) in [(2, Some(main)), (3, None)] {
+        layout.move_tabs(main, Some(tab), drop_at(target, Zone::Bottom));
+        assert!(layout.single_column_beside_projects());
+    }
+    layout.move_tabs(main, Some(4), drop_at(Some(main), Zone::Right));
+    assert!(!layout.single_column_beside_projects());
+    layout.close(4);
+    assert!(layout.single_column_beside_projects());
+    layout.move_tabs(projects, None, drop_at(None, Zone::Right));
+    assert!(!layout.single_column_beside_projects());
+}
+
+#[test]
 fn reorder_then_merge_a_nested_group_keeps_selection_and_reclaims_the_split() {
     let mut layout = Layout::new(vec![1, 2, 3, 4]);
     let main = layout.focused();
