@@ -362,6 +362,7 @@ async fn queue_image_request(
     host.tx
         .send(Command::Attach {
             key: 2,
+            bot: false,
             cwd: Default::default(),
             route,
             existing: Some(conversation.into()),

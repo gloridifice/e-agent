@@ -37,8 +37,16 @@ struct Patch {
     content: Content,
 }
 
+/// Live submission IDs scoped to the batch's actor stream, never history records.
+#[derive(Clone, Default)]
+pub struct InlineSubmissions {
+    pub steering: Vec<u64>,
+    pub unanswered_echo: Option<u64>,
+}
+
 pub struct Batch {
     pub view: u64,
+    pub inline: Option<InlineSubmissions>,
     base: Option<u64>,
     revision: u64,
     pub origin: TranscriptOrigin,
@@ -92,6 +100,7 @@ impl Publisher {
             .expect("view revisions exhausted");
         Batch {
             view,
+            inline: None,
             base,
             revision: self.revision,
             origin,

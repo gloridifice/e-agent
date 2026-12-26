@@ -9,9 +9,10 @@
   - Dependencies: 1.1
   - Acceptance: Change appearance, memory and allowed routes; switching themes retains the avatar.
 
-- [ ] 2.2 Show a transient read time under the latest live user bubble
+- [x] 2.2 Show Bot Steering as unread until its own confirmed user echo
   - Design: [implementation](implement.md)
-  - Acceptance: Verify the [Bot read time](../../../../specs/presentation.md#native-desktop-workspace) delay, replacement, first streamed text, cancellation, isolation and layout independently of activity dots.
+  - Acceptance: Verify [Bot receipts](../../../../specs/presentation.md#native-desktop-workspace) through busy sends, edits, withdrawal, identical submissions, failed or unknown delivery, old output, confirmed entry, rapid replies and new streamed text. Check Pi and Codex evidence, layout, idle sends and isolation from ordinary queues.
+  - Verification: `cargo test -p e-desktop --bin e-desktop --features acceptance -- workspace_bot` covered identity, timing, old and coalesced output, editing, withdrawal, failure, uncertainty, replay and attachment-only fallback. `pi_shared -- steering`, `codex_native -- shared-steering` and Codex `dispatch_native` passed. After the Desktop acceptance runner's `build` and `doctor` checks, hidden Windows Desktop runs with installed Pi and Codex and isolated loopback inference verified idle and busy receipts, unchanged bubble positions and first-reply dismissal. For two identical sends, both request and SQLite history counts advanced from zero to one to two. Pi also verified edit, withdrawal, Esc, AfterTurn and the ordinary chat strip. No hosted inference or live disconnect was tested.
 
 - [ ] 3.1 Integrate chat, status and assigned session actions
   - Design: [implementation](implement.md)

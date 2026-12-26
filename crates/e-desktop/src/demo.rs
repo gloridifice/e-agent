@@ -768,6 +768,7 @@ impl Demo {
                 cwd,
                 route,
                 existing,
+                ..
             } => {
                 let i = if let Some(id) = existing {
                     let Some(index) = self.rows.iter().position(|r| r.info.id == id) else {

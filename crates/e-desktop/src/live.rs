@@ -671,17 +671,18 @@ async fn run(
                     continue;
                 }
                 enum Target {
-                    Local(AttachTarget),
+                    Local(AttachTarget, bool),
                     Remote(fleet::WorkspaceUpdates, Route, Option<String>),
                 }
                 let target = match command {
                     Command::Attach {
+                        bot,
                         cwd,
                         route,
                         existing,
                         ..
                     } => match catalog.target(cwd, route, existing) {
-                        Ok(target) => Target::Local(target),
+                        Ok(target) => Target::Local(target, bot),
                         Err(error) => {
                             out.send(Event::Disconnected(key, error.to_string()))
                                 .await?;
@@ -714,8 +715,8 @@ async fn run(
 
                 let task = workers.spawn(async move {
                     let result = match target {
-                        Target::Local(target) => {
-                            subscribe(&host, target, key, &rx, &out, models).await
+                        Target::Local(target, bot) => {
+                            subscribe(&host, target, key, &rx, &out, models, bot).await
                         }
                         Target::Remote(updates, route, existing) => {
                             remote::subscribe_remote(updates, route, existing, key, &rx, &out)
@@ -942,12 +943,13 @@ async fn subscribe(
     rx: &Receiver<Command>,
     out: &Sender<Event>,
     models: Sender<Models>,
+    bot: bool,
 ) -> Result<()> {
     let opened = host
         .attach(target)
         .await
         .context(tr("打开会话失败", "Failed to open session"))?;
-    drive(Source::Local(host, models), opened, key, rx, out).await
+    drive(Source::Local(host, models, bot), opened, key, rx, out).await
 }
 
 async fn drive(
@@ -1169,8 +1171,11 @@ impl Client {
             return Ok(client);
         };
         let mut transcript = match &origin {
-            Origin::Local { snapshots, .. } => {
+            Origin::Local { snapshots, bot, .. } => {
                 let mut transcript = Transcript::new(&conversation, &stream, binding);
+                if *bot {
+                    transcript.enable_inline_steering();
+                }
                 transcript.source(snapshots.clone(), conversation.clone());
                 transcript
             }
