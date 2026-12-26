@@ -425,7 +425,7 @@ pub(super) async fn sharing() {
     assert_eq!(current, binding);
     assert!(
         matches!(next(&mut d).await, ServerMessage::History { entries, .. }
-        if entries.iter().filter(|entry| matches!(&entry.fact, HistoryFact::Assistant(text) if text == &format!("{START}{PROGRESS}"))).count() == 1)
+        if entries.iter().filter(|entry| matches!(&entry.fact, HistoryFact::Assistant { text, .. } if text == &format!("{START}{PROGRESS}"))).count() == 1)
     );
     let mut open_tool = false;
     let mut uncertain = false;
@@ -740,7 +740,7 @@ pub(super) async fn streamed_text(case: &str) {
         .records
         .iter()
         .filter_map(|(_, record)| match &record.content {
-            RecordContent::Assistant { text } => Some(text.as_str()),
+            RecordContent::Assistant { text, .. } => Some(text.as_str()),
             RecordContent::RunOutcome { .. } if stopping => {
                 panic!("unsettled prompt recorded a run outcome")
             }

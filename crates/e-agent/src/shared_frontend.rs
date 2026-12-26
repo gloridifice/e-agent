@@ -233,7 +233,11 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
                     ..Default::default()
                 },
             },
-            HistoryFact::Assistant("**new answer**".into()),
+            HistoryFact::Assistant {
+                text: "**new answer**".into(),
+                completed_unix_ms: None,
+                interrupted: false,
+            },
             HistoryFact::Notice("pi -> codex".into()),
         ],
     );
@@ -257,7 +261,11 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
                     ..Default::default()
                 },
             },
-            HistoryFact::Assistant("**older answer**".into()),
+            HistoryFact::Assistant {
+                text: "**older answer**".into(),
+                completed_unix_ms: None,
+                interrupted: false,
+            },
         ],
     );
     let items = state
@@ -1864,7 +1872,19 @@ impl Client {
         let span = self
             .diagnostics
             .span(e_runtime::session_diagnostics::Phase::Projection);
-        let entries = entries.into_iter().map(history_entry).collect::<Vec<_>>();
+        let entries = entries
+            .into_iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.fact,
+                    HistoryFact::Assistant {
+                        interrupted: true,
+                        ..
+                    }
+                )
+            })
+            .map(history_entry)
+            .collect::<Vec<_>>();
         {
             let mut state = self.state.lock().unwrap();
             state.prepend_local_transcript(&entries);
@@ -2445,7 +2465,7 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
             sequence,
             text: e_runtime::reply_citations::visible_text(&text).into_owned(),
         },
-        HistoryFact::Assistant(text) => LocalTranscriptEntry::Assistant { sequence, text },
+        HistoryFact::Assistant { text, .. } => LocalTranscriptEntry::Assistant { sequence, text },
         HistoryFact::Tool {
             tool,
             summary,

@@ -59,7 +59,11 @@ fn history_keeps_page_bounds_and_outcomes_without_local_authority() {
             },
             HistoryEntry {
                 sequence: 11,
-                fact: HistoryFact::Assistant("done".into()),
+                fact: HistoryFact::Assistant {
+                    text: "done".into(),
+                    completed_unix_ms: Some(1234),
+                    interrupted: true,
+                },
             },
             HistoryEntry {
                 sequence: 12,
@@ -89,7 +93,9 @@ fn history_keeps_page_bounds_and_outcomes_without_local_authority() {
     assert!(
         matches!(&entries[1].fact, HistoryFact::Tool { facts, .. } if facts.valid() && facts.status == ToolStatus::Failed)
     );
-    assert!(matches!(&entries[2].fact, HistoryFact::Assistant(body) if body == "done"));
+    assert!(
+        matches!(&entries[2].fact, HistoryFact::Assistant {text: body, completed_unix_ms: Some(1234), interrupted: true} if body == "done")
+    );
     assert!(matches!(&entries[3].fact, HistoryFact::CallbackBatch(rows)
         if rows.len() == 1 && rows[0].batch.as_deref() == Some("lead") && rows[0].succeeded));
     assert!(matches!(&entries[4].fact, HistoryFact::CallbackSilent));

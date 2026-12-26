@@ -806,12 +806,12 @@ async fn complete_conversation() -> anyhow::Result<()> {
     }
     assert!(entries
         .iter()
-        .any(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == "Before ")));
+        .any(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "Before ")));
     assert!(entries
         .iter()
-        .any(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == "after tool")));
-    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == "remembered: synthetic orange")));
-    assert!(entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::Assistant(text) if text.ends_with("🦀After cancellation\n\nError: 示例"))));
+        .any(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "after tool")));
+    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "remembered: synthetic orange")));
+    assert!(entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::Assistant { text, .. } if text.ends_with("🦀After cancellation\n\nError: 示例"))));
     assert_eq!(
         entries
             .iter()

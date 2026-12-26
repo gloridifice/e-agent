@@ -216,6 +216,104 @@ async fn pi_transcript(
 }
 
 #[tokio::test]
+async fn interrupted_reply_reopens_with_its_own_time_but_is_not_exported() -> anyhow::Result<()> {
+    use storage::LocalRecord;
+    let tmp = tempfile::tempdir()?;
+    let (mut log, lease, _) = pi_transcript(&tmp).await?;
+    let id = lease.id().clone();
+    let chunk = |step, text: &str| TimelineFact::AssistantChunk {
+        turn: Some(1),
+        step: Some(step),
+        text: text.into(),
+        reasoning: "private".into(),
+        usage: None,
+    };
+    for (time_ms, fact) in [
+        (None, TimelineFact::RunStarted),
+        (None, chunk(1, "draft")),
+        (
+            Some(60_000),
+            TimelineFact::AssistantMessage {
+                turn: Some(1),
+                step: Some(1),
+                text: "before tool".into(),
+                reasoning: String::new(),
+                content: vec![],
+                usage: None,
+                saved_sequence: None,
+            },
+        ),
+        (None, chunk(2, "par")),
+        (None, chunk(2, "tial")),
+        (
+            Some(120_000),
+            TimelineFact::TurnEnd {
+                reason: Some("aborted".into()),
+                error_message: None,
+                error_code: None,
+            },
+        ),
+        (None, TimelineFact::RunFinished),
+    ] {
+        log.observe(
+            None,
+            &AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                sequence: None,
+                time_ms,
+                surface: None,
+                source_sequences: vec![],
+                fact,
+            })),
+            None,
+        )
+        .await?;
+    }
+    drop(log);
+    drop(lease);
+    let store = storage::Store::open(Some(tmp.path().join("state"))).await?;
+    let lease = store.acquire(id).await?;
+    let page = lease.recent_records(None).await?;
+    let replies: Vec<_> = page
+        .entries
+        .into_iter()
+        .filter_map(|(_, entry)| match entry {
+            LocalRecord::Captured(Record {
+                content:
+                    RecordContent::Assistant {
+                        text,
+                        completed_unix_ms,
+                    },
+                ..
+            }) => Some((text, completed_unix_ms, false)),
+            LocalRecord::Captured(Record {
+                content:
+                    RecordContent::InterruptedReply {
+                        text,
+                        interrupted_unix_ms,
+                    },
+                ..
+            }) => Some((text, Some(interrupted_unix_ms), true)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            ("before tool".into(), Some(60_000), false),
+            ("partial".into(), Some(120_000), true)
+        ]
+    );
+    let export = lease
+        .records(lease.watermark().await?, Default::default())
+        .await?;
+    assert!(!export
+        .records
+        .iter()
+        .any(|(_, r)| matches!(r.content, RecordContent::InterruptedReply { .. })));
+    Ok(())
+}
+
+#[tokio::test]
 async fn ordinary_slash_input_cannot_run_a_native_command_and_echoes_verbatim() -> anyhow::Result<()>
 {
     let tmp = tempfile::tempdir()?;

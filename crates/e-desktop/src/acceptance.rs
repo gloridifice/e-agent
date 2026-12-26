@@ -374,7 +374,7 @@ pub async fn ledger(closed: bool) -> Result<()> {
                 .await?
                 .page(Default::default())
                 .await?;
-            row["independent"] = json!(page.records.iter().any(|(_,r)| matches!(&r.content, RecordContent::Assistant {text} if text.trim()=="QA_INDEPENDENT")));
+            row["independent"] = json!(page.records.iter().any(|(_,r)| matches!(&r.content, RecordContent::Assistant {text, ..} if text.trim()=="QA_INDEPENDENT")));
             row["toolCount"] = json!(
                 page.records
                     .iter()

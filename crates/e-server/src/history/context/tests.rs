@@ -197,7 +197,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
     let mark = chat.watermark().await?;
     let public = chat.records(mark, covered).await?;
     assert!(
-        matches!(&public.records[1].1.content, RecordContent::Assistant { text } if text.len() <= MAX_TEXT_BYTES && !text.ends_with('雪'))
+        matches!(&public.records[1].1.content, RecordContent::Assistant { text, .. } if text.len() <= MAX_TEXT_BYTES && !text.ends_with('雪'))
     );
     let user = "New question";
     let payload = |prompt: &str, input: &str| -> Vec<String> {

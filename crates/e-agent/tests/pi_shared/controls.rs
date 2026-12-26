@@ -498,7 +498,7 @@ async fn run() {
         assert_eq!(records.iter().filter(|(_, row)| matches!(&row.content, RecordContent::User { text } if text == expected)).count(), 1, "missing or duplicated durable Record: {expected}");
     }
     assert!(!records.iter().any(|(_, row)| matches!(&row.content, RecordContent::User { text } if text == "must never dispatch" || text == "/missing" || text == "handled locally")));
-    assert_eq!(records.iter().filter(|(_, row)| matches!(&row.content, RecordContent::Assistant { text } if text == "skill with early state finished")).count(), 1, "command-state confirmation prematurely closed the skill run");
+    assert_eq!(records.iter().filter(|(_, row)| matches!(&row.content, RecordContent::Assistant { text, .. } if text == "skill with early state finished")).count(), 1, "command-state confirmation prematurely closed the skill run");
 }
 
 async fn check_handled_input(

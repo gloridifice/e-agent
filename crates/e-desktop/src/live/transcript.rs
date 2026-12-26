@@ -13,8 +13,9 @@ pub(super) fn presentation() -> Presentation {
     }
 }
 
-pub(crate) fn completion_time() -> Option<String> {
-    Some(chrono::Local::now().format("%H:%M").to_string())
+pub(crate) fn completion_time(unix_ms: u64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp_millis(unix_ms.try_into().ok()?)?;
+    Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
 }
 
 pub(crate) fn snapshot_detail(facts: Vec<TimelineFact>) -> ToolDetail {

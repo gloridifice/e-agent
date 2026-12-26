@@ -288,9 +288,15 @@ impl Transcript {
                 }
                 HistoryFact::CallbackSilent => Item::CallbackSilent,
                 HistoryFact::User(text) => Item::submitted(text),
-                HistoryFact::Assistant(text) => Item::Answer(Answer {
-                    saved_sequence: Some(entry.sequence),
-                    ..text.into()
+                HistoryFact::Assistant {
+                    text,
+                    interrupted,
+                    completed_unix_ms,
+                } => Item::Answer(Answer {
+                    text,
+                    completed: completed_unix_ms.and_then(self.presentation.completion_time),
+                    unfinished: interrupted,
+                    saved_sequence: (!interrupted).then_some(entry.sequence),
                 }),
                 HistoryFact::Tool {
                     tool,
@@ -487,7 +493,7 @@ impl Transcript {
             .iter()
             .rposition(|row| {
                 matches!(row.correlation, Id::Fixed)
-                    && matches!(&row.item, Item::Answer(answer) if !answer.text.trim().is_empty())
+                    && matches!(&row.item, Item::Answer(answer) if !answer.unfinished && !answer.text.trim().is_empty())
             })
             .map(|i| i + usize::from(self.clipped))
     }
@@ -551,7 +557,7 @@ impl Transcript {
 
     pub fn idle(&mut self) {
         self.tool_failure = None;
-        self.finish_step();
+        self.finish_step(None);
         self.response = ResponsePhase::Idle;
     }
 
@@ -584,11 +590,12 @@ impl Transcript {
         }
     }
 
-    fn finish_step(&mut self) {
+    fn finish_step(&mut self, interrupted_at: Option<u64>) {
         self.finish_thought(Instant::now());
         let mut changed = self.response.available();
         if std::mem::take(&mut self.pending_answer)
-            && let Some(row) = self.rows.iter_mut().rev().find(|row| {
+            && !self.replaying
+            && let Some(row) = self.rows.iter().rev().find(|row| {
                 !matches!(
                     row.item,
                     Item::Notice(_)
@@ -600,12 +607,8 @@ impl Transcript {
             })
             && matches!(row.correlation, Id::Fixed)
             && matches!(row.item, Item::Answer(_))
-            && let Item::Answer(answer) = row.change()
         {
-            if !self.replaying {
-                answer.finish((self.presentation.completion_time)());
-                self.result = crate::conversation::Status::Unread;
-            }
+            self.result = crate::conversation::Status::Unread;
             changed = true;
         }
         self.turn = false;
@@ -625,6 +628,13 @@ impl Transcript {
                 changed = true;
             }
             if matches!(row.correlation, Id::Stream(..)) {
+                if let Some(at) = interrupted_at
+                    && matches!(row.item, Item::Answer(_))
+                    && let Item::Answer(answer) = row.change()
+                {
+                    answer.completed = (self.presentation.completion_time)(at);
+                    changed = true;
+                }
                 row.correlation = Id::Incomplete;
             }
         }
@@ -904,12 +914,12 @@ impl Transcript {
 
     fn assistant(
         &mut self,
-        turn: Option<u64>,
-        step: Option<u64>,
+        (turn, step): (Option<u64>, Option<u64>),
         thinking: bool,
         text: String,
         done: bool,
         saved_sequence: Option<u64>,
+        time_ms: Option<u64>,
     ) {
         if text.is_empty() {
             return;
@@ -937,6 +947,7 @@ impl Transcript {
             } else if done {
                 Item::Answer(Answer {
                     saved_sequence,
+                    completed: time_ms.and_then(self.presentation.completion_time),
                     ..text.into()
                 })
             } else {
@@ -1156,7 +1167,7 @@ impl Transcript {
             }
             _ => None,
         };
-        self.project(record.fact, record.sequence);
+        self.project(record.fact, record.sequence, record.time_ms);
         if let Some(activity) = activity
             && let Some(index) = self.locate(&Id::Activity(activity.clone()))
             && let Item::Tool { detail, .. } = &mut self.rows[index].item
@@ -1186,10 +1197,10 @@ impl Transcript {
     }
 
     fn fact(&mut self, fact: TimelineFact) {
-        self.project(fact, None);
+        self.project(fact, None, None);
     }
 
-    fn project(&mut self, fact: TimelineFact, sequence: Option<u64>) {
+    fn project(&mut self, fact: TimelineFact, sequence: Option<u64>, time_ms: Option<u64>) {
         use TimelineFact::*;
         let tr = self.presentation.translate;
         match &fact {
@@ -1273,11 +1284,11 @@ impl Transcript {
                     && !self.replaying
                     && text.is_empty()
                     && !reasoning.trim().is_empty();
-                self.assistant(turn, step, true, reasoning, false, None);
+                self.assistant((turn, step), true, reasoning, false, None, None);
                 if streaming {
                     self.start_thought(turn, step);
                 }
-                self.assistant(turn, step, false, text, false, None);
+                self.assistant((turn, step), false, text, false, None, None);
             }
             AssistantMessage {
                 saved_sequence,
@@ -1287,8 +1298,8 @@ impl Transcript {
                 step,
                 ..
             } => {
-                self.assistant(turn, step, true, reasoning, true, None);
-                self.assistant(turn, step, false, text, true, saved_sequence);
+                self.assistant((turn, step), true, reasoning, true, None, None);
+                self.assistant((turn, step), false, text, true, saved_sequence, time_ms);
             }
             TurnStart => {
                 self.cancellation = None;
@@ -1302,7 +1313,9 @@ impl Transcript {
                 error_code,
             } => {
                 use e_runtime::agent::TurnStop;
-                self.finish_step();
+                let stop = reason.as_deref().and_then(TurnStop::from_reason);
+                let interrupted = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted));
+                self.finish_step(time_ms.filter(|_| interrupted));
                 // Pi ends a tool step before the model can answer in the next step.
                 if matches!(reason.as_deref(), Some("toolUse" | "tool-use"))
                     && error_message.is_none()
@@ -1310,9 +1323,8 @@ impl Transcript {
                 {
                     return;
                 }
-                let stop = reason.as_deref().and_then(TurnStop::from_reason);
                 let failure = self.tool_failure.take();
-                let canceled = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted))
+                let canceled = interrupted
                     || (stop.is_none()
                         && error_message.is_none()
                         && error_code.is_none()
@@ -1762,7 +1774,7 @@ mod tests {
                 t.fact(TimelineFact::TurnStart);
             }
             if expected == crate::conversation::Status::Unread {
-                t.assistant(None, None, false, "recovered".into(), true, None);
+                t.assistant((None, None), false, "recovered".into(), true, None, None);
             }
             t.fact(TimelineFact::TurnEnd {
                 reason: Some("stop".into()),
@@ -1908,7 +1920,11 @@ mod tests {
         let mut transcript = Transcript::remote("chat", "stream", binding(1));
         let history = |sequence| HistoryEntry {
             sequence,
-            fact: HistoryFact::Assistant("same".into()),
+            fact: HistoryFact::Assistant {
+                text: "same".into(),
+                completed_unix_ms: None,
+                interrupted: false,
+            },
         };
         transcript.history(vec![history(2)], true);
         let chunk = || TimelineFact::AssistantChunk {
@@ -2603,7 +2619,7 @@ mod tests {
         t.finish_restore();
         t.replaying = true;
         t.fact(TimelineFact::TurnStart);
-        t.assistant(Some(1), None, false, "old reply".into(), true, None);
+        t.assistant((Some(1), None), false, "old reply".into(), true, None, None);
         t.fact(TimelineFact::TurnEnd {
             reason: None,
             error_message: None,
@@ -2618,7 +2634,7 @@ mod tests {
     #[test]
     fn copy_target_skips_unfinished_answers_even_after_interruption() {
         let mut transcript = Transcript::default();
-        transcript.presentation.completion_time = || Some("12:34".into());
+        transcript.presentation.completion_time = |minute| Some(format!("12:{minute}"));
         let check = |transcript: &mut Transcript, expected: &str| {
             let items = transcript.items();
             assert!(
@@ -2626,24 +2642,50 @@ mod tests {
                 Some(Item::Answer(answer)) if answer.text == expected)
             );
         };
-        transcript.assistant(Some(1), None, false, "complete".into(), true, None);
-        transcript.assistant(Some(2), None, false, "partial".into(), false, None);
+        transcript.assistant(
+            (Some(1), None),
+            false,
+            "complete".into(),
+            true,
+            None,
+            Some(34),
+        );
+        assert!(
+            matches!(&transcript.items()[0], Item::Answer(a) if a.completed.as_deref() == Some("12:34"))
+        );
+        transcript.assistant((Some(2), None), false, "partial".into(), false, None, None);
         check(&mut transcript, "complete");
-        transcript.idle();
+        assert!(matches!(&transcript.items()[1], Item::Answer(a) if a.completed.is_none()));
+        transcript.project(
+            TimelineFact::TurnEnd {
+                reason: Some("interrupted".into()),
+                error_message: None,
+                error_code: None,
+            },
+            None,
+            Some(35),
+        );
         check(&mut transcript, "complete");
-        transcript.assistant(Some(3), None, false, "new answer".into(), true, None);
+        transcript.assistant(
+            (Some(3), None),
+            false,
+            "new answer".into(),
+            true,
+            None,
+            Some(36),
+        );
         check(&mut transcript, "new answer");
         transcript.idle();
         let items = transcript.items();
-        let [Item::Answer(first), Item::Answer(partial), Item::Answer(final_answer)] =
+        let [Item::Answer(first), Item::Answer(partial), Item::TurnOutcome(_), Item::Answer(final_answer)] =
             items.as_slice()
         else {
             panic!("expected three answers")
         };
-        assert!(!first.unfinished && first.completed.is_none());
-        assert!(partial.unfinished && partial.completed.is_none());
+        assert!(!first.unfinished && first.completed.as_deref() == Some("12:34"));
+        assert!(partial.unfinished && partial.completed.as_deref() == Some("12:35"));
         assert!(!final_answer.unfinished);
-        assert_eq!(final_answer.completed.as_deref(), Some("12:34"));
+        assert_eq!(final_answer.completed.as_deref(), Some("12:36"));
     }
 
     #[test]

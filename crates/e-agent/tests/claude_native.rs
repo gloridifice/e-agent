@@ -1010,7 +1010,7 @@ async fn owned_turns() {
     assert_eq!(
         entries
             .iter()
-            .filter(|e| matches!(e.fact, HistoryFact::Assistant(_)))
+            .filter(|e| matches!(e.fact, HistoryFact::Assistant { .. }))
             .count(),
         3
     );

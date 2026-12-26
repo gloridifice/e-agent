@@ -634,6 +634,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     for n in 0..=PAGE_SIZE {
         child
             .append(RecordContent::Assistant {
+                completed_unix_ms: None,
                 text: n.to_string(),
             })
             .await?;
@@ -641,12 +642,13 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     let page = parent.task_history(task.clone()).await?.unwrap();
     assert!(page.next_after.is_some());
     assert!(
-        matches!(&page.entries[0].1, LocalRecord::Captured(Record { content: RecordContent::Assistant { text }, .. }) if text == "1")
+        matches!(&page.entries[0].1, LocalRecord::Captured(Record { content: RecordContent::Assistant { text, .. }, .. }) if text == "1")
     );
     let inspection = Inspection::new(Some(state.clone()));
     let reader = inspection.history(child_id.clone()).await?;
     child
         .append(RecordContent::Assistant {
+            completed_unix_ms: None,
             text: "after snapshot".into(),
         })
         .await?;
@@ -655,7 +657,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     assert!(!state.join("locks").join(child_id.as_str()).exists());
     assert_eq!(rest.records.len(), 1);
     assert!(
-        matches!(&rest.records[0].1.content, RecordContent::Assistant { text } if text == &PAGE_SIZE.to_string())
+        matches!(&rest.records[0].1.content, RecordContent::Assistant { text, .. } if text == &PAGE_SIZE.to_string())
     );
     let listed = store.list(None).await?;
     let recent = store.recent().await?;
@@ -689,6 +691,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
          ALTER TABLE conversations DROP COLUMN shared_route;
          DROP TABLE conversation_checkpoints;
          DROP TABLE conversation_turn_ends;
+         DROP TABLE conversation_usage;
          PRAGMA user_version = 11;",
     )?;
     let tasks = inspection.tasks(parent_id.clone(), None).await?;
@@ -719,7 +722,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
     );
     let page = parent.task_history(task).await?.unwrap();
     assert!(
-        matches!(&page.entries.last().unwrap().1, LocalRecord::Captured(Record { content: RecordContent::Assistant { text }, .. }) if text == "after snapshot")
+        matches!(&page.entries.last().unwrap().1, LocalRecord::Captured(Record { content: RecordContent::Assistant { text, .. }, .. }) if text == "after snapshot")
     );
     drop(parent);
     reopened.delete(parent_id).await?;
@@ -848,6 +851,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
         ALTER TABLE conversations DROP COLUMN delegated_task;
         DROP TABLE conversation_checkpoints;
         DROP TABLE conversation_turn_ends;
+        DROP TABLE conversation_usage;
         PRAGMA user_version = 11;",
     )?;
     let inspection = Inspection::new(Some(state.clone()));
@@ -872,7 +876,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        23
+        26
     );
     Ok(())
 }
@@ -978,6 +982,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
              backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
              catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
          ) STRICT;
+         DROP TABLE conversation_usage;
          PRAGMA user_version=18;",
     )?;
     sql.execute(
@@ -998,7 +1003,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        23
+        26
     );
     let preserved: Vec<u8> = sql.query_row(
         "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
@@ -1023,6 +1028,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
         "ALTER TABLE records DROP COLUMN context_text;
          ALTER TABLE records DROP COLUMN context_excluded;
          ALTER TABLE bindings DROP COLUMN context_seal;
+         DROP TABLE conversation_usage;
          PRAGMA user_version=18;",
     )?;
     let _upgraded = Store::open(Some(state.clone())).await?;
@@ -1075,7 +1081,7 @@ async fn both_v19_layouts_upgrade_without_losing_checkpoint_or_cursor_catalog() 
                  INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d');",
             )?;
         }
-        sql.pragma_update(None, "user_version", 19)?;
+        sql.execute_batch("DROP TABLE conversation_usage; PRAGMA user_version=19;")?;
         let upgraded = Store::open(Some(state)).await?;
         let summary: Option<String> = sql.query_row(
             "SELECT (SELECT summary FROM conversation_checkpoints WHERE conversation = ?)",

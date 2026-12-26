@@ -1277,7 +1277,9 @@ impl Demo {
             if let Item::Answer(answer) = &mut r.items[at] {
                 answer.text.push_str(parts[*step]);
                 if *step + 1 == parts.len() {
-                    answer.finish(crate::live::completion_time());
+                    answer.finish(crate::live::completion_time(
+                        chrono::Utc::now().timestamp_millis().cast_unsigned(),
+                    ));
                 }
             }
             *step += 1;

@@ -44,6 +44,7 @@ async fn read_only_selection_uses_finalized_turns_and_filters_before_budget() ->
         text: text.to_owned(),
     };
     let answer = |text: &str| RecordContent::Assistant {
+        completed_unix_ms: None,
         text: text.to_owned(),
     };
     let tool = || RecordContent::ToolSummary {

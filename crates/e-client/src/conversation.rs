@@ -35,7 +35,7 @@ pub type Translate = fn(&'static str, &'static str) -> &'static str;
 pub struct Presentation {
     pub translate: Translate,
     pub session_failure: fn(&str) -> std::borrow::Cow<'_, str>,
-    pub completion_time: fn() -> Option<String>,
+    pub completion_time: fn(u64) -> Option<String>,
     pub image_path: fn(&str) -> bool,
 }
 
@@ -44,7 +44,7 @@ impl Default for Presentation {
         Self {
             translate: |_, en| en,
             session_failure: |message| message.into(),
-            completion_time: || None,
+            completion_time: |_| None,
             image_path: |_| false,
         }
     }

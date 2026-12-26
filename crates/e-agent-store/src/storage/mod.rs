@@ -1125,7 +1125,9 @@ fn check_record(record: &Record) -> Result<()> {
         ));
     }
     match &record.content {
-        RecordContent::User { text } | RecordContent::Assistant { text }
+        RecordContent::User { text }
+        | RecordContent::Assistant { text, .. }
+        | RecordContent::InterruptedReply { text, .. }
             if text.len() > MAX_TEXT_BYTES =>
         {
             Err(Error::Limit("conversation record exceeds 128 KiB"))

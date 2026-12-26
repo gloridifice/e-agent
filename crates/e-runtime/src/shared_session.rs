@@ -793,7 +793,11 @@ pub enum HistoryFact {
     CallbackBatch(Vec<TaskReturn>),
     CallbackSilent,
     User(String),
-    Assistant(String),
+    Assistant {
+        text: String,
+        completed_unix_ms: Option<u64>,
+        interrupted: bool,
+    },
     Tool {
         tool: String,
         summary: String,

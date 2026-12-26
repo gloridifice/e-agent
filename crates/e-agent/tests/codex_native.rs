@@ -732,6 +732,7 @@ async fn shared_session_handoff() {
         ServerMessage::Attached { stream: actual, sequence, mode: AttachMode::Resume, control, .. }
         if actual == stream && sequence == before_finish && control.controller));
     let mut result_seen = false;
+    let mut reply_time = None;
     loop {
         let ServerMessage::Update { sequence, update } = shared_message(&mut resumed).await else {
             panic!("expected a contiguous update after last-detach reconnect");
@@ -740,6 +741,10 @@ async fn shared_session_handoff() {
         before_finish = sequence;
         match update {
             Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == SHARED_ANSWER)
+                {
+                    reply_time = record.time_ms;
+                }
                 if let TimelineFact::ToolSnapshot { fact, snapshot } = record.fact {
                     let TimelineFact::ToolResult {
                         activity_id,
@@ -799,10 +804,14 @@ async fn shared_session_handoff() {
             .count(),
         1
     );
+    assert!(
+        reply_time.is_some(),
+        "missing time on replayed assistant message"
+    );
     assert_eq!(
         entries
             .iter()
-            .filter(|e| matches!(&e.fact, HistoryFact::Assistant(text) if text == SHARED_ANSWER))
+            .filter(|e| matches!(&e.fact, HistoryFact::Assistant { text, completed_unix_ms, interrupted: false } if text == SHARED_ANSWER && *completed_unix_ms == reply_time))
             .count(),
         1
     );
@@ -835,7 +844,9 @@ async fn shared_session_handoff() {
         .records
         .iter()
         .filter_map(|(_, record)| match &record.content {
-            RecordContent::User { text } | RecordContent::Assistant { text } => Some(text.as_str()),
+            RecordContent::User { text } | RecordContent::Assistant { text, .. } => {
+                Some(text.as_str())
+            }
             _ => None,
         })
         .collect();

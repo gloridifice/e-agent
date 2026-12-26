@@ -240,6 +240,7 @@ async fn observation_reads_a_leased_session_with_fixed_history_pages_and_scoped_
     let record = first.id.clone();
     chat.append(first).await?;
     chat.append(append(RecordContent::Assistant {
+        completed_unix_ms: None,
         text: "answer".into(),
     })?)
     .await?;
@@ -268,6 +269,7 @@ async fn observation_reads_a_leased_session_with_fixed_history_pages_and_scoped_
     assert_eq!(first["records"][0]["id"], json!(record));
     assert!(!first.to_string().contains("Display fallback"));
     chat.append(append(RecordContent::Assistant {
+        completed_unix_ms: None,
         text: "later".into(),
     })?)
     .await?;

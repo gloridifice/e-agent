@@ -11,7 +11,15 @@ use e_runtime::{
 pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEntry {
     let fact = match &entry.fact {
         HistoryFact::User(body) => HistoryFact::User(prompt(body, receipts)),
-        HistoryFact::Assistant(body) => HistoryFact::Assistant(text(body)),
+        HistoryFact::Assistant {
+            text: body,
+            completed_unix_ms,
+            interrupted,
+        } => HistoryFact::Assistant {
+            text: text(body),
+            completed_unix_ms: *completed_unix_ms,
+            interrupted: *interrupted,
+        },
         HistoryFact::CallbackBatch(rows) => HistoryFact::CallbackBatch(super::callback_rows(rows)),
         HistoryFact::CallbackSilent => HistoryFact::CallbackSilent,
         HistoryFact::Btw(_) | HistoryFact::Notice(_) => {

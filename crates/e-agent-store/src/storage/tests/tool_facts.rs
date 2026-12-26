@@ -93,6 +93,7 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         ALTER TABLE bindings DROP COLUMN context_seal;
         DROP TABLE conversation_checkpoints;
         DROP TABLE conversation_turn_ends;
+        DROP TABLE conversation_usage;
         PRAGMA user_version=16;",
     )?;
     let (readonly, version) = Database::open_read_only(Some(root.clone()))?;

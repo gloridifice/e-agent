@@ -15,6 +15,84 @@ fn items(t: &mut Transcript) -> Vec<Item> {
 }
 
 #[test]
+fn replay_and_reopen_use_original_local_reply_times_without_promoting_partial_text() {
+    use chrono::TimeZone;
+    let mut t = Transcript::default();
+    t.presentation = super::presentation();
+    t.replaying = true;
+    let at = |minute| {
+        chrono::Local
+            .with_ymd_and_hms(2020, 6, 10, 14, minute, 55)
+            .unwrap()
+            .timestamp_millis() as u64
+    };
+    t.history(
+        vec![
+            HistoryEntry {
+                sequence: 1,
+                fact: HistoryFact::Assistant {
+                    text: "old".into(),
+                    completed_unix_ms: None,
+                    interrupted: false,
+                },
+            },
+            HistoryEntry {
+                sequence: 2,
+                fact: HistoryFact::Assistant {
+                    text: "before tool".into(),
+                    completed_unix_ms: Some(at(32)),
+                    interrupted: false,
+                },
+            },
+            HistoryEntry {
+                sequence: 3,
+                fact: HistoryFact::Assistant {
+                    text: "partial".into(),
+                    completed_unix_ms: Some(at(33)),
+                    interrupted: true,
+                },
+            },
+        ],
+        false,
+    );
+    assert_eq!(t.last_answer_index(), Some(1));
+    t.append(TimelineRecord {
+        sequence: Some(4),
+        time_ms: Some(at(34)),
+        surface: None,
+        source_sequences: vec![],
+        fact: TimelineFact::AssistantMessage {
+            text: "replayed".into(),
+            saved_sequence: Some(4),
+            reasoning: String::new(),
+            turn: None,
+            step: None,
+            content: vec![],
+            usage: None,
+        },
+    });
+    let rows = items(&mut t);
+    let labels: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let Item::Answer(a) = row else {
+                panic!("expected reply")
+            };
+            (a.completed.as_deref(), a.unfinished, a.saved_sequence)
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (None, false, Some(1)),
+            (Some("14:32"), false, Some(2)),
+            (Some("14:33"), true, None),
+            (Some("14:34"), false, Some(4))
+        ]
+    );
+}
+
+#[test]
 fn restored_read_uses_untruncated_metadata_not_the_captured_result() {
     let mut t = Transcript::default();
     let path = format!("src/{} file.rs", "子目录/".repeat(80));

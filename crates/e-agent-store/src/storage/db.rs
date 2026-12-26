@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -689,7 +689,7 @@ impl Database {
         tx.execute(
             "INSERT INTO records (conversation, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded)
              SELECT ?2, id, binding, run, body, centered_notice, tool_facts, context_text, context_excluded FROM records
-             WHERE conversation = ?1 AND seq <= ?3 AND json_extract(body, '$.kind') != 'btw' ORDER BY seq",
+             WHERE conversation = ?1 AND seq <= ?3 AND json_extract(body, '$.kind') NOT IN ('btw', 'interrupted_reply') ORDER BY seq",
             params![source, target, through],
         )?;
         tx.commit()?;
@@ -881,7 +881,7 @@ impl Database {
         } else {
             "SELECT seq, id, binding, run, native_item, body FROM records
              WHERE conversation = ? AND seq > ? AND seq <= ?
-             AND json_extract(body, '$.kind') NOT IN ('btw', 'callback_batch', 'callback_silent') ORDER BY seq LIMIT ?"
+             AND json_extract(body, '$.kind') NOT IN ('btw', 'callback_batch', 'callback_silent', 'interrupted_reply') ORDER BY seq LIMIT ?"
         })?;
         let mut rows = query.query(params![id, after.0, through.0, PAGE_SIZE as i64 + 1])?;
         let mut records = Vec::new();

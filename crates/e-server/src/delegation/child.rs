@@ -229,7 +229,7 @@ fn history_content(fact: &TimelineFact) -> Option<RecordContent> {
             preview: None,
         })
     } else {
-        crate::live_transcript::finalized_content(fact)
+        crate::live_transcript::finalized_content(fact, None)
     }
 }
 

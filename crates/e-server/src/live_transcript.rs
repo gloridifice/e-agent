@@ -38,6 +38,7 @@ pub struct LiveTranscript {
     native_input: Option<Input>,
     pending_steer: Option<SteeringInput>,
     saved_assistant: Option<u64>,
+    partial_replies: Vec<PartialReply>,
     consumed_steers: Vec<storage::OperationId>,
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
@@ -46,6 +47,21 @@ pub struct LiveTranscript {
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     failed: bool,
+}
+
+struct PartialReply {
+    turn: Option<u64>,
+    step: Option<u64>,
+    text: String,
+}
+
+impl PartialReply {
+    fn push(&mut self, chunk: &str) {
+        // Leave room for a UTF-8 scalar past the limit so bounded() can mark truncation.
+        let remaining = (storage::MAX_TEXT_BYTES + 4).saturating_sub(self.text.len());
+        self.text
+            .push_str(&chunk[..chunk.floor_char_boundary(remaining)]);
+    }
 }
 
 struct SteeringInput {
@@ -185,6 +201,7 @@ impl LiveTranscript {
             native_input: None,
             pending_steer: None,
             saved_assistant: None,
+            partial_replies: Vec::new(),
             consumed_steers: Vec::new(),
             context,
             pi_inputs: VecDeque::new(),
@@ -590,6 +607,7 @@ impl LiveTranscript {
             .await?;
         let delivery = input.delivery.clone();
         let context = input.context.clone();
+        self.partial_replies.clear();
         self.native_input = Some(input);
         self.conversation
             .transition_delivery(delivery, DeliveryState::Prepared, DeliveryState::Uncertain)
@@ -838,7 +856,7 @@ impl LiveTranscript {
                             return self.accept(model).await;
                         }
                     }
-                    self.fact(&record.fact).await?;
+                    self.fact(&record.fact, record.time_ms).await?;
                     if matches!(record.fact, TimelineFact::RunFinished)
                         && self.native_input.as_mut().is_some_and(|input| {
                             input.turn.observe(TurnEvidence::RunFinished) == Settlement::Run
@@ -847,7 +865,7 @@ impl LiveTranscript {
                         self.settle().await?;
                     }
                 } else {
-                    self.fact(&record.fact).await?;
+                    self.fact(&record.fact, record.time_ms).await?;
                     if self.backend == BackendId::Pi
                         && self.context.is_none()
                         && matches!(record.fact, TimelineFact::RunFinished)
@@ -1046,7 +1064,7 @@ impl LiveTranscript {
         }
     }
 
-    fn tool_run(&self) -> Option<&RunId> {
+    fn active_run(&self) -> Option<&RunId> {
         self.native_input
             .as_ref()
             .map(|i| &i.run)
@@ -1055,18 +1073,55 @@ impl LiveTranscript {
 
     #[cfg(feature = "lan")]
     pub(crate) fn pending_image(&self, activity: &str) -> Option<(String, String)> {
-        self.activities.pending_image(activity, self.tool_run()?)
+        self.activities.pending_image(activity, self.active_run()?)
     }
 
     pub(crate) fn link_tool_preview(&mut self, event: &mut AgentEvent) {
         if let AgentEvent::Timeline(TimelineEvent::Append(record)) = event {
-            self.activities.link(&mut record.fact, self.tool_run());
+            self.activities.link(&mut record.fact, self.active_run());
         }
     }
 
-    async fn fact(&mut self, fact: &TimelineFact) -> storage::Result<()> {
+    async fn fact(&mut self, fact: &TimelineFact, time_ms: Option<u64>) -> storage::Result<()> {
         let content = match fact {
+            TimelineFact::AssistantChunk {
+                turn, step, text, ..
+            } => {
+                const MAX_OPEN_REPLIES: usize = 16;
+                if text.is_empty() || self.active_run().is_none() {
+                    return Ok(());
+                }
+                let replies = &mut self.partial_replies;
+                if let Some(reply) = replies
+                    .iter_mut()
+                    .find(|r| r.turn == *turn && r.step == *step)
+                {
+                    reply.push(text);
+                } else if replies.len() < MAX_OPEN_REPLIES {
+                    let mut reply = PartialReply {
+                        turn: *turn,
+                        step: *step,
+                        text: String::new(),
+                    };
+                    reply.push(text);
+                    replies.push(reply);
+                }
+                return Ok(());
+            }
+            TimelineFact::AssistantMessage { turn, step, .. } => {
+                let Some(content) = finalized_content(fact, time_ms) else {
+                    return Ok(());
+                };
+                self.partial_replies
+                    .retain(|r| r.turn != *turn || r.step != *step);
+                content
+            }
+            TimelineFact::TurnStart => {
+                self.partial_replies.clear();
+                return Ok(());
+            }
             TimelineFact::RunStarted => {
+                self.partial_replies.clear();
                 self.outcome = None;
                 if self.backend == BackendId::Pi
                     && self.pi_run.is_none()
@@ -1110,9 +1165,25 @@ impl LiveTranscript {
                         _ => None,
                     },
                 };
+                let replies = std::mem::take(&mut self.partial_replies);
+                if let (Some(RunOutcome::Interrupted), Some(interrupted_unix_ms)) =
+                    (self.outcome, time_ms)
+                {
+                    for reply in replies.into_iter().filter(|r| !r.text.trim().is_empty()) {
+                        self.capture_content(
+                            RecordContent::InterruptedReply {
+                                text: bounded(&reply.text, storage::MAX_TEXT_BYTES),
+                                interrupted_unix_ms,
+                            },
+                            None,
+                        )
+                        .await?;
+                    }
+                }
                 return Ok(());
             }
             TimelineFact::RunFinished => {
+                self.partial_replies.clear();
                 let run = self.pi_run.take();
                 let Some(outcome) = self.outcome.take() else {
                     return Ok(());
@@ -1124,19 +1195,13 @@ impl LiveTranscript {
                 }
                 RecordContent::RunOutcome { outcome }
             }
-            _ => match self
-                .activities
-                .observe(
-                    self.native_input
-                        .as_ref()
-                        .map(|i| &i.run)
-                        .or(self.pi_run.as_ref()),
-                    fact,
-                )
-                .or_else(|| match fact {
-                    TimelineFact::AssistantMessage { .. } => finalized_content(fact),
-                    _ => None,
-                }) {
+            _ => match self.activities.observe(
+                self.native_input
+                    .as_ref()
+                    .map(|i| &i.run)
+                    .or(self.pi_run.as_ref()),
+                fact,
+            ) {
                 Some(content) => content,
                 None => return Ok(()),
             },
@@ -1149,6 +1214,14 @@ impl LiveTranscript {
             }
             _ => None,
         };
+        self.capture_content(content, full).await
+    }
+
+    async fn capture_content(
+        &mut self,
+        content: RecordContent,
+        full: Option<String>,
+    ) -> storage::Result<()> {
         if let Some(input) = &mut self.native_input {
             if input.state == DeliveryState::Uncertain {
                 if input.buffered.len() >= 32 {
@@ -1202,10 +1275,14 @@ impl LiveTranscript {
     }
 }
 
-pub(crate) fn finalized_content(fact: &TimelineFact) -> Option<RecordContent> {
+pub(crate) fn finalized_content(
+    fact: &TimelineFact,
+    completed_unix_ms: Option<u64>,
+) -> Option<RecordContent> {
     Some(match fact {
         TimelineFact::AssistantMessage { text, .. } if !text.is_empty() => {
             RecordContent::Assistant {
+                completed_unix_ms,
                 text: bounded(text, storage::MAX_TEXT_BYTES),
             }
         }
@@ -1221,7 +1298,9 @@ pub(crate) fn finalized_content(fact: &TimelineFact) -> Option<RecordContent> {
                 summary: outcome.into(),
             }
         }
-        TimelineFact::ToolSnapshot { fact, .. } => return finalized_content(fact),
+        TimelineFact::ToolSnapshot { fact, .. } => {
+            return finalized_content(fact, completed_unix_ms)
+        }
         _ => return None,
     })
 }

@@ -160,6 +160,12 @@ pub enum RecordContent {
     },
     Assistant {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_unix_ms: Option<u64>,
+    },
+    InterruptedReply {
+        text: String,
+        interrupted_unix_ms: u64,
     },
     ToolSummary {
         tool: String,
@@ -189,6 +195,12 @@ pub struct Record {
 }
 
 pub fn record_json(mut record: Record) -> serde_json::Value {
+    if let RecordContent::Assistant {
+        completed_unix_ms, ..
+    } = &mut record.content
+    {
+        *completed_unix_ms = None;
+    }
     if let RecordContent::User { text } = &mut record.content {
         if let std::borrow::Cow::Owned(rendered) = e_runtime::reply_citations::provider_text(text) {
             *text = rendered;

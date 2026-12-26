@@ -2269,6 +2269,18 @@ impl Actor {
                 let mut admitted = false;
                 let mut handled_locally = false;
                 let mut record_echo = false;
+                if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &mut event {
+                    use e_runtime::agent::TimelineFact;
+                    if matches!(
+                        record.fact,
+                        TimelineFact::AssistantMessage { .. } | TimelineFact::TurnEnd { .. }
+                    ) {
+                        record.time_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .and_then(|duration| duration.as_millis().try_into().ok());
+                    }
+                }
                 if let Some(log) = &mut self.log {
                     if is_pi
                         && log.pi_rejection(&event).await?.is_some()
@@ -2615,7 +2627,22 @@ async fn page(
                     RecordContent::CallbackBatch { rows } => HistoryFact::CallbackBatch(rows),
                     RecordContent::CallbackSilent { .. } => HistoryFact::CallbackSilent,
                     RecordContent::User { text } => HistoryFact::User(text),
-                    RecordContent::Assistant { text } => HistoryFact::Assistant(text),
+                    RecordContent::Assistant {
+                        text,
+                        completed_unix_ms,
+                    } => HistoryFact::Assistant {
+                        text,
+                        completed_unix_ms,
+                        interrupted: false,
+                    },
+                    RecordContent::InterruptedReply {
+                        text,
+                        interrupted_unix_ms,
+                    } => HistoryFact::Assistant {
+                        text,
+                        completed_unix_ms: Some(interrupted_unix_ms),
+                        interrupted: true,
+                    },
                     RecordContent::RunOutcome {
                         outcome: RunOutcome::Interrupted,
                     } => HistoryFact::Notice("Interrupted".into()),
