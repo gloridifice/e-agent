@@ -29,6 +29,11 @@
   - Dependencies: 2.1
   - Acceptance: Check repeated and queued references among replies, live and historical navigation, latest status and route after switches, disabled and controlled stops, scroll anchoring and legacy profile links across restart. Check that a draft holds off a Bot continuation, clearing it allows idle reuse with the tab open, and local control remains intact. Review both themes and narrow panes.
 
+- [x] 6.3 Limit the chat tail to the Bot's own activity
+  - Design: [implementation](implement.md)
+  - Acceptance: With an independent assignment running, verify the sidebar badge and card remain visible, the idle tail takes no space, and the Bot's own work shows both badges.
+  - Verification: With the pending sidebar aggregation and floating header temporarily applied, hidden Windows fixtures (2400 × 1600, 2×) showed sidebar-only activity for idle and unread Bots with an active assignment. Thinking and tool use showed both badges. The card matched across short views. In a long transcript the idle footer matched the no-assignment control pixel for pixel. The earlier 6.1 assignment-only tail expectation is superseded.
+
 - [x] 6.1 Keep Bot activity visible at the scrollable conversation tail
   - Design: [implementation](implement.md)
   - Acceptance: Check the [Bot tail](../../../../specs/presentation.md#native-desktop-workspace) across short, empty, virtualized and narrow views, streamed output, tools, independent assignments and ordinary conversations.

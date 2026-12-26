@@ -1134,6 +1134,8 @@ impl ChatFrame {
                 .children(
                     deck.bot
                         .as_ref()
+                        // The sidebar also counts assignments running in other sessions.
+                        .filter(|_| c.session.status.session_working())
                         .and_then(|bot| bot.tail(k, w, cx))
                         .map(|badge| badge.mt(px(24.)).h(px(20.))),
                 )
