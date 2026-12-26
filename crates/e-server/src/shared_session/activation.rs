@@ -50,7 +50,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
             BackendId::Codex => {
-                let bridge = Bridge::shared_mcp(backend).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
                 let (plan, worker) = codex::Plan::open(
                     lease,
                     cwd,
@@ -64,7 +64,7 @@ impl Plan {
                 Ok((Self::Codex(plan, bridge), worker))
             }
             BackendId::Pi => {
-                let bridge = Bridge::shared_pi().await?;
+                let bridge = Bridge::shared_pi(prompts.bot).await?;
                 let aliases = Snapshot::new().await?;
                 let (plan, worker) = pi::Plan::open(
                     lease,
@@ -82,7 +82,7 @@ impl Plan {
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = Bridge::shared_mcp(backend).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -96,31 +96,17 @@ impl Plan {
                 Ok((Self::Antigravity(plan, bridge), worker))
             }
             BackendId::Cursor => {
-                let (plan, worker) = cursor::Plan::open(
-                    lease,
-                    cwd,
-                    executable,
-                    route,
-                    binding,
-                    prompts.for_backend(backend),
-                )
-                .await?;
+                let (plan, worker) =
+                    cursor::Plan::open(lease, cwd, executable, route, binding, prompts).await?;
                 Ok((Self::Cursor(plan), worker))
             }
             BackendId::Claude => {
-                let (plan, worker) = claude::Plan::open(
-                    lease,
-                    cwd,
-                    executable,
-                    route,
-                    binding,
-                    prompts.for_backend(backend),
-                )
-                .await?;
+                let (plan, worker) =
+                    claude::Plan::open(lease, cwd, executable, route, binding, prompts).await?;
                 Ok((Self::Claude(plan), worker))
             }
             BackendId::Dsh => {
-                let bridge = Bridge::shared_mcp(backend).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
                 let (plan, worker) = dsh::Plan::open(
                     lease,
                     cwd,
@@ -186,9 +172,8 @@ impl Plan {
                 Ok((log, notice, Some(bridge), None))
             }
             Self::Pi(plan, bridge, aliases) => {
-                anyhow::ensure!(continuation.is_none(), "Unexpected Pi continuation event");
                 let (log, notice) = plan
-                    .commit(lease, attached, current, shared_route, input)
+                    .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
                 Ok((log, notice, Some(bridge), Some(aliases)))
             }

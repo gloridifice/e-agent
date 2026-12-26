@@ -163,6 +163,26 @@ impl Peer {
 }
 
 #[tokio::test]
+async fn bot_cannot_be_attached_even_with_a_live_workspace_mount() -> anyhow::Result<()> {
+    let mut host = Host::open().await?;
+    let bot = host
+        .service
+        .0
+        .store
+        .bot_request(e_runtime::bot::Request::Create {
+            cwd: host.tmp.path().into(),
+        })
+        .await?
+        .selected
+        .unwrap();
+    let _visitor = host.service.hold_remote("visitor")?;
+    let local = host.attach(None, existing(&bot)).await?;
+    assert!(local.control.controller);
+    assert!(host.attach(Some("visitor"), existing(&bot)).await.is_err());
+    local.detach().await
+}
+
+#[tokio::test]
 async fn cold_observer_is_private_and_takeover_preserves_shell_and_request_fences(
 ) -> anyhow::Result<()> {
     let mut host = Host::open().await?;
@@ -217,6 +237,17 @@ async fn cold_observer_is_private_and_takeover_preserves_shell_and_request_fence
     ] {
         assert!(remote.request(id, current, Some(action)).await?.is_some());
     }
+    let card = Action::StopAssignment {
+        task: e_runtime::bot::Stop {
+            task: "a".repeat(32),
+            owner: "b".repeat(32),
+            dispatch: "c".repeat(32),
+        },
+    };
+    assert_eq!(
+        remote.request(5, current, Some(card)).await?.as_deref(),
+        Some("Remote operation failed")
+    );
     remote.detach().await?;
     local.changed().await?;
     assert!(local.control.controller);

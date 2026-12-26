@@ -19,6 +19,7 @@ pub struct Window {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
+    Bot(crate::bot::Request),
     Installed,
     Models {
         backend: BackendId,
@@ -37,6 +38,7 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Bot(Result<crate::bot::Snapshot, String>),
     Installed(Vec<BackendId>),
     Models(Result<Vec<ModelProvider>, RuntimeErrorKind>),
     Usage(Option<Vec<Window>>),

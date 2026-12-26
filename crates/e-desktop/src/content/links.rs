@@ -1,3 +1,4 @@
+pub(crate) mod documents;
 pub(super) mod icons;
 pub(crate) mod images;
 mod target;

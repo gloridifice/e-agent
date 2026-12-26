@@ -1,5 +1,7 @@
 //! Application-owned history data. All SQLite and filesystem work runs on one bounded worker.
 mod access;
+#[cfg(feature = "host")]
+mod bot;
 mod config_edit;
 pub mod observation;
 pub use config_edit::ConfigEdit;
@@ -21,7 +23,7 @@ pub use temporary::identity as directory_identity;
 mod tests;
 pub mod tracking;
 
-pub use access::{CatalogRefresh, HistoryReader, Inspection, WorkspaceMaintenance};
+pub use access::{BotIndex, CatalogRefresh, HistoryReader, Inspection, WorkspaceMaintenance};
 pub use error::{ConflictReason, Error, Result};
 pub use model::*;
 pub use tasks::{
@@ -1116,6 +1118,7 @@ fn check_record(record: &Record) -> Result<()> {
             record.content,
             RecordContent::BindingChanged { .. }
                 | RecordContent::Btw { .. }
+                | RecordContent::BotDispatch { .. }
                 | RecordContent::CallbackBatch { .. }
                 | RecordContent::CallbackSilent { .. }
         )

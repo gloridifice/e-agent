@@ -73,7 +73,7 @@ fn open(
         BackendId::Claude if e_agent_adapter::acceptance::playwright_url(cwd).is_some() => {
             let (parent, bridge) = e_agent_adapter::mcp::ParentMcp::new(
                 std::sync::Arc::new(|_| Ok(Vec::new())),
-                || crate::delegation::Bridge::shared_mcp(BackendId::Claude),
+                || crate::delegation::Bridge::shared_mcp(BackendId::Claude, false),
             );
             *_bridge = Some(bridge);
             return Ok(crate::backends::claude::ClaudeFactory { executable: None }

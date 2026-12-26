@@ -644,6 +644,131 @@ fn close_shortcut_keeps_work_running_but_hides_idle_conversations(cx: &mut TestA
 }
 
 #[gpui::test]
+fn hidden_workspace_bot_keeps_its_subscription_and_draft_through_catalog_refresh(
+    cx: &mut TestAppContext,
+) {
+    use e_runtime::bot::{Profile, Request, Snapshot};
+    let app = open_desktop(cx);
+    let root = app._dir.path().to_owned();
+    let id = "b".repeat(32);
+    let state = root.join("state");
+    let drafts = crate::drafts::Drafts::start(Some(state.clone())).unwrap();
+    cx.update(|cx| app.view.update(cx, |s, _| s.drafts = Some(drafts)));
+    let catalog = |hidden| Snapshot {
+        profiles: vec![Profile {
+            id: id.clone(),
+            root: root.clone(),
+            name: "Nova".into(),
+            hidden,
+            shape: Default::default(),
+            tone: Default::default(),
+        }],
+        selected: Some(id.clone()),
+        ..Default::default()
+    };
+    app.tx
+        .try_send(Event::Bots(Request::List, Ok(catalog(false))))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(app.rx.is_empty());
+    let k = cx
+        .update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                let keys = &s.session_groups("")[&root];
+                assert_eq!(keys.len(), 2);
+                let k = keys[0];
+                assert_eq!(s.title(k), "Nova");
+                s.activate(k, None, w, cx);
+                k
+            })
+        })
+        .unwrap();
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Attach { existing: Some(actual), .. }) if actual == id)
+    );
+    let session = cx.update(|cx| app.view.read(cx).chats[&k].session.info.clone());
+    app.tx
+        .try_send(Event::Attached(k, session.clone()))
+        .unwrap();
+    app.tx.try_send(Event::Control(k, true)).unwrap();
+    app.tx.try_send(Event::State(k, Status::Working)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.handle, |_, w, cx| {
+        let editor = app.view.read(cx).chats[&k].composer.editor.clone().unwrap();
+        editor.update(cx, |e, cx| e.set_value("unsent", w, cx));
+    })
+    .unwrap();
+    let visibility = |hidden| {
+        Event::Bots(
+            Request::Visibility {
+                id: id.clone(),
+                hidden,
+            },
+            Ok(catalog(hidden)),
+        )
+    };
+    app.tx.try_send(visibility(true)).unwrap();
+    app.tx.try_send(Event::State(k, Status::Unread)).unwrap();
+    app.tx.try_send(Event::Sessions(vec![session])).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.session_groups("")[&root], [app.k]);
+        assert!(!s.matches(k, "Nova") && !s.in_project_history(k, &root));
+        assert!(!s.is_open_chat(k) && s.is_open_chat(app.k));
+    });
+    // Reopen before the desktop gets a chance to save on exit.
+    let saved_text = |cx: &mut TestAppContext| {
+        drop(cx.update(|cx| app.view.update(cx, |s, _| s.drafts.take())));
+        let drafts = crate::drafts::Drafts::start(Some(state.clone())).unwrap();
+        let saved = drafts
+            .load(&id)
+            .unwrap()
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        cx.update(|cx| app.view.update(cx, |s, _| s.drafts = Some(drafts)));
+        saved.content.text().to_string()
+    };
+    assert_eq!(saved_text(cx), "unsent");
+    app.tx.try_send(visibility(false)).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.session_groups("")[&root], [k, app.k]);
+        let chat = &s.chats[&k];
+        assert!(chat.session.connected);
+        assert_eq!(
+            chat.composer
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_str(),
+            "unsent"
+        );
+    });
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.activate(k, None, w, cx);
+            let editor = s.chats[&k].composer.editor.clone().unwrap();
+            editor.update(cx, |e, cx| e.set_value("new draft", w, cx));
+            s.request_close(k, w, cx);
+            assert!(!s.is_open_chat(k));
+        });
+    })
+    .unwrap();
+    app.tx.try_send(visibility(true)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(saved_text(cx), "new draft");
+    while let Ok(command) = app.rx.try_recv() {
+        assert!(matches!(command, Command::Bot(Request::List)));
+    }
+}
+
+#[gpui::test]
 fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppContext) {
     use e_runtime::shared_session::RecoveryState;
     let app = open_desktop(cx);
@@ -1044,6 +1169,308 @@ fn composer_activation_edges_follow_the_last_trigger(cx: &mut TestAppContext) {
         ComposerActivationChanged { key, active: false }
     );
     assert!(edges.try_recv().is_err());
+}
+
+#[gpui::test]
+fn workspace_bot_draft_tracks_the_local_controller_even_with_a_full_inbox(cx: &mut TestAppContext) {
+    use e_runtime::bot::{Activity, Request, Snapshot, Target};
+
+    let app = open_desktop(cx);
+    let k = app.k;
+    let mut window = gpui::VisualTestContext::from_window(app.handle, cx);
+    let (commands, _full) = async_channel::bounded(1);
+    commands.try_send(Command::List).unwrap();
+    let editor = window.update(|w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.demo = false;
+            s.commands = commands;
+            let editor = s.chats[&k].composer.editor.clone().unwrap();
+            editor.update(cx, |e, cx| e.set_value("private input", w, cx));
+            editor
+        })
+    });
+    let mut snapshot = Snapshot::default();
+    snapshot.live.insert(
+        "test".into(),
+        Target {
+            activity: Activity::Idle,
+            stop: None,
+        },
+    );
+    let (signal, mut first) = tokio::sync::watch::channel(false);
+    app.tx
+        .try_send(Event::Bots(Request::List, Ok(snapshot)))
+        .unwrap();
+    app.tx.try_send(Event::AssignmentInput(k, signal)).unwrap();
+    window.run_until_parked();
+    assert!(*first.borrow_and_update());
+
+    let (signal, mut regained) = tokio::sync::watch::channel(false);
+    for event in [
+        Event::Control(k, false),
+        Event::Control(k, true),
+        Event::AssignmentInput(k, signal),
+    ] {
+        app.tx.try_send(event).unwrap();
+    }
+    window.run_until_parked();
+    assert!(first.has_changed().is_err());
+    assert!(*regained.borrow_and_update());
+    // A title refresh is not a new subscription.
+    let mut info = window.update(|_, cx| app.view.read(cx).chats[&k].session.info.clone());
+    info.title = "New title".into();
+    app.tx.try_send(Event::Attached(k, info)).unwrap();
+    window.run_until_parked();
+    window.update(|w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_selected_range(0..e.value().len(), cx);
+            e.focus(w, cx);
+        });
+    });
+    press(app.handle, &mut window, "backspace", false);
+    assert!(!*regained.borrow_and_update());
+}
+
+#[gpui::test]
+fn workspace_bot_clear_releases_only_the_restored_checkpoint_before_idle(cx: &mut TestAppContext) {
+    use crate::drafts::{Draft, Drafts};
+    use e_runtime::bot::{Activity, Request, Snapshot, Target};
+    use e_server::storage::{ConversationId, Store};
+    use std::fs;
+    use yummy_gpui::kit::component::input::InputContent;
+
+    cx.background_executor.allow_parking();
+    let app = open_desktop(cx);
+    let root = app._dir.path().join("state");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = runtime.block_on(Store::open(Some(root.clone()))).unwrap();
+    let id = ConversationId::random().unwrap();
+    let lease = runtime
+        .block_on(store.create(id.clone(), app._dir.path().into(), "Target".into()))
+        .unwrap();
+    let id = id.as_str();
+    let drafts = Drafts::start(Some(root.clone())).unwrap();
+    drafts.save(
+        id,
+        Draft::capture(InputContent::new("restored"), &Default::default()),
+    );
+    let folder = fs::read_dir(root.join("private-drafts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let path = folder.join(format!("{id}.json"));
+    let bad = ConversationId::random().unwrap();
+    let missing = ConversationId::random().unwrap();
+    let file_only = ConversationId::random().unwrap();
+    let changed = ConversationId::random().unwrap();
+    let rapid = ConversationId::random().unwrap();
+    let attachment = root.join("example.txt");
+    for (key, file) in [
+        (&file_only, attachment.clone()),
+        (&missing, root.join("missing.txt")),
+    ] {
+        let mut files = crate::attachments::Draft::default();
+        fs::write(&file, "file").unwrap();
+        files.files.insert(
+            1,
+            Some(crate::attachments::File::inspect(file, None).unwrap()),
+        );
+        drafts.save(key.as_str(), Draft::capture(InputContent::new(""), &files));
+    }
+    for key in [&bad, &changed, &rapid] {
+        drafts.save(
+            key.as_str(),
+            Draft::capture(InputContent::new("valid"), &Default::default()),
+        );
+    }
+    drop(drafts);
+    fs::remove_file(root.join("missing.txt")).unwrap();
+    fs::write(folder.join(format!("{}.json", bad.as_str())), b"corrupt").unwrap();
+    let mut snapshot = Snapshot::default();
+    let targets: Vec<_> = [
+        id,
+        file_only.as_str(),
+        missing.as_str(),
+        bad.as_str(),
+        changed.as_str(),
+        rapid.as_str(),
+    ]
+    .into_iter()
+    .map(|id| {
+        snapshot.live.insert(
+            id.into(),
+            Target {
+                activity: Activity::Idle,
+                stop: None,
+            },
+        );
+        let mut target = cx.update(|cx| app.view.read(cx).chats[&app.k].session.info.clone());
+        target.id = id.into();
+        target
+    })
+    .collect();
+    app.tx.try_send(Event::Sessions(targets.clone())).unwrap();
+    app.tx
+        .try_send(Event::Bots(Request::List, Ok(snapshot)))
+        .unwrap();
+    cx.run_until_parked();
+    let drafts = Drafts::start(Some(root.clone())).unwrap();
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.demo = false;
+            s.drafts = Some(drafts);
+        })
+    });
+    let open = |cx: &mut TestAppContext, id: &str| {
+        let target = targets.iter().find(|t| t.id == id).unwrap().clone();
+        let (key, editor) = cx
+            .update_window(app.handle, |_, w, cx| {
+                app.view.update(cx, |s, cx| {
+                    let key = *s
+                        .chats
+                        .iter()
+                        .find(|(_, c)| c.session.info.id == id)
+                        .unwrap()
+                        .0;
+                    s.open_sidebar_session(key, w, cx);
+                    (key, s.chats[&key].composer.editor.clone().unwrap())
+                })
+            })
+            .unwrap();
+        assert!(matches!(app.rx.try_recv(), Ok(Command::Attach { key: k, .. }) if k == key));
+        let (signal, pending) = tokio::sync::watch::channel(false);
+        for event in [
+            Event::Attached(key, target),
+            Event::Control(key, true),
+            Event::AssignmentInput(key, signal),
+        ] {
+            app.tx.try_send(event).unwrap();
+        }
+        (key, editor, pending)
+    };
+    let drain = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let flush = cx.update(|cx| {
+            app.view
+                .read(cx)
+                .drafts
+                .as_ref()
+                .unwrap()
+                .flush(id)
+                .unwrap()
+        });
+        assert!(flush.blocking_recv().unwrap());
+        cx.run_until_parked();
+    };
+    let (key, editor, mut pending) = open(cx, id);
+    drain(cx);
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert_eq!(editor.read(cx).value(), "restored");
+            s.request_close(key, w, cx);
+            s.open_sidebar_session(key, w, cx);
+            editor.update(cx, |field, cx| {
+                field.set_selected_range(0..field.value().len(), cx);
+                field.focus(w, cx);
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(*pending.borrow_and_update());
+    assert!(runtime.block_on(lease.has_private_checkpoint()).unwrap());
+    press(app.handle, cx, "backspace", false);
+    if *pending.borrow() {
+        drain(cx);
+    }
+    assert!(cx.update(|cx| editor.read(cx).value().is_empty()));
+    assert!(!*pending.borrow_and_update());
+    assert!(!path.exists(), "idle published with a stale checkpoint");
+    assert!(!runtime.block_on(lease.has_private_checkpoint()).unwrap());
+    cx.simulate_input(app.handle, "later edit");
+    cx.run_until_parked();
+    assert!(*pending.borrow_and_update());
+    let other = root.join("private-drafts/client-other");
+    fs::create_dir(&other).unwrap();
+    let other = other.join(format!("{id}.json"));
+    fs::write(&other, b"other client").unwrap();
+    press(app.handle, cx, "ctrl-c", false);
+    drain(cx);
+    assert!(!*pending.borrow_and_update());
+    assert_eq!(fs::read(&other).unwrap(), b"other client");
+    assert!(runtime.block_on(lease.has_private_checkpoint()).unwrap());
+    assert!(cx.update(|cx| app.view.read(cx).is_open_chat(key)));
+    assert!(app.rx.is_empty(), "no submission or detach");
+
+    let (file_key, editor, mut pending) = open(cx, file_only.as_str());
+    drain(cx);
+    assert!(*pending.borrow_and_update());
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert!(editor.read(cx).value().is_empty());
+            assert_eq!(s.chats[&file_key].composer.attachments.files.len(), 1);
+            editor.update(cx, |field, cx| field.focus(w, cx));
+        });
+    })
+    .unwrap();
+    press(app.handle, cx, "ctrl-c", false);
+    drain(cx);
+    assert!(cx.update(|cx| {
+        app.view.read(cx).chats[&file_key]
+            .composer
+            .attachments
+            .files
+            .is_empty()
+    }));
+    assert!(!*pending.borrow_and_update());
+    assert!(!folder.join(format!("{}.json", file_only.as_str())).exists());
+    assert!(attachment.exists());
+
+    let (key, editor, mut pending) = open(cx, rapid.as_str());
+    drain(cx);
+    assert!(*pending.borrow_and_update());
+    // Make the next edit before GPUI can process the disk acknowledgement.
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert!(s.clear_composer(key, false, w, cx));
+            s.sync_assignment_input(cx);
+            assert!(*pending.borrow());
+            editor.update(cx, |field, cx| field.set_value("newer", w, cx));
+        });
+    })
+    .unwrap();
+    drain(cx);
+    assert!(!folder.join(format!("{}.json", rapid.as_str())).exists());
+    assert!(!pending.has_changed().unwrap());
+    assert_eq!(cx.update(|cx| editor.read(cx).value().to_string()), "newer");
+    assert_eq!(fs::read(&other).unwrap(), b"other client");
+
+    for key in [&missing, &bad, &changed] {
+        let path = folder.join(format!("{}.json", key.as_str()));
+        let (_, editor, pending) = open(cx, key.as_str());
+        drain(cx);
+        if key == &changed {
+            assert_eq!(cx.update(|cx| editor.read(cx).value().to_string()), "valid");
+            fs::write(&path, b"changed after restore").unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |field, cx| field.focus(w, cx))
+        })
+        .unwrap();
+        cx.simulate_input(app.handle, "edit");
+        press(app.handle, cx, "ctrl-c", false);
+        drain(cx);
+        assert!(cx.update(|cx| editor.read(cx).value().is_empty()));
+        assert!(*pending.borrow());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert!(app.rx.is_empty());
 }
 
 #[gpui::test]

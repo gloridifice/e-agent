@@ -161,6 +161,7 @@ impl Plan {
         lease: &Conversation,
         attached: &AttachedSession,
         current: Option<&ModelSelection>,
+        continuation: Option<e_runtime::NativeContinuation>,
         shared_route: Option<String>,
         input: history::context::Input<'_>,
     ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
@@ -185,10 +186,17 @@ impl Plan {
         );
         if let Some((_, expected, seal)) = &self.reuse {
             if attached.id != expected.resume_ref
+                || continuation.is_none_or(|native| {
+                    native.backend != BackendId::Pi
+                        || native.source_id != expected.source_id
+                        || native.resume_ref != expected.resume_ref
+                })
                 || verify_seal(&self.directory, &self.cwd, expected, None).await != Some(*seal)
             {
                 return Err(StaleContinuation.into());
             }
+        } else {
+            ensure!(continuation.is_none(), "Unexpected Pi continuation event");
         }
         ensure!(
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),

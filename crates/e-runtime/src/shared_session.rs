@@ -68,6 +68,10 @@ pub enum ClientMessage {
         generation: u64,
         id: u64,
     },
+    AssignmentInput {
+        generation: u64,
+        pending: bool,
+    },
     ReleaseLocalShell {
         generation: u64,
         hold: u64,
@@ -235,6 +239,10 @@ pub enum Action {
     StopAll,
     /// Discard pending input and interrupt only the main run.
     StopMain,
+    /// Local controller only. Interrupt the admitted assignment, not a later run or waiting inputs.
+    StopAssignment {
+        task: crate::bot::Stop,
+    },
     ForceEnd,
     ResumeCallbacks,
     DelegateCodex {
@@ -652,6 +660,10 @@ impl ChildTaskStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Update {
+    BotDispatch {
+        sequence: u64,
+        link: crate::bot::SessionLink,
+    },
     Btw {
         sequence: u64,
         exchange: BtwExchange,
@@ -789,6 +801,7 @@ impl ToolFacts {
     deny_unknown_fields
 )]
 pub enum HistoryFact {
+    BotDispatch(crate::bot::SessionLink),
     Btw(BtwExchange),
     CallbackBatch(Vec<TaskReturn>),
     CallbackSilent,

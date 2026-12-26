@@ -3,8 +3,9 @@ use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender, bounded};
 use e_agent_store::offline::{ConversationId, MAX_SAVED_COMPOSER_BYTES, ensure_private_directory};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     ops::Range,
@@ -150,6 +151,7 @@ fn local_file(path: &Path) -> bool {
 struct Store {
     directory: PathBuf,
     _lease: File,
+    known: HashMap<ConversationId, [u8; 32]>,
 }
 
 fn regular(path: &Path) -> Result<bool> {
@@ -208,13 +210,11 @@ impl Store {
         Ok(Self {
             directory,
             _lease: lease,
+            known: HashMap::new(),
         })
     }
 
-    fn load(&self, path: &Path) -> Result<Option<Restored>> {
-        if !regular(path)? {
-            return Ok(None);
-        }
+    fn read(&self, path: &Path) -> Result<Vec<u8>> {
         let mut bytes = vec![];
         File::open(path)?
             .take(MAX_SAVED_COMPOSER_BYTES as u64 + 1)
@@ -223,11 +223,29 @@ impl Store {
             bytes.len() <= MAX_SAVED_COMPOSER_BYTES,
             "Desktop draft exceeds limit"
         );
-        serde_json::from_slice::<Draft>(&bytes)?.restore().map(Some)
+        Ok(bytes)
     }
 
-    fn save(&self, path: &Path, draft: Draft) -> Result<()> {
+    fn load(&mut self, path: &Path, id: &ConversationId) -> Result<Option<Restored>> {
+        if !regular(path)? {
+            self.known.remove(id);
+            return Ok(None);
+        }
+        let bytes = self.read(path)?;
+        let restored = serde_json::from_slice::<Draft>(&bytes)?.restore()?;
+        self.known.insert(id.clone(), Sha256::digest(&bytes).into());
+        Ok(Some(restored))
+    }
+
+    fn save(&mut self, path: &Path, id: &ConversationId, draft: Draft) -> Result<()> {
         let exists = regular(path)?;
+        if exists {
+            let digest: [u8; 32] = Sha256::digest(self.read(path)?).into();
+            ensure!(
+                self.known.get(id) == Some(&digest),
+                "Desktop checkpoint changed outside this editor"
+            );
+        }
         if draft.files.is_empty()
             && draft.text.len()
                 == draft
@@ -240,6 +258,7 @@ impl Store {
             if exists {
                 fs::remove_file(path)?;
             }
+            self.known.remove(id);
             return Ok(());
         }
         let bytes = serde_json::to_vec(&draft)?;
@@ -251,13 +270,14 @@ impl Store {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|e| e.error)?;
+        self.known.insert(id.clone(), Sha256::digest(bytes).into());
         Ok(())
     }
 }
 
 enum Job {
     Load(Sender<Result<Option<Restored>>>),
-    Save(Draft),
+    Save(Draft, Option<tokio::sync::oneshot::Sender<bool>>),
     Flush(tokio::sync::oneshot::Sender<bool>),
 }
 
@@ -277,7 +297,7 @@ impl Drafts {
     }
 
     fn open(root: &Path, identity: &str) -> Result<Self> {
-        let store = Store::open(root, identity)?;
+        let mut store = Store::open(root, identity)?;
         let (tx, rx) = bounded::<(ConversationId, Job)>(MAX_OPEN_SESSIONS * 3);
         let worker = thread::Builder::new()
             .name("desktop-drafts".into())
@@ -288,17 +308,18 @@ impl Drafts {
                     let path = store.directory.join(format!("{}.json", id.as_str()));
                     match job {
                         Job::Load(reply) => {
-                            let result = store.load(&path);
+                            let result = store.load(&path, &id);
                             if result.is_err() {
                                 invalid.insert(id);
                             }
                             let _ = reply.try_send(result);
                         }
-                        Job::Save(draft) => {
-                            if !invalid.contains(&id) {
-                                match store.save(&path, draft) {
+                        Job::Save(draft, reply) => {
+                            let saved = !invalid.contains(&id)
+                                && match store.save(&path, &id, draft) {
                                     Ok(()) => {
                                         failed.remove(&id);
+                                        true
                                     }
                                     Err(error) => {
                                         failed.insert(id);
@@ -306,8 +327,11 @@ impl Drafts {
                                             "{}: {error}",
                                             tr("无法保存桌面草稿", "Cannot save desktop draft")
                                         );
+                                        false
                                     }
-                                }
+                                };
+                            if let Some(reply) = reply {
+                                let _ = reply.send(saved);
                             }
                         }
                         Job::Flush(reply) => {
@@ -336,9 +360,18 @@ impl Drafts {
         Some(rx)
     }
 
+    pub(crate) fn clear(&self, id: &str) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let id = ConversationId::parse(id).ok()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .try_send((id, Job::Save(Draft::default(), Some(tx))))
+            .ok()?;
+        Some(rx)
+    }
+
     pub fn save(&self, id: &str, draft: Draft) {
         if let Ok(id) = ConversationId::parse(id) {
-            let _ = self.tx.send_blocking((id, Job::Save(draft)));
+            let _ = self.tx.send_blocking((id, Job::Save(draft, None)));
         }
     }
 }

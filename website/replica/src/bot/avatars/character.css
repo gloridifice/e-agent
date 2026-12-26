@@ -1,0 +1,105 @@
+.character {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  --reach: 0px;
+  --settle: cubic-bezier(.23, .84, .27, 1.08);
+
+  & :is(.gesture, .bloom, .face) { transform-origin: 64px 64px; }
+  & .bloom { rotate: -10deg; transition: rotate .42s var(--settle); }
+  & .face {
+    stroke-width: 4.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: translate .32s ease-out;
+  }
+  & .face path { transition: d .22s ease-in-out; }
+  & .eyes { transform-origin: 64px 59px; transition: translate .18s ease-out, fill-opacity .18s; }
+  & .gaze {
+    translate: calc(var(--x, 0) * var(--reach)) calc(var(--y, 0) * var(--reach) * .8);
+    transition: translate .16s ease-out;
+  }
+  & .gaze > path {
+    translate: calc(var(--x, 0) * var(--reach) * -.3) calc(var(--y, 0) * var(--reach) * -.3);
+    transition: d .22s ease-in-out, translate .15s ease-out;
+  }
+  &[data-pose='idle'] { --reach: 6px; }
+  &[data-pose='think'] {
+    --reach: 2px;
+    & .bloom { rotate: 8deg; }
+    & .face { translate: 3px -4px; }
+    & .eyes { translate: 2px -3px; }
+  }
+  &[data-pose='work'] {
+    --reach: 2.5px;
+    & .bloom { rotate: -2deg; }
+    & .face { translate: 0 3px; }
+    & .eyes { animation: bloom-read 5.7s ease-out infinite; }
+  }
+  &[data-pose='wait'] {
+    --reach: 4px;
+    & .bloom { rotate: -16deg; }
+    & .gesture { animation: bloom-listen .48s ease-out; }
+  }
+  &[data-pose='done'] {
+    & .bloom { rotate: -6deg; }
+    & .gesture { animation: bloom-hop .58s ease-in-out; }
+  }
+  &[data-pose='error'] {
+    & .bloom { rotate: 5deg; }
+    & .eyes { fill-opacity: 0; }
+    & .gesture { animation: bloom-flinch .44s ease-out; }
+  }
+  &[data-pose='sleep'] {
+    & .bloom { rotate: -18deg; transition-duration: .85s; }
+    & .face { translate: 0 6px; transition-duration: .8s; }
+    & .face path { transition-duration: .54s; }
+    & .gesture { animation: bloom-exhale 1.5s ease-in-out; }
+  }
+  &[data-pose='poke'] {
+    & .bloom { rotate: -15deg; }
+    & .face path { transition-duration: .14s; }
+    & .gesture { animation: bloom-wink .5s ease-out; }
+  }
+}
+
+.character:not([data-live]) * { animation: none !important; }
+
+:is(.bot-face, .bot-picker, .moods) .character .face { scale: 1.13; stroke-width: 5; }
+/* Keep the mouth and lids above a device pixel at sidebar scale. */
+.e-replica :is(.bot-row, .tab) .character .face { scale: 1.28; stroke-width: 6; }
+.e-replica :is(.bot-row, .tab) .character .bloom { scale: 1.04; }
+.e-replica .bot-row .eyes path { scale: .85; }
+
+@keyframes bloom-read {
+  0%, 44%, 100% { translate: 0 0; }
+  6%, 13%, 65%, 69% { translate: -4px 1px; }
+  16%, 24% { translate: 0 1px; }
+  27%, 39%, 73%, 81% { translate: 4px 1px; }
+  84%, 91% { translate: -2px 2px; }
+}
+@keyframes bloom-listen {
+  35% { translate: 0 -4px; scale: .96 1.06; }
+}
+@keyframes bloom-hop {
+  22% { translate: 0 4px; scale: 1.08 .88; }
+  52% { translate: 0 -9px; scale: .94 1.06; }
+  79% { translate: 0 1px; scale: 1.04 .96; }
+}
+@keyframes bloom-flinch {
+  20% { translate: -4px 2px; scale: .94; }
+  50% { translate: 3px; }
+  75% { translate: -1px; }
+}
+@keyframes bloom-exhale {
+  50% { translate: 0 2px; scale: 1.02 .96; }
+}
+@keyframes bloom-wink {
+  20% { scale: .9 .87; rotate: 5deg; }
+  55% { scale: 1.06; rotate: -5deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .character * { animation: none !important; transition: none !important; }
+}

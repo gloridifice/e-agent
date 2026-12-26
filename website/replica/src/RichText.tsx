@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, createContext, useContext } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import hljs from 'highlight.js/lib/core'
@@ -57,15 +57,16 @@ export const Source = memo(function Source({ text, language }: { text: string; l
     </div>
   )
 })
-export const Answer = memo(function Answer({ text }: { text: string }) {
+export const Answer = memo(function Answer({ text, image }: { text: string; image?: Components['img'] }) {
   const theme = useContext(Palette)
   return (
     <div className="markdown">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
         skipHtml
-        disallowedElements={['img']}
+        disallowedElements={image ? undefined : ['img']}
         components={{
+          img: image,
           pre: ({ node, children }) => {
             const code = node?.children[0]
             if (code?.type !== 'element') return <pre>{children}</pre>

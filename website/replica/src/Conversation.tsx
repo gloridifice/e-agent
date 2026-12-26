@@ -1,6 +1,6 @@
 import {
   createContext, useContext, useLayoutEffect, useRef, useState,
-  type ComponentProps, type ComponentType, type MouseEvent,
+  type ComponentProps, type ComponentType, type MouseEvent, type ReactNode,
 } from 'react'
 import {
   ArrowDown,
@@ -33,7 +33,7 @@ export const TraceView = createContext<ComponentType<{
   close: () => void
 }> | null>(null)
 
-interface Props {
+export interface ConversationProps {
   row: Session
   maskPreviews: boolean
   change: (patch: Partial<Session>) => void
@@ -45,7 +45,18 @@ interface Props {
   send: () => void
   stop: () => void
 }
-function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'menu' | 'change' | 'send' | 'stop'>) {
+
+export function UserMessage({ children, isNew }: { children: ReactNode; isNew?: boolean }) {
+  return <div className={isNew ? 'bubble new' : 'bubble'}>{children}</div>
+}
+
+interface ComposerProps extends Pick<ConversationProps, 'row' | 'menu' | 'change' | 'send' | 'stop'> {
+  placeholder?: string
+  attach?: () => void
+  attachments?: ReactNode
+  actions?: ReactNode
+}
+export function Composer({ row: s, menu, change, send, stop, placeholder, attach, attachments, actions }: ComposerProps) {
   const t = useText(),
     working = s.status === 'Working',
     blocked = s.status === 'Blocked'
@@ -80,12 +91,13 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
         </div>
       )}
       <div className="composer">
+        {attachments}
         <textarea
           ref={input}
           rows={1}
           aria-label={t('message')}
           value={s.draft}
-          placeholder={t('sendHint')}
+          placeholder={placeholder ?? t('sendHint')}
           onChange={(e) => change({ draft: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -95,7 +107,7 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
           }}
         />
         <div className="toolbar">
-          <button className="icon" title={t('new')} onClick={menu('add')}>
+          <button className="icon" title={attach ? '添加附件' : t('new')} onClick={attach ?? menu('add')}>
             <Plus />
           </button>
           <i />
@@ -110,6 +122,7 @@ function Composer({ row: s, menu, change, send, stop }: Pick<Props, 'row' | 'men
               <ChevronDown />
             </button>
           )}
+          {actions}
           <span className="grow" />
           {s.context && <small>{s.context}</small>}
           <button className="icon mic" disabled title={t('noMic')}>
@@ -172,7 +185,7 @@ function Preview({ selected, mask, children }: { selected: Activity; mask: boole
   )
 }
 
-export function Conversation(props: Props) {
+export function Conversation(props: ConversationProps) {
   const ActivityList = useContext(ActivityView)
   const Trace = useContext(TraceView)
   const { row: s, change, zoom, full, setFull, scrolls } = props
@@ -243,12 +256,9 @@ export function Conversation(props: Props) {
               const m = group.message
               if ('User' in m)
                 return (
-                  <div
-                    className={s.pending && group.index === s.items.length - 2 ? 'bubble new' : 'bubble'}
-                    key={group.index}
-                  >
+                  <UserMessage key={group.index} isNew={s.pending && group.index === s.items.length - 2}>
                     {m.User}
-                  </div>
+                  </UserMessage>
                 )
               if ('Failure' in m) return <Failure key={`${s.id}:${group.index}`} diagnostic={m.Failure} />
               if (!('Answer' in m)) return null

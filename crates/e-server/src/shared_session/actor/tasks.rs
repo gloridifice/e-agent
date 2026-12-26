@@ -343,7 +343,7 @@ impl Actor {
             project_approval: None,
         };
         let registry = self.registry.upgrade().context("Session service stopped")?;
-        let monitor = registry.start_independent(&self.id, new, plan.prompt, plan.title)?;
+        let monitor = registry.start_independent(&self.id, new, plan.prompt, plan.title, None)?;
         self.tasks
             .remember_session(plan.key, plan.run, monitor.clone());
         Ok(monitor)
@@ -364,6 +364,10 @@ impl Actor {
     }
 
     pub(super) async fn start_child(&mut self, agent: &str, brief: String) -> anyhow::Result<()> {
+        ensure!(
+            self.bot.is_none(),
+            "Workspace Bot requires e_bot assignments"
+        );
         ensure!(
             !self.operations.busy(),
             "Wait for native resource controls to settle"
@@ -595,7 +599,7 @@ impl Actor {
             && tokio::time::Instant::now() < wait.deadline
         {
             if let Some(log) = &self.log {
-                if log.admitted_prompt() == Some(owner.operation) {
+                if log.admitted_prompt() == Some(owner.operation) || self.bot_turn() {
                     self.bridge_request(owner.binding, wait.request).await;
                     return;
                 }
@@ -689,7 +693,17 @@ impl Actor {
         let log = self.log.as_ref().expect("owned parent binding");
         let ordinary_run = (!self.tasks.delivering() || self.scheduler.callback_steer.is_some())
             && log.ordinary_admitted();
+        if (self.bot.is_some() || self.last_assignment.is_some())
+            && matches!(
+                action,
+                Action::Delegate { .. } | Action::SpawnSession { .. } | Action::Command { .. }
+            )
+        {
+            let _ = reply.send(Response::error(403, "Only e_bot may assign project work"));
+            return;
+        }
         let allowed = match &action {
+            Action::Bot { .. } => self.bot_turn(),
             Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
             Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
                 ordinary_run || self.tasks.active_callback().is_some()
@@ -712,7 +726,8 @@ impl Actor {
                     && self.tasks.awaiting_run.is_none()
                     && !self.tasks.delivering()
                     && owner.binding == binding
-                    && self.scheduler.prompt() == Some(owner.operation)
+                    && (self.scheduler.prompt() == Some(owner.operation)
+                        || self.bot_wake(Some(owner.operation)))
                     && log.awaiting_admission(owner.operation)
             }) {
                 self.tasks.awaiting_run = Some(AwaitingRun {
@@ -744,6 +759,15 @@ impl Actor {
                 403,
                 "Cross-session observation requires a live local controller",
             ));
+            return;
+        }
+        if let Err(error) = self.check_project_observation(&action).await {
+            let _ = reply.send(Response::error(403, error));
+            return;
+        }
+        if let Action::Bot { call_id, request } = action {
+            self.bot_request(&parent, &caller, &call_id, request, reply)
+                .await;
             return;
         }
         if !matches!(action, Action::Receipt { .. } | Action::RefreshAliases)
@@ -881,6 +905,9 @@ impl Actor {
                     .await?;
                 Ok(json!({}))
             }
+            Action::Capabilities if self.bot.is_some() || self.last_assignment.is_some() => {
+                Ok(json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some()}))
+            }
             Action::Capabilities => {
                 let lease = self.lease.as_ref().expect("committed lease");
                 let mut result = bridge.targets.capabilities(
@@ -989,7 +1016,8 @@ impl Actor {
                     .cancel(self.lease.as_ref().expect("task lease"), &task)
                     .await
             }
-            Action::SpawnSession { .. }
+            Action::Bot { .. }
+            | Action::SpawnSession { .. }
             | Action::CommandWatch { .. }
             | Action::CommandOutput { .. } => anyhow::bail!("Invalid bridge action"),
             Action::Delegate {

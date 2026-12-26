@@ -170,6 +170,16 @@ Composition, shortcut recording, popups, completions and focused fields own thei
 
 Desktop window menus are native, not terminal input contexts. Settings starts the title menu bar. Hover highlights a title without opening it. While a title menu is open, moving to another title (including Settings) immediately switches the popup and active highlight. Moving off the bar keeps the menu open. Choosing an action, clicking the active title or outside the menu, or pressing Escape ends this mode. Other popups do not activate the bar. The project toggle and history navigation remain available by keyboard. The following input and page contracts describe the terminal client.
 
+### Workspace Bots
+
+Right-click a local project to **Add Bot**. This opens the project's saved coordinator conversation without sending a prompt. Linked Git worktrees share the same Bot. Desktop pins one row above ordinary conversations, not another ordinary history entry. Temporary groups and remote projects have no Bot controls.
+
+Right-click the Bot row to open it, edit its profile or hide it. **Hide Bot** removes its tab and sidebar row without deleting its history, discarding its draft, detaching running work or cancelling independent tasks. Search and task updates do not unhide it. Choose **Show Bot** on the project to return to the same conversation. Closing a tab alone leaves the row visible; `/new` opens a separate ordinary conversation. A Bot cannot be deleted from either history popover or through project deletion.
+
+Click the floating avatar to change its appearance or the name to open **Bot profile**. The profile links to project memory and global assignment models. Add, edit, pin or forget facts without editing the transcript. Assignment models are exact Pi or Codex provider/model choices with an optional reasoning effort and a note. Only enabled choices are available for Bot assignments. An empty selection allows none. These permissions do not select the Bot's own chat model.
+
+Bot chat uses the ordinary composer, attachments, queue, approvals, recovery and error controls. Each accepted dispatch adds a [session card](presentation.md#native-desktop-workspace) in the conversation. Open any part except Stop to navigate to that independent local main session without sending input. Sessions from before dispatch records were introduced remain available from Bot profile and ordinary project history. You can use the target's own composer. After your work settles, the coordinator can continue that same conversation without closing the tab or taking control. Pending local Desktop input holds off Bot work. The coordinator can choose another enabled assignment model, effort or agent for a later phase at idle. Stop is available only for a current admitted assignment of this Bot while Desktop controls the target. A stale or disabled stop must not navigate, take control, interrupt later work or clear queued input. Open the session to check control and interrupt other work. A confirmed user interruption is reported privately to the coordinator, not inserted as a user message.
+
 ### Desktop usage statistics
 
 The Projects heading shows Connect where available, then History and Add project folder. Click **History** or choose **View → Usage statistics** to open the global overview for this device's saved history.

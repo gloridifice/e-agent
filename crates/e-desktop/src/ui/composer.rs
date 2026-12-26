@@ -148,6 +148,9 @@ impl Desktop {
         let Some(chat) = self.chats.get_mut(&k) else {
             return;
         };
+        if !controller {
+            chat.session.assignment_input = None;
+        }
         chat.session.controller = controller;
         let previous = std::mem::take(&mut chat.session.takeover);
         if chat.session.observing() {

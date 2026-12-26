@@ -163,6 +163,15 @@ impl PiAdapter {
         self.dispatch_state(data)
     }
 
+    // Shared resume displays the durable e transcript, not a second copy of native history.
+    pub(super) fn shared_resume_snapshot(&mut self, messages: &[Value]) -> AgentEvent {
+        self.current_turn = messages.iter().filter(|m| m["role"] == "assistant").count() as u64;
+        AgentEvent::Timeline(TimelineEvent::Snapshot {
+            records: Vec::new(),
+            truncated: !messages.is_empty(),
+        })
+    }
+
     pub fn startup_commands(&mut self) -> Vec<RpcCommand> {
         self.refresh_commands()
     }

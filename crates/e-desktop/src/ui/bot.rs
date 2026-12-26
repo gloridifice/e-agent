@@ -1,0 +1,226 @@
+use super::*;
+use crate::desktop::Chat;
+use bot_art::{Mood, avatar};
+use e_native_ui::components::tooltip;
+use e_runtime::bot::{Profile, TaskState};
+use std::{collections::HashMap, path::PathBuf};
+
+mod profile;
+mod tasks;
+pub(crate) use tasks::BotFrame;
+
+#[derive(Default)]
+pub(crate) struct BotUi {
+    pub(crate) roots: HashMap<PathBuf, PathBuf>,
+    pub(crate) resolving: bool,
+    pub(crate) pending: Option<Key>,
+    pub(crate) index: std::rc::Rc<e_agent_store::offline::BotIndex>,
+    pub(super) sheet: Option<profile::Sheet>,
+}
+
+pub(super) fn height(normal: f32, bot: bool) -> f32 {
+    if bot { normal + 4. } else { normal }
+}
+
+pub(super) struct Activity {
+    mood: Mood,
+    emoji: &'static str,
+    label: String,
+    busy: bool,
+}
+
+impl Activity {
+    fn new(chat: &Chat) -> Self {
+        let (mood, emoji, label, busy) = match chat.session.status {
+            Status::Blocked => (
+                Mood::Wait,
+                "⏳",
+                tr("需要处理", "Needs attention").into(),
+                false,
+            ),
+            Status::Failed => (Mood::Error, "⚠️", tr("任务失败", "Failed").into(), false),
+            _ if chat.session.connection_error.is_some() => (
+                Mood::Error,
+                "⚠️",
+                tr("连接失败", "Connection failed").into(),
+                false,
+            ),
+            Status::Working if chat.transcript.timing_tools => return Self::working(),
+            Status::Working => (Mood::Think, "🤔", tr("正在思考…", "Thinking…").into(), true),
+            Status::ChildrenOnly => (Mood::Work, "🛠️", String::new(), false),
+            Status::Unread => (Mood::Done, "", tr("有新消息", "New message").into(), false),
+            Status::Idle if chat.composer.editor.is_none() => {
+                (Mood::Sleep, "", String::new(), false)
+            }
+            Status::Idle => (Mood::Idle, "", String::new(), false),
+        };
+        Self {
+            mood,
+            emoji,
+            label,
+            busy,
+        }
+    }
+
+    fn working() -> Self {
+        Self {
+            mood: Mood::Work,
+            emoji: "🛠️",
+            label: tr("正在处理…", "Working…").into(),
+            busy: true,
+        }
+    }
+
+    fn badge(&self, key: Key, w: &mut Window, cx: &App) -> Div {
+        row()
+            .flex_none()
+            .gap(px(4.))
+            .text_size(px(13.))
+            .when(self.mood == Mood::Done, |r| {
+                r.child(
+                    glyph(Glyph::CircleCheck, 13.)
+                        .text_color(rgb(crate::theme::colors(cx).success)),
+                )
+            })
+            .when(!self.emoji.is_empty(), |r| r.child(self.emoji))
+            .when(self.busy, |r| r.child(dots(key, w, cx)))
+    }
+}
+
+fn dots(key: Key, w: &mut Window, cx: &App) -> Div {
+    let phase = if cx.reduce_motion() || !w.is_window_active() {
+        0.
+    } else {
+        w.request_animation_frame();
+        w.with_global_id(("bot-work-dots", key).into(), |id, w| {
+            w.with_element_state(id, |start: Option<Instant>, _| {
+                let start = start.unwrap_or_else(Instant::now);
+                (start.elapsed().as_secs_f32(), start)
+            })
+        })
+    };
+    row().gap(px(2.)).children((0..3).map(|i| {
+        let t = (phase - i as f32 * 0.12).rem_euclid(1.2);
+        let dy = (t.min(0.45) / 0.45 * std::f32::consts::PI).sin() * 2.;
+        div()
+            .relative()
+            .top(px(if cx.reduce_motion() { 0. } else { dy }))
+            .size(px(2.))
+            .rounded_full()
+            .bg(rgb(crate::theme::colors(cx).text_secondary))
+    }))
+}
+
+impl Desktop {
+    pub(super) fn bot_tab(
+        &self,
+        key: Key,
+        profile: &Profile,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> AnyElement {
+        let activity = Activity::new(&self.chats[&key]);
+        avatar(profile, activity.mood, 16., w, cx)
+    }
+
+    pub(super) fn bot_row(
+        &self,
+        row_view: Stateful<Div>,
+        key: Key,
+        profile: &Profile,
+        bg: Rgba,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let c = crate::theme::colors(cx);
+        let activity = Activity::new(&self.chats[&key]);
+        let badge = activity
+            .badge(key, w, cx)
+            .id(("bot-status", key))
+            .when(!activity.label.is_empty(), |r| {
+                r.tooltip(tooltip(activity.label.clone()))
+            });
+        let icon = avatar(profile, activity.mood, 20., w, cx);
+        let line = row_view
+            .pl(px(7.))
+            .pr(px(10.))
+            .gap(px(7.))
+            .cursor_pointer()
+            .bg(bg)
+            .rounded(px(crate::theme::radius(cx).md.into()))
+            .text_color(rgb(c.text))
+            .child(
+                div()
+                    .id(("bot-avatar", key))
+                    .flex_none()
+                    .child(icon)
+                    .tooltip(tooltip(tr("更换头像", "Change avatar")))
+                    .on_click(click(cx, move |s, w, cx| {
+                        s.open_bot_profile(key, true, w, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .min_w_0()
+                    .child(profile.name.clone()),
+            )
+            .child(badge)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.session_context(key, w, cx);
+                }),
+            );
+        Source::Session(key).bind(line, false, cx)
+    }
+}
+
+pub(super) fn head(k: Key, bot: &BotFrame, width: f32, w: &mut Window, cx: &mut Cx) -> Div {
+    let c = crate::theme::colors(cx);
+    let size = if width < 440. { 42. } else { 50. };
+    let icon = avatar(&bot.profile, bot.activity.mood, size, w, cx);
+    column()
+        .flex_none()
+        .pt(px(5.))
+        .pb(px(4.))
+        .items_center()
+        .gap(px(6.))
+        .max_w(px((width * 0.44).min(180.)))
+        .child(
+            div()
+                .id(("bot-head-face", k))
+                .rounded_full()
+                .bg(rgb(c.panel))
+                .cursor_pointer()
+                .child(icon)
+                .tooltip(tooltip(tr("更换头像", "Change avatar")))
+                .on_click(click(cx, move |s, w, cx| {
+                    s.open_bot_profile(k, true, w, cx)
+                })),
+        )
+        .child(
+            row()
+                .id(("bot-head-name", k))
+                .rounded_full()
+                .max_w_full()
+                .h(px(29.))
+                .pl(px(12.))
+                .pr(px(7.))
+                .gap(px(3.))
+                .border_1()
+                .border_color(rgb(c.border).opacity(0.75))
+                .bg(rgb(c.panel))
+                .text_size(type_size(14.))
+                .cursor_pointer()
+                .hover(move |r| r.bg(rgb(c.hover)))
+                .child(div().min_w_0().truncate().child(bot.profile.name.clone()))
+                .child(glyph(Glyph::ChevronRight, 13.).text_color(rgb(c.text_secondary)))
+                .tooltip(tooltip(tr("编辑 Bot 资料", "Edit Bot profile")))
+                .on_click(click(cx, move |s, w, cx| {
+                    s.open_bot_profile(k, false, w, cx)
+                })),
+        )
+}

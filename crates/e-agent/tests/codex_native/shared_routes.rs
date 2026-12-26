@@ -91,7 +91,7 @@ async fn setup(
     (temp, endpoint, server, client, control, conversation)
 }
 
-async fn binding(client: &mut Connection) -> Binding {
+pub(super) async fn binding(client: &mut Connection) -> Binding {
     loop {
         if let ServerMessage::Update {
             update: Update::Binding(Some(binding)),
@@ -692,9 +692,12 @@ fn assert_retired(path: &std::path::Path) {
 }
 
 pub(super) fn native_pi(args: &[String]) {
-    let _worker = hold_worker("candidate-lifetime");
-    fs::write("pi-started", []).unwrap();
-    wait_for_gate(RELEASE);
+    let bot_fixture = std::path::Path::new("bot-pi").exists();
+    let _worker = (!bot_fixture).then(|| hold_worker("candidate-lifetime"));
+    if !bot_fixture {
+        fs::write("pi-started", []).unwrap();
+        wait_for_gate(RELEASE);
+    }
     if std::path::Path::new("fail-candidate").exists() {
         return;
     }
@@ -732,6 +735,13 @@ pub(super) fn native_pi(args: &[String]) {
             )
         };
         match command {
+            "get_state"
+                if bot_fixture
+                    && std::env::var_os("EAGENT_APP_BRIDGE_BOT").is_none()
+                    && fs::remove_file("fail-first-start").is_ok() =>
+            {
+                return
+            }
             "get_state" => respond(
                 json!({"sessionId":"routed-fixture","sessionFile":session,"isStreaming":false,"model":model,"thinkingLevel":"off"}),
             ),
@@ -739,6 +749,10 @@ pub(super) fn native_pi(args: &[String]) {
             "get_commands" => respond(json!({"commands":[]})),
             "get_available_models" => respond(json!({"models":[model]})),
             "get_session_stats" => respond(json!({"sessionId":"routed-fixture","cost":0})),
+            "prompt" if bot_fixture => {
+                respond(json!({"disposition":"started"}));
+                workspace_bot::pi_prompt(hook, &session, &request["message"]);
+            }
             "prompt" => {
                 assert_retired(&cwd.join("source-lifetime"));
                 let text = request["message"].as_str().unwrap();

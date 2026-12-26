@@ -59,13 +59,14 @@ impl e_agent_adapter::mcp::Endpoint for crate::delegation::Bridge {
 
 fn parent_mcp(
     backend: e_runtime::BackendId,
-    guidance: crate::backends::Guidance,
+    guidance: crate::prompts::Inputs,
 ) -> (
     e_agent_adapter::mcp::ParentMcp<crate::delegation::Bridge>,
     oneshot::Receiver<Option<crate::delegation::Bridge>>,
 ) {
-    e_agent_adapter::mcp::ParentMcp::new(guidance, move || {
-        crate::delegation::Bridge::shared_mcp(backend)
+    let bot = guidance.bot;
+    e_agent_adapter::mcp::ParentMcp::new(guidance.for_backend(backend), move || {
+        crate::delegation::Bridge::shared_mcp(backend, bot)
     })
 }
 
@@ -146,7 +147,10 @@ struct ResourceAccess {
 
 enum Command {
     SessionCreated(String),
+    BotControl(Box<actor::BotControl>),
+    BotResult(Box<e_runtime::bot::Task>),
     Start {
+        assignment: Option<Box<e_runtime::bot::Task>>,
         prompt: String,
         title: Option<String>,
         route: e_runtime::shared_session::Route,
@@ -253,14 +257,41 @@ impl Registry {
         Ok(tx)
     }
 
+    async fn assignment_session(
+        self: &Arc<Self>,
+        id: ConversationId,
+        reopen: bool,
+    ) -> anyhow::Result<mpsc::Sender<Command>> {
+        loop {
+            let retiring = {
+                let mut sessions = self.sessions.lock().unwrap();
+                anyhow::ensure!(!self.lifecycle.stopping(), "Session service is stopping");
+                sessions.entries.retain(|_, s| !s.finished());
+                match sessions.entries.get(&id) {
+                    Some(s) if !s.retiring => return Ok(s.tx.clone()),
+                    _ if !reopen => anyhow::bail!("No live assignment to control"),
+                    Some(s) => s.tx.clone(),
+                    None => {
+                        return self.start_actor(&mut sessions, id, None, BranchLaunch::default())
+                    }
+                }
+            };
+            retiring.closed().await;
+        }
+    }
+
     fn start_independent(
         self: &Arc<Self>,
         parent: &ConversationId,
         new: activation::New,
         prompt: String,
         title: Option<String>,
+        assignment: Option<Box<e_runtime::bot::Task>>,
     ) -> anyhow::Result<watch::Receiver<actor::Startup>> {
-        let id = ConversationId::random()?;
+        let id = match &assignment {
+            Some(task) => ConversationId::parse(&task.target)?,
+            None => ConversationId::random()?,
+        };
         let route = e_runtime::shared_session::Route {
             backend: new.backend,
             model: new.route.clone(),
@@ -284,6 +315,7 @@ impl Registry {
                 BranchLaunch::default(),
             )?;
             tx.try_send(Command::Start {
+                assignment,
                 prompt,
                 title,
                 route,
@@ -717,7 +749,7 @@ impl Service {
                         Some(message @ (ClientMessage::Act { .. } | ClientMessage::Older { .. } | ClientMessage::TakeControl { .. })) => {
                             tx.send(Command::Message { client, message }).await.map_err(closed)?;
                         }
-                        Some(message @ ClientMessage::ReleaseLocalShell { .. }) if !visitor => {
+                        Some(message @ (ClientMessage::ReleaseLocalShell { .. } | ClientMessage::AssignmentInput { .. })) if !visitor => {
                             tx.send(Command::Message { client, message }).await.map_err(closed)?;
                         }
                         Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid subscription message")),

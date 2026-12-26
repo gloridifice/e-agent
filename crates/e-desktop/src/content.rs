@@ -85,6 +85,7 @@ pub fn previewable(item: &Item) -> bool {
 
 pub fn title(item: &Item, cx: &App) -> AnyElement {
     match item {
+        Item::BotDispatch(_) => tr("会话", "Session"),
         Item::Btw(_) | Item::User(_) => tr("用户消息", "User message"),
         Item::Skill { .. } => tr("技能调用", "Skill invocation"),
         Item::Answer(_) => tr("助手回复", "Assistant reply"),
@@ -121,6 +122,7 @@ pub fn text(item: &Item) -> &str {
         | Item::Failure { text: s, .. }
         | Item::Progress(s)
         | Item::TurnOutcome(s) => s,
+        Item::BotDispatch(link) => &link.title,
         Item::CallbackSilent => tr(
             "模型已收到回调，模型认为无需进一步操作",
             "The model received the callback and decided no further action was needed.",
@@ -546,7 +548,23 @@ pub fn transcript(
     let visible = row_index.map_or(0..rows.len(), |i| i..i + 1);
     for index in visible {
         let row = &rows[index];
-        let gap = row.kind.gap_after(rows[..index].last());
+        let hidden = |row: &Row| {
+            matches!(
+                row.kind,
+                MessageKind::Activity(
+                    Activity::Work | Activity::Detail { .. } | Activity::Progress
+                )
+            ) || matches!(items.get(row.items.start), Some(Item::CallbackSilent))
+        };
+        if deck.bot.is_some() && hidden(row) {
+            continue;
+        }
+        let previous = if deck.bot.is_some() {
+            rows[..index].iter().rev().find(|r| !hidden(r))
+        } else {
+            rows[..index].last()
+        };
+        let gap = row.kind.gap_after(previous);
         let mut stack = v_flex().min_w_0().w_full().flex_none().mt(px(gap));
         let range = &row.items;
         let i = range.start;
@@ -585,6 +603,16 @@ pub fn transcript(
         }
         let item = &items[i];
         match item {
+            Item::BotDispatch(link) => {
+                let Some(bot) = deck
+                    .bot
+                    .as_ref()
+                    .filter(|_| chat.remote.is_none() && link.owner == chat.session.info.id)
+                else {
+                    continue;
+                };
+                stack = stack.child(bot.card(key, token, link, window, cx));
+            }
             Item::Btw(BtwExchange {
                 question: message, ..
             })
@@ -823,11 +851,23 @@ pub fn transcript(
                 );
             }
             Item::Answer(answer) => {
-                let (body, prose, icons, images) =
+                let (body, prose, icons, media) =
                     window.with_element_namespace(("reply-body", key), |window| {
                         window.with_element_namespace(token, |window| {
                             let body = shared_body("source", &answer.text, window);
-                            let prose = rich::prose(body.clone(), "tex", window, cx);
+                            let documents = links::documents::Documents::prepare(
+                                chat,
+                                i,
+                                &body,
+                                deck.style.thumbnails,
+                                window,
+                                cx,
+                            );
+                            let display = documents
+                                .as_ref()
+                                .and_then(|d| d.display(cx))
+                                .unwrap_or_else(|| body.clone());
+                            let prose = rich::prose(display, "tex", window, cx);
                             let (prose, images) =
                                 if !answer.unfinished && links::images::candidate(&prose) {
                                     crate::ui::ReplyImages::prepare(chat, i, prose, window, cx)
@@ -842,7 +882,7 @@ pub fn transcript(
                                 window,
                                 cx,
                             );
-                            (body, prose, icons, images)
+                            (body, prose, icons, rich::ReplyMedia { images, documents })
                         })
                     });
                 let state = reveal.reply(token, prose.clone(), window, cx);
@@ -887,6 +927,9 @@ pub fn transcript(
                 let reply = base::TextView::new(&state).on_reveal(move |line, w, _| {
                     reveal_line(scroll.as_ref(), line, w);
                 });
+                let reply = chat
+                    .markdown()
+                    .reply(reply, icons, media.clone(), layout, blocks, cx);
                 let copy_body = body.clone();
                 stack = stack.child(
                     div()
@@ -909,21 +952,20 @@ pub fn transcript(
                         .min_w_0()
                         .on_prepaint(move |bounds, w, cx| {
                             let clip = w.content_mask().bounds;
-                            if non_virtual || bounds.intersects(&clip) {
+                            let visible = bounds.intersects(&clip);
+                            if non_virtual || visible {
                                 replies.painted(token, &measured, painted_blocks, clip, cx);
                             }
-                        })
-                        .when_some(images.clone(), |row, images| {
-                            row.on_prepaint(move |bounds, w, cx| {
-                                if bounds.intersects(&w.content_mask().bounds) {
+                            if visible {
+                                if let Some(documents) = media.documents {
+                                    documents.load(key, w, cx);
+                                }
+                                if let Some(images) = media.images {
                                     images.load(key, w, cx);
                                 }
-                            })
+                            }
                         })
-                        .child(
-                            chat.markdown()
-                                .reply(reply, icons, images, layout, blocks, cx),
-                        ),
+                        .child(reply),
                 );
                 stack = stack.child(
                     h_flex()

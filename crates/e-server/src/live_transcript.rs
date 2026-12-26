@@ -257,10 +257,7 @@ impl LiveTranscript {
 
     pub(crate) fn awaiting_admission(&self, op: OperationId) -> bool {
         self.native_input.as_ref().is_some_and(|input| {
-            input.op == op
-                && input.request_id.is_some()
-                && !input.context_excluded
-                && input.state == DeliveryState::Uncertain
+            input.op == op && input.request_id.is_some() && input.state == DeliveryState::Uncertain
         })
     }
 
@@ -410,7 +407,7 @@ impl LiveTranscript {
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
         {
-            self.prepare_native_input(op, request, artifacts, false)
+            self.prepare_native_input(op, request, artifacts, false, None)
                 .await?;
         } else if self.backend == BackendId::Pi {
             // This is attribution for observed finalized messages, not admission.
@@ -500,12 +497,24 @@ impl LiveTranscript {
         Ok(())
     }
 
+    pub(crate) async fn prepare_bot_input(
+        &mut self,
+        op: OperationId,
+        request: &mut AgentRequest,
+        reference: &str,
+        callback: bool,
+    ) -> storage::Result<()> {
+        self.prepare_native_input(op, request, Vec::new(), callback, Some(reference))
+            .await
+    }
+
     async fn prepare_native_input(
         &mut self,
         op: OperationId,
         request: &mut AgentRequest,
         artifacts: Vec<storage::ArtifactId>,
         context_excluded: bool,
+        reference: Option<&str>,
     ) -> storage::Result<()> {
         let record = matches!(request, AgentRequest::Record { .. });
         let body = match request {
@@ -540,6 +549,10 @@ impl LiveTranscript {
             std::borrow::Cow::Borrowed(text.as_str())
         } else {
             ordinary_provider_text(&text)
+        };
+        let provider = match reference {
+            Some(data) => std::borrow::Cow::Owned(format!("{data}\n\n{provider}")),
+            None => provider,
         };
         let (context, wire_text) = if let Some(context) = &mut self.context {
             let wire_text = context.context.prompt(self.backend, &provider)?;
@@ -628,7 +641,7 @@ impl LiveTranscript {
                 "Task results cannot carry pending conversation context",
             ));
         }
-        self.prepare_native_input(op, request, Vec::new(), true)
+        self.prepare_native_input(op, request, Vec::new(), true, None)
             .await
     }
 

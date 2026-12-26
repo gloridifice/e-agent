@@ -78,6 +78,9 @@ async fn run() -> io::Result<()> {
         result = &mut probe_lifetime => return result,
         store = Store::open(Some(endpoint.state_dir().to_owned())) => store.map_err(io::Error::other)?,
     };
+    if !probe {
+        store.recover_bot_tasks().await.map_err(io::Error::other)?;
+    }
     let service = Service::new(store);
     let mut handlers = JoinSet::new();
     let shutdown = shutdown();

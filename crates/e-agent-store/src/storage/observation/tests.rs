@@ -206,6 +206,41 @@ async fn discovery_resolves_display_titles_across_pages_and_never_guesses() -> a
     Ok(())
 }
 
+#[cfg(feature = "host")]
+#[tokio::test]
+async fn ordinary_session_observation_does_not_publish_a_coordinator() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let inspection = Inspection::new(Some(store.root.clone()));
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project)?;
+    let caller = saved(&store, &project, "Caller", 2).await?;
+    let ordinary = saved(&store, &project, "Peer", 1).await?;
+    let created = store
+        .bot_request(e_runtime::bot::Request::Create {
+            cwd: project.clone(),
+        })
+        .await?;
+    let id = ConversationId::parse(&created.selected.unwrap())?;
+    assert!(store.acquire(id.clone()).await.is_ok());
+    let listed = inspection
+        .session_list(
+            caller.id().clone(),
+            project.to_string_lossy().into_owned(),
+            serde_json::from_value(json!({"all_workspaces":true}))?,
+        )
+        .await?;
+    let sessions = listed["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], json!(ordinary.id()));
+    assert!(inspection.session_info(id.clone()).await.is_err());
+    assert!(inspection
+        .session_search(id, serde_json::from_value(json!({}))?)
+        .await
+        .is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn observation_reads_a_leased_session_with_fixed_history_pages_and_scoped_fields(
 ) -> anyhow::Result<()> {

@@ -1,6 +1,22 @@
 use super::*;
 
+#[cfg(feature = "host")]
+mod bot;
 mod tool_facts;
+
+fn remove_bot_tables(sql: &rusqlite::Connection) -> Result<()> {
+    sql.execute_batch(
+        "DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
+    )?;
+    Ok(())
+}
+
+fn remove_post_v23_tables(sql: &rusqlite::Connection) -> Result<i64> {
+    let version = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    remove_bot_tables(sql)?;
+    sql.execute_batch("DROP TABLE conversation_usage;")?;
+    Ok(version)
+}
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -678,6 +694,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
 
     // Legacy v11 had delegated history but no shared-route column.
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
          ALTER TABLE records DROP COLUMN tool_facts;
@@ -836,6 +853,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     drop(lease);
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let current = remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
         ALTER TABLE records DROP COLUMN tool_facts;
@@ -872,7 +890,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        23
+        current
     );
     Ok(())
 }
@@ -971,6 +989,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let state = tmp.path().join("state");
     drop(Store::open(Some(state.clone())).await?);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let current = remove_post_v23_tables(&sql)?;
     let legacy: &[u8] = br#"[{"id":"native","name":"Native","models":[]}]"#;
     sql.execute_batch(
         "DROP TABLE detached_model_catalogs;
@@ -998,7 +1017,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        23
+        current
     );
     let preserved: Vec<u8> = sql.query_row(
         "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
@@ -1019,6 +1038,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     }
     drop(store);
     // The provider-only v18 also has to keep its existing catalogs.
+    remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "ALTER TABLE records DROP COLUMN context_text;
          ALTER TABLE records DROP COLUMN context_excluded;
@@ -1052,6 +1072,7 @@ async fn both_v19_layouts_upgrade_without_losing_checkpoint_or_cursor_catalog() 
             .await?;
         drop(store);
         let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+        remove_post_v23_tables(&sql)?;
         if checkpoint_build {
             sql.execute_batch(
                 "DROP TABLE detached_model_catalogs;

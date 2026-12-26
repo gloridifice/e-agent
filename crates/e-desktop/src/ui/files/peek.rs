@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::images::Picture;
+use crate::{content::links::documents::Document, ui::images::Picture};
 use base::TextSelectionScopeId;
 use std::{cell::Cell, rc::Weak};
 
@@ -10,12 +10,14 @@ struct Anchor {
     previewable: bool,
     base: Cell<Option<Point<Pixels>>>,
     held: Cell<bool>,
+    document_top: Cell<Option<Pixels>>,
 }
 
 #[derive(Clone)]
 pub(super) struct Target {
     pub(super) card: Rc<Card>,
     pub(super) draft: Option<Key>,
+    pub(super) document: Option<Document>,
     anchor: Weak<Anchor>,
 }
 
@@ -47,6 +49,7 @@ impl Target {
                     let target = Self {
                         card: current.clone(),
                         draft,
+                        document: None,
                         anchor: Rc::downgrade(&anchor),
                     };
                     (target, (current, anchor))
@@ -67,6 +70,15 @@ impl Target {
             if anchor.base.replace(base) != base && anchor.held.get() {
                 w.request_animation_frame();
             }
+        }
+    }
+
+    pub(super) fn measure_document(&self, bounds: Bounds<Pixels>, w: &Window) {
+        self.measure(bounds, bounds.size.height, w);
+        if let Some(anchor) = self.anchor.upgrade() {
+            anchor
+                .document_top
+                .set(Some(bounds.top() - w.rem_size() * 0.875));
         }
     }
 
@@ -218,7 +230,39 @@ impl Desktop {
         }
     }
 
-    fn show_attachment(&mut self, target: &Target, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn show_attachment(&mut self, target: &Target, w: &mut Window, cx: &mut Cx) {
+        if let Some(doc) = target.document.clone() {
+            if self
+                .attachment_peek
+                .panel
+                .as_ref()
+                .is_some_and(|p| p.target.same(target))
+            {
+                return;
+            }
+            let mut target = target.clone();
+            self.attachment_peek.opening = Some(cx.spawn_in(w, async move |view, cx| {
+                let result = cx.background_spawn(async move { doc.read() }).await;
+                let _ = view.update_in(cx, |s, w, cx| {
+                    if target
+                        .anchor
+                        .upgrade()
+                        .is_none_or(|a| a.base.get().is_none())
+                    {
+                        return;
+                    }
+                    if let Some(file) = result {
+                        Rc::make_mut(&mut target.card).file = Some(file);
+                        s.present_attachment(&target, w, cx);
+                    }
+                });
+            }));
+        } else {
+            self.present_attachment(target, w, cx);
+        }
+    }
+
+    fn present_attachment(&mut self, target: &Target, w: &mut Window, cx: &mut Cx) {
         let Some(file) = target.card.file.clone() else {
             return;
         };
@@ -427,7 +471,15 @@ impl Panel {
         let scale = f32::from(w.rem_size()) / 16.;
         let viewport = w.viewport_size();
         let gap = 9. * scale;
-        let above = f32::from(base.y) - (HEIGHT + 7.) * scale.max(1.) - gap;
+        let top = self
+            .target
+            .anchor
+            .upgrade()
+            .and_then(|a| a.document_top.get());
+        let above = top.map_or_else(
+            || f32::from(base.y) - (HEIGHT + 7.) * scale.max(1.),
+            f32::from,
+        ) - gap;
         let under = f32::from(base.y) + gap;
         let space = f32::from(viewport.height) - under;
         let below = above < 400. * scale + gap && space > above;
@@ -497,8 +549,13 @@ impl Panel {
                     let s = image.size(0);
                     detail = format!("{} × {}", s.width.0, s.height.0);
                     let file = file.clone();
-                    div()
+                    // The caption has a minimum width, but the bitmap must keep its fitted aspect.
+                    let height = (px(layout.height) - unit(50.)).max(px(1.));
+                    let width = (height * (s.width.0 as f32 / s.height.0 as f32))
+                        .min(px(layout.width) - unit(16.));
+                    row()
                         .size_full()
+                        .justify_center()
                         .id("peek-photo")
                         .when(active, |v| {
                             v.cursor_pointer().on_click(click(cx, move |s, w, cx| {
@@ -508,7 +565,8 @@ impl Panel {
                         .child(
                             img(image.clone())
                                 .object_fit(ObjectFit::Contain)
-                                .size_full(),
+                                .w(width)
+                                .h(height),
                         )
                         .into_any_element()
                 } else {

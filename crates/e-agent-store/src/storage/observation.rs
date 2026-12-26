@@ -26,9 +26,7 @@ pub struct Cursor {
 impl Inspection {
     pub async fn session_info(&self, id: ConversationId) -> Result<Value> {
         self.read(move |db, version| {
-            let info = db
-                .inspect_active(&id, version)?
-                .ok_or(Error::Missing("saved session not found"))?;
+            let info = require_session(db, version, &id)?;
             let activity: i64 = if version >= 2 {
                 db.sql.query_row(
                     "SELECT activity_ms FROM conversations WHERE id=?",
@@ -228,10 +226,22 @@ fn bound_title(value: &mut Value) {
     }
 }
 
-fn require_session(db: &super::db::Database, version: i64, id: &ConversationId) -> Result<()> {
+fn require_session(
+    db: &super::db::Database,
+    version: i64,
+    id: &ConversationId,
+) -> Result<super::ConversationInfo> {
+    if version >= 26
+        && db.sql.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_bots WHERE conversation=?)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error::Missing("saved session not found"));
+    }
     db.inspect_active(id, version)?
-        .ok_or(Error::Missing("saved session not found"))?;
-    Ok(())
+        .ok_or(Error::Missing("saved session not found"))
 }
 
 #[cfg(test)]

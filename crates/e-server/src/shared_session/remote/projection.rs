@@ -334,7 +334,8 @@ fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
         Update::CallbackDiscarded(tasks) => Update::CallbackDiscarded(tasks.clone()),
         Update::Submissions(entries) => Update::Submissions(queue(entries, receipts)),
         Update::Failure(_) => Update::Failure("Remote operation failed".into()),
-        Update::Btw { .. }
+        Update::BotDispatch { .. }
+        | Update::Btw { .. }
         | Update::SessionCreated(_)
         | Update::Workspace(_)
         | Update::Notice(_) => Update::Agent(heartbeat()),

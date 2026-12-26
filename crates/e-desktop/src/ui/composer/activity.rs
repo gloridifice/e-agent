@@ -26,7 +26,6 @@ impl ComposerActivity {
         self.entries.get(&key).is_some_and(|state| state.active)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn is_composing(&self, key: Key) -> bool {
         self.entries.get(&key).is_some_and(|state| state.composing)
     }

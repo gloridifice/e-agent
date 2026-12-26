@@ -668,6 +668,12 @@ impl Desktop {
         let deleting_session = self.deleting_session;
         let deleting_project = self.deleting_project.clone();
         let busy = deleting_project.is_some() || deleting_session.is_some();
+        let protected: std::collections::HashSet<_> = self
+            .hidden_projects
+            .keys()
+            .filter(|p| self.project_bot(p).is_some())
+            .cloned()
+            .collect();
         let rows = list.rows.clone();
         let len = rows.len();
         let height = list.row_height;
@@ -699,6 +705,8 @@ impl Desktop {
                     let delete = delete.clone();
                     let from = target.clone();
                     let to = target.clone();
+                    let busy =
+                        busy || matches!(target, Target::Project(path) if protected.contains(path));
                     let pending = match target {
                         Target::Project(path) => deleting_project.as_ref() == Some(path),
                         Target::Conversation(key) => deleting_session == Some(*key),

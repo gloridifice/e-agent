@@ -41,6 +41,8 @@ use super::{
 
 mod batches;
 mod bindings;
+mod bot;
+pub(super) use bot::BotControl;
 mod branches;
 mod btw;
 mod checkpoint;
@@ -135,6 +137,12 @@ struct Actor {
     subscriptions: SubscriptionSet,
     live: LiveState,
     tasks: Tasks,
+    bot: Option<bot::Coordinator>,
+    assigned_target: bool,
+    assignment: Option<bot::Assignment>,
+    last_assignment: Option<String>,
+    last_intervention: Option<Instant>,
+    assignment_input: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,24 +191,38 @@ pub(super) async fn run(
     activity: lifecycle::Activity,
 ) {
     let mut stop = activity.stop_signal();
-    let mut actor = match Actor::open(store, id, instance, new, branch, registry).await {
-        Ok(actor) => actor,
-        Err(error) => {
-            commands.close();
-            while let Some(command) = commands.recv().await {
-                match command {
-                    Command::Join { reply, .. } => {
-                        let _ = reply.send(Err(error.to_string()));
+    let mut actor =
+        match Actor::open(store.clone(), id, instance, new, branch, registry.clone()).await {
+            Ok(actor) => actor,
+            Err(error) => {
+                commands.close();
+                while let Some(command) = commands.recv().await {
+                    match command {
+                        Command::BotControl(control) => control.reject(&error),
+                        Command::Join { reply, .. } => {
+                            let _ = reply.send(Err(error.to_string()));
+                        }
+                        Command::Start {
+                            reply, assignment, ..
+                        } => {
+                            if let Some(task) = assignment {
+                                bot::finish(
+                                    &store,
+                                    &registry,
+                                    *task,
+                                    e_runtime::bot::TaskState::Failed,
+                                    &error.to_string(),
+                                )
+                                .await;
+                            }
+                            reply.send_replace(Some(Err(error.to_string())));
+                        }
+                        _ => {}
                     }
-                    Command::Start { reply, .. } => {
-                        reply.send_replace(Some(Err(error.to_string())));
-                    }
-                    _ => {}
                 }
+                return;
             }
-            return;
-        }
-    };
+        };
     presence.observe(actor.observation());
     let mut detached_deadline = None;
     let mut pending: tool_preview::Pending = None;
@@ -210,6 +232,11 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
+        if presence.publish_target(actor.target_activity()) {
+            if let Some(registry) = actor.registry.upgrade() {
+                registry.catalog_changed.send_replace(());
+            }
+        }
         presence.publish(
             actor
                 .lease
@@ -326,7 +353,12 @@ pub(super) async fn run(
             Event::Command(Some(Command::SessionCreated(id))) => {
                 let _ = actor.broadcast(Update::SessionCreated(id));
             }
+            Event::Command(Some(Command::BotControl(control))) => {
+                actor.control_assignment(*control).await
+            }
+            Event::Command(Some(Command::BotResult(task))) => actor.queue_bot_result(*task),
             Event::Command(Some(Command::Start {
+                assignment,
                 prompt,
                 title,
                 route,
@@ -340,6 +372,15 @@ pub(super) async fn run(
                     if title.is_some() {
                         actor.rename(title).await?;
                     }
+                    if let Some(task) = &assignment {
+                        actor.reserve_lease().await?;
+                        actor
+                            .lease
+                            .as_ref()
+                            .expect("reserved target")
+                            .save_assignment_target(TaskId::parse(&task.id)?)
+                            .await?;
+                    }
                     actor
                         .submit_ordinary(0, None, prompt, route, PromptDelivery::AfterTurn)
                         .await?;
@@ -347,8 +388,23 @@ pub(super) async fn run(
                 }
                 .await;
                 match result {
-                    Ok(()) => actor.tasks.await_start(reply),
+                    Ok(()) => {
+                        if let Some(task) = assignment {
+                            actor.track_assignment(*task);
+                        }
+                        actor.tasks.await_start(reply);
+                    }
                     Err(error) => {
+                        if let Some(task) = assignment {
+                            bot::finish(
+                                &actor.store,
+                                &actor.registry,
+                                *task,
+                                e_runtime::bot::TaskState::Failed,
+                                &error.to_string(),
+                            )
+                            .await;
+                        }
                         reply.send_replace(Some(Err(error.to_string())));
                         break;
                     }
@@ -474,6 +530,7 @@ pub(super) async fn run(
         if pending.is_some() {
             continue;
         }
+        actor.advance_assignment().await;
         actor.advance_workspace_trust().await;
         if actor.bindings.switching() && !actor.owns_switch() {
             actor
@@ -498,11 +555,21 @@ pub(super) async fn run(
                 }
             }
             actor.offer_task_result().await?;
+            actor.offer_bot_result().await?;
             actor.dispatch_queued().await
         }
         .await
         {
             actor.retire(&error.to_string()).await;
+        }
+        actor.advance_assignment().await;
+    }
+    actor
+        .abandon_assignment("Service stopped before confirmed settlement")
+        .await;
+    if presence.publish_target(None) {
+        if let Some(registry) = actor.registry.upgrade() {
+            registry.catalog_changed.send_replace(());
         }
     }
     drop(presence);
@@ -574,6 +641,13 @@ impl Actor {
         branch: BranchLaunch,
         registry: Weak<Registry>,
     ) -> anyhow::Result<Self> {
+        let bot = if new.is_none() && store.bot(id.clone()).await?.is_some() {
+            Some(bot::Coordinator::default())
+        } else {
+            None
+        };
+        let assigned_target =
+            new.is_none() && bot.is_none() && store.bot_task_for(id.clone()).await?.is_some();
         let mut owned_scratch = None;
         let mut temporary = false;
         let mut pi_approval = branch.pi_approval;
@@ -761,6 +835,12 @@ impl Actor {
             ),
             live: LiveState::default(),
             tasks: Tasks::default(),
+            bot,
+            assigned_target,
+            assignment: None,
+            last_assignment: None,
+            last_intervention: None,
+            assignment_input: false,
         })
     }
 
@@ -768,6 +848,9 @@ impl Actor {
         let owner = self.subscriptions.owner();
         let result = apply(&mut self.subscriptions);
         if self.subscriptions.owner() != owner {
+            self.last_intervention = Some(Instant::now());
+            self.assignment_input = false;
+            self.invalidate_bot_grants();
             self.operations.controller_changed();
             self.invalidate_private("Controller changed");
             self.invalidate_answer(false);
@@ -795,7 +878,7 @@ impl Actor {
         use subscriptions::{Join, Start};
         if let Some(visitor) = &remote {
             ensure!(
-                !self.temporary && visitor.scope.workspace == self.cwd,
+                self.bot.is_none() && !self.temporary && visitor.scope.workspace == self.cwd,
                 "Workspace unavailable"
             );
             visitor.scope.check(None).await?;
@@ -1039,6 +1122,21 @@ impl Actor {
                             "Remote link closed"
                         );
                     }
+                    if let Action::StopAssignment { task } = &action {
+                        self.check_assignment_stop(task)?;
+                        action = Action::Interrupt;
+                    }
+                    let edited = match &action {
+                        Action::EditQueuedPrompt { submission, .. } => Some(*submission),
+                        _ => None,
+                    };
+                    let takeover = self.assigned_target
+                        && matches!(
+                            action,
+                            Action::Submit { .. }
+                                | Action::SubmitRecord { .. }
+                                | Action::EditQueuedPrompt { .. }
+                        );
                     if !matches!(
                         action,
                         Action::ConfirmRecovery { .. }
@@ -1070,7 +1168,7 @@ impl Actor {
                             "Wait for native route preparation"
                         );
                     }
-                    match action {
+                    let action_result = match action {
                         Action::DecideApproval { key, decision }
                             if key.request_id.starts_with(HISTORY_REVIEW_PREFIX) =>
                         {
@@ -1206,6 +1304,9 @@ impl Actor {
                             // No native event can release a callback until this actor action returns.
                             let stopping = matches!(action, Action::StopMain);
                             let interrupt = self.act(action).await;
+                            if matches!(interrupt, Ok(Some(_))) {
+                                self.user_interrupted_assignment();
+                            }
                             // Send first: candidate shutdown can wait or fail. Still discard
                             // queued input if the active worker rejected interruption.
                             let cleanup = if stopping {
@@ -1246,7 +1347,12 @@ impl Actor {
                             self.switch_workspace(&selector).await
                         }
                         action => self.act(action).await.map(|_| ()),
+                    };
+                    if takeover && action_result.is_ok() {
+                        self.last_intervention = Some(Instant::now());
+                        self.intervene_assignment(edited).await;
                     }
+                    action_result
                 }
                 .await;
                 if pending {
@@ -1276,6 +1382,19 @@ impl Actor {
                         error: result.err().map(|error| error.to_string()),
                     }),
                 );
+            }
+            ClientMessage::AssignmentInput {
+                generation,
+                pending,
+            } => {
+                if self.assigned_target
+                    && !self.subscriptions.remote(client)
+                    && self.subscriptions.owns_live(client, generation)
+                    && self.assignment_input != pending
+                {
+                    self.assignment_input = pending;
+                    self.last_intervention = Some(Instant::now());
+                }
             }
             ClientMessage::ReleaseLocalShell { generation, hold } => {
                 self.operations.release_shell(client, generation, hold);
@@ -1393,6 +1512,7 @@ impl Actor {
     }
 
     async fn stop_all(&mut self) -> anyhow::Result<()> {
+        self.pause_bot();
         self.invalidate_private("Stopped all work");
         self.withdraw_history_access("cancelled");
         if self.scheduler.discard_waiting_tail() {
@@ -1434,13 +1554,13 @@ impl Actor {
         if self.scheduler.interrupt_operation().is_some() {
             return children;
         }
-        if self.status != AgentStatus::Idle
+        let interrupt = self.status != AgentStatus::Idle
             || self.can_interrupt_before_echo()
             || self.antigravity_work_unconfirmed()
             || self.operations.record().is_some()
-            || self.operations.control().is_some()
-        {
-            self.act(Action::Interrupt).await?;
+            || self.operations.control().is_some();
+        if interrupt && self.act(Action::Interrupt).await?.is_some() {
+            self.user_interrupted_assignment();
         }
         children
     }
@@ -1448,6 +1568,7 @@ impl Actor {
     async fn act(&mut self, action: Action) -> anyhow::Result<Option<OperationId>> {
         let request = match action {
             Action::StopAll
+            | Action::StopAssignment { .. }
             | Action::ForceEnd
             | Action::SavePrompts { .. }
             | Action::SetPermissionLevel { .. }
@@ -1765,10 +1886,13 @@ impl Actor {
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
-        let prompts = self.prompts.inputs(
-            self.scheduler.head_frontend(),
-            self.previous_workspace.is_some(),
-        );
+        let prompts = self
+            .prompts
+            .inputs(
+                self.scheduler.head_frontend(),
+                self.previous_workspace.is_some(),
+            )
+            .coordinator(self.bot.is_some());
         self.preparing_prompts = prompts.key;
         let (plan, worker) = activation::Plan::open(
             route.backend,
@@ -1842,6 +1966,11 @@ impl Actor {
         if trust_send {
             self.verify_workspace_trust()?;
         }
+        let reference = if is_input && self.bot.is_some() {
+            Some(self.bot_reference().await?)
+        } else {
+            None
+        };
         let log = self
             .log
             .as_mut()
@@ -1860,7 +1989,10 @@ impl Actor {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
         let permit = sender.try_reserve(e_runtime::Lane::of_agent(&request))?;
-        if task_result {
+        if let Some(reference) = reference {
+            log.prepare_bot_input(operation, &mut request, &reference, task_result)
+                .await?;
+        } else if task_result {
             // Steered results are reserved in the task ledger, never as user inputs.
             if is_input {
                 log.prepare_task_result(operation, &mut request).await?;
@@ -1901,7 +2033,11 @@ impl Actor {
                 .await?;
             return Err(error);
         }
+        if is_input {
+            self.bot_dispatched(operation, task_result);
+        }
         if stopping {
+            self.pause_bot();
             self.stop_attempt = Some(operation);
         }
         if trust_send {
@@ -2274,6 +2410,9 @@ impl Actor {
                         && log.pi_rejection(&event).await?.is_some()
                         && self.operations.record().is_none()
                     {
+                        if self.bot_wake(operation) {
+                            return self.broadcast(Update::Failure("Pi rejected a Bot result; inspect status. It will not be replayed.".into()));
+                        }
                         self.scheduler.finish_flight();
                         self.fail_submission("Pi rejected the prompt", false);
                         return Ok(());
@@ -2326,6 +2465,7 @@ impl Actor {
                         }
                     }
                 }
+                self.confirm_bot_result(operation).await?;
                 if pi_finished {
                     self.settle_pi_callback().await?;
                 } else if is_pi
@@ -2406,6 +2546,7 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
+        self.invalidate_bot_grants();
         self.withdraw_history_access("retired");
         self.clear_workspace_trust();
         self.text.reset_binding();
@@ -2566,6 +2707,7 @@ impl Actor {
                 "Could not reconcile shared tasks: {error}"
             )));
         }
+        self.retire_assignment(error).await;
         let _ = self.broadcast(Update::Binding(None));
         let _ = self.broadcast(Update::Route(Route {
             backend: self.backend,
@@ -2611,6 +2753,7 @@ async fn page(
             let fact = match entry {
                 LocalRecord::CenteredNotice(text) => HistoryFact::Notice(text),
                 LocalRecord::Captured(record) => match record.content {
+                    RecordContent::BotDispatch { link } => HistoryFact::BotDispatch(link),
                     RecordContent::Btw { exchange } => HistoryFact::Btw(exchange),
                     RecordContent::CallbackBatch { rows } => HistoryFact::CallbackBatch(rows),
                     RecordContent::CallbackSilent { .. } => HistoryFact::CallbackSilent,

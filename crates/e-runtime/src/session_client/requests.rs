@@ -495,6 +495,19 @@ impl SessionClient {
         Ok(key)
     }
 
+    pub async fn assignment_input(&mut self, pending: bool) -> io::Result<()> {
+        self.ready()?;
+        let control = self.requests.control;
+        if control.controller {
+            self.write(&ClientMessage::AssignmentInput {
+                generation: control.generation,
+                pending,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn release_shell(&mut self, key: &RequestKey) -> io::Result<()> {
         self.ready()?;
         let (generation, hold) = self

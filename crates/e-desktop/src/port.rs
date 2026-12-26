@@ -27,6 +27,7 @@ pub fn same_model(a: &Route, b: &Route) -> bool {
         }
 }
 
+/// Its Arc also fences queued native actions to the publishing connection, controller and binding.
 #[derive(Clone, Default)]
 pub struct Directory {
     pub commands: Vec<CommandDescriptor>,
@@ -178,6 +179,7 @@ pub struct RemoteBranch {
 }
 
 pub enum Command {
+    Bot(e_runtime::bot::Request),
     Device(e_client::devices::DeviceCommand),
     RemoteBranch(
         e_client::directory::WorkspaceKey,
@@ -239,6 +241,7 @@ pub enum Command {
     RemoveQueued(Key, Arc<Queued>),
     Interrupt(Key),
     StopMain(Key),
+    StopAssignment(Key, e_runtime::bot::Stop, Arc<Directory>),
     WithdrawAll(Key, e_runtime::shared_session::WithdrawalReview),
     StopAll(Key),
     ForceEnd(Key, EndFence),
@@ -382,6 +385,11 @@ pub enum Event {
     WorktreeCount(Key, u32),
     DictationFixture(crate::correction::Fixture),
     ManageDevicesFixture,
+    BotIndex(e_agent_store::offline::BotIndex),
+    Bots(
+        e_runtime::bot::Request,
+        Result<e_runtime::bot::Snapshot, String>,
+    ),
     Sessions(Vec<Session>),
     ProjectDeleted(PathBuf, Result<(), String>),
     SessionDeleted(Key, Result<(), String>),
@@ -408,6 +416,7 @@ pub enum Event {
     Efforts(Vec<(Route, Vec<String>)>),
     Attached(Key, Session),
     Control(Key, bool),
+    AssignmentInput(Key, tokio::sync::watch::Sender<bool>),
     TakeoverFailed(Key, String),
     Directory(Key, Option<Arc<Directory>>),
     ContextUsage(Key, Option<String>),

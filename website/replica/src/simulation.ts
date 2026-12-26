@@ -157,11 +157,15 @@ function gallery(input: string, t: Translate, showImages: boolean): Item[] {
   ]
 }
 // Keep user input and stream progress independent of the displayed language.
-export function localizedRows(rows: SessionState[], language: Language, samples = fixtures[language]): Session[] {
+export function localizedRows(
+  rows: SessionState[],
+  language: Language,
+  samples?: Record<string, Pick<Fixture, 'title' | 'items' | 'children'>>,
+): Session[] {
   const t = translate(language)
-  const examples = new Map(samples.map((row) => [row.id, row]))
+  const examples = new Map(fixtures[language].map((row) => [row.id, row]))
   return rows.map((s) => {
-    const example = examples.get(s.id)
+    const example = samples?.[s.id] ?? examples.get(s.id)
     const items: Item[] = (example?.items ?? []).map((item) =>
       s.stopped && 'Tool' in item && item.Tool.timing === 'Running'
         ? { Tool: { ...item.Tool, timing: undefined } }
@@ -191,7 +195,7 @@ export function localizedRows(rows: SessionState[], language: Language, samples 
   })
 }
 
-function session(row: Omit<Fixture, 'title'>, now: number): SessionState {
+export function session(row: Omit<Fixture, 'title'>, now: number): SessionState {
   return {
     id: row.id,
     cwd: row.cwd,
@@ -235,7 +239,7 @@ export function initial({ language, showDiff, initialTabs, samples }: {
   }
   return { rows, tabs, active: tabs[0] }
 }
-type Workspace = ReturnType<typeof initial>
+export type Workspace = ReturnType<typeof initial>
 export type Action =
   | { type: 'open' | 'close' | 'settle'; id: string }
   | { type: 'stop'; id: string; all?: boolean }

@@ -212,7 +212,7 @@ fn saved_history_retains_message_cards_and_settled_tool_rows() {
         let page = facts
             .into_iter()
             .enumerate()
-            .map(|(offset, fact)| {
+            .filter_map(|(offset, fact)| {
                 history_entry(HistoryEntry {
                     sequence: first + offset as u64,
                     fact,
@@ -1560,6 +1560,7 @@ impl Client {
                     }
                     self.control = control;
                 }
+                Update::BotDispatch { .. } => (),
                 Update::Btw { sequence, exchange } => self
                     .state
                     .lock()
@@ -1864,7 +1865,10 @@ impl Client {
         let span = self
             .diagnostics
             .span(e_runtime::session_diagnostics::Phase::Projection);
-        let entries = entries.into_iter().map(history_entry).collect::<Vec<_>>();
+        let entries = entries
+            .into_iter()
+            .filter_map(history_entry)
+            .collect::<Vec<_>>();
         {
             let mut state = self.state.lock().unwrap();
             state.prepend_local_transcript(&entries);
@@ -2435,9 +2439,10 @@ fn history_tool_state(status: e_runtime::shared_session::ToolStatus) -> Activity
     }
 }
 
-fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
+fn history_entry(entry: HistoryEntry) -> Option<LocalTranscriptEntry> {
     let HistoryEntry { sequence, fact } = entry;
-    match fact {
+    Some(match fact {
+        HistoryFact::BotDispatch(_) => return None,
         HistoryFact::Btw(exchange) => LocalTranscriptEntry::Btw { sequence, exchange },
         HistoryFact::CallbackBatch(rows) => LocalTranscriptEntry::CallbackBatch(rows),
         HistoryFact::CallbackSilent => LocalTranscriptEntry::CallbackSilent(sequence),
@@ -2470,5 +2475,5 @@ fn history_entry(entry: HistoryEntry) -> LocalTranscriptEntry {
             snapshot: Some(snapshot),
         },
         HistoryFact::Notice(text) => LocalTranscriptEntry::CenteredNotice { sequence, text },
-    }
+    })
 }

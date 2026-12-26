@@ -146,6 +146,9 @@ pub enum RunOutcome {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecordContent {
+    BotDispatch {
+        link: e_runtime::bot::SessionLink,
+    },
     Btw {
         exchange: e_runtime::shared_session::BtwExchange,
     },

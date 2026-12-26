@@ -179,6 +179,28 @@ fn local_host(endpoint: Endpoint) -> LocalHost {
     )
 }
 
+async fn bot_request(
+    inspection: &Inspection,
+    host: &LocalHost,
+    request: e_runtime::bot::Request,
+    out: &Sender<Event>,
+) -> Result<()> {
+    let result = host.bot(request.clone()).await.map_err(|e| e.to_string());
+    if matches!(request, e_runtime::bot::Request::List)
+        && result.as_ref().is_ok_and(|s| !s.profiles.is_empty())
+    {
+        match inspection.bot_index().await {
+            Ok(index) => out.send(Event::BotIndex(index)).await?,
+            Err(error) => {
+                out.send(Event::local_error(None, format!("Bot: {error}")))
+                    .await?
+            }
+        }
+    }
+    out.send(Event::Bots(request, result)).await?;
+    Ok(())
+}
+
 async fn run(
     root: PathBuf,
     prefs: Preferences,
@@ -223,7 +245,9 @@ async fn run(
             _ = out.closed() => break,
             Some(_) = lists.join_next(), if !lists.is_empty() => continue,
             Ok(()) = catalog_updates.recv() => {
-                if let Ok(rows) = catalog::recent(&inspection).await {
+                let rows = catalog::recent(&inspection).await;
+                bot_request(&inspection, &host, e_runtime::bot::Request::List, &out).await?;
+                if let Ok(rows) = rows {
                     out.send(Event::Sessions(rows)).await?;
                 }
                 continue;
@@ -602,12 +626,19 @@ async fn run(
                 }
                 continue;
             }
+            Command::Bot(request) => {
+                // Serialize edits with catalog reads so an earlier List cannot undo a hide.
+                bot_request(&inspection, &host, request, &out).await?;
+                continue;
+            }
             Command::List => {
                 if let Some(changes) = start_watch.take() {
                     lists.spawn(catalog::follow(host.clone(), changes));
                 }
                 catalog.publish(&out).await?;
-                match catalog::recent(&inspection).await {
+                let rows = catalog::recent(&inspection).await;
+                bot_request(&inspection, &host, e_runtime::bot::Request::List, &out).await?;
+                match rows {
                     Ok(rows) => out.send(Event::Sessions(rows)).await?,
                     Err(error) => {
                         if first_run {
@@ -734,6 +765,7 @@ async fn run(
             | Command::RemoveQueued(key, _)
             | Command::Interrupt(key)
             | Command::StopMain(key)
+            | Command::StopAssignment(key, ..)
             | Command::WithdrawAll(key, _)
             | Command::StopAll(key)
             | Command::ForceEnd(key, _)
@@ -892,7 +924,10 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
         Command::SavePrompts(..) => Event::Prompts(Err(reason.into())),
         Command::Edit(..) => Event::Edited(key, Err(reason.into())),
         Command::TakeControl(_) => Event::TakeoverFailed(key, reason.into()),
-        Command::StopAll(_) | Command::StopMain(_) | Command::ForceEnd(..) => {
+        Command::StopAll(_)
+        | Command::StopMain(_)
+        | Command::StopAssignment(..)
+        | Command::ForceEnd(..) => {
             Event::failure(NoticeSource::Local, Kind::Stop, Some(key), reason)
         }
         _ => Event::local_error(Some(key), reason),
@@ -1243,7 +1278,26 @@ impl Client {
         }
         let mut batch = 0;
         let mut since = Instant::now();
+        let mut input_generation = None;
+        let mut assignment_input = None;
         loop {
+            // A fresh latest-value lane per local control grant. Neither command queue
+            // can discard a change, and a retired sender cannot reach a new grant.
+            let generation = (self.control.controller
+                && matches!(self.origin, Origin::Local { .. }))
+            .then_some(self.control.generation);
+            if generation != input_generation {
+                input_generation = generation;
+                assignment_input = if generation.is_some() {
+                    let (signal, input) = tokio::sync::watch::channel(false);
+                    self.out
+                        .send(Event::AssignmentInput(self.key, signal))
+                        .await?;
+                    Some(input)
+                } else {
+                    None
+                };
+            }
             self.publish_state().await?;
             if self.history_remaining > 0 && self.transcript.has_older && subscription.can_page() {
                 subscription.older().await?;
@@ -1288,6 +1342,14 @@ impl Client {
                         }
                     }
                 }
+                pending = async {
+                    if let Some(input) = &mut assignment_input
+                        && input.changed().await.is_ok()
+                    {
+                        return *input.borrow_and_update();
+                    }
+                    std::future::pending().await
+                } => subscription.assignment_input(pending).await?,
                 Ok(command) = rx.recv() => self.command(subscription, command).await?,
                 delivery = subscription.next() => {
                     let delivery = delivery?;
@@ -1470,6 +1532,16 @@ impl Client {
             }
             return Ok(());
         }
+        if matches!(command, Command::StopAssignment(..)) && self.uploading.is_some() {
+            reject(
+                &self.out,
+                self.key,
+                command,
+                tr("请等待文件上传完成", "Wait for the upload to finish"),
+            )
+            .await;
+            return Ok(());
+        }
         if let Some(text) = self.uploading.take() {
             self.staging.shutdown().await;
             self.out
@@ -1491,7 +1563,10 @@ impl Client {
         };
         let stopping = matches!(
             command,
-            Command::StopAll(_) | Command::StopMain(_) | Command::ForceEnd(..)
+            Command::StopAll(_)
+                | Command::StopMain(_)
+                | Command::StopAssignment(..)
+                | Command::ForceEnd(..)
         );
         let failure_kind = if stopping {
             Kind::Stop
@@ -1521,6 +1596,7 @@ impl Client {
                         Command::SavePrompts(..)
                             | Command::SetPermissionLevel(..)
                             | Command::SetSessionPermission(..)
+                            | Command::StopAssignment(..)
                             | Command::Btw(..)
                             | Command::Native(..)
                     )
@@ -1536,7 +1612,9 @@ impl Client {
                 "消息超过服务允许的长度，未发送",
                 "Message exceeds server length limit. Not sent.",
             ))
-        } else if matches!(&command, Command::Native(_, _, directory, _) if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
+        } else if matches!(&command,
+            Command::Native(_, _, directory, _) | Command::StopAssignment(_, _, directory)
+            if !self.native_available() || !Arc::ptr_eq(directory, &self.directory))
         {
             Some(tr(
                 "命令目录或会话已切换，请重新确认",
@@ -1661,6 +1739,7 @@ impl Client {
             }
             Command::DiscardCallback(_, task) => Some(Action::DiscardCallback { task }),
             Command::StopMain(_) => Some(Action::StopMain),
+            Command::StopAssignment(_, task, _) => Some(Action::StopAssignment { task }),
             Command::StopAll(_) => Some(Action::StopAll),
             Command::ForceEnd(..) => Some(Action::ForceEnd),
             Command::ResumeCallbacks(_) => Some(Action::ResumeCallbacks),
@@ -2079,6 +2158,7 @@ impl Client {
                     .send(Event::Attached(key, self.session.clone()))
                     .await?;
             }
+            Update::BotDispatch { sequence, link } => self.transcript.bot_dispatch(sequence, link),
             Update::Btw { sequence, exchange } => self.transcript.btw(sequence, exchange),
             Update::Agent(event) => self.agent_event(event).await?,
             Update::SubmissionEcho { submission, record } => {

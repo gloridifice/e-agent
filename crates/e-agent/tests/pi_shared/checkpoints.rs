@@ -26,6 +26,137 @@ pub(super) async fn check() {
     }
 }
 
+pub(super) async fn resume() {
+    tokio::time::timeout(Duration::from_secs(35), resume_old_history())
+        .await
+        .expect("Pi resume timed out");
+}
+
+async fn resume_old_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("old workspace");
+    fs::create_dir(&cwd).unwrap();
+    for marker in ["checkpoint-fixture", "resume-fixture"] {
+        fs::write(cwd.join(marker), []).unwrap();
+    }
+    let endpoint = Endpoint::new(tmp.path().join("state")).unwrap();
+    let mut target = AttachTarget::NewPi {
+        cwd: Some(cwd.clone()),
+        executable: None,
+        route: None,
+        project_approval: None,
+    };
+    for phase in 0..5 {
+        let mut server = start_server(&endpoint, &tmp);
+        let mut client = connect(&endpoint, &mut server).await;
+        client
+            .send(&ClientMessage::Attach { target })
+            .await
+            .unwrap();
+        let ServerMessage::Attached {
+            conversation,
+            control,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        target = AttachTarget::Existing {
+            conversation,
+            cursor: None,
+        };
+        if phase == 2 {
+            fs::write(cwd.join("empty-native-history"), []).unwrap();
+        } else if phase == 3 {
+            fs::write(cwd.join("reject-startup"), []).unwrap();
+        }
+        let mut binding = None;
+        let inputs = match phase {
+            0 => (1..=3)
+                .map(|n| format!("seed-{n}\n{}", "x".repeat(48 * 1024)))
+                .collect(),
+            1 => vec!["resume once".to_owned()],
+            2 => vec!["after stale resume".to_owned()],
+            3 => vec!["never delivered".to_owned(), "manual recovery".to_owned()],
+            _ => vec!["after corruption".to_owned()],
+        };
+        for (n, text) in inputs.iter().enumerate() {
+            client
+                .send(&ClientMessage::Act {
+                    generation: control.generation,
+                    id: n as u64 + 1,
+                    binding,
+                    action: submit(text, PromptDelivery::AfterTurn),
+                })
+                .await
+                .unwrap();
+            loop {
+                match client.recv::<ServerMessage>().await.unwrap().unwrap() {
+                    ServerMessage::Update {
+                        update: Update::Binding(b),
+                        ..
+                    } => binding = b,
+                    ServerMessage::Update {
+                        update: Update::Failure(error),
+                        ..
+                    } if text == "never delivered" => {
+                        assert!(
+                            error.contains("get_state") && !error.contains("private-error"),
+                            "{error}"
+                        );
+                        break;
+                    }
+                    ServerMessage::Error { message: error }
+                    | ServerMessage::Reply {
+                        error: Some(error), ..
+                    }
+                    | ServerMessage::Update {
+                        update: Update::Failure(error),
+                        ..
+                    } => panic!("phase {phase}: {error}"),
+                    ServerMessage::Update {
+                        update:
+                            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                                confirmed: true,
+                                ..
+                            })),
+                        ..
+                    } => break,
+                    _ => (),
+                }
+            }
+        }
+        server.kill().await.unwrap();
+        if phase == 3 {
+            fs::write(
+                fs::read_to_string(cwd.join("native-path")).unwrap(),
+                "corrupt\n",
+            )
+            .unwrap();
+        }
+    }
+    let wire = fs::read_to_string(cwd.join("resume-wire")).unwrap();
+    assert_eq!(
+        wire.lines().collect::<Vec<_>>(),
+        [
+            "fresh",
+            "seed-1",
+            "seed-2",
+            "seed-3",
+            "resume",
+            "resume once",
+            "resume",
+            "fresh",
+            "after stale resume",
+            "resume",
+            "fresh",
+            "manual recovery",
+            "fresh",
+            "after corruption"
+        ]
+    );
+}
+
 async fn run(tmp: &tempfile::TempDir) {
     let cwd = tmp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
@@ -38,18 +169,7 @@ async fn run(tmp: &tempfile::TempDir) {
     .unwrap();
     let endpoint = Endpoint::new(tmp.path().join("state")).unwrap();
     let exe = std::env::current_exe().unwrap();
-    let start = || {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
-            .arg("--state-dir")
-            .arg(endpoint.state_dir())
-            .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
-            .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
-            .env("EAGENT_CODEX_EXECUTABLE", &exe)
-            .env("EAGENT_PI_EXECUTABLE", &exe)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap()
-    };
+    let start = || start_server(&endpoint, tmp);
     let mut server = start();
     let mut client = connect(&endpoint, &mut server).await;
     client
@@ -636,6 +756,20 @@ async fn run(tmp: &tempfile::TempDir) {
     println!("Verified automatic Pi summary, Codex cutoff, budgeted cold handoff and approved historical edit");
 }
 
+fn start_server(endpoint: &Endpoint, tmp: &tempfile::TempDir) -> tokio::process::Child {
+    let exe = std::env::current_exe().unwrap();
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+        .arg("--state-dir")
+        .arg(endpoint.state_dir())
+        .env("EAGENT_CONFIG_DIR", tmp.path().join("config"))
+        .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
+        .env("EAGENT_CODEX_EXECUTABLE", &exe)
+        .env("EAGENT_PI_EXECUTABLE", &exe)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
 async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Connection {
     loop {
         assert!(server.try_wait().unwrap().is_none());
@@ -683,8 +817,21 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     }));
     let cwd = std::env::current_dir().unwrap();
     let returning = cwd.join("return-pi").exists();
+    let resume_test = cwd.join("resume-fixture").exists();
+    let trace = |line: &str| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("resume-wire")
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    if resume_test {
+        trace(if resumed { "resume" } else { "fresh" });
+        fs::write("native-path", session.to_str().unwrap()).unwrap();
+    }
     assert!(
-        !resumed,
+        resume_test || !resumed,
         "an incompatible compacted Pi file must not resume"
     );
     if !resumed {
@@ -713,11 +860,21 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             )
         };
         match command {
+            "get_state" if resume_test && fs::remove_file("reject-startup").is_ok() => {
+                emit(
+                    json!({"type":"response","id":req["id"],"command":command,"success":false,"error":"private-error"}),
+                );
+            }
             "get_state" => reply(
                 json!({"sessionId":"checkpoints-pi","sessionFile":session,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":model,"thinkingLevel":"off"}),
             ),
             "get_commands" => {
                 reply(json!({"commands":[{"name":"__pie_btw_v1","source":"extension"}]}))
+            }
+            "get_messages"
+                if resume_test && resumed && fs::remove_file("empty-native-history").is_ok() =>
+            {
+                reply(json!({"messages":[]}))
             }
             "get_messages" => {
                 let messages: Vec<_> = fs::read_to_string(session)
@@ -766,7 +923,21 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     );
                     reply(json!({"disposition":"handled"}));
                 } else {
-                    if returning {
+                    if resume_test {
+                        trace(text.lines().next().unwrap());
+                        if text.starts_with("manual recovery")
+                            || text.starts_with("after stale resume")
+                            || text.starts_with("after corruption")
+                        {
+                            assert!(
+                                text.contains("seed-1")
+                                    && text.contains("resume once")
+                                    && !text.contains("never delivered")
+                            );
+                        } else {
+                            assert!(!text.contains("<historical-reference>"));
+                        }
+                    } else if returning {
                         fs::write("pi-inherited", text).unwrap();
                         fs::write("return-session", session.to_str().unwrap()).unwrap();
                     } else {

@@ -10,11 +10,13 @@ if (process.env.EAGENT_APP_BRIDGE_URL && process.env.EAGENT_APP_BRIDGE_TOKEN) {
   globalThis[bridgeKey] = Object.freeze({
     url: process.env.EAGENT_APP_BRIDGE_URL, token: process.env.EAGENT_APP_BRIDGE_TOKEN,
     scope: process.env.EAGENT_APP_BRIDGE_SCOPE, targets: process.env.EAGENT_APP_BRIDGE_TARGETS,
+    bot: process.env.EAGENT_APP_BRIDGE_BOT,
   });
 }
 delete process.env.EAGENT_APP_BRIDGE_URL;
 delete process.env.EAGENT_APP_BRIDGE_TOKEN;
 delete process.env.EAGENT_APP_BRIDGE_SCOPE;
+delete process.env.EAGENT_APP_BRIDGE_BOT;
 delete process.env.EAGENT_APP_BRIDGE_TARGETS;
 const { url: bridgeUrl, token: bridgeToken, scope: bridgeScope, targets: bridgeTargets } = globalThis[bridgeKey] ?? {};
 const sharedParent = bridgeScope === "shared-parent";
@@ -114,8 +116,10 @@ function registerApplicationDelegation(pi) {
   const customType = "pie-app-task-result";
   let inFlight, retry;
   const id = { type: "string", pattern: "^[a-f0-9]{32}$" };
+  const bot = sharedParent && globalThis[bridgeKey]?.bot ? JSON.parse(globalThis[bridgeKey].bot) : null;
   const schemas = new Map();
   const tool = (name, action, description, properties, required = Object.keys(properties)) => {
+    if (bot && ["delegate", "status", "cancel", "spawn_session", "command", "command_status", "command_cancel"].includes(action)) return;
     schemas.set(name, { type: "object", additionalProperties: false, required, properties });
     return pi.registerTool({
     name, label: name, description, exposure: "direct",
@@ -125,7 +129,8 @@ function registerApplicationDelegation(pi) {
       const rawRead = (action === "history_read" && ["arguments", "result"].includes(args.field)) || (action === "session_read" && ["arguments", "result"].includes(args.read?.field));
       const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : 8000);
       const combined = AbortSignal.any([stop.signal, deadline, ...(signal ? [signal] : [])]);
-      const parameters = ["delegate", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
+      const parameters = action === "bot" ? { request: args, call_id: callId }
+        : ["delegate", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
       const owner = sessionKey(ctx);
       for (let attempt = 0;; attempt++) {
         try {
@@ -146,6 +151,7 @@ function registerApplicationDelegation(pi) {
     },
   });
   };
+  if (bot) tool("e_bot", "bot", bot.description, bot.inputSchema.properties, bot.inputSchema.required);
   tool("e_capabilities", "capabilities", "Report delegation targets, optional execution limits and task capacity. Limits are not the target's current permissions.", {});
   tool("e_delegate", "delegate", "Start a subtask from the main session during active work, including while handling a task or command result. Returns immediately; completion arrives as a follow-up. Specify either worktree or cwd, never both. Omit the unused field entirely, even if empty. Omit both to inherit the parent's execution directory.", {
     agent: { type: "string", enum: JSON.parse(bridgeTargets) },

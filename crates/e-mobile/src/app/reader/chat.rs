@@ -30,6 +30,7 @@ impl Mobile {
                 Some(Glyph::Info),
                 s.text(std::time::Instant::now(), |_, en| en).1,
             ),
+            Item::BotDispatch(_) => return column(),
             Item::CallbackSilent => (
                 None,
                 "The model received the callback and decided no further action was needed.".into(),

@@ -376,7 +376,7 @@ async fn fixture_preferences_are_exact_and_isolated_between_drivers() -> Result<
     async fn next(events: &Events) -> Event {
         loop {
             match super::tests::next(events).await {
-                Event::Usage(..) => continue,
+                Event::Usage(..) | Event::Bots(e_runtime::bot::Request::List, Ok(_)) => continue,
                 event => return event,
             }
         }
@@ -691,6 +691,86 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
 }
 
 #[tokio::test]
+async fn workspace_bot_opens_by_saved_id_outside_the_ordinary_picker() -> Result<()> {
+    use e_runtime::bot::Request;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let service = Service::new(store);
+    let mut listener = Endpoint::new(&root)?.listen()?;
+    let server = service.clone();
+    let handler = tokio::spawn(async move {
+        let mut calls = JoinSet::new();
+        for _ in 0..3 {
+            let incoming = listener.accept().await?;
+            let server = server.clone();
+            calls.spawn(async move { server.serve(incoming.negotiate().await?).await });
+        }
+        while let Some(result) = calls.join_next().await {
+            result??;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let (commands, inbox) = bounded(8);
+    let (out, events) = bounded(32);
+    let inspection = Inspection::new(Some(root.clone()));
+    let driver = tokio::spawn(run(root, Preferences::default(), inbox, out, None, false));
+    commands
+        .send(Command::Bot(Request::Create {
+            cwd: tmp.path().to_owned(),
+        }))
+        .await?;
+    let Event::Bots(Request::Create { .. }, Ok(created)) = next(&events).await else {
+        panic!("Bot creation failed")
+    };
+    let profile = &created.profiles[0];
+    assert_eq!(created.selected.as_ref(), Some(&profile.id));
+    assert!(catalog::recent(&inspection).await?.is_empty());
+    commands
+        .send(Command::Attach {
+            key: 7,
+            cwd: profile.root.clone(),
+            existing: Some(profile.id.clone()),
+            route: Route {
+                backend: BackendId::Pi,
+                model: None,
+            },
+        })
+        .await?;
+    let mut attached = false;
+    loop {
+        match next(&events).await {
+            Event::Attached(7, session) => {
+                assert_eq!(session.id, profile.id);
+                attached = true;
+            }
+            Event::Control(7, true) => break,
+            _ => {}
+        }
+    }
+    assert!(attached);
+    commands
+        .send(Command::Bot(Request::Visibility {
+            id: profile.id.clone(),
+            hidden: true,
+        }))
+        .await?;
+    loop {
+        if let Event::Bots(Request::Visibility { .. }, result) = next(&events).await {
+            let hidden = result.map_err(anyhow::Error::msg)?;
+            assert_eq!(hidden.profiles[0].id, profile.id);
+            assert!(hidden.profiles[0].hidden);
+            break;
+        }
+    }
+    drop(commands);
+    driver.await??;
+    handler.await??;
+    service.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_history_takeover_and_rejection_without_native_activation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("state");
@@ -868,6 +948,9 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             .iter()
             .any(|r| r.model.as_ref().is_some_and(|m| m.model == "stale"))
     );
+    assert!(
+        matches!(next(&events).await, Event::Bots(e_runtime::bot::Request::List, Ok(snapshot)) if snapshot.profiles.is_empty() && snapshot.facts.is_empty())
+    );
     let Event::Sessions(rows) = next(&events).await else {
         panic!("missing history")
     };
@@ -1041,8 +1124,10 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     .await?;
     let mut catalog = None;
     let mut view = None;
+    let mut input = None;
     loop {
         match next(&events).await {
+            Event::AssignmentInput(1, signal) => input = Some(signal),
             Event::Directory(1, directory) => catalog = directory,
             Event::Transcript(1, batch) => view = Some(batch.view),
             Event::State(1, Status::Idle) => break,
@@ -1315,6 +1400,56 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             _ = ipc.recv::<ClientMessage>() => panic!("a stale command reached the replacement binding"),
         }
     }
+    let fence = e_runtime::bot::Stop {
+        owner: "a".repeat(32),
+        task: "b".repeat(32),
+        dispatch: "c".repeat(32),
+    };
+    let input = input.context("local controller input signal")?;
+    for pending in [true, false] {
+        // Fill the subscription queue without yielding to its reader.
+        while !commands.is_full() {
+            commands.try_send(Command::Older(1))?;
+        }
+        for value in [pending, !pending, pending] {
+            input.send(value)?;
+        }
+        assert!(
+            matches!(timeout(Duration::from_secs(5), ipc.recv()).await??,
+            Some(ClientMessage::AssignmentInput { generation: 7, pending: value }) if value == pending)
+        );
+    }
+    let stop_card = || Command::StopAssignment(1, fence.clone(), replacement.clone());
+    commands.send(stop_card()).await?;
+    let Some(ClientMessage::Act {
+        id,
+        generation: 7,
+        binding: Some(Binding { epoch: 6, .. }),
+        action: Action::StopAssignment { task },
+    }) = timeout(Duration::from_secs(5), ipc.recv()).await??
+    else {
+        panic!("card did not send an assignment-scoped stop")
+    };
+    assert_eq!(task, fence);
+    ipc.send(&ServerMessage::Reply {
+        id,
+        error: Some("assignment retired".into()),
+    })
+    .await?;
+    async fn stop_notice(events: &Events, source: NoticeSource) -> Result<()> {
+        loop {
+            if let Event::Notification(notice) =
+                timeout(Duration::from_secs(5), events.recv()).await??
+            {
+                assert_eq!(
+                    (notice.source, notice.kind, notice.chat),
+                    (source, Kind::Stop, Some(1))
+                );
+                return Ok(());
+            }
+        }
+    }
+    stop_notice(&events, NoticeSource::Service).await?;
     let route = Route {
         backend: BackendId::Pi,
         model: None,
@@ -1380,6 +1515,26 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         }
     }
     assert_eq!(rejected, ["lost reply"]);
+    let resumed_input = loop {
+        if let Event::AssignmentInput(1, signal) = next(&events).await {
+            break signal;
+        }
+    };
+    assert!(input.send(true).is_err());
+    resumed_input.send(true)?;
+    assert!(matches!(
+        timeout(Duration::from_secs(5), again.recv()).await??,
+        Some(ClientMessage::AssignmentInput {
+            generation: 9,
+            pending: true
+        })
+    ));
+    // Same binding, new control generation: a card clicked before reconnect must not follow it.
+    commands.send(stop_card()).await?;
+    tokio::select! {
+        result = stop_notice(&events, NoticeSource::Local) => result?,
+        _ = again.recv::<ClientMessage>() => panic!("old assignment stop reached the new controller"),
+    }
     commands
         .send(Command::Send(
             1,
@@ -1427,6 +1582,32 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             break;
         }
     }
+    for (sequence, controller) in [(6, false), (7, true)] {
+        again
+            .send(&ServerMessage::Update {
+                sequence,
+                update: Update::Control(Control {
+                    generation: sequence + 4,
+                    controller,
+                }),
+            })
+            .await?;
+        while !matches!(next(&events).await, Event::Control(1, role) if role == controller) {}
+    }
+    let regained_input = loop {
+        if let Event::AssignmentInput(1, signal) = next(&events).await {
+            break signal;
+        }
+    };
+    assert!(resumed_input.send(false).is_err());
+    regained_input.send(true)?;
+    assert!(matches!(
+        timeout(Duration::from_secs(5), again.recv()).await??,
+        Some(ClientMessage::AssignmentInput {
+            generation: 11,
+            pending: true
+        })
+    ));
     peer.abort();
     Ok(())
 }

@@ -32,7 +32,7 @@ pub(super) async fn run(
         init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Initialize, startup, now), async {
             let seed = if let Some(seed) = seed { Some(prepare_seed(&mut launch, seed).await?) } else { None };
             Ok::<_, RuntimeError>((setup(&mut launch).await?, seed))
-        }) => init.map_err(|_| transport_error())??,
+        }) => init.map_err(|_| startup_error("launch timed out"))??,
     };
     let (mut child, guidance, tag) = assets;
     let (Some(mut input), Some(output), Some(mut stderr)) =
@@ -42,7 +42,7 @@ pub(super) async fn run(
             .close()
             .await
             .map_err(|_| cleanup())
-            .and(Err(transport_error()));
+            .and(Err(startup_error("missing process pipes")));
     };
     let stderr_task =
         tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
@@ -54,12 +54,19 @@ pub(super) async fn run(
         assets: tag.as_ref(),
         seed,
     };
+    let mut stage = String::from("initialization");
     let initialized = tokio::select! {
         biased;
         _ = endpoint.shutdown.wait_for(|b| *b) => Ok(None),
         init = tokio::time::timeout(startup_stage(BackendId::Pi, StartupStage::Control, startup, std::time::Instant::now()),
-            initialize(&endpoint.events, &launch, &mut input, &mut reader, profile)) => {
-            match init { Ok(result) => result.map(Some), Err(_) => Err(transport_error()) }
+            initialize(&endpoint.events, &launch, &mut input, &mut reader, profile, &mut stage)) => {
+            let mode = if launch.session.is_some() { "resume" } else { "launch" };
+            init.unwrap_or_else(|_| Err(startup_error("RPC timed out"))).map(Some).map_err(|mut error| {
+                if error.kind == RuntimeErrorKind::Transport {
+                    error.message = format!("Pi {mode} ({stage}): {}", error.message);
+                }
+                error
+            })
         },
     };
     let close: Cleanup = Box::pin(async move {
@@ -124,6 +131,10 @@ fn frame_error(error: FrameError) -> RuntimeError {
     RuntimeError::new(RuntimeErrorKind::Transport, message)
 }
 
+fn startup_error(message: &'static str) -> RuntimeError {
+    RuntimeError::new(RuntimeErrorKind::Transport, message)
+}
+
 fn cleanup() -> RuntimeError {
     RuntimeError::new(
         RuntimeErrorKind::CleanupUnconfirmed,
@@ -139,8 +150,8 @@ async fn setup(
     {
         let assets = tokio::task::spawn_blocking(Assets::materialize)
             .await
-            .map_err(|_| transport_error())?
-            .map_err(|_| transport_error())?;
+            .map_err(|_| startup_error("Pi companion setup stopped"))?
+            .map_err(|_| startup_error("Pi companion setup failed"))?;
         if launch.shared_extension_ui {
             launch
                 .extension_paths
@@ -162,9 +173,9 @@ async fn setup(
     };
     let (command, guidance) = launch_command(launch)
         .await
-        .map_err(|_| transport_error())?;
+        .map_err(|_| startup_error("Pi launch command preparation failed"))?;
     let process = OwnedProcess::spawn(command).map_err(|error| match error {
-        ProcessError::Spawn(_) => transport_error(),
+        ProcessError::Spawn(_) => startup_error("Pi process launch failed"),
         ProcessError::Own(_) => cleanup(),
     })?;
     Ok((process, guidance, assets))
@@ -242,7 +253,7 @@ async fn seed_empty(
     output.flush().await.map_err(|_| transport_error())?;
     let mut events = Vec::new();
     loop {
-        let record = reader.next().await?;
+        let record = reader.next().await?.ok_or_else(transport_error)?;
         if record.kind == "response" {
             if record.string("id") != Some("seed-new")
                 || record.string("command") != Some("new_session")
@@ -286,6 +297,7 @@ async fn initialize(
     output: &mut tokio::process::ChildStdin,
     reader: &mut Reader,
     profile: Profile<'_>,
+    stage: &mut String,
 ) -> Result<State> {
     let permission_tag = profile
         .assets
@@ -302,6 +314,9 @@ async fn initialize(
     } else {
         Vec::new()
     };
+    let shared_resume = launch.app_bridge.is_some() && launch.session.is_some();
+    let mut continuation = None;
+    let mut message_count = None;
     let mut permission_session = None;
     let mut bridge_session = None;
     let mut session = None;
@@ -314,22 +329,29 @@ async fn initialize(
     for command in projector.startup_commands() {
         let value = serde_json::to_value(command).map_err(|_| transport_error())?;
         let kind = value["type"].as_str().ok_or_else(transport_error)?;
+        kind.clone_into(stage);
         let id = value["id"].as_str().ok_or_else(transport_error)?;
         let mut frame = serde_json::to_vec(&value).map_err(|_| transport_error())?;
         frame.push(b'\n');
         output
             .write_all(&frame)
             .await
-            .map_err(|_| transport_error())?;
-        output.flush().await.map_err(|_| transport_error())?;
+            .map_err(|_| startup_error("RPC write failed"))?;
+        output
+            .flush()
+            .await
+            .map_err(|_| startup_error("RPC flush failed"))?;
         let record = loop {
-            let record = reader.next().await?;
+            let record = reader
+                .next()
+                .await?
+                .ok_or_else(|| startup_error("Pi RPC output closed"))?;
             if record.kind == "response" {
-                if record.string("command") != Some(kind)
-                    || record.string("id") != Some(id)
-                    || record.bool("success") != Some(true)
-                {
-                    return Err(transport_error());
+                if record.string("command") != Some(kind) || record.string("id") != Some(id) {
+                    return Err(startup_error("mismatched RPC response"));
+                }
+                if record.bool("success") != Some(true) {
+                    return Err(startup_error("RPC did not report success"));
                 }
                 break record;
             }
@@ -347,7 +369,7 @@ async fn initialize(
                         &mut bridge_session
                     };
                     if session.replace(native.to_owned()).is_some() {
-                        return Err(transport_error());
+                        return Err(startup_error("duplicate extension readiness"));
                     }
                     continue;
                 }
@@ -361,12 +383,14 @@ async fn initialize(
                 }
                 Selector::Ignored => continue,
                 Selector::Stream if startup_events.len() < 48 => {}
-                _ => return Err(transport_error()),
+                _ => return Err(startup_error("unexpected activity before readiness")),
             }
             let projection = projector.record(record);
             startup_events.extend(projection.events);
         };
-        let data = record.field("data").ok_or_else(transport_error)?;
+        let data = record
+            .field("data")
+            .ok_or_else(|| startup_error("missing RPC data"))?;
         match kind {
             "get_state" => {
                 let id = data["sessionId"]
@@ -413,6 +437,17 @@ async fn initialize(
                     }
                     _ => {}
                 }
+                if shared_resume {
+                    message_count = data["messageCount"].as_u64();
+                    continuation =
+                        data["sessionFile"]
+                            .as_str()
+                            .map(|path| e_runtime::NativeContinuation {
+                                backend: BackendId::Pi,
+                                source_id: id.to_owned(),
+                                resume_ref: path.to_owned(),
+                            });
+                }
                 session = Some(id.to_owned());
             }
             "get_commands" => {
@@ -441,13 +476,32 @@ async fn initialize(
                     launch.execution == ExecutionBoundary::Native && !launch.delegated_child,
                 );
             }
-            "get_messages" if !data["messages"].is_array() => return Err(transport_error()),
-            "get_available_models" if !data["models"].is_array() => return Err(transport_error()),
+            "get_messages" => {
+                let messages = data["messages"]
+                    .as_array()
+                    .ok_or_else(|| startup_error("invalid message list"))?;
+                if shared_resume {
+                    if message_count.is_some_and(|count| count != messages.len() as u64) {
+                        return Err(startup_error("message count changed before readiness"));
+                    }
+                    if !messages.iter().any(|m| m["role"] == "user")
+                        || !messages.iter().any(|m| m["role"] == "assistant")
+                    {
+                        continuation = None;
+                    }
+                    startup_events.push(projector.shared_resume_snapshot(messages));
+                    continue;
+                }
+            }
+            "get_available_models" if !data["models"].is_array() => {
+                return Err(startup_error("invalid model list"))
+            }
             _ => {}
         }
         let projection = projector.record(record);
         startup_events.extend(projection.events);
     }
+    "readiness".clone_into(stage);
     let session = session.ok_or_else(transport_error)?;
     if permission_tag.is_some() && permission_session.as_deref() != Some(&session) {
         return Err(rejected(
@@ -464,7 +518,15 @@ async fn initialize(
             .iter()
             .any(|event| serialized_bound(event) >= MAX_RECEIPT)
     {
-        return Err(transport_error());
+        return Err(startup_error(
+            "startup projection exceeds the bounded event budget",
+        ));
+    }
+    if let Some(continuation) = continuation {
+        events
+            .send(None, RuntimeEventKind::Continuation(continuation))
+            .await
+            .map_err(|_| transport_error())?;
     }
     for event in startup_events {
         events
@@ -589,10 +651,10 @@ impl Reader {
         input.flush().await.map_err(|_| transport_error())
     }
 
-    async fn next(&mut self) -> Result<RpcRecord> {
+    async fn next(&mut self) -> Result<Option<RpcRecord>> {
         loop {
             if let Some(record) = self.buffered.pop_front() {
-                return record;
+                return record.map(Some);
             }
             let mut chunk = [0; 8192];
             let read = self
@@ -601,11 +663,10 @@ impl Reader {
                 .await
                 .map_err(|_| transport_error())?;
             if read == 0 {
-                return Err(self
-                    .decoder
-                    .finish()
-                    .and_then(|result| result.err())
-                    .map_or_else(transport_error, frame_error));
+                if let Some(Err(error)) = self.decoder.finish() {
+                    return Err(frame_error(error));
+                }
+                return Ok(None);
             }
             self.buffered
                 .extend(self.decoder.push(&chunk[..read]).into_iter().map(|record| {
@@ -626,7 +687,7 @@ impl Reader {
             incoming.send(notice).await.map_err(|_| transport_error())?;
         }
         loop {
-            let record = self.next().await?;
+            let record = self.next().await?.ok_or_else(transport_error)?;
             let msg = if record.kind == "response" {
                 let id = record.string("id").ok_or_else(transport_error)?;
                 let mut fields = id

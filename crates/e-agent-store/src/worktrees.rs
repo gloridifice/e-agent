@@ -227,7 +227,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
-async fn checkout(cwd: &Path) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+pub(crate) async fn checkout(cwd: &Path) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
     if !cwd.is_dir() {
         return Ok(None);
     }

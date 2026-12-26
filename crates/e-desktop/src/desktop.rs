@@ -19,6 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
+mod bots;
 mod notifications;
 mod projects;
 mod remote;
@@ -37,6 +38,7 @@ pub struct QueueEdit {
 mod chat;
 mod panels;
 pub use chat::Chat;
+use chat::Checkpoint;
 pub(crate) use chat::Takeover;
 pub(crate) use panels::{MovablePanel, PanelArea, PanelPlace, PanelTab};
 
@@ -74,6 +76,8 @@ pub struct Desktop {
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
+    pub(crate) bots: std::rc::Rc<e_runtime::bot::Snapshot>,
+    pub(crate) bot_ui: crate::ui::BotUi,
     pub models: Vec<Route>,
     pub discovery: HashMap<e_runtime::BackendId, crate::port::Discovery>,
     pub usage: crate::ui::Usage,
@@ -239,9 +243,10 @@ impl Desktop {
                     chat.composer
                         .checkpoint(drafts, id, self.voice_at_exit(key), cx);
                     anyhow::ensure!(
-                        drafts
-                            .flush(id)
-                            .is_some_and(|reply| matches!(reply.blocking_recv(), Ok(true))),
+                        chat.composer.checkpoint.get() == Checkpoint::Stored
+                            && drafts
+                                .flush(id)
+                                .is_some_and(|reply| matches!(reply.blocking_recv(), Ok(true))),
                         "{}",
                         tr("无法保存会话草稿。", "Could not save conversation draft.")
                     );
@@ -346,7 +351,10 @@ impl Desktop {
                 s.navigation = None;
                 s.shortcuts.capture = None;
                 s.shortcut_menu = None;
-                if s.setup.is_none() && s.statistics.is_none() {
+                if s.setup.is_none()
+                    && s.statistics.is_none()
+                    && !matches!(s.menu, Some((Menu::Bot, _)))
+                {
                     s.menu = None;
                     s.menu_terminal_focus = None;
                 }
@@ -440,6 +448,8 @@ impl Desktop {
             #[cfg(all(windows, target_arch = "x86_64"))]
             update: Default::default(),
             commands,
+            bots: Default::default(),
+            bot_ui: Default::default(),
             models: vec![],
             discovery: HashMap::new(),
             usage: Default::default(),
@@ -732,7 +742,21 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn bot_profile(&self, k: Key) -> Option<&e_runtime::bot::Profile> {
+        let chat = self.chats.get(&k)?;
+        if chat.remote.is_some() {
+            return None;
+        }
+        self.bots
+            .profiles
+            .iter()
+            .find(|p| p.id == chat.session.info.id)
+    }
+
     pub fn title(&self, key: Key) -> String {
+        if let Some(profile) = self.bot_profile(key) {
+            return profile.name.clone();
+        }
         if let Some(panel) = self.panels.get(&key) {
             return panel.title().to_owned();
         }
@@ -758,6 +782,18 @@ impl Desktop {
     }
     pub fn matches(&self, key: Key, q: &str) -> bool {
         let chat = &self.chats[&key];
+        if let Some(profile) = self.bot_profile(key) {
+            if profile.hidden || self.bot_group(profile).is_none() {
+                return false;
+            }
+            if q.trim().is_empty() {
+                return true;
+            }
+            let hay = format!("{} {}", profile.name, profile.root.display()).to_lowercase();
+            return q
+                .split_whitespace()
+                .all(|word| hay.contains(&word.to_lowercase()));
+        }
         let hay = if let Some(ws) = &chat.remote {
             if self
                 .remote
@@ -848,13 +884,17 @@ impl Desktop {
         }
     }
     fn insert(&mut self, key: Key, info: Session, prefs: Preview) {
-        if !info.temporary && !self.projects.contains(&info.cwd) {
+        if !info.temporary
+            && !self.projects.contains(&info.cwd)
+            && !self.bots.profiles.iter().any(|p| p.id == info.id)
+        {
             self.projects.push(info.cwd.clone());
         }
         let status = self.statuses.get(&info.id).copied().unwrap_or_default();
         self.chats.insert(key, Chat::new(info, status, prefs));
     }
-    fn list(&mut self, rows: Vec<Session>, w: &mut Window, cx: &mut Context<Self>) {
+    fn list(&mut self, mut rows: Vec<Session>, w: &mut Window, cx: &mut Context<Self>) {
+        self.include_bots(&mut rows);
         let first = !self.loaded;
         self.loaded = true;
         let saved = self.initial.take();
@@ -915,14 +955,19 @@ impl Desktop {
                         .map(|(&k, _)| k)
                 })
                 .unwrap_or_else(|| self.alloc());
+            let bot = self.bots.profiles.iter().any(|p| p.id == info.id);
             let prefs = saved
                 .as_ref()
                 .and_then(|s| s.preview.get(&info.id))
                 .copied()
-                .unwrap_or_default();
+                .unwrap_or_else(|| Preview {
+                    hidden: bot,
+                    ..Preview::default()
+                });
             let settlement = saved
                 .as_ref()
                 .and_then(|s| s.settled.get(&info.id))
+                .filter(|_| !bot)
                 .copied();
             let hidden_at_ms = (settlement == Some(Settlement::Hidden))
                 .then(|| saved.as_ref()?.hidden_at_ms.get(&info.id).copied())
@@ -974,7 +1019,7 @@ impl Desktop {
             .filter(|k| *k != 0)
             .collect();
         for k in keys {
-            if self.chats.contains_key(&k) {
+            if self.chats.contains_key(&k) && !self.bot_profile(k).is_some_and(|p| p.hidden) {
                 self.attach(k, w, cx);
             } else {
                 self.layout.close(k);
@@ -1095,6 +1140,7 @@ impl Desktop {
             return false;
         };
         if chat.session.info.temporary
+            || self.bot_profile(k).is_some()
             || self.voice.active(k)
             || !matches!(chat.session.status, Status::Idle | Status::Unread)
             || chat.session.decision.is_some()
@@ -1268,7 +1314,7 @@ impl Desktop {
                 InputEvent::Change => {
                     if let Some(c) = this.chats.get_mut(&key) {
                         c.composer.cleared_send = false;
-                        c.composer.draft_loading = false;
+                        c.composer.edited();
                         this.composer_activity.edited(key, cx);
                     }
                     this.refresh_completion(key, editor, w, cx);
@@ -1281,7 +1327,7 @@ impl Desktop {
         })
         .detach();
         let c = self.chats.get_mut(&key).unwrap();
-        c.composer.editor = Some(edit);
+        c.composer.editor = Some(edit.clone());
         c.composer.composer_hint = self
             .shortcuts
             .composer_hint(c.session.status == Status::Working)
@@ -1291,7 +1337,8 @@ impl Desktop {
         if c.remote.is_none()
             && let Some(reply) = self.drafts.as_ref().and_then(|drafts| drafts.load(&id))
         {
-            c.composer.draft_loading = true;
+            c.composer.checkpoint.set(Checkpoint::Loading);
+            let loading_editor = edit;
             cx.spawn_in(w, async move |view, cx| {
                 let restored = reply.recv().await;
                 let _ = view.update_in(cx, |this, w, cx| {
@@ -1300,25 +1347,27 @@ impl Desktop {
                     };
                     let composer = &mut chat.composer;
                     if chat.session.info.id != id
-                        || !std::mem::take(&mut composer.draft_loading)
-                        || composer.pending.is_some()
-                        || !composer.attachments.files.is_empty()
+                        || composer.editor.as_ref() != Some(&loading_editor)
                     {
                         return;
                     }
-                    let Some(editor) = &composer.editor else {
-                        return;
-                    };
-                    if !editor.read(cx).value().is_empty() {
-                        return;
-                    }
+                    let untouched = composer.checkpoint.get() == Checkpoint::Loading
+                        && composer.pending.is_none()
+                        && !composer.has_draft(cx)
+                        && !this.composer_activity.is_composing(key);
+                    composer.checkpoint.set(Checkpoint::Protected);
                     match restored {
-                        Ok(Ok(Some(draft))) => {
+                        Ok(Ok(Some(draft))) if untouched => {
+                            if !draft.missing
+                                && (!draft.files.is_empty() || !draft.content.text().is_empty())
+                            {
+                                composer.checkpoint.set(Checkpoint::Stored);
+                            }
                             for (id, file) in draft.files {
                                 composer.attachments.next = id;
                                 composer.attachments.files.insert(id, Some(file));
                             }
-                            editor.update(cx, |e, cx| e.set_value(draft.content, w, cx));
+                            loading_editor.update(cx, |e, cx| e.set_value(draft.content, w, cx));
                             if draft.missing {
                                 this.report(Notification::new(
                                     Source::Local,
@@ -1332,7 +1381,7 @@ impl Desktop {
                                 ));
                             }
                         }
-                        Ok(Ok(None)) => return,
+                        Ok(Ok(None)) => composer.checkpoint.set(Checkpoint::Empty),
                         _ => {
                             this.report(Notification::new(
                                 Source::Local,
@@ -1408,6 +1457,7 @@ impl Desktop {
     pub fn activate(&mut self, key: Key, dock: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         zone!("Session.Activate");
         if self.deleting_temporary.contains(&key)
+            || self.bot_profile(key).is_some_and(|p| p.hidden)
             || self.deleting_session == Some(key)
             || matches!(self.panel_place(key), Some(PanelPlace::Conversation(_)))
         {
@@ -1472,6 +1522,9 @@ impl Desktop {
             self.tab_scroll.entry(d.id).or_default().scroll_to_item(i);
         }
         self.note_chat_focus(key);
+        if self.bot_profile(key).is_some() {
+            self.dispatch(Command::Bot(e_runtime::bot::Request::List));
+        }
         self.measure_focused_panels(key);
         self.preview_focus = None;
         self.focus_active_surface(w, cx);
@@ -1554,6 +1607,13 @@ impl Desktop {
                 && (c.composer.editor.is_none() || c.session.connected))
                 .then_some(RowAction::Hide);
         }
+        if self.bot_profile(k).is_some() {
+            if c.can_force_end().is_some() && c.blocked_or_recovering() {
+                return Some(RowAction::ForceEnd);
+            }
+            return (c.session.controller && c.session.connected && c.busy())
+                .then_some(RowAction::Stop);
+        }
         if c.session.settled.is_some() || self.deleting_temporary.contains(&k) {
             return None;
         }
@@ -1593,7 +1653,8 @@ impl Desktop {
 
     pub(crate) fn shortcut_row_action(&self, k: Key) -> Option<RowAction> {
         let chat = self.chats.get(&k)?;
-        if chat.blocks_shortcuts() || chat.blocked_or_recovering() {
+        if self.bot_profile(k).is_some() || chat.blocks_shortcuts() || chat.blocked_or_recovering()
+        {
             return None;
         }
         self.row_action(k)
@@ -2076,7 +2137,7 @@ impl Desktop {
                 .input_history
                 .record(editor.read(cx), &c.composer.attachments);
             c.composer.cleared_send = false;
-            c.composer.draft_loading = false;
+            c.composer.edited();
             c.composer.pending = Some(text);
             c.composer.pending_message = !slash;
         }
@@ -2134,6 +2195,15 @@ impl Desktop {
                     self.cancel_force_end_confirmation(k, w, cx);
                 }
             }
+            AssignmentInput(k, signal) => {
+                if let Some(chat) = self.chats.get_mut(&k)
+                    && chat.remote.is_none()
+                    && chat.session.controller
+                    && chat.session.connected
+                {
+                    chat.session.assignment_input = Some(signal);
+                }
+            }
             TakeoverFailed(k, reason) => {
                 if let Some(c) = self.chats.get_mut(&k)
                     && matches!(c.session.takeover, Takeover::Pending)
@@ -2180,6 +2250,8 @@ impl Desktop {
             } => self.pairing_issued(request, generation, code),
             PairingIssueFailed(request) => self.pairing_issue_failed(request),
             PairingUnavailable(request) => self.pairing_unavailable(request),
+            BotIndex(index) => self.bot_ui.index = std::rc::Rc::new(index),
+            Bots(request, result) => self.receive_bots(request, result, w, cx),
             Sessions(rows) => {
                 let first = !self.loaded;
                 self.list(rows, w, cx);
@@ -2292,6 +2364,7 @@ impl Desktop {
             Efforts(data) => self.efforts = data,
             Notification(notice) => self.report(notice),
             Attached(k, mut info) => {
+                let bot = self.bot_profile(k).is_some();
                 if let Some(c) = self.chats.get_mut(&k) {
                     if c.remote.is_some() {
                         if !info.cwd.as_os_str().is_empty()
@@ -2326,7 +2399,8 @@ impl Desktop {
                     }
                     c.session.connection_error = None;
                     c.session.connected = true;
-                    if c.remote.is_none()
+                    if !bot
+                        && c.remote.is_none()
                         && !c.session.info.temporary
                         && !self.projects.contains(&c.session.info.cwd)
                     {
