@@ -21,9 +21,9 @@ pub(crate) struct Visitor {
 
 #[derive(Clone)]
 pub struct RemoteWorkspace {
-    mount: Mount,
-    revision: u64,
-    connection: Transport,
+    pub(crate) mount: Mount,
+    pub(crate) revision: u64,
+    pub(crate) connection: Transport,
 }
 
 pub struct RemoteResume {

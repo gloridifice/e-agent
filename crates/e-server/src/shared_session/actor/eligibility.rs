@@ -2,7 +2,7 @@ use std::fmt;
 
 use e_runtime::{agent::AgentStatus, BackendId, Binding};
 
-use super::{Actor, LiveTranscript};
+use super::{Actor, LiveTranscript, SubmissionPhase};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Hold {
@@ -105,6 +105,53 @@ pub(super) struct Facts {
 }
 
 impl Actor {
+    pub(super) fn activity(&self) -> e_runtime::session_activity::Activity {
+        use e_runtime::{session_activity::Activity, shared_session::RecoveryState};
+        let facts = self.facts();
+        if facts.decision
+            || facts.child_decision
+            || self.workspace_trust.is_some()
+            || self.scheduler.awaiting_confirmation()
+        {
+            Activity::Blocked
+        } else if self.recovery_state() != RecoveryState::Ready {
+            Activity::Failed
+        } else if self.status == AgentStatus::Waiting {
+            Activity::Blocked
+        } else if self.scheduler.foreground.is_some()
+            || facts.starting
+            || facts.routing
+            || facts.compacting
+            || facts.record
+            || facts.control
+            || facts.interrupting
+            || !matches!(self.status, AgentStatus::Idle | AgentStatus::Error)
+        {
+            Activity::Working
+        } else if self.status == AgentStatus::Error
+            || self.scheduler.head().is_some_and(|s| {
+                matches!(
+                    s.phase,
+                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
+                )
+            })
+        {
+            Activity::Failed
+        } else if facts.queued {
+            Activity::Working
+        } else if facts.task_work {
+            Activity::Background
+        } else if self
+            .log
+            .as_ref()
+            .is_some_and(LiveTranscript::last_run_failed)
+        {
+            Activity::Failed
+        } else {
+            Activity::Idle
+        }
+    }
+
     pub(super) fn facts(&self) -> Facts {
         Facts {
             backend: self.backend,

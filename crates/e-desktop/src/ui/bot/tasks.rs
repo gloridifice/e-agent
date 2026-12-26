@@ -10,10 +10,12 @@ pub(crate) struct BotFrame {
     snapshot: Rc<Snapshot>,
     index: Rc<e_agent_store::offline::BotIndex>,
     sessions: HashMap<String, Session>,
+    targets: e_client::activity::View,
 }
 
 struct Session {
     status: Status,
+    elapsed: Option<u64>,
     draft: bool,
     directory: Option<Arc<Directory>>,
     route: Route,
@@ -26,9 +28,16 @@ impl Desktop {
         let sessions = self
             .chats
             .values()
-            .filter(|chat| chat.remote.is_none() && (chat.session.connected || self.demo))
+            .filter(|chat| {
+                chat.remote.is_none()
+                    && (chat.session.connected
+                        || self.demo
+                        || chat.session.connection_error.is_some()
+                        || self.activity.get(None, &chat.session.info.id).is_some())
+            })
             .map(|chat| {
                 let peer = &chat.session;
+                let (status, elapsed) = self.row_status(chat);
                 let directory = if chat.can_interrupt() && !peer.stopping && peer.waiting.is_empty()
                 {
                     peer.directory.clone()
@@ -38,7 +47,8 @@ impl Desktop {
                 (
                     peer.info.id.clone(),
                     Session {
-                        status: peer.status,
+                        status,
+                        elapsed,
                         draft: drafted(chat, cx),
                         directory,
                         route: peer.info.route.clone(),
@@ -51,6 +61,7 @@ impl Desktop {
             profile,
             activity: Activity::new(&self.chats[&k], &self.bots),
             snapshot: self.bots.clone(),
+            targets: self.activity.clone(),
             index: self.bot_ui.index.clone(),
             sessions,
         })
@@ -149,7 +160,28 @@ impl BotFrame {
     ) -> impl IntoElement {
         let c = crate::theme::colors(cx);
         let peer = self.sessions.get(&link.target);
-        let state = self.state(&link.target);
+        let (state, elapsed) = if let Some(peer) = peer {
+            (peer.status, peer.elapsed)
+        } else if let Some(live) = self.targets.get(None, &link.target) {
+            (live.status(), live.working_seconds())
+        } else {
+            // A saved running assignment is not evidence that its actor still exists.
+            let failed = self
+                .index
+                .last_failed
+                .get(&link.target)
+                .copied()
+                .unwrap_or_else(|| {
+                    self.snapshot
+                        .tasks
+                        .iter()
+                        .find(|t| t.target == link.target && t.owner == self.profile.id)
+                        .is_some_and(|t| {
+                            matches!(t.state, TaskState::Failed | TaskState::Uncertain)
+                        })
+                });
+            (if failed { Status::Failed } else { Status::Idle }, None)
+        };
         let route = peer
             .map(|p| &p.route)
             .filter(|r| r.model.is_some())
@@ -209,6 +241,16 @@ impl BotFrame {
                             .child(div().min_w_0().truncate().child(folder)),
                     ),
             )
+            .when_some(elapsed, |row, seconds| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font(mono_font(cx))
+                        .text_size(mono(cx, 11.))
+                        .text_color(rgb(c.text_muted))
+                        .child(elapsed_label(seconds)),
+                )
+            })
             .child(status(
                 ("bot-target", token),
                 state,

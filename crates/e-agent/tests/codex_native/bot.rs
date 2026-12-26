@@ -547,6 +547,34 @@ async fn dispatch(client: &mut Connection, owner: &str, target: &str) -> u64 {
     }
 }
 
+async fn expect_activity(
+    endpoint: &Endpoint,
+    bot: &str,
+    target: &str,
+    state: e_runtime::session_activity::Activity,
+) {
+    let mut reader = endpoint.connect().await.unwrap();
+    reader.send(&ClientMessage::WatchActivity).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame = reader
+                .recv::<e_runtime::session_activity::Frame>()
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(frame.valid_for(&[]));
+            assert!(frame.changes.iter().all(|(key, _)| key.conversation != bot));
+            if frame.changes.iter().any(|(key, sample)| {
+                key.conversation == target && sample.as_ref().is_some_and(|s| s.state == state)
+            }) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("missing ordinary target activity");
+}
+
 async fn catalog_target(endpoint: &Endpoint, id: &str) -> e_runtime::bot::Target {
     use e_runtime::local_catalog;
     let mut client = endpoint.connect().await.unwrap();
@@ -885,6 +913,7 @@ pub(super) async fn run() {
     );
     let current = catalog_target(&endpoint, target).await;
     assert_eq!(current.activity, e_runtime::bot::Activity::Working);
+    expect_activity(&endpoint, &id, target, current.activity).await;
     assert_eq!(current.stop.unwrap().task, next["task_id"]);
     assert!(!bot(15, json!({"operation":"stop","task_id":task["task_id"]})).0);
     assert!(
@@ -972,6 +1001,13 @@ pub(super) async fn run() {
     fs::write(cwd.join("review-queued"), []).unwrap();
     fs::write(cwd.join("release-2"), []).unwrap();
     admitted(&mut client).await;
+    expect_activity(
+        &endpoint,
+        &id,
+        failed["conversation"].as_str().unwrap(),
+        e_runtime::session_activity::Activity::Failed,
+    )
+    .await;
     let mut manual = launch;
     manual["prompt"] = json!("wait for review");
     let (ok, active) = bot(30, manual.clone());
@@ -1146,6 +1182,7 @@ pub(super) async fn run() {
     wait_running(&bridge, 35, &direct).await;
     let user = catalog_target(&endpoint, direct_id).await;
     assert_eq!(user.activity, e_runtime::bot::Activity::Working);
+    expect_activity(&endpoint, &id, direct_id, user.activity).await;
     assert!(user.stop.is_none());
     request(
         &mut ordinary,

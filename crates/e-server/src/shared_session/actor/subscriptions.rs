@@ -116,6 +116,10 @@ impl SubscriptionSet {
         }
     }
 
+    pub(super) fn stream(&self) -> &str {
+        &self.stream
+    }
+
     pub(super) fn can_retire(&self) -> bool {
         self.peers.is_empty() && self.reservation.is_none()
     }

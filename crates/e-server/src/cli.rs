@@ -8,7 +8,8 @@ use tokio::task::JoinSet;
 use crate::{shared_session::Service, storage::Store};
 
 // Allow outbound owners, subscriptions and short-lived stream requests in addition to local sessions.
-const MAX_CLIENTS: usize = if cfg!(feature = "lan") { 128 } else { 32 };
+const MAX_CLIENTS: usize =
+    crate::shared_session::ACTIVITY_CONNECTIONS + if cfg!(feature = "lan") { 128 } else { 32 };
 const USAGE: &str = "Usage: e-server --state-dir <absolute path> [--update-probe]";
 
 #[tokio::main(flavor = "current_thread")]

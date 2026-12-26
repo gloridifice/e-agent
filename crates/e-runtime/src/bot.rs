@@ -5,6 +5,8 @@ use crate::shared_session::Route;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+// Shared session enums reference SessionLink and Stop even in visitor-only builds.
+#[cfg(feature = "local")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
@@ -16,6 +18,7 @@ pub enum Shape {
     Star,
 }
 
+#[cfg(feature = "local")]
 impl Shape {
     pub const ALL: [Self; 5] = [
         Self::Bloom,
@@ -26,6 +29,7 @@ impl Shape {
     ];
 }
 
+#[cfg(feature = "local")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tone {
@@ -40,6 +44,7 @@ pub enum Tone {
     Text,
 }
 
+#[cfg(feature = "local")]
 impl Tone {
     pub const ALL: [Self; 8] = [
         Self::Accent,
@@ -54,6 +59,7 @@ impl Tone {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(feature = "local")]
 pub struct Profile {
     /// The coordinator's persistent e conversation ID.
     pub id: String,
@@ -66,6 +72,7 @@ pub struct Profile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(feature = "local")]
 pub struct Fact {
     pub id: String,
     pub text: String,
@@ -74,6 +81,7 @@ pub struct Fact {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(feature = "local")]
 pub struct Choice {
     pub route: Route,
     pub note: String,
@@ -82,6 +90,7 @@ pub struct Choice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg(feature = "local")]
 pub enum TaskState {
     Running,
     Completed,
@@ -91,6 +100,7 @@ pub enum TaskState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(feature = "local")]
 pub struct Task {
     pub id: String,
     pub owner: String,
@@ -121,6 +131,7 @@ pub struct SessionLink {
     pub route: Route,
 }
 
+#[cfg(feature = "local")]
 impl From<&Task> for SessionLink {
     fn from(task: &Task) -> Self {
         Self {
@@ -141,22 +152,18 @@ pub struct Stop {
     pub dispatch: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Activity {
-    Idle,
-    Working,
-    Blocked,
-    Background,
-    Failed,
-}
+#[cfg(feature = "local")]
+pub use crate::session_activity::Activity;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(feature = "local")]
 pub struct Target {
     pub activity: Activity,
     pub stop: Option<Stop>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(feature = "local")]
 pub struct Snapshot {
     pub profiles: Vec<Profile>,
     pub routes: Vec<Choice>,
@@ -170,6 +177,7 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(feature = "local")]
 pub enum Request {
     List,
     Get {
@@ -211,6 +219,7 @@ pub enum Request {
     },
 }
 
+#[cfg(feature = "local")]
 impl Request {
     pub fn is_edit(&self) -> bool {
         !matches!(self, Self::List | Self::Get { .. } | Self::Recall { .. })

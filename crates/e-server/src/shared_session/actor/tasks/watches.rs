@@ -248,7 +248,10 @@ impl Actor {
                 .refresh_results(self.lease.as_ref().unwrap(), &parent)
                 .await?;
         }
-        if !self.tasks.has_callback_work() {
+        if self.tasks.callbacks_paused
+            && !self.tasks.has_callback_work()
+            && !self.bot_has_work().await?
+        {
             self.set_callbacks_paused(false)?;
         }
         self.broadcast(Update::CallbackDiscarded(vec![removed.task]))

@@ -1,6 +1,8 @@
 //! Host selection and subscription lifetime, independent of the UI and server storage.
 #![forbid(unsafe_code)]
 
+#[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+pub mod activity;
 pub mod conversation;
 pub mod devices;
 pub mod directory;

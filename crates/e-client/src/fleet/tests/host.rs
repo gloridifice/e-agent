@@ -158,6 +158,14 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     assert!(matches!(visitors.next().await, Event::Changed));
     let mounted = visitors.workspace(&key).context("mount missing")?;
     let workspace = mounted.borrow().clone().unwrap();
+    let (mut monitor, mut activity) = crate::activity::Monitor::new();
+    monitor.remote([workspace.clone()]);
+    timeout(
+        Duration::from_secs(6),
+        activity.wait_for(|view| view.ready(Some(&key))),
+    )
+    .await
+    .context("initial activity snapshot")??;
     let page = workspace.conversations(None).await?;
     #[cfg(target_os = "macos")]
     {
@@ -194,6 +202,10 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
         .context("missing host Pi route")?;
     let (creator, initial) = workspace.attach(None, route.clone()).await?;
     assert!(initial.control.controller);
+    assert!(activity
+        .borrow()
+        .get(Some(&key), &initial.conversation)
+        .is_none());
     assert!(workspace
         .resource(&creator, Occurrence::History(1), ResourceKind::Preview)
         .await
@@ -263,25 +275,42 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     visitors.command(VisitorCommand::Remove(key.clone()))?;
     visitors.command(VisitorCommand::Attach(key.clone()))?;
     assert!(!workspace.live());
+    assert!(!activity.borrow().ready(Some(&key)));
     for _ in 0..2 {
         assert!(matches!(visitors.next().await, Event::Changed));
     }
     let replacement = visitors.workspace(&key).unwrap().borrow().clone().unwrap();
     assert!(replacement.live());
+    monitor.remote([replacement.clone()]);
+    timeout(
+        Duration::from_secs(6),
+        activity.wait_for(|view| view.ready(Some(&key))),
+    )
+    .await
+    .context("remounted activity snapshot")??;
     assert!(replacement.resume(&checkpoint).await.is_err());
     assert!(workspace.conversations(None).await.is_err());
+    monitor.remote([]);
     visitors.shutdown().await;
-    if let Some(service) = service {
-        service.close().await;
-    }
+    // The visiting service must forward Disconnect before its handlers are aborted.
     wait(&mut manager, |s| {
         s.incoming.is_empty() && !s.trusted.is_empty()
     })
     .await?;
+    if let Some(service) = service {
+        service.close().await;
+    }
     let (mut visitors, service) = adapter.open(&guest).await?;
     assert!(matches!(visitors.next().await, Event::Changed));
     assert!(matches!(visitors.next().await, Event::Changed));
     let returned = visitors.workspace(&key).unwrap().borrow().clone().unwrap();
+    monitor.remote([returned.clone()]);
+    timeout(
+        Duration::from_secs(6),
+        activity.wait_for(|view| view.ready(Some(&key))),
+    )
+    .await
+    .context("reconnected activity snapshot")??;
     let status = wait(&mut manager, |s| !s.incoming.is_empty()).await?;
     manager
         .send(&HostCommand::Revoke {
@@ -290,6 +319,8 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
         .await?;
     assert!(matches!(visitors.next().await, Event::Changed));
     assert!(!returned.live());
+    assert!(!activity.borrow().ready(Some(&key)));
+    monitor.remote([]);
     visitors.command(VisitorCommand::Retry(key.server))?;
     assert!(matches!(visitors.next().await, Event::Failed));
     visitors.shutdown().await;

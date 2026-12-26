@@ -306,35 +306,14 @@ impl Actor {
         let _ = control.reply.send(result);
     }
 
-    pub(in crate::shared_session::actor) fn target_activity(
+    pub(in crate::shared_session::actor) fn assignment_target(
         &self,
+        activity: e_runtime::session_activity::Activity,
     ) -> Option<e_runtime::bot::Target> {
-        use e_runtime::bot::{Activity, Stop, Target};
+        use e_runtime::bot::{Stop, Target};
         if !self.assigned_target {
             return None;
         }
-        let activity = if self.approval.is_some()
-            || self.question.is_some()
-            || self.review.is_some()
-            || self.history_access.reviewing()
-            || !self.tasks.decisions.is_empty()
-            || self.status == AgentStatus::Waiting
-        {
-            Activity::Blocked
-        } else if self.status == AgentStatus::Error
-            || self.recovery_state() != e_runtime::shared_session::RecoveryState::Ready
-        {
-            Activity::Failed
-        } else if self.scheduler.foreground.is_some()
-            || !self.scheduler.is_empty()
-            || self.status != AgentStatus::Idle
-        {
-            Activity::Working
-        } else if self.tasks.real_work() {
-            Activity::Background
-        } else {
-            Activity::Idle
-        };
         let stop = self
             .assignment
             .as_ref()

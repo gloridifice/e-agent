@@ -29,6 +29,184 @@ fn private_root() -> Result<tempfile::TempDir> {
 }
 
 #[tokio::test]
+async fn activity_stream_requires_current_mount_and_only_exposes_live_members() -> Result<()> {
+    use crate::shared_session::activity::Publisher;
+    use e_runtime::{
+        lan::visit::Transport,
+        session_activity::{Activity, Mount},
+    };
+    let root = private_root()?;
+    let guest_root = private_root()?;
+    let host = Identity::load_or_create(root.path())?;
+    let guest = Identity::load_or_create(guest_root.path())?;
+    let listener = host.listen("127.0.0.1:0".parse()?)?;
+    let addr = listener.local_addr()?;
+    let (server, client) = tokio::join!(
+        async { listener.accept().await.unwrap().await },
+        guest.connect(addr, host.fingerprint())
+    );
+    let server = server?;
+    let client = client?;
+    let state = root.path().join("state");
+    let store = Store::open(Some(state.clone())).await?;
+    let path = root.path().join("project");
+    std::fs::create_dir(&path)?;
+    let id = ConversationId::random()?;
+    let _lease = store
+        .create(id.clone(), path.clone(), "not for publication".into())
+        .await?;
+    let catalog = HostCatalog::open(Some(state), root.path().join("config.toml")).await?;
+    let workspace = catalog.register(path.clone()).await?;
+    let sibling_path = root.path().join("sibling");
+    std::fs::create_dir(&sibling_path)?;
+    let sibling = catalog.register(sibling_path).await?;
+    let service = Service::new(store);
+    let link = Link::new(service.clone(), catalog.clone(), "visitor")?;
+    let serving = link.clone();
+    let handler = tokio::spawn(async move { serving.run(&server).await });
+    let transport = Transport::from(&client);
+    let mounts = [Mount {
+        workspace: workspace.clone(),
+        revision: 0,
+    }];
+    let wait = Duration::from_secs(3);
+    let mut unmounted = transport.activity(&mounts).await?;
+    assert!(timeout(wait, unmounted.next()).await?.is_err());
+    assert!(matches!(
+        call(
+            &client,
+            Request::Mount {
+                workspace: workspace.clone(),
+                revision: 0
+            }
+        )
+        .await?,
+        Reply::Ok
+    ));
+    let publisher = |session| -> Result<Publisher> {
+        Ok(Publisher::new(
+            service.0.activity.clone(),
+            session,
+            ConversationId::random()?.as_str().into(),
+        ))
+    };
+    let mut private = publisher(ConversationId::random()?)?;
+    private.publish(&path, false, Activity::Working);
+    let mut foreign = publisher(ConversationId::random()?)?;
+    foreign.publish(root.path(), true, Activity::Working);
+    let mut original = publisher(id.clone())?;
+    original.publish(&path, true, Activity::Background);
+    let mut stream = transport.activity(&mounts).await?;
+    let snapshot = timeout(wait, stream.next()).await??;
+    assert_eq!(snapshot.sequence, 0);
+    assert!(snapshot.valid_for(&mounts));
+    assert!(!serde_json::to_string(&snapshot)?.contains("not for publication"));
+    let [(key, Some(sample))] = snapshot.changes.as_slice() else {
+        anyhow::bail!("expected only the mounted session")
+    };
+    assert_eq!(key.conversation, id.as_str());
+    assert_eq!(sample.state, Activity::Background);
+    assert!(service.0.sessions.lock().unwrap().entries.is_empty());
+    original.publish(&path, true, Activity::Background);
+    let mut replacement = publisher(id.clone())?;
+    replacement.publish(&path, true, Activity::Background);
+    drop(original);
+    let change = timeout(wait, stream.next()).await??;
+    assert_eq!(change.sequence, 1);
+    assert!(
+        matches!(change.changes.as_slice(), [(k, Some(next))] if k == key && next.stream != sample.stream)
+    );
+    replacement.publish(&path, true, Activity::Failed);
+    assert!(matches!(
+        call(
+            &client,
+            Request::Mount {
+                workspace: sibling.clone(),
+                revision: 0
+            }
+        )
+        .await?,
+        Reply::Ok
+    ));
+    // Hold the replacement in membership validation as a sibling retires.
+    let mut opened = None;
+    let directory = link.request(Request::Directory);
+    tokio::pin!(directory);
+    crate::host_catalog::tests::while_catalog_busy(&catalog, &workspace, async {
+        assert!(futures_util::poll!(&mut directory).is_pending());
+        let mut reader = transport.activity(&mounts).await?;
+        assert!(timeout(Duration::from_millis(100), reader.next())
+            .await
+            .is_err());
+        assert!(matches!(
+            call(
+                &client,
+                Request::Unmount {
+                    workspace: sibling.clone(),
+                    revision: 0
+                }
+            )
+            .await?,
+            Reply::Unmounted { revision: 1 }
+        ));
+        opened = Some(reader);
+        Ok(())
+    })
+    .await?;
+    assert!(
+        matches!(directory.await?, Reply::Directory(rows) if rows.iter().any(|row| row.workspace.id == sibling && row.revision == 1))
+    );
+    let mut resumed = opened.unwrap();
+    let snapshot = timeout(wait, resumed.next()).await??;
+    assert_eq!(snapshot.sequence, 0);
+    assert!(
+        matches!(snapshot.changes.as_slice(), [(k, Some(next))] if k == key && next.state == Activity::Failed)
+    );
+    // The request can arrive before the previous reader's STOP_SENDING.
+    let mut next = transport.activity(&mounts).await?;
+    assert!(timeout(Duration::from_millis(100), next.next())
+        .await
+        .is_err());
+    drop(stream);
+    let snapshot = timeout(wait, next.next()).await??;
+    assert_eq!(snapshot.sequence, 0);
+    assert!(
+        matches!(snapshot.changes.as_slice(), [(k, Some(next))] if k == key && next.state == Activity::Failed)
+    );
+    drop(next);
+    assert!(matches!(
+        call(
+            &client,
+            Request::Unmount {
+                workspace: workspace.clone(),
+                revision: 0
+            }
+        )
+        .await?,
+        Reply::Unmounted { revision: 1 }
+    ));
+    let removed = timeout(wait, resumed.next()).await??;
+    assert!(matches!(removed.changes.as_slice(), [(k, None)] if k == key));
+    assert!(matches!(
+        call(
+            &client,
+            Request::Mount {
+                workspace,
+                revision: 1
+            }
+        )
+        .await?,
+        Reply::Ok
+    ));
+    drop(resumed);
+    let mut stale = transport.activity(&mounts).await?;
+    assert!(timeout(wait, stale.next()).await?.is_err());
+    client.close(0u32.into(), b"done");
+    handler.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Result<()> {
     let root = private_root()?;
     let visitor = private_root()?;

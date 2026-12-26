@@ -365,6 +365,8 @@ impl Media {
 }
 
 pub enum Event {
+    Activity(tokio::sync::watch::Receiver<e_client::activity::View>),
+    Synchronized(Key, String),
     RemoteMedia(Key, Media),
     Devices(Box<e_client::devices::Devices>),
     RemoteList {

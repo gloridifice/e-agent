@@ -29,6 +29,7 @@ pub struct SessionState {
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) recoverable: bool,
     pub status: Status,
+    pub(super) synchronized: Option<String>,
     pub stopping: bool,
     pub recovery: e_runtime::shared_session::RecoveryState,
     pub force_end: Option<crate::port::EndFence>,
@@ -144,6 +145,7 @@ impl Chat {
                 recoverable: !info.id.is_empty(),
                 info,
                 status,
+                synchronized: None,
                 stopping: false,
                 recovery: Default::default(),
                 force_end: None,
@@ -351,6 +353,7 @@ impl SessionState {
         self.assignment_input = None;
         self.takeover = Takeover::Idle;
         self.connected = false;
+        self.synchronized = None;
         self.responding = false;
         self.model_progress = None;
         self.directory = None;

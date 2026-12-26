@@ -1,4 +1,5 @@
 //! Separate interactive and bulk streams on an admitted connection.
+pub mod activity;
 mod content;
 use crate::{
     host_catalog::{ConversationCursor, ConversationPage, Models, Workspace, WorkspaceId},
@@ -88,6 +89,7 @@ pub enum Incoming {
     Rpc(Request, Responder),
     Session(SessionStream),
     Content(Transfer),
+    Activity(Vec<crate::session_activity::Mount>, SendStream),
 }
 
 pub struct Responder(SendStream);
@@ -115,6 +117,7 @@ pub async fn incoming((send, mut recv): (SendStream, RecvStream)) -> Result<Inco
                     SessionStream::new(tokio::io::join(recv, send)).numbered(index),
                 ))
             }
+            activity::TAG => activity::accept(send, recv).await,
             content::CONTENT => Ok(Incoming::Content(Transfer::receive(send, recv).await?)),
             _ => bail!("unknown visitor stream"),
         }

@@ -201,6 +201,24 @@ async fn bot_request(
     Ok(())
 }
 
+async fn before_list(
+    activity: &mut tokio::sync::watch::Receiver<e_client::activity::View>,
+    workspace: Option<&e_client::directory::WorkspaceKey>,
+    out: &Sender<Event>,
+) -> Result<()> {
+    // A missing observer must not prevent offline history from opening.
+    if !activity.borrow().ready(workspace) {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(800),
+            activity.wait_for(|v| v.ready(workspace)),
+        )
+        .await;
+    }
+    activity.borrow_and_update();
+    out.send(Event::Activity(activity.clone())).await?;
+    Ok(())
+}
+
 async fn run(
     root: PathBuf,
     prefs: Preferences,
@@ -225,6 +243,7 @@ async fn run(
     let mut lists = JoinSet::new();
     let (changes, catalog_updates) = bounded(1);
     let mut start_watch = Some(changes);
+    let (mut activity, mut activity_updates) = e_client::activity::Monitor::new();
     let lan = crate::lan_enabled();
     let mut fleet = if lan {
         Fleet::open(host.clone()).await.ok()
@@ -244,16 +263,21 @@ async fn run(
         let command = tokio::select! {
             _ = out.closed() => break,
             Some(_) = lists.join_next(), if !lists.is_empty() => continue,
+            Ok(()) = activity_updates.changed() => {
+                out.send(Event::Activity(activity_updates.clone())).await?;
+                continue;
+            }
             Ok(()) = catalog_updates.recv() => {
                 let rows = catalog::recent(&inspection).await;
                 bot_request(&inspection, &host, e_runtime::bot::Request::List, &out).await?;
                 if let Ok(rows) = rows {
+                    before_list(&mut activity_updates, None, &out).await?;
                     out.send(Event::Sessions(rows)).await?;
                 }
                 continue;
             }
             Some(event) = async { Some(fleet.as_mut()?.next().await) }, if fleet.is_some() => {
-                remote::publish(fleet.as_ref().map(Fleet::view), event, &out).await?;
+                remote::publish(remote::track(fleet.as_ref(), &mut activity), event, &out).await?;
                 continue;
             }
             command = inbox.recv() => match command { Ok(command) => command, Err(_) => break },
@@ -582,7 +606,7 @@ async fn run(
                 } else {
                     fleet::Event::Failed
                 };
-                remote::publish(fleet.as_ref().map(Fleet::view), event, &out).await?;
+                remote::publish(remote::track(fleet.as_ref(), &mut activity), event, &out).await?;
                 continue;
             }
             Command::RemoteBranch(workspace, mut reply) => {
@@ -611,6 +635,7 @@ async fn run(
                 {
                     lists.spawn(remote::list(
                         updates,
+                        activity_updates.clone(),
                         workspace,
                         cursor,
                         request,
@@ -637,13 +662,17 @@ async fn run(
             }
             Command::List => {
                 if let Some(changes) = start_watch.take() {
+                    activity.local(host.clone());
                     lists.spawn(catalog::follow(host.clone(), changes));
                 }
                 catalog.publish(&out).await?;
                 let rows = catalog::recent(&inspection).await;
                 bot_request(&inspection, &host, e_runtime::bot::Request::List, &out).await?;
                 match rows {
-                    Ok(rows) => out.send(Event::Sessions(rows)).await?,
+                    Ok(rows) => {
+                        before_list(&mut activity_updates, None, &out).await?;
+                        out.send(Event::Sessions(rows)).await?;
+                    }
                     Err(error) => {
                         if first_run {
                             out.send(Event::Sessions(vec![])).await?;
@@ -1282,6 +1311,7 @@ impl Client {
         }
         let mut batch = 0;
         let mut since = Instant::now();
+        let mut synchronized = false;
         let mut input_generation = None;
         let mut assignment_input = None;
         loop {
@@ -1303,6 +1333,12 @@ impl Client {
                 };
             }
             self.publish_state().await?;
+            if !synchronized && let Some(stream) = subscription.synchronized_stream() {
+                self.out
+                    .send(Event::Synchronized(self.key, stream.to_owned()))
+                    .await?;
+                synchronized = true;
+            }
             if self.history_remaining > 0 && self.transcript.has_older && subscription.can_page() {
                 subscription.older().await?;
             }

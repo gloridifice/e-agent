@@ -77,6 +77,7 @@ pub struct Desktop {
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
+    pub(crate) activity: e_client::activity::View,
     pub(crate) bots: std::rc::Rc<e_runtime::bot::Snapshot>,
     pub(crate) bot_ui: crate::ui::BotUi,
     pub models: Vec<Route>,
@@ -449,6 +450,7 @@ impl Desktop {
             #[cfg(all(windows, target_arch = "x86_64"))]
             update: Default::default(),
             commands,
+            activity: Default::default(),
             bots: Default::default(),
             bot_ui: Default::default(),
             models: vec![],
@@ -1599,6 +1601,37 @@ impl Desktop {
         }
         false
     }
+    /// Presentation only. Never feed this back into the composer, controls or unread logic.
+    pub(crate) fn row_status(&self, chat: &Chat) -> (Status, Option<u64>) {
+        let session = &chat.session;
+        let live = self.activity.get(chat.remote.as_ref(), &session.info.id);
+        if !self.demo
+            && session.connection_error.is_none()
+            && (!session.connected || session.synchronized.is_none())
+        {
+            if let Some(live) = live {
+                if live.status() == Status::Idle
+                    && matches!(session.status, Status::Unread | Status::Failed)
+                {
+                    return (session.status, None);
+                }
+                return (live.status(), live.working_seconds());
+            }
+            if !session.connected
+                && chat.remote.is_none()
+                && self.bot_ui.index.last_failed.get(&session.info.id) == Some(&true)
+            {
+                return (Status::Failed, None);
+            }
+        }
+        let elapsed = session.working_seconds().map(|seconds| {
+            live.filter(|v| session.synchronized.as_deref() == Some(v.stream()))
+                .and_then(|v| v.working_seconds())
+                .unwrap_or(seconds)
+        });
+        (session.status, elapsed)
+    }
+
     pub(crate) fn row_action(&self, k: Key) -> Option<RowAction> {
         let c = self.chats.get(&k)?;
         if let Some(ws) = &c.remote {
@@ -2180,6 +2213,12 @@ impl Desktop {
             }
             SetupScanFailed(token) => self.setup_scan(token, None, None),
             SetupSaved(result) => self.setup_saved(result, w, cx),
+            Activity(view) => self.activity = view.borrow().clone(),
+            Synchronized(k, stream) => {
+                if let Some(chat) = self.chats.get_mut(&k) {
+                    chat.session.synchronized = Some(stream);
+                }
+            }
             Devices(state) => {
                 self.update_devices(*state, cx);
                 let online = self

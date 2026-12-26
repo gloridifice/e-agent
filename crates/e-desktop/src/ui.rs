@@ -1226,7 +1226,8 @@ impl Desktop {
                     }
                     let c = &self.chats[&key];
                     let (session, over) = interactive(("session", key), w, cx);
-                    let ink = if c.session.status == Status::Unread {
+                    let (state, elapsed) = self.row_status(c);
+                    let ink = if state == Status::Unread {
                         colors.text
                     } else {
                         colors.text_secondary
@@ -1256,7 +1257,7 @@ impl Desktop {
                         w,
                         cx,
                     );
-                    let elapsed = c.session.working_seconds().filter(|_| badge.is_none());
+                    let elapsed = elapsed.filter(|_| badge.is_none());
                     let row_action = self.row_action(key);
                     let marked = self.reminded(c);
                     let show_reminder = over > 0.;
@@ -1359,14 +1360,8 @@ impl Desktop {
                     let leading = if marked {
                         sidebar::reminder_badge(cx).into_any_element()
                     } else {
-                        status(
-                            ("tree-status", key),
-                            c.session.status,
-                            drafted(c, cx),
-                            w,
-                            cx,
-                        )
-                        .into_any_element()
+                        status(("tree-status", key), state, drafted(c, cx), w, cx)
+                            .into_any_element()
                     };
                     let trailing = row()
                         .h_full()
@@ -1537,7 +1532,7 @@ impl Desktop {
                 } else if let Some(chat) = self.chats.get(&k) {
                     status(
                         ("tab-status", k),
-                        chat.session.status,
+                        self.row_status(chat).0,
                         drafted(chat, cx),
                         w,
                         cx,
@@ -1789,8 +1784,12 @@ impl Render for Desktop {
                 .children
                 .iter()
                 .any(|child| !child.task.returning())
-                || (c.session.status.session_working()
-                    && (c.session.settled.is_none() || searching))
+                || ((c.session.settled.is_none() || searching)
+                    && self.row_status(c).0.session_working())
+        }) || self.bots.live.keys().any(|id| {
+            self.activity
+                .get(None, id)
+                .is_some_and(|v| v.state().timed())
         });
         if working && self.elapsed_tick.is_none() {
             let mut interval = Duration::from_secs(1);

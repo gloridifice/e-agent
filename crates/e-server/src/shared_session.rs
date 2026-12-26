@@ -22,6 +22,7 @@ use tokio::{
 use crate::storage::{ConversationId, Store};
 
 mod activation;
+mod activity;
 mod actor;
 mod antigravity;
 mod catalog;
@@ -80,7 +81,14 @@ pub(crate) struct RemoteHold {
 }
 
 const HISTORY_REVIEW_PREFIX: &str = "e-history-once-";
-const SESSION_LIMIT: usize = 32;
+const SESSION_LIMIT: usize = e_runtime::session_activity::MAX_ACTORS;
+pub(crate) const ACTIVITY_CONNECTIONS: usize = {
+    #[cfg(feature = "lan")]
+    let proxy = outgoing::ACTIVITY_READERS;
+    #[cfg(not(feature = "lan"))]
+    let proxy = 0;
+    activity::LOCAL_READERS + proxy
+};
 const QUEUE: usize = 32;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -98,6 +106,7 @@ struct Registry {
     store: Store,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
+    activity: Arc<activity::Hub>,
     presence_changed: watch::Sender<()>,
     catalog_changed: watch::Sender<()>,
 }
@@ -372,6 +381,7 @@ impl Service {
             store,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
+            activity: Default::default(),
             presence_changed: watch::channel(()).0,
             catalog_changed: watch::channel(()).0,
         }))
@@ -608,6 +618,10 @@ impl Service {
                     .map_err(io::Error::other)?
                     .map_err(|e| e.to_string());
                 return timeout(WRITE_TIMEOUT, connection.send(&value)).await?;
+            }
+            Some(ClientMessage::WatchActivity) => {
+                let _observer = lifecycle.observe(pid).ok_or_else(closed_service)?;
+                return self.0.activity.watch(connection).await;
             }
             Some(ClientMessage::WatchCatalog) => {
                 let _observer = lifecycle.observe(pid).ok_or_else(closed_service)?;

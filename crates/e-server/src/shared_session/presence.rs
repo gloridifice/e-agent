@@ -80,11 +80,17 @@ pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
 
 impl Publisher {
     pub(super) fn publish_target(&self, target: Option<e_runtime::bot::Target>) -> bool {
+        // Only membership and assignment fences invalidate the private Bot catalog.
+        let mut invalidate = false;
         self.target.send_if_modified(|old| {
-            let changed = *old != target;
+            if *old == target {
+                return false;
+            }
+            invalidate = old.as_ref().map(|t| &t.stop) != target.as_ref().map(|t| &t.stop);
             *old = target;
-            changed
-        })
+            true
+        });
+        invalidate
     }
 
     pub(super) async fn observation_requested(&self) {
