@@ -68,7 +68,7 @@ pub(super) fn selection_pane(
 mod pane;
 mod panels;
 pub(crate) mod questions;
-mod queue;
+pub(super) mod queue;
 mod scrollbar;
 pub(super) use scrollbar::ThumbDrag;
 pub(super) fn preview_title() -> &'static str {
@@ -1149,6 +1149,8 @@ impl ChatFrame {
                 .children(
                     deck.bot
                         .as_ref()
+                        // The sidebar also counts assignments running in other sessions.
+                        .filter(|_| c.session.status == Status::Working)
                         .and_then(|bot| bot.tail(k, w, cx))
                         .map(|badge| badge.mt(px(24.)).h(px(20.))),
                 )

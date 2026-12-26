@@ -11,6 +11,7 @@ use gpui::{
 };
 use yummy_gpui::kit;
 
+mod bot_receipts;
 mod completion;
 mod images;
 #[cfg(target_os = "macos")]

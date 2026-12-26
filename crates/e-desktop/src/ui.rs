@@ -56,7 +56,7 @@ pub(crate) use completion::Completion;
 pub(crate) use composer::{InputHistory, activity::ComposerActivity};
 mod commands;
 mod conversation;
-pub(crate) use conversation::questions::QuestionPanel;
+pub(crate) use conversation::{questions::QuestionPanel, queue::steering_bubble};
 mod devices;
 pub(crate) use devices::DeviceState;
 mod dictation;

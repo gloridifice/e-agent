@@ -124,19 +124,21 @@ pub(super) enum Origin {
     Local {
         models: Sender<Models>,
         snapshots: Arc<std::path::Path>,
+        bot: bool,
     },
     Visitor(RemoteWorkspace),
 }
 
 pub(super) enum Source<'a> {
-    Local(&'a LocalHost, Sender<Models>),
+    Local(&'a LocalHost, Sender<Models>, bool),
     Visitor(WorkspaceUpdates),
 }
 
 impl Source<'_> {
     pub(super) fn origin(&self) -> Result<Origin> {
         match self {
-            Self::Local(host, models) => Ok(Origin::Local {
+            Self::Local(host, models, bot) => Ok(Origin::Local {
+                bot: *bot,
                 models: models.clone(),
                 snapshots: host.state_dir().into(),
             }),
@@ -152,7 +154,7 @@ impl Source<'_> {
         point: ResumePoint,
     ) -> Result<(SessionClient, Attachment)> {
         match (self, previous) {
-            (Self::Local(host, _), _) => Ok(host.resume(&point).await?),
+            (Self::Local(host, ..), _) => Ok(host.resume(&point).await?),
             (Self::Visitor(changes), Origin::Visitor(mount)) => {
                 let saved = mount.checkpoint(point);
                 let current = changes

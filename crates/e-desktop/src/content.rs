@@ -709,25 +709,37 @@ pub fn transcript(
                             }),
                         )
                     });
-                let mut line = h_flex().justify_end().child(bubble.child(surface));
-                if let Some((target, label, opacity)) = &frame.read_time
-                    && *target == token
-                    && matches!(item, Item::User(_))
+                let receipt = |label: SharedString, opacity: f32| {
+                    div()
+                        .absolute()
+                        .top(relative(1.))
+                        .mt(px(4.))
+                        .right_0()
+                        .text_size(type_size(11.))
+                        .line_height(type_size(15.))
+                        .text_color(rgb(colors.text_secondary))
+                        .opacity(0.72 * opacity)
+                        .child(label)
+                };
+                let bubble = bubble.child(surface);
+                if deck.bot.is_some()
+                    && let Some(id) = chat.transcript.steering(i)
                 {
-                    line = line.relative().child(
-                        div()
-                            .absolute()
-                            .top(relative(1.))
-                            .mt(px(4.))
-                            .right_0()
-                            .text_size(type_size(11.))
-                            .line_height(type_size(15.))
-                            .text_color(rgb(colors.text_secondary))
-                            .opacity(0.72 * opacity)
-                            .child(label.clone()),
+                    stack = stack.child(
+                        crate::ui::steering_bubble(key, chat, id, bubble, window, cx)
+                            .relative()
+                            .child(receipt("未读".into(), 1.)),
                     );
+                } else {
+                    let mut line = h_flex().justify_end().child(bubble);
+                    if let Some((target, label, opacity)) = &frame.read_time
+                        && *target == token
+                        && matches!(item, Item::User(_))
+                    {
+                        line = line.relative().child(receipt(label.clone(), *opacity));
+                    }
+                    stack = stack.child(line);
                 }
-                stack = stack.child(line);
                 if let Item::Btw(exchange) = item {
                     let mut reply = v_flex()
                         .min_w_0()

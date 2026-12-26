@@ -91,6 +91,7 @@ pub struct Composer {
 pub struct Transcript {
     pub items: Vec<Item>,
     pub index: Index,
+    pub inline: Option<crate::port::transcript::InlineSubmissions>,
     pub rows: Vec<crate::content::Row>,
     pub(super) markdown: OnceCell<crate::content::MarkdownWorkspace>,
     pub(super) expanded: HashSet<usize>,
@@ -475,10 +476,25 @@ impl Motion {
 }
 
 impl Transcript {
-    pub(super) fn apply(&mut self, batch: crate::port::transcript::Batch) -> Applied {
+    pub fn submission(&self, index: usize) -> Option<u64> {
+        match &self.index.stamp(index)?.key {
+            e_runtime::transcript_key::RowKey::Submission { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub fn steering(&self, index: usize) -> Option<u64> {
+        let inline = self.inline.as_ref()?;
+        self.submission(index)
+            .filter(|id| inline.steering.contains(id))
+    }
+
+    pub(super) fn apply(&mut self, mut batch: crate::port::transcript::Batch) -> Applied {
         let older = batch.older;
+        let inline = batch.inline.take();
         let result = self.index.apply(&mut self.items, batch);
         if let Applied::Changed { last_answer, .. } = &result {
+            self.inline = inline;
             self.expanded_failures.retain(|&token| {
                 self.index
                     .resolve(token)
@@ -495,6 +511,7 @@ impl Transcript {
     }
 
     pub(super) fn disconnected(&mut self) {
+        self.inline = None;
         self.timing_tools = false;
         for item in &mut self.items {
             if let Item::Tool { timing, .. } | Item::Thinking(crate::port::Thought { timing, .. }) =

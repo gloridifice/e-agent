@@ -54,6 +54,7 @@ async fn session_trace_v1() -> Result<()> {
         &rx,
         &out,
         models,
+        false,
     );
     let client = async {
         let send = |text: &str| {
@@ -236,6 +237,7 @@ async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<
             &rx,
             &out,
             models,
+            false,
         )
         .await
     });
@@ -335,6 +337,7 @@ async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
     };
     let attach = |key| Command::Attach {
         key,
+        bot: false,
         cwd: Default::default(),
         route: route.clone(),
         existing: Some("demo-gallery".into()),
@@ -641,6 +644,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
     commands
         .send(Command::Attach {
             key: 1,
+            bot: false,
             cwd: info.cwd.clone(),
             route,
             existing: Some(info.id.clone()),
@@ -729,6 +733,7 @@ async fn workspace_bot_opens_by_saved_id_outside_the_ordinary_picker() -> Result
     commands
         .send(Command::Attach {
             key: 7,
+            bot: true,
             cwd: profile.root.clone(),
             existing: Some(profile.id.clone()),
             route: Route {
@@ -961,6 +966,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         commands
             .send(Command::Attach {
                 key,
+                bot: false,
                 existing: Some(rows[0].id.clone()),
                 cwd: PathBuf::new(),
                 route: rows[0].route.clone(),
@@ -1070,7 +1076,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&local_host(endpoint), target, 1, &rx, &out, models).await
+        subscribe(&local_host(endpoint), target, 1, &rx, &out, models, false).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(
@@ -1625,7 +1631,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&local_host(endpoint), target, 1, &rx, &out, models).await
+        subscribe(&local_host(endpoint), target, 1, &rx, &out, models, false).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(

@@ -23,7 +23,7 @@ use e_runtime::{
 use super::{
     status::{Phase, Status},
     tool,
-    transcript::{Batch, Publisher},
+    transcript::{Batch, InlineSubmissions, Publisher},
     ActivityTiming, Answer, Item, Presentation, Queued, Section, Snapshot, Thought, ToolDetail,
     TranscriptOrigin,
 };
@@ -85,6 +85,7 @@ pub struct Transcript {
     published_bytes: usize,
     pending_append: Option<(usize, usize)>,
     pub queue: Vec<Submission>,
+    inline: Option<InlineSubmissions>,
     scope: Scope,
     rows: VecDeque<Row>,
     publisher: Publisher,
@@ -197,6 +198,13 @@ impl Transcript {
         }
     }
 
+    /// Opt a local Desktop Bot into provisional rows and ordered echo tracking.
+    pub fn enable_inline_steering(&mut self) {
+        if !self.remote {
+            self.inline.get_or_insert_default();
+        }
+    }
+
     fn qualified(&self, id: &Id) -> Option<RowKey> {
         match id {
             Id::Stream(turn, step, reasoning) => self.scope.assistant(*turn, *step, *reasoning),
@@ -215,6 +223,13 @@ impl Transcript {
     }
 
     fn push(&mut self, id: Id, item: Item, done: bool) {
+        if matches!(
+            item,
+            Item::Failure { .. } | Item::TurnOutcome(_) | Item::User(_)
+        ) && let Some(inline) = &mut self.inline
+        {
+            inline.unanswered_echo = None;
+        }
         let key = self.qualified(&id).unwrap_or_else(|| self.scope.local());
         self.rows
             .push_back(Row::new(key, if done { Id::Fixed } else { id }, item));
@@ -379,7 +394,7 @@ impl Transcript {
         let names = self.prepare();
         let origin = std::mem::replace(&mut self.origin, TranscriptOrigin::Live);
         let last = self.last_answer_index();
-        self.publisher.publish(
+        let mut batch = self.publisher.publish(
             view,
             self.cap
                 .iter()
@@ -394,7 +409,9 @@ impl Transcript {
             self.has_older,
             last,
             reset,
-        )
+        );
+        batch.inline = self.inline.clone();
+        batch
     }
 
     #[cfg(test)]
@@ -760,7 +777,14 @@ impl Transcript {
             let old = previous.iter().find(|row| row.entry.id == entry.id);
             // Enqueue broadcasts the new head before scheduling. Only Waiting or
             // native steering proves it needs a row; followers are already blocked.
-            if index == 0 && entry.phase == SubmissionPhase::Queued && old.is_none() {
+            if index == 0
+                && entry.phase == SubmissionPhase::Queued
+                && old.is_none()
+                && !self
+                    .inline
+                    .as_ref()
+                    .is_some_and(|s| s.steering.contains(&entry.id))
+            {
                 continue;
             }
             rows.push(Queued::project(entry, old));
@@ -789,7 +813,62 @@ impl Transcript {
         Some(text)
     }
 
+    fn retire_previews(&mut self, entries: &[Submission]) {
+        let Some(inline) = &mut self.inline else {
+            return;
+        };
+        for old in &self.queue {
+            if !inline.steering.contains(&old.id) || entries.iter().any(|e| e.id == old.id) {
+                continue;
+            }
+            // An ordinary fallback can leave the queue before its echo.
+            if old.display.is_some() && old.phase == SubmissionPhase::Dispatched {
+                continue;
+            }
+            inline.steering.retain(|id| *id != old.id);
+            self.rows
+                .retain(|row| row.correlation != Id::Submission(old.id));
+        }
+    }
+
+    fn preview_steering(&mut self, entry: &Submission, head: bool) {
+        use e_runtime::prompt_queue::PromptDelivery;
+        let Some(inline) = &mut self.inline else {
+            return;
+        };
+        if entry.delivery != PromptDelivery::Asap
+            || entry.record.is_some()
+            || (entry.display.is_some() && entry.phase != SubmissionPhase::Interrupting)
+            || matches!(
+                entry.phase,
+                SubmissionPhase::Failed | SubmissionPhase::Uncertain
+            )
+        {
+            return;
+        }
+        if !inline.steering.contains(&entry.id) {
+            // Idle Enter uses Asap too. Skip its transient enqueue.
+            if head
+                && entry.phase == SubmissionPhase::Queued
+                && !self.turn
+                && self.response == ResponsePhase::Idle
+            {
+                return;
+            }
+            inline.steering.push(entry.id);
+        }
+        let id = Id::Submission(entry.id);
+        if let Some(at) = self.locate(&id) {
+            if matches!(&self.rows[at].item, Item::User(text) if text != &entry.text) {
+                *self.rows[at].change() = Item::User(entry.text.clone());
+            }
+        } else {
+            self.push(id, Item::User(entry.text.clone()), false);
+        }
+    }
+
     pub fn submissions(&mut self, entries: Vec<Submission>) {
+        self.retire_previews(&entries);
         let tr = self.presentation.translate;
         if entries
             .first()
@@ -797,7 +876,8 @@ impl Transcript {
         {
             self.result = crate::conversation::Status::Idle;
         }
-        for entry in &entries {
+        for (index, entry) in entries.iter().enumerate() {
+            self.preview_steering(entry, index == 0);
             let Some(display) = &entry.display else {
                 continue;
             };
@@ -853,6 +933,12 @@ impl Transcript {
                     }
                 };
                 self.result = crate::conversation::Status::Failed;
+                if let Some(inline) = &mut self.inline {
+                    inline.steering.retain(|id| *id != entry.id);
+                    if let Some(at) = self.locate(&Id::Submission(entry.id)) {
+                        self.rows[at].correlation = Id::Fixed;
+                    }
+                }
                 self.put(Id::SubmissionFailure(entry.id), item, false);
             }
         }
@@ -881,7 +967,8 @@ impl Transcript {
             return self.append(record);
         };
         self.tool_failure = None;
-        if let Some(index) = self.locate(&id) {
+        let existing = self.locate(&id);
+        if let Some(index) = existing {
             if source_kind.as_deref() == Some("skill-invocation")
                 && let Item::Skill { original, .. } = self.rows[index].change()
             {
@@ -890,6 +977,27 @@ impl Transcript {
             }
         } else {
             self.push(id, Item::submitted(text), false);
+            self.dirty();
+        }
+        if let Some(inline) = &mut self.inline
+            && source_kind.as_deref() == Some("user")
+            && let Some(index) = existing
+            && self.rows[index].correlation == Id::Submission(submission)
+        {
+            // The row key survives settlement. A duplicate or replayed echo
+            // cannot restart a receipt once this correlation has closed.
+            self.rows[index].correlation = Id::Fixed;
+            inline.steering.retain(|id| *id != submission);
+            if !self.restoring
+                && !self.replaying
+                && self
+                    .rows
+                    .iter()
+                    .rposition(|r| matches!(r.item, Item::User(_)))
+                    == Some(index)
+            {
+                inline.unanswered_echo = Some(submission);
+            }
             self.dirty();
         }
     }
@@ -957,8 +1065,25 @@ impl Transcript {
             return;
         }
         let id = Id::Stream(turn, step, thinking);
+        // A completion or suffix of an answer already visible at entry is not
+        // the first text of a new reply. Preserve event order within a batch.
+        let existing = if !done || self.inline.is_some() {
+            self.locate(&id)
+        } else {
+            None
+        };
+        if !thinking
+            && let Some(inline) = &mut self.inline
+            && inline.unanswered_echo.is_some()
+            && !text.trim().is_empty()
+            && !existing.is_some_and(
+                |at| matches!(&self.rows[at].item, Item::Answer(a) if !a.text.trim().is_empty()),
+            )
+        {
+            inline.unanswered_echo = None;
+        }
         if !done
-            && let Some(index) = self.locate(&id)
+            && let Some(index) = existing
             && self.rows[index].correlation == id
             && let Item::Answer(Answer { text: body, .. })
             | Item::Thinking(Thought { text: body, .. }) = self.rows[index].change()

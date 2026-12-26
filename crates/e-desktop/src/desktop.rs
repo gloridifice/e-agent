@@ -1435,6 +1435,7 @@ impl Desktop {
         } else {
             Command::Attach {
                 key,
+                bot: self.bot_profile(key).is_some(),
                 cwd: s.cwd.clone(),
                 route,
                 existing,
@@ -2269,6 +2270,7 @@ impl Desktop {
                 {
                     c.composer.delivery_warning = Some(warning);
                     c.motion.flight = None;
+                    c.motion.read_time = None;
                 }
             }
             DecisionUnknown(k, warning) => {

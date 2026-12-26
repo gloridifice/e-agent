@@ -15,17 +15,26 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .gap(px(6.))
         .text_size(type_size(13.))
         .text_color(rgb(colors.text_secondary));
-    let shown = c.session.waiting.iter().map(|q| {
-        let entry = &q.entry;
-        (
-            entry.id,
+    let shown = c
+        .session
+        .waiting
+        .iter()
+        .filter(|q| {
+            !(c.transcript.inline.is_some()
+                && q.entry.delivery == PromptDelivery::Asap
+                && q.entry.record.is_none())
+        })
+        .map(|q| {
+            let entry = &q.entry;
             (
-                entry.delivery,
-                entry.agent_transition.then_some(entry.route.backend),
-                q.preview.clone(),
-            ),
-        )
-    });
+                entry.id,
+                (
+                    entry.delivery,
+                    entry.agent_transition.then_some(entry.route.backend),
+                    q.preview.clone(),
+                ),
+            )
+        });
     let slots = effects::slots(("waiting-motion", k), shown, true, w, cx);
     let has_rows = !slots.is_empty();
     if has_rows {
@@ -76,74 +85,8 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                 );
             }
             line = line.child(div().min_w_0().flex_1().truncate().child(preview));
-            if active
-                && c.session.controller
-                && c.composer.queue_edit.is_none()
-                && let Some(target) = c.session.waiting.iter().find(|q| q.entry.id == id)
-            {
-                let remove = target.clone();
-                let target = target.clone();
-                let editable = target.entry.editable();
-                let actions =
-                    row()
-                        .ml(px(8.))
-                        .flex_shrink_0()
-                        .w(px(if editable { 52. } else { 26. }));
-                line = line.child(actions.opacity(hover).when(hover > 0., |r| {
-                    r.when(editable, |r| {
-                        r.child(
-                            tool(
-                                w,
-                                cx,
-                                SharedString::from(format!("edit-queued-{k}-{id}")),
-                                Glyph::Pencil,
-                                tr("编辑排队消息", "Edit queued message"),
-                            )
-                            .on_click(click(cx, move |s, w, cx| {
-                                let Some(chat) = s.chats.get_mut(&k) else {
-                                    return;
-                                };
-                                if chat.composer.queue_edit.is_some()
-                                    || !chat.session.controller
-                                    || !chat
-                                        .session
-                                        .waiting
-                                        .iter()
-                                        .any(|item| item.same_revision(&target))
-                                {
-                                    return;
-                                }
-                                let draft =
-                                    citations::editable(&target.entry.text, &chat.session.info.id);
-                                let editor = cx.new(|cx| {
-                                    let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
-                                    field.set_value(draft, w, cx);
-                                    field
-                                });
-                                cx.focus_view(&editor, w);
-                                chat.composer.queue_edit = Some(QueueEdit {
-                                    target: target.clone(),
-                                    editor,
-                                    saving: false,
-                                    error: None,
-                                });
-                            })),
-                        )
-                    })
-                    .child(
-                        tool_with_hover(
-                            w,
-                            cx,
-                            SharedString::from(format!("remove-queued-{k}-{id}")),
-                            Glyph::Close,
-                            tr("取消排队", "Remove from queue"),
-                            colors.error,
-                        )
-                        .on_click(click(cx, move |s, _, _| {
-                            s.dispatch(Command::RemoveQueued(k, remove.clone()));
-                        })),
-                    )
-                }));
+            if active && let Some(actions) = actions(k, c, id, hover, w, cx) {
+                line = line.child(actions.ml(px(8.)));
             }
             rows = rows.child(
                 div()
@@ -156,6 +99,100 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         }
         strip = strip.child(rows);
     }
+    editor(k, c, strip, has_rows, w, cx)
+}
+
+pub(crate) fn steering_bubble(
+    k: Key,
+    c: &Chat,
+    id: u64,
+    bubble: Stateful<Div>,
+    w: &mut Window,
+    cx: &Cx,
+) -> Stateful<Div> {
+    let (line, hover) = w.with_element_namespace(k, |w| interactive(("queued", id), w, cx));
+    let buttons = actions(k, c, id, hover, w, cx).map(|actions| {
+        actions
+            .absolute()
+            .right(relative(1.))
+            .mr(px(4.))
+            .bottom(px(12.))
+    });
+    line.w_full()
+        .justify_end()
+        .child(bubble.relative().children(buttons))
+}
+
+fn actions(k: Key, c: &Chat, id: u64, hover: f32, w: &mut Window, cx: &Cx) -> Option<Div> {
+    if !c.session.controller || c.composer.queue_edit.is_some() {
+        return None;
+    }
+    let colors = crate::theme::colors(cx);
+    let target = c.session.waiting.iter().find(|q| q.entry.id == id)?;
+    let remove = target.clone();
+    let target = target.clone();
+    let editable = target.entry.editable();
+    let actions = row()
+        .flex_shrink_0()
+        .w(px(if editable { 52. } else { 26. }));
+    Some(actions.opacity(hover).when(hover > 0., |r| {
+        r.when(editable, |r| {
+            r.child(
+                tool(
+                    w,
+                    cx,
+                    SharedString::from(format!("edit-queued-{k}-{id}")),
+                    Glyph::Pencil,
+                    tr("编辑排队消息", "Edit queued message"),
+                )
+                .on_click(click(cx, move |s, w, cx| {
+                    let Some(chat) = s.chats.get_mut(&k) else {
+                        return;
+                    };
+                    if chat.composer.queue_edit.is_some()
+                        || !chat.session.controller
+                        || !chat
+                            .session
+                            .waiting
+                            .iter()
+                            .any(|item| item.same_revision(&target))
+                    {
+                        return;
+                    }
+                    let draft = citations::editable(&target.entry.text, &chat.session.info.id);
+                    let editor = cx.new(|cx| {
+                        let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
+                        field.set_value(draft, w, cx);
+                        field
+                    });
+                    cx.focus_view(&editor, w);
+                    chat.composer.queue_edit = Some(QueueEdit {
+                        target: target.clone(),
+                        editor,
+                        saving: false,
+                        error: None,
+                    });
+                })),
+            )
+        })
+        .child(
+            tool_with_hover(
+                w,
+                cx,
+                SharedString::from(format!("remove-queued-{k}-{id}")),
+                Glyph::Close,
+                tr("取消排队", "Remove from queue"),
+                colors.error,
+            )
+            .on_click(click(cx, move |s, _, _| {
+                s.dispatch(Command::RemoveQueued(k, remove.clone()));
+            })),
+        )
+    }))
+}
+
+fn editor(k: Key, c: &Chat, strip: Div, has_rows: bool, w: &mut Window, cx: &Cx) -> Option<Div> {
+    let colors = crate::theme::colors(cx);
     let Some(edit) = &c.composer.queue_edit else {
         return has_rows.then_some(strip);
     };
