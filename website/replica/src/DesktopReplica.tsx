@@ -6,8 +6,8 @@ import {
   useState,
   useReducer,
   useMemo,
-  type CSSProperties,
   type MouseEvent,
+  type Dispatch,
   type ReactNode,
 } from 'react'
 import {
@@ -24,40 +24,23 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import * as themes from 'desktop:themes'
+import { themeStyle, type Theme } from './theme'
 import logo from '../../../readme/logo.png'
-import { initial, localizedRows, update, models, type Agent, type Fixture, type Session } from './simulation'
+import { initial, localizedRows, update, models, type Action, type Agent, type Fixture, type Session } from './simulation'
 import { languages, languageNames, translate, type Language } from './i18n'
 import { Palette } from './RichText'
-import { AgentIcon, Divider, Locale, Menu, Status, useWidth, type Anchor, type Popup } from './controls'
+import { AgentIcon, Divider, Locale, Menu, Status, useWidth, type Anchor, type ContextAnchor, type Popup } from './controls'
 import { SessionRow } from './SessionRow'
-import { Conversation } from './Conversation'
+import { Conversation, type ConversationProps } from './Conversation'
 import './desktop.css'
 
-export function themeStyle(preset: keyof typeof themes) {
-  const { colors, radius } = themes[preset]
-  return Object.fromEntries([
-    ...Object.entries(colors).map(([k, v]) => [`--${k}`, v]),
-    ...Object.entries(radius).map(([k, v]) => [`--${k}`, `${v}px`]),
-  ]) as CSSProperties
-}
-export function DesktopReplica({
-  theme,
-  language: lang,
-  onLanguageChange: setLang,
-  onThemeChange: setTheme,
-  maskPreviews,
-  onMaskChange,
-  showDiff = false,
-  initialTabs,
-  samples,
-  toolbar,
-  launch,
-}: {
-  theme: keyof typeof themes
+export { themeStyle }
+
+interface ReplicaProps {
+  theme: Theme
   language: Language
-  onThemeChange: (theme: keyof typeof themes) => void
-  onLanguageChange: (language: Language) => void
+  onThemeChange: (theme: Theme) => void
+  onLanguageChange?: (language: Language) => void
   maskPreviews: boolean
   onMaskChange: (enabled: boolean) => void
   showDiff?: boolean
@@ -65,17 +48,52 @@ export function DesktopReplica({
   samples?: Fixture[]
   toolbar?: (current: Session | undefined, change: (patch: Partial<Session>) => void) => ReactNode
   launch?: { session?: string; image?: string }
-}) {
+}
+
+export function DesktopReplica(props: ReplicaProps) {
+  const { language, showDiff = false, initialTabs, samples } = props
+  const [state, dispatch] = useReducer(update, { language, showDiff, initialTabs, samples }, initial)
+  const examples = useMemo(() => samples && Object.fromEntries(samples.map((s) => [s.id, s])), [samples])
+  const rows = useMemo(() => localizedRows(state.rows, language, examples), [state.rows, language, examples])
+  return <DesktopWindow {...props} {...state} rows={rows} dispatch={dispatch} />
+}
+
+export interface BotView {
+  icon: ReactNode
+  tools: ReactNode
+  row: (selected: boolean, open: () => void, contextMenu: (event: MouseEvent<HTMLElement>) => void) => ReactNode
+  chat: (props: ConversationProps, open: (id: string) => void) => ReactNode
+}
+
+type TreeMenu = ContextAnchor & { cwd: string; botRow: boolean }
+
+interface WindowProps extends ReplicaProps {
+  tabs: string[]
+  active: string
+  rows: Session[]
+  dispatch: Dispatch<Action>
+  bots?: {
+    projects: Map<string, string | undefined>
+    views: Map<string, BotView>
+    profile: (id: string) => void
+    settings: () => void
+    create: (cwd: string) => void
+    overlay: ReactNode
+    pending: boolean
+  }
+}
+
+export function DesktopWindow({
+  theme, language: lang, onLanguageChange: setLang, onThemeChange: setTheme, maskPreviews,
+  onMaskChange, launch, tabs, active, rows, dispatch, bots, toolbar,
+}: WindowProps) {
   const t = useMemo(() => translate(lang), [lang])
-  const [state, dispatch] = useReducer(update, { language: lang, showDiff, initialTabs, samples }, initial)
-  const { tabs, active } = state
-  const rows = useMemo(() => localizedRows(state.rows, lang, samples), [state.rows, lang, samples])
   const current = rows.find((s) => s.id === active)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [sidebar, setSidebar] = useState<boolean>()
   const [sideWidth, setSideWidth] = useState<number>()
-  const [popup, setPopup] = useState<Anchor>()
+  const [popup, setPopup] = useState<Anchor | TreeMenu>()
   const [provider, setProvider] = useState<Agent>('codex')
   const [zoom, setZoom] = useState<string>()
   const [scale, setScale] = useState(1)
@@ -91,12 +109,12 @@ export function DesktopReplica({
     compact ? Math.min(width - 14, 300) : width - 380,
   )
   const scrolls = useRef(new Map<string, number>())
-  const pending = rows.some((s) => s.pending)
+  const pending = bots?.pending || rows.some((s) => s.pending)
   useEffect(() => {
     if (!pending) return
     const timer = setInterval(() => dispatch({ type: 'tick', time: new Date().toTimeString().slice(0, 5) }), 330)
     return () => clearInterval(timer)
-  }, [pending])
+  }, [pending, dispatch])
   useLayoutEffect(() => {
     const tab = root.current?.querySelector<HTMLElement>('.tab.selected')
     const tree = root.current?.querySelector<HTMLElement>('.tree')
@@ -147,12 +165,15 @@ export function DesktopReplica({
     setFull(false)
     dismiss()
   }
-  const create = (cwd = current?.cwd ?? '') => {
+  const revealProject = (cwd: string) => {
     setQuery('')
     setCollapsed((old) => old.filter((p) => p !== cwd))
     setFull(false)
-    dispatch({ type: 'new', cwd, now: Date.now() })
     if (compact) setSidebar(false)
+  }
+  const create = (cwd = current?.cwd ?? '') => {
+    revealProject(cwd)
+    dispatch({ type: 'new', cwd, now: Date.now() })
   }
   const focusSearch = () => {
     setSidebar(true)
@@ -174,6 +195,11 @@ export function DesktopReplica({
   const menu = (name: Popup) => (event: MouseEvent<HTMLElement>) => {
     if (name === 'model') setProvider(current?.agent ?? 'codex')
     setPopup(popup?.name === name ? undefined : { name, button: event.currentTarget })
+  }
+  const treeMenu = (cwd: string, botRow = false) => (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault()
+    const button = (event.target as Element).closest('button') ?? event.currentTarget.querySelector('button')!
+    setPopup({ name: 'context', button, x: event.clientX, y: event.clientY, cwd, botRow })
   }
   function action(label: string, run: () => void, hint = '', checked = false, key = label) {
     return (
@@ -197,12 +223,35 @@ export function DesktopReplica({
     help: t('help'),
   }
   const providers = Object.keys(models) as Agent[]
-  function options(name: Popup) {
-    switch (name) {
+  function options(anchor: Anchor | TreeMenu) {
+    switch (anchor.name) {
+      case 'context': {
+        if (!bots) return
+        const { cwd, botRow } = anchor
+        const id = bots.projects.get(cwd)
+        return (
+          <>
+            {botRow && id ? (
+              <>
+                {action('打开 Bot', () => open(id))}
+                {action('Bot 资料…', () => bots.profile(id))}
+              </>
+            ) : action(t('newChat'), () => create(cwd))}
+            {id && bots.views.has(id)
+              ? action('隐藏 Bot', () => dispatch({ type: 'settle', id }))
+              : action(id ? '显示 Bot' : '添加 Bot', () => {
+                  revealProject(cwd)
+                  if (id) dispatch({ type: 'open', id })
+                  else bots.create(cwd)
+                })}
+          </>
+        )
+      }
       case 'settings':
         return (
           <>
-            {languages.map((code) => action(languageNames[code], () => setLang(code), '', lang === code))}
+            {bots && action('Bot 委派模型…', bots.settings)}
+            {setLang && languages.map((code) => action(languageNames[code], () => setLang(code), '', lang === code))}
             <hr />
             {action('Ferra', () => setTheme('ferra'), '', theme === 'ferra')}
             {action(t('light'), () => setTheme('light'), '', theme === 'light')}
@@ -302,12 +351,17 @@ export function DesktopReplica({
         )
     }
   }
-  const projects = [...new Set(['', ...rows.map((s) => s.cwd)])]
+  const projects = bots ? ['', ...bots.projects.keys()] : [...new Set(['', ...rows.map((s) => s.cwd)])]
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const visible = rows.filter((s) =>
-    terms.length ? terms.every((q) => `${s.title} ${s.cwd}`.toLowerCase().includes(q)) : !s.settled,
-  )
+  const matches = (text: string) => terms.every((q) => text.toLowerCase().includes(q))
+  const visible = rows.filter((s) => terms.length ? matches(`${s.title} ${s.cwd}`) : !s.settled)
   const topMenu = popup && Object.hasOwn(menus, popup.name)
+  const conversation: ConversationProps | undefined = current && {
+    row: current, maskPreviews, change, scrolls: scrolls.current, menu, full, setFull,
+    zoom: (url) => { setScale(1); setZoom(url) },
+    send: () => dispatch({ type: 'send', id: active, now: Date.now() }),
+    stop: () => dispatch({ type: 'stop', id: active }),
+  }
   return (
     <Locale.Provider value={t}>
       <Palette.Provider value={theme}>
@@ -362,7 +416,7 @@ export function DesktopReplica({
                 {name === 'settings' ? <Settings /> : menus[name]}
               </button>
             ))}
-            <small>{t('demoData')}</small>
+            <small>{bots && 'Bot 预览 · '}{t('demoData')}</small>
             <div className="window-icons" aria-hidden>
               <Minus />
               <Square />
@@ -410,11 +464,12 @@ export function DesktopReplica({
                   <div className="tree">
                     {projects.map((cwd) => {
                       const group = visible.filter((s) => s.cwd === cwd)
-                      if (!group.length && (cwd || terms.length)) return null
+                      const keepFolder = cwd ? bots && matches(cwd) : !terms.length
+                      if (!group.length && !keepFolder) return null
                       const folded = !terms.length && collapsed.includes(cwd)
                       return (
                         <section key={cwd}>
-                          <div className="branch">
+                          <div className="branch" onContextMenu={bots && cwd ? treeMenu(cwd) : undefined}>
                             <button
                               aria-expanded={!folded}
                               title={cwd}
@@ -432,7 +487,9 @@ export function DesktopReplica({
                           </div>
                           {!folded && group.length > 0 && (
                             <div className="leaves">
-                              {group.map((s) => (
+                              {group.map((s) => bots?.views.get(s.id)?.row(
+                                active === s.id, () => open(s.id), treeMenu(cwd, true),
+                              ) ?? (
                                 <SessionRow
                                   key={s.id}
                                   row={s}
@@ -482,7 +539,7 @@ export function DesktopReplica({
                     return (
                       <div key={id} className={'tab' + (id === active ? ' selected' : '')}>
                         <button onClick={() => open(id)}>
-                          <Status row={s} />
+                          {bots?.views.get(s.id)?.icon ?? <Status row={s} />}
                           <span>{s.title}</span>
                         </button>
                         <button title={t('closeTab')} onClick={() => close(id)}>
@@ -496,34 +553,21 @@ export function DesktopReplica({
                   <Plus />
                 </button>
                 <span className="grow" />
-                <button
-                  title={t('preview')}
-                  disabled={!current || current.preview < 0}
-                  onClick={togglePreview}
-                >
-                  <PanelRight />
-                </button>
+                {bots?.views.get(active)?.tools ?? (
+                  <button
+                    title={t('preview')}
+                    disabled={!current || current.preview < 0}
+                    onClick={togglePreview}
+                  >
+                    <PanelRight />
+                  </button>
+                )}
                 <button title={t('tabs')} disabled={!tabs.length} onClick={menu('tabs')}>
                   <Ellipsis />
                 </button>
               </header>
-              {current ? (
-                <Conversation
-                  key={active}
-                  row={current}
-                  maskPreviews={maskPreviews}
-                  change={change}
-                  scrolls={scrolls.current}
-                  menu={menu}
-                  full={full}
-                  setFull={setFull}
-                  zoom={(url) => {
-                    setScale(1)
-                    setZoom(url)
-                  }}
-                  send={() => dispatch({ type: 'send', id: active, now: Date.now() })}
-                  stop={() => dispatch({ type: 'stop', id: active })}
-                />
+              {conversation ? (
+                bots?.views.get(active)?.chat(conversation, open) ?? <Conversation key={active} {...conversation} />
               ) : (
                 <button className="empty" onClick={() => create()}>
                   <Plus />
@@ -534,9 +578,10 @@ export function DesktopReplica({
           </div>
           {popup && (
             <Menu anchor={popup} dismiss={dismiss}>
-              {options(popup.name)}
+              {options(popup)}
             </Menu>
           )}
+          {bots?.overlay}
           {zoom && (
             <div
               className="viewer"

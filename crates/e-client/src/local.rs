@@ -103,6 +103,89 @@ impl LocalHost {
 mod tests {
     use super::*;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn bot_edits_refresh_the_catalog_without_a_worker(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use e_runtime::bot::Request;
+        use e_server::{shared_session::Service, storage::Store};
+        use tokio::{
+            task::JoinSet,
+            time::{timeout, Duration},
+        };
+
+        let root = tempfile::tempdir_in(e_runtime::platform::paths::storage_path(
+            std::env::temp_dir(),
+        ))?;
+        let cwd = root.path().join("project");
+        std::fs::create_dir(&cwd)?;
+        let endpoint = Endpoint::new(root.path().join("state"))?;
+        let mut listener = endpoint.listen()?;
+        let service = Service::new(Store::open(Some(endpoint.state_dir().into())).await?);
+        let client = LocalHost::new(endpoint, Frontend::Desktop, |_| Ok(Vec::new()));
+        let mut connections = JoinSet::new();
+        let exercise = async {
+            let mut observer = client.watch_catalog().await?;
+            assert_eq!(observer.recv::<()>().await?, Some(()));
+            let created = client.bot(Request::Create { cwd: cwd.clone() }).await?;
+            let id = created
+                .selected
+                .expect("create selects the saved coordinator");
+            assert_eq!(observer.recv::<()>().await?, Some(()));
+            client
+                .bot(Request::Remember {
+                    id: id.clone(),
+                    text: "Verify the report".into(),
+                    pinned: true,
+                })
+                .await?;
+            assert_eq!(observer.recv::<()>().await?, Some(()));
+            let listed = client.bot(Request::List).await?;
+            assert_eq!(listed.profiles[0].id, id);
+            assert!(listed.facts.is_empty());
+            let selected = client.bot(Request::Get { id: id.clone() }).await?;
+            assert_eq!(selected.facts[0].text, "Verify the report");
+            let (_session, attached) = session_client::attach(
+                client.endpoint.connect().await?,
+                AttachTarget::Existing {
+                    conversation: id.clone(),
+                    cursor: None,
+                },
+                Advertisement::Standard,
+            )
+            .await?;
+            assert_eq!(attached.conversation, id);
+            assert_eq!(
+                attached.cwd, cwd,
+                "independent work must group under the original project"
+            );
+            assert!(attached.binding.is_none() && attached.control.controller);
+            Ok::<_, io::Error>(())
+        };
+        tokio::pin!(exercise);
+        timeout(Duration::from_secs(15), async {
+            loop {
+                tokio::select! {
+                    result = &mut exercise => break result?,
+                    incoming = listener.accept() => {
+                        let incoming = incoming?;
+                        let service = service.clone();
+                        connections.spawn(async move { service.serve(incoming.negotiate().await?).await });
+                    }
+                }
+            }
+            // Windows can report a dropped watch as a broken pipe rather than EOF.
+            while let Some(done) = connections.join_next().await {
+                if let Err(error) = done? && error.kind() != io::ErrorKind::BrokenPipe {
+                    return Err(error);
+                }
+            }
+            service.shutdown().await;
+            Ok::<_, io::Error>(())
+        }).await??;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn inspect_service_does_not_launch_for_an_offline_state_root() {
         let root = tempfile::tempdir().unwrap();

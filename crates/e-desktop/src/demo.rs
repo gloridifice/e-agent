@@ -1,3 +1,4 @@
+mod bots;
 mod devices;
 mod gallery;
 mod statistics;
@@ -87,6 +88,7 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
     #[derive(Deserialize)]
     #[serde(remote = "Item")]
     enum Row {
+        BotDispatch(e_runtime::bot::SessionLink),
         Btw(e_runtime::shared_session::BtwExchange),
         User(String),
         Skill {
@@ -274,6 +276,7 @@ impl View {
 }
 
 struct Demo {
+    bots: bots::Bots,
     permission_level: e_runtime::PermissionLevel,
     permission_overrides: HashMap<String, e_runtime::PermissionLevel>,
     devices: e_client::devices::Devices,
@@ -295,6 +298,7 @@ pub fn bundled() -> anyhow::Result<Driver> {
         serde_json::from_str(include_str!("demo.json"))?,
         None,
         DeviceScene::Available,
+        Default::default(),
         true,
     )
 }
@@ -318,15 +322,18 @@ pub fn start(source: &str) -> anyhow::Result<Driver> {
             dictation: Option<crate::correction::Fixture>,
             #[serde(default)]
             devices: DeviceScene,
+            #[serde(default)]
+            bots: e_runtime::bot::Snapshot,
         },
     }
     match serde_json::from_str(source)? {
-        Source::Rows(rows) => run(rows, None, DeviceScene::Empty, false),
+        Source::Rows(rows) => run(rows, None, DeviceScene::Empty, Default::default(), false),
         Source::Scenario {
             sessions,
             dictation,
             devices,
-        } => run(sessions, dictation, devices, false),
+            bots,
+        } => run(sessions, dictation, devices, bots, false),
     }
 }
 
@@ -334,6 +341,7 @@ fn run(
     mut rows: Vec<Fixture>,
     dictation: Option<crate::correction::Fixture>,
     devices: DeviceScene,
+    bots: e_runtime::bot::Snapshot,
     bundled_usage: bool,
 ) -> anyhow::Result<Driver> {
     let now = std::time::SystemTime::now()
@@ -392,6 +400,7 @@ fn run(
         .name("desktop-fixture".into())
         .spawn(move || {
             let mut demo = Demo {
+                bots: bots::Bots::new(bots),
                 permission_level: Default::default(),
                 permission_overrides: HashMap::new(),
                 devices,
@@ -458,6 +467,7 @@ impl Demo {
     fn command(&mut self, command: Command) -> Vec<Event> {
         let mut batch = Vec::new();
         match command {
+            Command::Bot(request) => batch.push(self.bots.apply(request, &mut self.rows)),
             Command::UsageStatistics(scope, reply) => {
                 let _ = reply.send(Ok(statistics::sample(self, scope)));
             }
@@ -743,6 +753,10 @@ impl Demo {
                     batch.push(Event::SetupSaved(Ok(())));
                 }
                 if list {
+                    batch.push(
+                        self.bots
+                            .apply(e_runtime::bot::Request::List, &mut self.rows),
+                    );
                     batch.push(Event::Sessions(
                         self.rows.iter().map(|r| r.info.clone()).collect(),
                     ));
@@ -1167,12 +1181,19 @@ impl Demo {
             Command::WithdrawAll(..) => {}
             Command::StopAll(key)
             | Command::StopMain(key)
+            | Command::StopAssignment(key, ..)
             | Command::Interrupt(key)
             | Command::Decide(key, _, _) => {
                 let Some(&i) = self.active.get(&key) else {
                     return batch;
                 };
                 let row = &mut self.rows[i];
+                if let Command::StopAssignment(_, task, _) = &command {
+                    let Some(event) = self.bots.stopped(&row.info.id, Some(&task.task)) else {
+                        return batch;
+                    };
+                    batch.push(event);
+                }
                 if matches!(command, Command::Interrupt(_)) && !row.waiting.is_empty() {
                     let index = row
                         .waiting
@@ -1184,6 +1205,12 @@ impl Demo {
                     row.waiting.remove(index);
                     batch.push(row.queue(key));
                     return batch;
+                }
+                if matches!(
+                    command,
+                    Command::StopMain(_) | Command::StopAll(_) | Command::Interrupt(_)
+                ) {
+                    batch.extend(self.bots.stopped(&row.info.id, None));
                 }
                 if matches!(command, Command::StopMain(_)) {
                     row.waiting.clear();

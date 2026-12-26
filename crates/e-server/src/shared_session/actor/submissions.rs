@@ -41,6 +41,7 @@ impl Actor {
                     .head()
                     .is_some_and(|item| item.phase == SubmissionPhase::Uncertain)
             {
+                ensure!(owner.is_some(), "Recovery requires a controller");
                 self.scheduler.set_recovery(Recovery { id, entry, binding });
                 return Ok(Some(ServerMessage::RecoveryRequired { id }));
             }
@@ -281,7 +282,7 @@ impl Actor {
         owned_echo: bool,
         event: AgentEvent,
     ) -> anyhow::Result<()> {
-        if self.tasks.owns_delivery(operation)
+        if (self.tasks.owns_delivery(operation) || self.bot_wake(operation))
             && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
                 if matches!(record.fact, e_runtime::agent::TimelineFact::UserMessage { .. }))
         {
@@ -459,6 +460,7 @@ impl Actor {
     }
 
     pub(super) fn consumed_submission(&mut self) -> anyhow::Result<()> {
+        self.observe_assignment_admission();
         self.scheduler.consume()?;
         self.finish_start(None);
         self.publish_queue()
@@ -655,6 +657,7 @@ impl Actor {
         head: &Submission,
         delivery: Delivery,
     ) -> anyhow::Result<()> {
+        self.check_assignment_dispatch(head).await?;
         let Some(operation) = self
             .dispatch_delivery(
                 delivery,

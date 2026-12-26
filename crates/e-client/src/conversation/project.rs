@@ -248,6 +248,19 @@ impl Transcript {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(32));
     }
 
+    pub fn bot_dispatch(&mut self, sequence: u64, link: e_runtime::bot::SessionLink) {
+        let key = self.scope.history(sequence);
+        if self.remote
+            || !matches!(&key, RowKey::History { conversation, .. } if **conversation == link.owner)
+            || self.rows.iter().rev().any(|row| row.key == key)
+        {
+            return;
+        }
+        self.rows
+            .push_back(Row::new(key, Id::Fixed, Item::BotDispatch(link)));
+        self.dirty();
+    }
+
     pub fn btw(&mut self, sequence: u64, exchange: BtwExchange) {
         let key = self.scope.history(sequence);
         if let Some(row) = self.rows.iter_mut().rev().find(|row| row.key == key) {
@@ -275,6 +288,14 @@ impl Transcript {
         self.has_older = has_older && !self.clipped;
         for entry in entries.into_iter().rev() {
             let mut item = match entry.fact {
+                HistoryFact::BotDispatch(link) => {
+                    if self.remote
+                        || !matches!(self.scope.history(entry.sequence), RowKey::History { conversation, .. } if *conversation == link.owner)
+                    {
+                        continue;
+                    }
+                    Item::BotDispatch(link)
+                }
                 HistoryFact::Btw(exchange) => Item::Btw(exchange),
                 HistoryFact::CallbackBatch(results) => {
                     for row in results.into_iter().rev() {
@@ -402,6 +423,17 @@ impl Transcript {
                 bytes += match &row.item {
                     Item::Tool { label, detail, .. } => label.len() + detail.raw.len(),
                     Item::ChildResult { label, summary, .. } => label.len() + summary.len(),
+                    Item::BotDispatch(link) => {
+                        link.title.len()
+                            + link.cwd.as_os_str().len()
+                            + link.owner.len()
+                            + link.target.len()
+                            + link.route.model.as_ref().map_or(0, |m| {
+                                m.provider.len()
+                                    + m.model.len()
+                                    + m.reasoning_effort.as_ref().map_or(0, String::len)
+                            })
+                    }
                     Item::CallbackSilent => 0,
                     Item::Status(status) => status.reason.len(),
                     Item::Failure { text, code } => {
@@ -600,6 +632,7 @@ impl Transcript {
                     row.item,
                     Item::Notice(_)
                         | Item::CallbackSilent
+                        | Item::BotDispatch(_)
                         | Item::Failure { .. }
                         | Item::Status(_)
                         | Item::ChildResult { .. }
@@ -2383,6 +2416,71 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn workspace_bot_dispatches_keep_history_keys_and_ignore_foreign_or_remote_rows() {
+        use e_runtime::{bot::SessionLink, shared_session::Route, BackendId};
+        let link = SessionLink {
+            owner: "bot".into(),
+            target: "peer".into(),
+            title: "same".into(),
+            cwd: "workspace".into(),
+            route: Route {
+                backend: BackendId::Pi,
+                model: None,
+            },
+        };
+        let older = || {
+            vec![
+                HistoryEntry {
+                    sequence: 1,
+                    fact: HistoryFact::User("same".into()),
+                },
+                HistoryEntry {
+                    sequence: 2,
+                    fact: HistoryFact::BotDispatch(link.clone()),
+                },
+            ]
+        };
+        let mut local = Transcript::new("bot", "stream", None);
+        local.history(
+            vec![HistoryEntry {
+                sequence: 3,
+                fact: HistoryFact::Assistant {
+                    text: "same".into(),
+                    completed_unix_ms: None,
+                    interrupted: false,
+                },
+            }],
+            true,
+        );
+        for sequence in 4..=70 {
+            local.bot_dispatch(sequence, link.clone());
+        }
+        local.bot_dispatch(70, link.clone());
+        local.notice("later".into());
+        local.history(older(), false);
+        let rows = local.items();
+        assert!(
+            matches!(&rows[..3], [Item::User(_), Item::BotDispatch(old), Item::Answer(_)] if *old == link)
+        );
+        assert!(matches!(rows.last(), Some(Item::Notice(text)) if text == "later"));
+        let ids = local
+            .rows
+            .iter()
+            .filter(|r| matches!(r.item, Item::BotDispatch(_)))
+            .map(|r| r.key.history_sequence().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, std::iter::once(2).chain(4..=70).collect::<Vec<_>>());
+        for mut other in [
+            Transcript::new("other", "stream", None),
+            Transcript::remote("bot", "remote", None),
+        ] {
+            other.history(older(), false);
+            other.bot_dispatch(3, link.clone());
+            assert!(matches!(other.items().as_slice(), [Item::User(_)]));
+        }
     }
 
     #[test]

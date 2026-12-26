@@ -91,6 +91,7 @@ impl Desktop {
 
     pub(super) fn conversation(&mut self, k: Key, rect: Rect, w: &mut Window, cx: &mut Cx) -> Div {
         let owner = self.selection_owner.filter(|_| self.selecting_text);
+        let bot = self.bot_frame(k, cx);
         let c = self.chats.get_mut(&k).unwrap();
         c.transcript.citation_replies.begin();
         zone!("Conversation.Render");
@@ -133,6 +134,7 @@ impl Desktop {
             c.viewport.manual_scroll |= self.drag.is_some();
             let chat_width = rect.w - width;
             let deck = Deck {
+                bot,
                 width: chat_width.min(920.) - 2. * chat_inset(chat_width),
                 style: self.attachment_style,
                 images: self.card_images.clone(),
@@ -140,6 +142,7 @@ impl Desktop {
             let frame = transcript_frame(
                 k,
                 c,
+                deck.bot.is_some(),
                 self.show_activity_icons,
                 self.message_clock.clone(),
                 w,
@@ -316,6 +319,7 @@ fn return_button(
 fn transcript_frame(
     k: Key,
     c: &mut Chat,
+    bot: bool,
     show_activity_icons: bool,
     clock: content::AnimationClock,
     w: &mut Window,
@@ -351,7 +355,7 @@ fn transcript_frame(
         flight,
         animate,
         show_activity_icons,
-        responding: c.show_responding(),
+        responding: !bot && c.show_responding(),
     }
 }
 
@@ -377,6 +381,11 @@ fn chat(
         });
     }
     let button = return_button(k, c, w, cx);
+    let head = deck
+        .bot
+        .as_ref()
+        .filter(|_| c.session.decision.is_none() && pane.height >= 310.)
+        .map(|bot| bot::head(k, bot, pane.width, w, cx));
     let frame = ChatFrame {
         composer,
         k,
@@ -523,6 +532,7 @@ fn chat(
             }
         }))
         .children(workspace_trust(k, c, w, cx))
+        .children(head)
         .child(viewport)
         .children(button)
 }
@@ -982,7 +992,10 @@ impl ChatFrame {
             })
             .gap(px(14.));
         let mut messages = column().flex_shrink_0();
-        if c.transcript.items.is_empty() {
+        if c.transcript.items.is_empty() && deck.bot.is_some() && c.session.connected {
+            stack = stack.child(column().flex_1().justify_center().items_center().min_h(px(60.)).text_color(rgb(colors.text_secondary))
+                .child(tr("我可以帮你整理工作区进展，或安排独立会话处理任务。", "I can summarize workspace progress or assign work to independent sessions.")));
+        } else if c.transcript.items.is_empty() {
             stack = stack.child(
                 column()
                     .flex_1()
@@ -1107,6 +1120,12 @@ impl ChatFrame {
                 .w_full()
                 .flex_shrink_0()
                 .gap(px(6.))
+                .children(
+                    deck.bot
+                        .as_ref()
+                        .and_then(|bot| bot.tail(k, w, cx))
+                        .map(|badge| badge.mt(px(24.)).h(px(20.))),
+                )
                 .children(queue::strip(k, c, w, cx))
                 .children(child_rows(k, c, &transcript.callbacks, w, cx))
                 .children(questions::panel(k, c, size(width, self.height), w, cx))

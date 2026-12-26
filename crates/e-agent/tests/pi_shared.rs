@@ -71,6 +71,7 @@ async fn main() {
         }
         Some("callback-batches") => callbacks::check().await,
         Some("checkpoints") => checkpoints::check().await,
+        Some("resume") => checkpoints::resume().await,
         Some("steering") => check_steering().await,
         Some("queue") => tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
             .await
@@ -99,6 +100,7 @@ async fn main() {
             controls::check().await;
             convergence::check().await;
             checkpoints::check().await;
+            checkpoints::resume().await;
             println!("Pi native worker, shared handoff, managed delegation, and queues passed");
         }
         _ => panic!("unexpected fixture arguments: {args:?}"),

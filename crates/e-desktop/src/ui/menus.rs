@@ -46,6 +46,7 @@ pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
+    Bot,
     Settings,
     #[cfg(all(windows, target_arch = "x86_64"))]
     DesktopUpdate,
@@ -555,6 +556,9 @@ impl Desktop {
         }
     }
     pub(super) fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.active_menu() == Some(Menu::Bot) {
+            self.bot_ui.sheet = None;
+        }
         if self.active_menu() == Some(Menu::UsageStatistics) {
             self.statistics = None;
         }
@@ -695,6 +699,9 @@ impl Desktop {
                 self.refresh_remote(cx);
             }
             Op::Rename(k) => {
+                if self.bot_profile(k).is_some() {
+                    return self.open_bot_profile(k, false, w, cx);
+                }
                 if !self.chats.contains_key(&k) {
                     return;
                 }
@@ -910,7 +917,7 @@ impl Desktop {
                 }
             }
         } else if let Some(menu) = self.active_menu() {
-            if matches!(menu, Menu::Rename(_)) || m.modified() {
+            if matches!(menu, Menu::Rename(_) | Menu::Bot) || m.modified() {
                 return;
             }
             let rows = self.options(menu, cx);
@@ -941,7 +948,8 @@ impl Desktop {
         let mut rows = vec![];
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
-            Menu::Settings
+            Menu::Bot
+            | Menu::Settings
             | Menu::UsageStatistics
             | Menu::Setup
             | Menu::Models(_)
@@ -1004,7 +1012,14 @@ impl Desktop {
                 add(tr("搜索会话", "Search conversations"), Op::Search);
                 if self.chats.contains_key(&k) {
                     if self.remote_workspace(k).is_none() {
-                        add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                        add(
+                            if self.bot_profile(k).is_some() {
+                                tr("Bot 资料…", "Bot profile…")
+                            } else {
+                                tr("重命名会话…", "Rename conversation…")
+                            },
+                            Op::Rename(k),
+                        );
                     }
                     add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                 }
@@ -1126,7 +1141,14 @@ impl Desktop {
                     let k = d.active;
                     if self.chats.contains_key(&k) {
                         if self.remote_workspace(k).is_none() {
-                            add(tr("重命名会话…", "Rename conversation…"), Op::Rename(k));
+                            add(
+                                if self.bot_profile(k).is_some() {
+                                    tr("Bot 资料…", "Bot profile…")
+                                } else {
+                                    tr("重命名会话…", "Rename conversation…")
+                                },
+                                Op::Rename(k),
+                            );
                         }
                         add(tr("复制会话内容", "Copy conversation"), Op::Copy(k));
                     }
@@ -1306,10 +1328,11 @@ impl Desktop {
         p: Point<Pixels>,
         settings_progress: f32,
         w: &mut Window,
-        cx: &Cx,
+        cx: &mut Cx,
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         match m {
+            Menu::Bot => return self.bot_modal(w, cx).into_any_element(),
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
             Menu::Settings => {

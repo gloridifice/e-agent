@@ -48,6 +48,7 @@ impl MessageKind {
             Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
             Item::Progress(_) => Self::Activity(Activity::Progress),
             Item::Status(_)
+            | Item::BotDispatch(_)
             | Item::Notice(_)
             | Item::CallbackSilent
             | Item::Failure { .. }

@@ -315,6 +315,16 @@ impl Actor {
             .is_some_and(|owner| owner.operation == key.operation)
         {
             self.clear_mcp(Some(&detail))?;
+        } else if self.bot_wake(op) {
+            self.log
+                .as_mut()
+                .context("Missing Bot result transcript")?
+                .rejection(op, RuntimeErrorKind::Rejected)
+                .await?
+                .context("Unconfirmed Bot result rejection")?;
+            self.broadcast(Update::Failure(
+                "Bot result was not accepted; inspect task status. It will not be replayed.".into(),
+            ))?;
         } else if self.tasks.owns_delivery(op) {
             self.log
                 .as_mut()

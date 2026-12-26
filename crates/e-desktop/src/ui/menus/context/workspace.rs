@@ -64,12 +64,52 @@ impl Desktop {
                 path.to_string_lossy().into_owned(),
             ),
         ];
+        let bot = self.project_bot(&path);
+        let (label, request) = if let Some(bot) = bot {
+            (
+                if bot.hidden {
+                    tr("显示 Bot", "Show Bot")
+                } else {
+                    tr("隐藏 Bot", "Hide Bot")
+                },
+                e_runtime::bot::Request::Visibility {
+                    id: bot.id.clone(),
+                    hidden: !bot.hidden,
+                },
+            )
+        } else {
+            (
+                tr("添加 Bot", "Add Bot"),
+                e_runtime::bot::Request::Create { cwd: path.clone() },
+            )
+        };
+        let project = path.clone();
+        rows.insert(
+            1,
+            Entry::new(label, move |s, _, _| {
+                if s.projects.contains(&project)
+                    && !s.hidden_projects.contains_key(&project)
+                    && s.deleting_project.as_ref() != Some(&project)
+                {
+                    s.request_bot(request.clone());
+                }
+            })
+            .icon(match bot {
+                None => Glyph::Bot,
+                Some(bot) if bot.hidden => Glyph::Eye,
+                Some(_) => Glyph::EyeOff,
+            })
+            .enabled(self.bot_ui.pending.is_none()),
+        );
         for (label, op) in [
             (tr("隐藏该项目", "Hide project"), Op::Hide),
             (tr("删除该项目…", "Delete project…"), Op::ConfirmDelete),
         ] {
             let project = path.clone();
             let delete = matches!(op, Op::ConfirmDelete);
+            if delete && bot.is_some() {
+                continue;
+            }
             let entry = Entry::new(label, move |s, w, cx| {
                 s.menu_project = Some(project.clone());
                 s.execute(op.clone(), w, cx);
@@ -98,6 +138,27 @@ impl Desktop {
                 }
             },
         )];
+        if let Some(bot) = self.bot_profile(key) {
+            let id = bot.id.clone();
+            rows.push(
+                Entry::new(tr("Bot 资料…", "Bot profile…"), move |s, w, cx| {
+                    s.open_bot_profile(key, false, w, cx)
+                })
+                .icon(Glyph::Pencil),
+            );
+            rows.push(
+                Entry::new(tr("隐藏 Bot", "Hide Bot"), move |s, _, _| {
+                    s.request_bot(e_runtime::bot::Request::Visibility {
+                        id: id.clone(),
+                        hidden: true,
+                    });
+                })
+                .icon(Glyph::EyeOff)
+                .enabled(self.bot_ui.pending.is_none()),
+            );
+            self.open_context(rows, w, cx);
+            return;
+        }
         if local {
             rows.push(Entry::command(
                 tr("重命名会话…", "Rename conversation…"),
@@ -200,7 +261,14 @@ impl Desktop {
                     }));
                 }
             }
-            if self.remote_workspace(key).is_none() {
+            if self.bot_profile(key).is_some() {
+                rows.push(
+                    Entry::new(tr("Bot 资料…", "Bot profile…"), move |s, w, cx| {
+                        s.open_bot_profile(key, false, w, cx)
+                    })
+                    .icon(Glyph::Pencil),
+                );
+            } else if self.remote_workspace(key).is_none() {
                 rows.push(Entry::command(
                     tr("重命名会话…", "Rename conversation…"),
                     Op::Rename(key),

@@ -61,6 +61,7 @@ impl<T: Into<String>> From<T> for Thought {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Item {
+    BotDispatch(e_runtime::bot::SessionLink),
     Btw(e_runtime::shared_session::BtwExchange),
     User(String),
     Skill {

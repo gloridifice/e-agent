@@ -219,6 +219,7 @@ fn insert_icons(body: &str, cwd: Option<&Path>, table: bool) -> Option<(SharedSt
     let mut start = 0;
     for node in links {
         let url = match node {
+            Node::Link(link) if link.title.as_deref() == Some("attachment") => continue,
             Node::Link(link) => &link.url,
             Node::LinkReference(link) => {
                 let Some(url) = definitions.get(&link.identifier) else {

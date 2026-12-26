@@ -20,8 +20,8 @@ mod worktrees;
 pub mod offline {
     pub use crate::storage::{
         config_root, ensure_private_directory, initialize_environment, resolve_state_root,
-        ConfigEdit, ConflictReason, ContextKind, ContextQuery, ContextRange, ConversationId, Error,
-        Inspection, UsedModel, WorkspaceMaintenance, DEFAULT_CONVERSATION_TITLE,
-        MAX_SAVED_COMPOSER_BYTES, MAX_TEXT_BYTES,
+        BotIndex, ConfigEdit, ConflictReason, ContextKind, ContextQuery, ContextRange,
+        ConversationId, Error, Inspection, UsedModel, WorkspaceMaintenance,
+        DEFAULT_CONVERSATION_TITLE, MAX_SAVED_COMPOSER_BYTES, MAX_TEXT_BYTES,
     };
 }

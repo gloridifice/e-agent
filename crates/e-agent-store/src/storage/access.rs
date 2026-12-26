@@ -18,6 +18,13 @@ use super::{
     Store, UsedModel, Watermark,
 };
 
+#[derive(Default)]
+pub struct BotIndex {
+    pub legacy: std::collections::HashMap<String, Vec<String>>,
+    pub last_failed: std::collections::HashMap<String, bool>,
+    pub routes: std::collections::HashMap<String, Route>,
+}
+
 /// Private history metadata and catalog reads, without initialization or migration.
 #[derive(Clone)]
 pub struct Inspection {
@@ -37,6 +44,46 @@ impl Inspection {
         blocking(move || match Database::open_existing(root)? {
             Some((db, version)) => query(&db, version),
             None => Ok(T::default()),
+        })
+        .await
+    }
+
+    /// Sparse metadata for the local project tree; never load assignment summaries.
+    pub async fn bot_index(&self) -> Result<BotIndex> {
+        self.read(|db, version| {
+            let mut index = BotIndex::default();
+            if version < 28 {
+                return Ok(index);
+            }
+            let mut legacy = db.sql.prepare(
+                "SELECT DISTINCT owner, target FROM bot_tasks WHERE legacy=1 ORDER BY owner,target",
+            )?;
+            let mut rows = legacy.query([])?;
+            while let Some(row) = rows.next()? {
+                index
+                    .legacy
+                    .entry(row.get(0)?)
+                    .or_default()
+                    .push(row.get(1)?);
+            }
+            let mut routes = db.sql.prepare(
+                "SELECT id, shared_route FROM conversations WHERE id IN (SELECT target FROM bot_tasks)
+                 AND deleted=0 AND shared_route IS NOT NULL",
+            )?;
+            let mut rows = routes.query([])?;
+            while let Some(row) = rows.next()? {
+                index.routes.insert(row.get(0)?, serde_json::from_str(&row.get::<_, String>(1)?)?);
+            }
+            let mut failed = db.sql.prepare(
+                "SELECT t.target, json_extract(r.body,'$.outcome')='failed'
+                 FROM (SELECT DISTINCT target FROM bot_tasks) AS t JOIN records AS r ON r.seq=(
+                    SELECT seq FROM records WHERE conversation=t.target
+                    AND json_extract(body, '$.kind')='run_outcome' ORDER BY seq DESC LIMIT 1)",
+            )?;
+            index.last_failed = failed
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(index)
         })
         .await
     }

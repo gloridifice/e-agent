@@ -132,6 +132,45 @@ async fn empty_root_and_exclusion_survive_reopen_without_rebinding_history() -> 
 }
 
 #[tokio::test]
+async fn workspace_bot_is_private_even_on_a_shared_project() -> Result<()> {
+    use e_runtime::bot::Request;
+
+    let host = Host::new()?;
+    let store = Store::open(Some(host.base.join("state"))).await?;
+    let created = store
+        .bot_request(Request::Create {
+            cwd: host.dir("shared")?,
+        })
+        .await?;
+    let project = created.profiles[0].root.clone();
+    let bot = created.selected.unwrap();
+    let catalog = host.catalog().await?;
+    assert!(catalog.list_workspaces().await?.is_empty());
+    let id = catalog.register(project.clone()).await?;
+    let ordinary = ConversationId::random()?;
+    store
+        .create(ordinary.clone(), project.clone(), "Shared".into())
+        .await?;
+    for hidden in [false, true] {
+        store
+            .bot_request(Request::Visibility {
+                id: bot.clone(),
+                hidden,
+            })
+            .await?;
+        let page = catalog.list_conversations(&id, None).await?;
+        assert_eq!(page.conversations.len(), 1);
+        assert_eq!(page.conversations[0].id, ordinary.as_str());
+        assert_eq!(
+            catalog.resolve(&id, Some(ordinary.as_str())).await?,
+            project
+        );
+        assert!(catalog.resolve(&id, Some(&bot)).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn picker_scope_precedes_paging_and_follows_worktree_switches() -> Result<()> {
     let host = Host::new()?;
     let store = Store::open(Some(host.base.join("state"))).await?;

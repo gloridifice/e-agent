@@ -146,6 +146,7 @@ fn render(
     for (node, end, table, nested) in nodes {
         let (url, alt) = match node {
             Node::Image(i) => (&i.url, Some(&i.alt)),
+            Node::Link(l) if l.title.as_deref() == Some("attachment") => continue,
             Node::Link(l) => (&l.url, None),
             Node::ImageReference(i) => (*definitions.get(&i.identifier)?, Some(&i.alt)),
             Node::LinkReference(l) => (*definitions.get(&l.identifier)?, None),

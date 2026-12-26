@@ -215,11 +215,11 @@ impl Outline {
                     let parent = &group[0];
                     let bottom =
                         top + if parent.key.1.is_none() {
-                            row * parent.extent
+                            bot::height(row, frame.bot == Some(parent.key.0)) * parent.extent
                         } else {
                             0.
                         } + agent_group_height(children, row, child);
-                    if parent.active && parent.key.1.is_none() {
+                    if parent.active && parent.key.1.is_none() && frame.bot != Some(parent.key.0) {
                         slots.push(Slot { index, top, bottom });
                     }
                     index += group.len();

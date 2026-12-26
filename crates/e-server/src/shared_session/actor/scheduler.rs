@@ -286,6 +286,10 @@ impl Scheduler {
             .any(|entry| entry.record.is_some() && entry.display.is_none())
     }
 
+    pub fn awaiting_confirmation(&self) -> bool {
+        self.recovery.is_some()
+    }
+
     pub fn set_recovery(&mut self, recovery: Recovery) {
         self.recovery = Some(recovery);
     }

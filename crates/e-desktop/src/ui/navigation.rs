@@ -19,15 +19,24 @@ impl Desktop {
         let mut groups = HashMap::<PathBuf, Vec<Key>>::new();
         for (&key, chat) in &self.chats {
             if chat.remote.is_none() && self.matches(key, query) {
-                if let Some(group) = groups.get_mut(chat.session.info.group()) {
+                let path = self
+                    .bot_profile(key)
+                    .and_then(|p| self.bot_group(p))
+                    .map_or(chat.session.info.group(), PathBuf::as_path);
+                if let Some(group) = groups.get_mut(path) {
                     group.push(key);
                 } else {
-                    groups.insert(chat.session.info.group().to_owned(), vec![key]);
+                    groups.insert(path.to_owned(), vec![key]);
                 }
             }
         }
         for keys in groups.values_mut() {
-            keys.sort_by_key(|key| self.chats[key].session.row_order.unwrap_or(*key));
+            keys.sort_by_key(|key| {
+                (
+                    self.bot_profile(*key).is_none(),
+                    self.chats[key].session.row_order.unwrap_or(*key),
+                )
+            });
         }
         groups
     }

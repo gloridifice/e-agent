@@ -1,6 +1,22 @@
 use super::*;
 
+#[cfg(feature = "host")]
+mod bot;
 mod tool_facts;
+
+fn remove_bot_tables(sql: &rusqlite::Connection) -> Result<()> {
+    sql.execute_batch(
+        "DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
+    )?;
+    Ok(())
+}
+
+fn remove_post_v23_tables(sql: &rusqlite::Connection) -> Result<i64> {
+    let version = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    remove_bot_tables(sql)?;
+    sql.execute_batch("DROP TABLE conversation_usage;")?;
+    Ok(version)
+}
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -680,6 +696,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
 
     // Legacy v11 had delegated history but no shared-route column.
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
          ALTER TABLE records DROP COLUMN tool_facts;
@@ -691,7 +708,6 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
          ALTER TABLE conversations DROP COLUMN shared_route;
          DROP TABLE conversation_checkpoints;
          DROP TABLE conversation_turn_ends;
-         DROP TABLE conversation_usage;
          PRAGMA user_version = 11;",
     )?;
     let tasks = inspection.tasks(parent_id.clone(), None).await?;
@@ -839,6 +855,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     drop(lease);
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let current = remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "DROP TABLE temporary_sessions; DROP VIEW unresolved_deliveries; DROP TABLE retired_bindings;
         ALTER TABLE records DROP COLUMN tool_facts;
@@ -851,7 +868,6 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
         ALTER TABLE conversations DROP COLUMN delegated_task;
         DROP TABLE conversation_checkpoints;
         DROP TABLE conversation_turn_ends;
-        DROP TABLE conversation_usage;
         PRAGMA user_version = 11;",
     )?;
     let inspection = Inspection::new(Some(state.clone()));
@@ -876,7 +892,7 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     );
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-        26
+        current
     );
     Ok(())
 }
@@ -975,6 +991,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let state = tmp.path().join("state");
     drop(Store::open(Some(state.clone())).await?);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    let current = remove_post_v23_tables(&sql)?;
     let legacy: &[u8] = br#"[{"id":"native","name":"Native","models":[]}]"#;
     sql.execute_batch(
         "DROP TABLE detached_model_catalogs;
@@ -982,7 +999,6 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
              backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity')),
              catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
          ) STRICT;
-         DROP TABLE conversation_usage;
          PRAGMA user_version=18;",
     )?;
     sql.execute(
@@ -1003,7 +1019,7 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     let store = Store::open(Some(state.clone())).await?;
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        26
+        current
     );
     let preserved: Vec<u8> = sql.query_row(
         "SELECT catalog FROM detached_model_catalogs WHERE backend='pi'",
@@ -1024,11 +1040,11 @@ async fn detached_catalog_upgrade_keeps_legacy_data_and_reserved_keys() -> Resul
     }
     drop(store);
     // The provider-only v18 also has to keep its existing catalogs.
+    remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "ALTER TABLE records DROP COLUMN context_text;
          ALTER TABLE records DROP COLUMN context_excluded;
          ALTER TABLE bindings DROP COLUMN context_seal;
-         DROP TABLE conversation_usage;
          PRAGMA user_version=18;",
     )?;
     let _upgraded = Store::open(Some(state.clone())).await?;
@@ -1058,6 +1074,7 @@ async fn both_v19_layouts_upgrade_without_losing_checkpoint_or_cursor_catalog() 
             .await?;
         drop(store);
         let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+        remove_post_v23_tables(&sql)?;
         if checkpoint_build {
             sql.execute_batch(
                 "DROP TABLE detached_model_catalogs;
@@ -1081,7 +1098,7 @@ async fn both_v19_layouts_upgrade_without_losing_checkpoint_or_cursor_catalog() 
                  INSERT INTO detached_model_catalogs VALUES ('cursor', x'5b5d');",
             )?;
         }
-        sql.execute_batch("DROP TABLE conversation_usage; PRAGMA user_version=19;")?;
+        sql.pragma_update(None, "user_version", 19)?;
         let upgraded = Store::open(Some(state)).await?;
         let summary: Option<String> = sql.query_row(
             "SELECT (SELECT summary FROM conversation_checkpoints WHERE conversation = ?)",

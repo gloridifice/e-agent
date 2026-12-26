@@ -14,7 +14,7 @@ use crate::artifacts::{self, Artifact, ArtifactId, ArtifactKind};
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 30;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -238,6 +238,33 @@ impl Database {
             if version < 24 {
                 tx.execute_batch(include_str!("usage-stats.sql"))?;
             }
+            if !has_bot_catalog(&tx, version)? {
+                tx.execute_batch(include_str!("bot.sql"))?;
+            }
+            if version < 27 {
+                // v26 delivery replaced the outcome. Free-form summaries are not evidence of it.
+                tx.execute_batch(
+                    "ALTER TABLE bot_tasks ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0
+                        CHECK (delivered IN (0, 1) AND (delivered=0 OR state <> 'running'));
+                     UPDATE bot_tasks SET delivered=1, state='uncertain' WHERE state='delivered';",
+                )?;
+            }
+            if version < 28 {
+                tx.execute_batch(
+                    "ALTER TABLE bot_tasks ADD COLUMN user_cancelled INTEGER NOT NULL DEFAULT 0
+                       CHECK (user_cancelled IN (0, 1) AND (user_cancelled=0 OR state='stopped'));
+                     ALTER TABLE bot_tasks ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0;
+                     UPDATE bot_tasks SET legacy=1;
+                     CREATE INDEX bot_legacy ON bot_tasks(owner, target) WHERE legacy=1;",
+                )?;
+            }
+            if version < 29 {
+                tx.execute_batch(
+                    "ALTER TABLE bot_tasks ADD COLUMN work TEXT;
+                     ALTER TABLE bot_tasks ADD COLUMN role TEXT;
+                     CREATE INDEX bot_work ON bot_tasks(owner, work, seq DESC) WHERE work IS NOT NULL;",
+                )?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             root::sync_parent(&root.join("history.sqlite3"))?;
@@ -378,6 +405,19 @@ impl Database {
             [workspace, workspace],
             |row| row.get(0),
         )?)
+    }
+
+    pub(super) fn private_draft_clients(root_path: &Path) -> Result<Vec<PathBuf>> {
+        let drafts = root_path.join("private-drafts");
+        let mut clients = Vec::new();
+        if root::check_if_exists(&drafts, true)? {
+            for entry in fs::read_dir(drafts)? {
+                let client = entry?.path();
+                root::check(&client, true)?;
+                clients.push(client);
+            }
+        }
+        Ok(clients)
     }
 
     pub(super) fn mark_saved(&self, id: &ConversationId) -> Result<()> {
@@ -881,7 +921,7 @@ impl Database {
         } else {
             "SELECT seq, id, binding, run, native_item, body FROM records
              WHERE conversation = ? AND seq > ? AND seq <= ?
-             AND json_extract(body, '$.kind') NOT IN ('btw', 'callback_batch', 'callback_silent', 'interrupted_reply') ORDER BY seq LIMIT ?"
+             AND json_extract(body, '$.kind') NOT IN ('btw', 'callback_batch', 'callback_silent', 'interrupted_reply', 'bot_dispatch') ORDER BY seq LIMIT ?"
         })?;
         let mut rows = query.query(params![id, after.0, through.0, PAGE_SIZE as i64 + 1])?;
         let mut records = Vec::new();
@@ -1171,21 +1211,14 @@ impl Database {
         }
         let mut checkpoints = Vec::new();
         let mut leases = Vec::with_capacity(ids.len());
-        let drafts = self.root.join("private-drafts");
-        let mut clients = Vec::new();
-        if root::check_if_exists(&drafts, true)? {
-            for entry in fs::read_dir(drafts)? {
-                let client = entry?.path();
-                root::check(&client, true)?;
-                clients.push(client);
-            }
-        }
+        let clients = Self::private_draft_clients(&self.root)?;
         let mut blocked = tx.prepare(&format!(
             "SELECT EXISTS (SELECT 1 FROM app_tasks WHERE conversation = ?1 AND {BLOCKING_TASK})
              OR EXISTS (SELECT 1 FROM unresolved_deliveries WHERE conversation = ?1)
              OR (?2 AND EXISTS (SELECT 1 FROM drafts WHERE conversation = ?1 AND body <> ''))"
         ))?;
         for (id, _) in &ids {
+            check_bot_deletion(&tx, id)?;
             if blocked.query_row(params![id, temporary.is_none()], |r| r.get::<_, bool>(0))? {
                 return Err(Error::Maintenance(
                     ConflictReason::OutstandingWork,
@@ -1251,19 +1284,18 @@ impl Database {
     }
 
     pub(super) fn delete(&mut self, id: &ConversationId) -> Result<()> {
-        if super::temporary::is_temporary(&self.sql, id)? {
+        let tx = self.sql.transaction_with_behavior(Immediate)?;
+        if super::temporary::is_temporary(&tx, id)? {
             return Err(Error::Conflict(
                 "delete temporary conversation with workspace",
             ));
         }
+        check_bot_deletion(&tx, id)?;
         // Commit the tombstone first: after an interruption, never resume with only some files.
-        if self
-            .sql
-            .execute("UPDATE conversations SET deleted = 1 WHERE id = ?", [id])?
-            != 1
-        {
+        if tx.execute("UPDATE conversations SET deleted = 1 WHERE id = ?", [id])? != 1 {
             return Err(Error::Missing("conversation not found"));
         }
+        tx.commit()?;
         self.remove_files(id)?;
         self.sql.execute(
             "DELETE FROM conversations WHERE id = ? AND deleted = 1",
@@ -1346,6 +1378,28 @@ impl Database {
 
 type IndexLinks<'a> = (&'a ArtifactId, &'a HashSet<ArtifactId>);
 
+fn check_bot_deletion(sql: &Connection, id: &ConversationId) -> Result<()> {
+    let (bot, running): (bool, bool) = sql.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workspace_bots WHERE conversation=?1),
+                EXISTS(SELECT 1 FROM bot_tasks WHERE target=?1 AND state='running')",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if bot {
+        return Err(Error::Maintenance(
+            ConflictReason::WorkspaceOwnership,
+            "cannot delete a workspace Bot",
+        ));
+    }
+    if running {
+        return Err(Error::Maintenance(
+            ConflictReason::OutstandingWork,
+            "resolve running Bot work first",
+        ));
+    }
+    Ok(())
+}
+
 fn activation_notice(
     tx: &Transaction<'_>,
     id: &ConversationId,
@@ -1411,6 +1465,17 @@ pub(super) fn has_delegated_column(sql: &Connection, version: i64) -> Result<boo
     Ok(version >= 12 || (version == 11 && has_conversation_column(sql, "delegated_task")?))
 }
 
+pub(super) fn has_bot_catalog(sql: &Connection, version: i64) -> Result<bool> {
+    // Reply timestamps and the first Bot catalog independently shipped as v26.
+    Ok(version > 26
+        || (version == 26
+            && sql.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_bots')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?))
+}
+
 fn workspace_columns(version: i64) -> &'static str {
     if version >= 7 {
         "project_root, git_common_dir, previous_workspace, worktree_root"
@@ -1435,7 +1500,11 @@ impl ResumeLayout {
             } else {
                 "conversations"
             },
-            predicate: if has_delegated_column(sql, version)? {
+            // Coordinators have their own local catalog. Filter before paging, including
+            // the host's exact-ID membership check and cross-session discovery.
+            predicate: if has_bot_catalog(sql, version)? {
+                "c.delegated_task IS NULL AND NOT EXISTS (SELECT 1 FROM workspace_bots WHERE conversation=c.id)"
+            } else if has_delegated_column(sql, version)? {
                 "c.delegated_task IS NULL"
             } else {
                 "c.deleted = 0"

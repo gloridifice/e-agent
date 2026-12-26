@@ -41,6 +41,13 @@ impl Desktop {
             return;
         }
         cx.notify();
+        if self.project_bot(&path).is_some() || self.bot_ui.pending.is_some() {
+            self.local_error(tr(
+                "此项目包含 Bot 或有 Bot 操作待完成，不能删除项目历史。",
+                "Project history is protected by a Bot or a pending Bot operation.",
+            ));
+            return;
+        }
         if self.deleting_project.is_some() || self.deleting_session.is_some() {
             self.local_error(tr(
                 "请等待上一次历史删除完成",
@@ -86,6 +93,7 @@ impl Desktop {
     pub(crate) fn in_project_history(&self, key: Key, project: &std::path::Path) -> bool {
         self.chats.get(&key).is_some_and(|chat| {
             chat.remote.is_none()
+                && self.bot_profile(key).is_none()
                 && !chat.session.info.temporary
                 && !chat.session.info.id.is_empty()
                 && chat.session.info.group() == project
@@ -204,6 +212,7 @@ impl Desktop {
             self.menu = None;
         }
         self.projects.retain(|p| *p != path);
+        self.bot_ui.roots.remove(&path);
         self.hidden_projects.remove(&path);
         self.heights
             .remove(&crate::ui::ProjectKey::Local(path.clone()));

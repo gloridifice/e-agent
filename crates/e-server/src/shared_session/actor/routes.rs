@@ -52,10 +52,13 @@ impl Actor {
             "Unsettled input; inspect history pending and do not replay uncertain work"
         );
         let mut timing = PreparationTiming::new(true);
-        let prompts = self.prompts.inputs(
-            self.scheduler.head_frontend(),
-            self.previous_workspace.is_some(),
-        );
+        let prompts = self
+            .prompts
+            .inputs(
+                self.scheduler.head_frontend(),
+                self.previous_workspace.is_some(),
+            )
+            .coordinator(self.bot.is_some());
         self.preparing_prompts = prompts.key;
         let prepared = activation::Plan::open(
             route.backend,

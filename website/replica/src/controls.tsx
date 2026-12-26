@@ -171,7 +171,12 @@ export function Divider({
 export type Popup =
   'settings' | 'file' | 'edit' | 'view' | 'help' | 'project' | 'tabs' | 'model' | 'effort' | 'add'
 export type Anchor = { name: Popup; button: HTMLElement }
-export function Menu({ anchor, dismiss, children }: { anchor: Anchor; dismiss: () => void; children: ReactNode }) {
+export type ContextAnchor = { name: 'context'; button: HTMLElement; x: number; y: number }
+export function Menu({ anchor, dismiss, children }: {
+  anchor: Anchor | ContextAnchor | { name: 'avatar' | 'target'; button: HTMLElement }
+  dismiss: () => void
+  children: ReactNode
+}) {
   const menu = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = menu.current!,
@@ -179,21 +184,23 @@ export function Menu({ anchor, dismiss, children }: { anchor: Anchor; dismiss: (
     const place = () => {
       const box = root.getBoundingClientRect(),
         b = anchor.button.getBoundingClientRect()
-      const up = ['model', 'effort', 'add'].includes(anchor.name)
-      el.style.left = Math.max(5, Math.min(box.width - el.offsetWidth - 5, b.left - box.left)) + 'px'
-      el.style.top =
-        Math.max(
-          5,
-          Math.min(box.height - el.offsetHeight - 5, (up ? b.top - 5 - el.offsetHeight : b.bottom + 4) - box.top),
-        ) + 'px'
+      const up = ['model', 'effort', 'add', 'target'].includes(anchor.name)
+      const context = anchor.name === 'context'
+      const x = context ? anchor.x : b.left
+      const y = context ? anchor.y : up ? b.top - 5 - el.offsetHeight : b.bottom + 4
+      const bottom = context ? Math.min(box.bottom, window.innerHeight) : box.bottom
+      el.style.left = Math.max(5, Math.min(box.width - el.offsetWidth - 5, x - box.left)) + 'px'
+      el.style.top = Math.max(5, Math.min(bottom - el.offsetHeight - 5, y) - box.top) + 'px'
     }
     const outside = (e: Event) => {
-      if (!el.contains(e.target as Node) && !anchor.button.contains(e.target as Node)) dismiss()
+      if (el.contains(e.target as Node)) return
+      if (anchor.name === 'context' || !anchor.button.contains(e.target as Node)) dismiss()
     }
     place()
     const observer = new ResizeObserver(place)
     observer.observe(el)
     observer.observe(root)
+    if (anchor.name === 'context') observer.observe(document.documentElement)
     document.addEventListener('pointerdown', outside, true)
     return () => {
       observer.disconnect()
@@ -205,10 +212,16 @@ export function Menu({ anchor, dismiss, children }: { anchor: Anchor; dismiss: (
   }, [anchor])
   return (
     <div
-      className="popup"
+      className={anchor.name === 'context' ? 'popup context' : 'popup'}
       ref={menu}
       tabIndex={-1}
       onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          anchor.button.focus()
+          dismiss()
+          return
+        }
         const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
         const i = buttons.indexOf(document.activeElement as HTMLButtonElement)
         const column = buttons[i]?.parentElement

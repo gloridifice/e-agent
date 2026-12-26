@@ -1,0 +1,619 @@
+use super::*;
+use TaskState::*;
+
+#[cfg(test)]
+mod tests;
+
+pub(in crate::shared_session::actor) struct Assignment {
+    task: Task,
+    submission: u64,
+    run: Option<RunId>,
+    dispatch: String,
+    generation: u64,
+    intervened: bool,
+    queued: Option<(u64, String)>,
+    stopping: Option<StopSource>,
+}
+
+#[derive(PartialEq)]
+enum StopSource {
+    User,
+    Bot,
+}
+
+pub(in crate::shared_session::actor) async fn finish(
+    store: &Store,
+    registry: &Weak<Registry>,
+    mut task: Task,
+    state: TaskState,
+    detail: &str,
+) {
+    task.state = state;
+    task.summary = bounded(detail, 4096);
+    task.summary
+        .retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+    match store
+        .transition_bot_task(
+            task.id.clone(),
+            Running,
+            state,
+            task.summary.clone(),
+            task.user_cancelled,
+        )
+        .await
+    {
+        Ok(true) => (),
+        Ok(false) => return,
+        Err(error) => {
+            eprintln!("Could not settle Bot assignment: {error}");
+            return;
+        }
+    }
+    let Some(registry) = registry.upgrade() else {
+        return;
+    };
+    registry.catalog_changed.send_replace(());
+    if state == Uncertain {
+        return;
+    }
+    let Ok(owner) = ConversationId::parse(&task.owner) else {
+        return;
+    };
+    let tx = registry
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get(&owner)
+        .filter(|s| !s.retiring)
+        .map(|s| s.tx.clone());
+    if let Some(tx) = tx {
+        if let Err(mpsc::error::TrySendError::Full(command)) =
+            tx.try_send(Command::BotResult(Box::new(task)))
+        {
+            tokio::spawn(async move {
+                let _ = tx.send(command).await;
+            });
+        }
+    }
+}
+
+impl Actor {
+    pub(in crate::shared_session::actor) fn track_assignment(&mut self, task: Task) {
+        let submission = self.scheduler.head().expect("accepted Bot submission").id;
+        self.last_assignment = Some(task.id.clone());
+        self.assigned_target = true;
+        self.assignment = Some(Assignment {
+            dispatch: task.id.clone(),
+            generation: self.subscriptions.generation(),
+            intervened: false,
+            task,
+            submission,
+            run: None,
+            queued: None,
+            stopping: None,
+        });
+    }
+
+    pub(in crate::shared_session::actor) async fn intervene_assignment(
+        &mut self,
+        edited: Option<u64>,
+    ) {
+        let Some(job) = &mut self.assignment else {
+            return;
+        };
+        job.intervened = true;
+        if edited == job.queued.as_ref().map(|q| q.0) && edited.is_some() {
+            // The edited waiting entry belongs to the controller now.
+            job.queued = None;
+        }
+        if edited == Some(job.submission) && job.run.is_none() {
+            self.complete_assignment(Stopped, "Controller replaced the waiting input")
+                .await;
+        }
+    }
+
+    pub(in crate::shared_session::actor) fn observe_assignment_admission(&mut self) {
+        if let Some(job) = &mut self.assignment {
+            if self
+                .scheduler
+                .head()
+                .is_some_and(|entry| entry.id == job.submission)
+            {
+                job.run = self.log.as_ref().and_then(|log| log.task_parent().1);
+            }
+        } else if self.subscriptions.generation() != 0 {
+            self.last_assignment = None;
+        }
+    }
+
+    pub(in crate::shared_session::actor) async fn check_assignment_dispatch(
+        &self,
+        head: &Submission,
+    ) -> anyhow::Result<()> {
+        let Some(job) = self
+            .assignment
+            .as_ref()
+            .filter(|job| job.submission == head.id)
+        else {
+            return Ok(());
+        };
+        ensure!(
+            !job.intervened
+                && job.generation == self.subscriptions.generation()
+                && !self.subscriptions.reserved()
+                && job.task.route == head.route
+                && head.route.backend == self.backend
+                && head
+                    .route
+                    .model
+                    .as_ref()
+                    .zip(self.live_model.as_ref())
+                    .is_some_and(|(expected, live)| submissions::confirms(live, expected)),
+            "Assignment route not confirmed"
+        );
+        self.require_no_assignment_draft().await?;
+        self.check_assignment_route(&job.task).await
+    }
+
+    async fn require_no_assignment_draft(&self) -> anyhow::Result<()> {
+        let lease = self.lease.as_ref().context("Missing target lease")?;
+        ensure!(
+            self.seed_draft.is_none() && !lease.has_private_checkpoint().await?,
+            "Pending local input requires controller review"
+        );
+        Ok(())
+    }
+
+    async fn check_assignment_route(&self, task: &Task) -> anyhow::Result<()> {
+        let owner = ConversationId::parse(&task.owner)?;
+        ensure!(
+            self.store.bot_same_project(owner, self.cwd.clone()).await?,
+            "Project checkout changed"
+        );
+        ensure!(
+            self.store.bot_task_for(self.id.clone()).await?.as_ref() == Some(task),
+            "Assignment changed before dispatch"
+        );
+        self.require_enabled_route(&task.route).await
+    }
+
+    pub(in crate::shared_session::actor) async fn control_assignment(
+        &mut self,
+        control: BotControl,
+    ) {
+        let result = self.apply_control(&control).await;
+        let _ = control.reply.send(result);
+    }
+
+    pub(in crate::shared_session::actor) fn target_activity(
+        &self,
+    ) -> Option<e_runtime::bot::Target> {
+        use e_runtime::bot::{Activity, Stop, Target};
+        if !self.assigned_target {
+            return None;
+        }
+        let activity = if self.approval.is_some()
+            || self.question.is_some()
+            || self.review.is_some()
+            || self.history_access.reviewing()
+            || !self.tasks.decisions.is_empty()
+            || self.status == AgentStatus::Waiting
+        {
+            Activity::Blocked
+        } else if self.status == AgentStatus::Error
+            || self.recovery_state() != e_runtime::shared_session::RecoveryState::Ready
+        {
+            Activity::Failed
+        } else if self.scheduler.foreground.is_some()
+            || !self.scheduler.is_empty()
+            || self.status != AgentStatus::Idle
+        {
+            Activity::Working
+        } else if self.tasks.holds_shutdown() {
+            Activity::Background
+        } else {
+            Activity::Idle
+        };
+        let stop = self
+            .assignment
+            .as_ref()
+            .filter(|job| self.assignment_admitted(job))
+            .map(|job| Stop {
+                task: job.task.id.clone(),
+                owner: job.task.owner.clone(),
+                dispatch: job.dispatch.clone(),
+            });
+        Some(Target { activity, stop })
+    }
+
+    pub(in crate::shared_session::actor) fn user_interrupted_assignment(&mut self) {
+        if let Some(job) = &mut self.assignment {
+            if job.stopping.is_none()
+                && (job.run.is_some()
+                    || self.scheduler.head().is_some_and(|head| {
+                        head.id == job.submission && head.phase == SubmissionPhase::Dispatched
+                    }))
+            {
+                job.stopping = Some(StopSource::User);
+            }
+        }
+    }
+
+    pub(in crate::shared_session::actor) fn check_assignment_stop(
+        &self,
+        stop: &e_runtime::bot::Stop,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.local_controller()
+                && self.facts().check(Operation::Dispatch).is_ok()
+                && self.scheduler.is_empty()
+                && !self.operations.busy()
+                && self.stop_attempt.is_none()
+                && self.scheduler.interrupt_operation().is_none()
+                && self
+                    .assignment
+                    .as_ref()
+                    .is_some_and(|job| job.task.id == stop.task
+                        && job.task.owner == stop.owner
+                        && job.dispatch == stop.dispatch
+                        && self.assignment_admitted(job)),
+            "Assignment changed. Review the target session before stopping."
+        );
+        Ok(())
+    }
+
+    fn assignment_admitted(&self, job: &Assignment) -> bool {
+        job.stopping.is_none()
+            && !job.intervened
+            && job.run.is_some()
+            && self.log.as_ref().is_some_and(|log| {
+                log.ordinary_admitted()
+                    && log.task_parent().1 == job.run
+                    && self
+                        .scheduler
+                        .foreground
+                        .is_some_and(|a| log.owns(Some(a.operation)))
+            })
+    }
+
+    async fn apply_control(&mut self, control: &BotControl) -> anyhow::Result<Value> {
+        let task = &control.task;
+        ensure!(
+            self.bot.is_none()
+                && self.assigned_target
+                && !self.temporary
+                && !self.assignment_input
+                && task.target == self.id.as_str()
+                && task.cwd == self.cwd
+                && !self.subscriptions.reserved()
+                && (self.subscriptions.owner().is_none() || self.local_controller())
+                && self
+                    .last_intervention
+                    .is_none_or(|changed| changed < control.issued),
+            "Assignment unavailable: controller changed, remote reservation or pending local input"
+        );
+        use e_runtime::shared_session::RecoveryState;
+        let recovery = match self.recovery_state() {
+            RecoveryState::Ready => true,
+            RecoveryState::FreshSend => {
+                task.state == Failed
+                    && self.last_assignment.as_ref() == Some(&task.id)
+                    && self.assignment.is_none()
+                    && self.bindings.awaiting_send()
+                    && self.log.is_none()
+                    && self.dsh_recovery == recovery::DshRecovery::Normal
+            }
+            RecoveryState::NeedsEnd | RecoveryState::CleanupUnconfirmed => false,
+        };
+        let stopping_queued = control.prompt.is_none()
+            && self
+                .assignment
+                .as_ref()
+                .and_then(|job| job.queued.as_ref().map(|q| q.0))
+                .is_some_and(|id| {
+                    self.scheduler.pending_count() == 1 && self.scheduler.ordinary(id).is_some()
+                });
+        ensure!(
+            self.facts().check(Operation::Dispatch).is_ok()
+                && (self.scheduler.is_empty() || stopping_queued)
+                && self.stop_attempt.is_none()
+                && self.scheduler.interrupt_operation().is_none()
+                && !self.operations.busy()
+                && self.tasks.decisions.is_empty()
+                && !self.native_children_unverified
+                && !self.scheduler.awaiting_confirmation()
+                && recovery,
+            "Wait for assignment work or decisions to settle"
+        );
+        let owner = ConversationId::parse(&task.owner)?;
+        ensure!(
+            self.store.bot_same_project(owner, self.cwd.clone()).await?,
+            "Project checkout changed"
+        );
+        let latest = self
+            .store
+            .bot_task_for(self.id.clone())
+            .await?
+            .context("Missing assignment")?;
+        ensure!(
+            latest.id == task.id
+                && latest.owner == task.owner
+                && latest.route == task.route
+                && latest.cwd == self.cwd
+                && latest.state == task.state
+                && latest.state != Uncertain,
+            "Stale or uncertain assignment"
+        );
+        if let Some(job) = &self.assignment {
+            ensure!(
+                control.route == task.route,
+                "Wait for safe idle before changing the assignment route"
+            );
+            ensure!(
+                latest.state == Running
+                    && self.last_assignment.as_ref() == Some(&task.id)
+                    && job.generation == self.subscriptions.generation()
+                    && job.dispatch == control.dispatch.as_ref().unwrap_or(&task.id).as_str()
+                    && job.task.id == task.id
+                    && (job.queued.is_none() || stopping_queued)
+                    && self.assignment_admitted(job),
+                "No matching admitted assignment"
+            );
+        } else {
+            ensure!(
+                latest.state != Running
+                    && control.prompt.is_some()
+                    && control.dispatch.is_none()
+                    && self.shutdown_idle()
+                    && self.status == AgentStatus::Idle
+                    && self.scheduler.foreground.is_none()
+                    && self.private.is_none()
+                    && self.workspace_trust.is_none(),
+                "Wait for safe idle; inspect the latest assignment before continuing"
+            );
+            let lease = self.lease.as_ref().context("Missing target lease")?;
+            ensure!(
+                lease.unsettled(None).await?.is_empty() && !lease.has_unsettled_tasks().await?,
+                "Unsettled work requires controller review"
+            );
+        }
+        let live = || control.grant.has_changed().is_ok() && !control.reply.is_closed();
+        let Some(prompt) = &control.prompt else {
+            ensure!(
+                live() && self.assignment.is_some(),
+                "No live assignment to stop"
+            );
+            self.act(Action::StopMain)
+                .await?
+                .context("No owned work to interrupt")?;
+            let job = self.assignment.as_mut().unwrap();
+            job.stopping = Some(StopSource::Bot);
+            if let Some((id, _)) = job.queued.take() {
+                self.scheduler.remove(id);
+                self.publish_queue()?;
+            }
+            return Ok(json!({"task_id":task.id,"stop_requested":true}));
+        };
+        self.require_no_assignment_draft().await?;
+        let mut next = task.clone();
+        next.route = control.route.clone();
+        self.require_enabled_route(&next.route).await?;
+        ensure!(live(), "Bot turn retired");
+        let continuing = self.assignment.is_some();
+        if !continuing {
+            next.id = control.key.as_str().into();
+            next.summary.clear();
+            next.state = Running;
+            next.delivered = false;
+            next.user_cancelled = false;
+            ensure!(
+                self.store
+                    .continue_bot_task(next.clone(), TaskId::parse(&task.id)?)
+                    .await?,
+                "Duplicate follow-up"
+            );
+            if let Some(registry) = self.registry.upgrade() {
+                registry.catalog_changed.send_replace(());
+            }
+        }
+        let result = async {
+            ensure!(live(), "Bot turn retired");
+            ensure!(
+                self.submit_ordinary(
+                    0,
+                    None,
+                    prompt.clone(),
+                    next.route.clone(),
+                    PromptDelivery::AfterTurn
+                )
+                .await?
+                .is_none(),
+                "Controller recovery required"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = result {
+            if !continuing {
+                finish(
+                    &self.store,
+                    &self.registry,
+                    next,
+                    Failed,
+                    &error.to_string(),
+                )
+                .await;
+            }
+            return Err(error);
+        }
+        let response = json!({"task_id":next.id,"dispatch_id":control.key.as_str(),"conversation":next.target,"queued":true,"next":DISPATCH_NEXT});
+        if let Some(job) = &mut self.assignment {
+            job.queued = self
+                .scheduler
+                .head()
+                .map(|s| (s.id, control.key.as_str().into()));
+        } else {
+            self.track_assignment(next);
+        }
+        Ok(response)
+    }
+
+    pub(in crate::shared_session::actor) async fn abandon_assignment(&mut self, message: &str) {
+        self.complete_assignment(Uncertain, message).await;
+    }
+
+    pub(in crate::shared_session::actor) async fn retire_assignment(&mut self, error: &str) {
+        if let Some(job) = &self.assignment {
+            let uncertain = self.bindings.cleanup_unconfirmed()
+                || job.run.is_some()
+                || self.scheduler.ordinary(job.submission).is_none_or(|entry| {
+                    matches!(
+                        entry.phase,
+                        SubmissionPhase::Dispatched | SubmissionPhase::Uncertain
+                    )
+                });
+            if job.run.is_none() {
+                self.scheduler.remove(job.submission);
+                let _ = self.publish_queue();
+            }
+            self.complete_assignment(if uncertain { Uncertain } else { Failed }, error)
+                .await;
+        }
+    }
+
+    async fn complete_assignment(&mut self, state: TaskState, detail: &str) {
+        let Some(mut job) = self.assignment.take() else {
+            return;
+        };
+        job.task.user_cancelled =
+            state == Stopped && job.run.is_some() && job.stopping == Some(StopSource::User);
+        if let Some((id, _)) = job.queued {
+            self.scheduler.remove(id);
+            let _ = self.publish_queue();
+        }
+        finish(&self.store, &self.registry, job.task, state, detail).await;
+    }
+
+    pub(in crate::shared_session::actor) async fn advance_assignment(&mut self) {
+        if let Some(bot) = &mut self.bot {
+            if bot.turn.as_ref().is_some_and(|turn| {
+                self.log
+                    .as_ref()
+                    .is_none_or(|log| !log.owns(Some(turn.operation)))
+            }) {
+                bot.turn = None;
+                bot.receipt = None;
+            }
+        }
+        let Some(job) = &mut self.assignment else {
+            return;
+        };
+        if job.intervened
+            || self.assignment_input
+            || self.subscriptions.generation() != job.generation
+        {
+            if let Some((id, _)) = job.queued.take() {
+                self.scheduler.remove(id);
+                let _ = self.publish_queue();
+            }
+            let job = self.assignment.as_ref().unwrap();
+            if job.run.is_none()
+                && self.scheduler.ordinary(job.submission).is_some_and(|s| {
+                    !matches!(
+                        s.phase,
+                        SubmissionPhase::Dispatched
+                            | SubmissionPhase::Uncertain
+                            | SubmissionPhase::Failed
+                    )
+                })
+            {
+                let id = job.submission;
+                if let Some(route) = self
+                    .operations
+                    .route_mut()
+                    .filter(|route| route.submission == Some(id))
+                {
+                    route.submission = None;
+                }
+                self.scheduler.remove(id);
+                let _ = self.publish_queue();
+                let _ = self.bindings.cancel_preparation().await;
+                self.complete_assignment(Stopped, "Controller took over before dispatch")
+                    .await;
+                return;
+            }
+        }
+        let job = self.assignment.as_mut().unwrap();
+        let Some(run) = &job.run else {
+            let id = job.submission;
+            let entry = self.scheduler.ordinary(id);
+            let state = match entry.map(|entry| entry.phase) {
+                Some(SubmissionPhase::Uncertain) => Uncertain,
+                Some(SubmissionPhase::Failed) => Failed,
+                None => Stopped,
+                _ => return,
+            };
+            let detail = entry
+                .and_then(|s| s.display.as_ref()?.failure.clone())
+                .unwrap_or_else(|| "Assignment did not enter a run".into());
+            self.scheduler.remove(id);
+            let _ = self.publish_queue();
+            let outcome = if self.bindings.cleanup_unconfirmed() {
+                Uncertain
+            } else {
+                state
+            };
+            self.complete_assignment(outcome, &detail).await;
+            return;
+        };
+        if self.scheduler.foreground.is_some()
+            || !self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
+        {
+            return;
+        }
+        // Only the durable outcome for this admitted run is authoritative, not idle or interrupt acknowledgement.
+        let mut state = Uncertain;
+        let mut summary = String::new();
+        if let Some(lease) = &self.lease {
+            if let Ok(page) = lease.recent_records(None).await {
+                for (_, entry) in page.entries {
+                    let LocalRecord::Captured(record) = entry else {
+                        continue;
+                    };
+                    if record.run.as_ref() != Some(run) {
+                        continue;
+                    }
+                    match record.content {
+                        RecordContent::Assistant { text, .. } => summary = text,
+                        RecordContent::RunOutcome { outcome } => {
+                            state = match outcome {
+                                RunOutcome::Completed => Completed,
+                                RunOutcome::Interrupted => Stopped,
+                                RunOutcome::Failed => Failed,
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        if state == Completed {
+            if let Some((id, dispatch)) = job
+                .queued
+                .take()
+                .filter(|(id, _)| self.scheduler.ordinary(*id).is_some())
+            {
+                job.submission = id;
+                job.dispatch = dispatch;
+                job.run = None;
+                job.stopping = None;
+                return;
+            }
+        }
+        if job.intervened {
+            summary = "Controller intervened in the assigned run".into();
+        }
+        self.complete_assignment(state, &summary).await;
+    }
+}

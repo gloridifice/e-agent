@@ -87,10 +87,27 @@ async fn install(actor: &mut Actor, cleanup: Result<(), RuntimeError>) -> anyhow
 }
 
 async fn submit(actor: &mut Actor, id: u64, text: &str) -> anyhow::Result<Option<ServerMessage>> {
+    send(actor, id, text, None).await
+}
+
+async fn controller_send(
+    actor: &mut Actor,
+    id: u64,
+    text: &str,
+) -> anyhow::Result<Option<ServerMessage>> {
+    send(actor, id, text, Some((7, actor.subscriptions.generation()))).await
+}
+
+async fn send(
+    actor: &mut Actor,
+    id: u64,
+    text: &str,
+    owner: Option<(u64, u64)>,
+) -> anyhow::Result<Option<ServerMessage>> {
     actor
         .submit_ordinary(
             id,
-            None,
+            owner,
             text.into(),
             Route {
                 backend: actor.backend,
@@ -158,7 +175,7 @@ async fn mcp_history_waits_only_for_its_dispatched_prompt() -> anyhow::Result<()
     let root = tempfile::tempdir()?;
     let (mut actor, mut peer) = conversation(root.path(), BackendId::Dsh, Ok(())).await?;
     let binding = actor.binding().unwrap();
-    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Dsh).await?;
+    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Dsh, false).await?;
     let host = bridge.host_mcp();
     actor.tasks.bridge = Some((binding, bridge));
     submit(&mut actor, 1, "first").await?;
@@ -250,6 +267,8 @@ async fn mcp_history_waits_only_for_its_dispatched_prompt() -> anyhow::Result<()
 
 async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
     let (mut actor, mut received) = conversation(root, BackendId::Cursor, Ok(())).await?;
+    // This fixture installs the worker without its native readiness event.
+    actor.steering = true;
     submit(&mut actor, 1, "first").await?;
     actor.dispatch_queued().await?;
     dispatched(&mut received).await;
@@ -309,6 +328,41 @@ async fn control(actor: &mut Actor, id: u64, action: Action) {
             None,
         )
         .await;
+}
+
+#[tokio::test]
+async fn stale_assignment_stop_preserves_the_new_run_and_its_queued_prompts() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_steer(root.path()).await?;
+    let (tx, mut replies) = mpsc::channel(16);
+    actor.subscriptions.register(7, None, None, tx, None);
+    actor.subscriptions.take_control(7)?;
+    let pending = actor.submission_projection();
+    assert_eq!(pending.len(), 2);
+    control(
+        &mut actor,
+        8,
+        Action::StopAssignment {
+            task: e_runtime::bot::Stop {
+                task: "a".repeat(32),
+                owner: "b".repeat(32),
+                dispatch: "c".repeat(32),
+            },
+        },
+    )
+    .await;
+    assert!(std::iter::from_fn(|| replies.try_recv().ok()).any(|msg| {
+        matches!(&*msg, ServerMessage::Reply { id: 8, error: Some(message) } if message.contains("Assignment changed"))
+    }));
+    assert_eq!(actor.submission_projection(), pending);
+    control(&mut actor, 9, Action::StopMain).await;
+    assert!(matches!(
+        dispatched(&mut peer).await,
+        RuntimeCommand::Agent(AgentRequest::Interrupt)
+    ));
+    assert!(actor.submission_projection().is_empty());
+    Ok(())
 }
 
 #[tokio::test]
@@ -410,7 +464,7 @@ async fn review_cannot_outlive_a_retired_binding() -> anyhow::Result<()> {
         .expect("private approval");
     actor.retire("worker lost during approval").await;
     assert!(matches!(
-        submit(&mut actor, 9, "replacement").await?,
+        controller_send(&mut actor, 9, "replacement").await?,
         Some(ServerMessage::RecoveryRequired { .. })
     ));
     actor
@@ -703,7 +757,7 @@ async fn stop_all_before_acp_echo_preserves_unknown_delivery_but_discards_waitin
         let queue = actor.submission_projection();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].phase, SubmissionPhase::Uncertain);
-        let fresh = submit(&mut actor, 3, "only new input").await?;
+        let fresh = controller_send(&mut actor, 3, "only new input").await?;
         assert!(matches!(
             fresh,
             Some(ServerMessage::RecoveryRequired { id: 3 })
@@ -711,7 +765,7 @@ async fn stop_all_before_acp_echo_preserves_unknown_delivery_but_discards_waitin
         actor.confirm_recovery(3, false, (1, 1)).await?;
         assert_eq!(actor.submission_projection()[0].text, "attempted");
         assert!(matches!(
-            submit(&mut actor, 4, "only new input").await?,
+            controller_send(&mut actor, 4, "only new input").await?,
             Some(ServerMessage::RecoveryRequired { id: 4 })
         ));
         actor.confirm_recovery(4, true, (1, 1)).await?;
@@ -1002,7 +1056,7 @@ async fn force_end_releases_only_verified_cleanup_and_does_not_settle_delivery(
                 RecoveryState::CleanupUnconfirmed
             }
         );
-        let next = submit(&mut actor, 13, "new only").await;
+        let next = controller_send(&mut actor, 13, "new only").await;
         if cleaned {
             assert!(matches!(
                 next?,

@@ -1,0 +1,1025 @@
+use super::*;
+use e_runtime::bot::{Choice, Request, Task, TaskState};
+use shared_children::{mcp, request, tool};
+
+#[path = "bot/continuation.rs"]
+mod continuation;
+
+pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, results: &mut i32) {
+    let text = p["input"][0]["text"].as_str().unwrap();
+    let coordinator = text.contains("<e_bot_data>");
+    let (_, list) = mcp(bridge, 1, "tools/list", json!({})).unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.iter().any(|t| t["name"] == "e_bot"), coordinator);
+    let mut gate = None;
+    let mut number = "turn".to_owned();
+    if std::path::Path::new("continuation").exists() {
+        if coordinator {
+            if text.contains("<e_bot_result>") {
+                *results += 1;
+                assert!(*results <= 6);
+                assert!(text.contains("\"work\":\"parser\""));
+                assert!(text.contains("\"state\":\"completed\""));
+            }
+            number = format!("resume-{results}");
+            gate = Some(number.clone());
+        } else {
+            assert!(!p["additionalContext"].to_string().contains("Workspace Bot"));
+            let step = text.lines().next().unwrap();
+            match step {
+                "cold follow" => {
+                    assert!(text.contains("visible peer output"), "lost context: {text}")
+                }
+                "switch model" | "inherit route" => {
+                    assert!(std::path::Path::new("live-settings").exists())
+                }
+                "human handover" => (),
+                "change effort" => assert!(std::path::Path::new("effort-change").exists()),
+                "back to Codex" => assert!(text.contains("Pi peer settled")),
+                _ => panic!("unexpected input {text}"),
+            }
+            if step == "inherit route" {
+                gate = Some("handover".into());
+            }
+            number = format!("peer-{id}");
+        }
+    } else if coordinator {
+        assert!(!tools
+            .iter()
+            .any(|t| t["name"] == "e_spawn_session" || t["name"] == "e_delegate"));
+        assert!(text.contains("fixture-model"));
+        if let Some((_, tail)) = text.split_once("<e_bot_result>") {
+            *results += 1;
+            assert!(*results <= 6, "duplicate result delivery");
+            let result: Value =
+                serde_json::from_str(tail.split_once("</e_bot_result>").unwrap().0).unwrap();
+            assert_eq!(
+                result["state"],
+                [
+                    "completed",
+                    "stopped",
+                    "failed",
+                    "stopped",
+                    "stopped",
+                    "completed"
+                ][*results as usize - 1]
+            );
+            let cancelled = matches!(*results, 4 | 5);
+            assert_eq!(result["user_cancelled"], cancelled);
+            assert_eq!(
+                text.contains("The user cancelled this assignment"),
+                cancelled
+            );
+            if *results == 1 {
+                assert_eq!(result["summary"], "visible peer output");
+            }
+            assert!(text.contains("updated-note") && !text.contains("first-note"));
+            number = format!("callback-{results}");
+            gate = Some(format!("release-{results}"));
+        } else {
+            let guidance = p["additionalContext"].to_string();
+            assert!(guidance.contains("e_bot") && !guidance.contains("e_delegate"));
+            assert!(guidance.contains("lead with the conclusion"));
+            assert!(
+                guidance.contains("delegate first")
+                    && guidance.contains("follow_up")
+                    && guidance.contains("independent verification")
+            );
+            assert!(!guidance.contains("never delegate"));
+            assert!(text.contains("first-note") && text.ends_with("coordinate"));
+            gate = Some("release-owner".into());
+        }
+    } else {
+        let guidance = p["additionalContext"].to_string();
+        assert!(
+            !guidance.contains("lead with the conclusion") && !guidance.contains("delegate first")
+        );
+        assert!(matches!(
+            text,
+            "peer prompt"
+                | "continue working"
+                | "fail this task"
+                | "finish during stop"
+                | "manual work"
+        ));
+        assert!(!tool(bridge, 2, "e_bot", json!({"operation":"status"})).0);
+        if text == "peer prompt" {
+            number = "initial".into();
+        } else if text == "finish during stop" {
+            number = "race".into();
+        } else if text == "manual work" {
+            number = "manual".into();
+        }
+    }
+    let state = |status: &str| json!({"id":number,"status":status,"items":[]});
+    reply(id, json!({"turn":state("inProgress")}));
+    notify(
+        "turn/started",
+        json!({"threadId":thread,"turn":state("inProgress")}),
+    );
+    if let Some(gate) = gate {
+        wait_for_gate(&gate);
+        notify(
+            "item/completed",
+            json!({"threadId":thread,"turnId":number,"item":{"id":format!("answer-{number}"),"type":"agentMessage","text":format!("reply {number}")}}),
+        );
+    } else if matches!(
+        text,
+        "continue working" | "finish during stop" | "manual work"
+    ) {
+        return;
+    } else {
+        notify(
+            "item/completed",
+            json!({"threadId":thread,"turnId":number,"item":{"id":"output","type":"agentMessage","text":"visible peer output"}}),
+        );
+    }
+    notify(
+        "turn/completed",
+        json!({"threadId":thread,"turn":state(if text == "fail this task" {"failed"} else {"completed"})}),
+    );
+}
+
+async fn admitted(client: &mut Connection) {
+    loop {
+        match shared_message(client).await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                        expects_run: true,
+                        ..
+                    })),
+                ..
+            } => return,
+            ServerMessage::Update {
+                update: Update::SubmissionEcho { record, .. },
+                ..
+            } => {
+                if let TimelineFact::UserMessage { text, .. } = record.fact {
+                    assert!(matches!(
+                        text.as_str(),
+                        "coordinate" | "coordinate next" | "human handover" | "resume review"
+                    ));
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+async fn settled(client: &mut Connection) {
+    loop {
+        if matches!(
+            shared_message(client).await,
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    }
+                )),
+                ..
+            }
+        ) {
+            return;
+        }
+    }
+}
+
+async fn wait_running(bridge: &Value, request: u32, job: &Value) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (ok, status) = tool(
+            bridge,
+            request,
+            "e_bot",
+            json!({"operation":"status","task_id":job["task_id"]}),
+        );
+        assert!(ok && Instant::now() < deadline, "{status}");
+        if status["live"]["status"] == "Running" && status["live"]["main_run"] == true {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+// Opt-in because this scenario executes the actual materialized Pi companion with Node.
+pub(super) async fn pi() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("bot-pi"), []).unwrap();
+    fs::write(cwd.join("fail-first-start"), []).unwrap();
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let store = Store::open(Some(endpoint.state_dir().into()))
+        .await
+        .unwrap();
+    let id = store
+        .bot_request(Request::Create { cwd: cwd.clone() })
+        .await
+        .unwrap()
+        .selected
+        .unwrap();
+    let route = Route {
+        backend: BackendId::Pi,
+        model: Some(ModelSelection {
+            provider: "test".into(),
+            model: "pi-fixture".into(),
+            reasoning_effort: Some("off".into()),
+        }),
+    };
+    store
+        .bot_request(Request::Routes {
+            routes: vec![Choice {
+                route,
+                note: String::new(),
+                enabled: true,
+            }],
+        })
+        .await
+        .unwrap();
+    let (mut server, mut client) =
+        start_shared_server(&endpoint, &temp.path().join("server.log")).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: id.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached { control, .. } = shared_message(&mut client).await else {
+        panic!()
+    };
+    let action = |text: &str| Action::Submit {
+        text: text.into(),
+        route: Route {
+            backend: BackendId::Pi,
+            model: None,
+        },
+        delivery: PromptDelivery::AfterTurn,
+    };
+    request(&mut client, control, None, 1, action("coordinate"), None).await;
+    let binding = shared_routes::binding(&mut client).await;
+    for n in 0..5 {
+        if n == 3 {
+            request(
+                &mut client,
+                control,
+                Some(binding),
+                2,
+                action("resume review"),
+                None,
+            )
+            .await;
+        }
+        admitted(&mut client).await;
+        settled(&mut client).await;
+    }
+    let state = store.bot_request(Request::Get { id }).await.unwrap();
+    assert_eq!(state.tasks.len(), 3);
+    assert_eq!(state.tasks[0].state, TaskState::Completed);
+    for task in &state.tasks {
+        assert!(task.delivered && !task.user_cancelled);
+        assert_eq!(task.target, state.tasks[0].target);
+        assert_eq!(task.role.as_deref(), Some("review"));
+    }
+    assert!(state.tasks[1..]
+        .iter()
+        .all(|t| t.state == TaskState::Failed));
+    assert_eq!(
+        fs::read_to_string(cwd.join("peer-wire"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["new brief", "finish review"]
+    );
+    assert_eq!(state.facts[0].text, "confirmed Pi callback");
+    server.kill().await.unwrap();
+}
+
+pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
+    let text = text.as_str().unwrap();
+    let bot = text.contains("<e_bot_data>");
+    let wake = text.contains("<e_bot_result>");
+    let role = if wake {
+        let (_, tail) = text.split_once("<e_bot_result>").unwrap();
+        let result: Value =
+            serde_json::from_str(tail.split_once("</e_bot_result>").unwrap().0).unwrap();
+        assert_eq!(result["user_cancelled"], false);
+        match result["state"].as_str().unwrap() {
+            "failed" if result["summary"] == "partial review" => "continue-run",
+            "failed" => "continue-start",
+            "completed" => {
+                assert_eq!(result["summary"], "Pi peer settled");
+                "wake"
+            }
+            _ => panic!("unexpected outcome"),
+        }
+    } else if bot && text.ends_with("resume review") {
+        "requested"
+    } else if bot {
+        "owner"
+    } else {
+        "peer"
+    };
+    if !bot && std::path::Path::new("continuation").exists() {
+        assert!(
+            text.starts_with("switch to Pi") && text.contains("switch model"),
+            "{text}"
+        );
+    } else if !bot {
+        let mut wire = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open("peer-wire")
+            .unwrap();
+        writeln!(wire, "{text}").unwrap();
+        assert!(matches!(text, "new brief" | "finish review"));
+    }
+    emit(json!({"type":"agent_start"}));
+    emit(
+        json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":text}]}}),
+    );
+    emit(json!({"type":"turn_start"}));
+    let status = std::process::Command::new("node").args(["--input-type=module","-e",r#"
+        import assert from 'node:assert/strict';
+        import { pathToFileURL } from 'node:url';
+        const [path,session,role] = process.argv.slice(1);
+        const { registerManagedDelegation } = await import(pathToFileURL(path));
+        const tools = new Map();
+        registerManagedDelegation({on(){},registerCommand(){},registerTool(t){tools.set(t.name,t)}});
+        assert.equal(tools.has('e_bot'),role !== 'peer');
+        if (role !== 'peer') {
+            for (const forbidden of ['e_spawn_session','e_delegate','e_command']) assert(!tools.has(forbidden));
+            const ctx = {sessionManager:{getSessionFile:()=>session}};
+            let args = role === 'wake' ? {operation:'remember',text:'confirmed Pi callback'} :
+                {operation:'launch',agent:'pi',provider:'test',model:'pi-fixture',reasoning_effort:'off',work:'parser',role:'review',title:'Pi peer',prompt:'inspect peer'};
+            if (role !== 'owner') {
+                const status = await tools.get('e_bot').execute('lookup',{operation:'status',work:'parser',role:'review'},undefined,null,ctx);
+                const tasks = JSON.parse(status.content[0].text).tasks;
+                assert.equal(tasks.length,1);
+                assert.equal(tasks[0].role,'review');
+                if (role !== 'wake') {
+                    assert.equal(tasks[0].state,'failed');
+                    args = {operation:'follow_up',task_id:tasks[0].task_id,prompt:role==='continue-start'?'new brief':'finish review'};
+                    if (role === 'continue-run') {
+                        await assert.rejects(tools.get('e_bot').execute('repeat',args,undefined,null,ctx), /user direction/);
+                        process.exit(0);
+                    }
+                    assert.match(tasks[0].next,/follow_up/);
+                }
+            }
+            const result = await tools.get('e_bot').execute('call-1',args,undefined,null,ctx);
+            assert(JSON.parse(result.content[0].text)[role === 'wake' ? 'saved' : 'queued']);
+        }
+    "#]).arg(std::path::Path::new(hook).with_file_name("pie-subagents.mjs")).arg(session)
+        .arg(role).status().unwrap();
+    assert!(status.success());
+    let partial = text == "new brief";
+    let answer = json!({"role":"assistant","content":[{"type":"text","text":if bot {"Pi coordinator"} else if partial {"partial review"} else {"Pi peer settled"}}],"stopReason":if partial {"length"} else {"stop"}});
+    emit(json!({"type":"message_end","message":answer}));
+    emit(json!({"type":"turn_end","message":answer}));
+    emit(json!({"type":"agent_settled"}));
+}
+
+async fn dispatch(client: &mut Connection, owner: &str, target: &str) -> u64 {
+    loop {
+        if let ServerMessage::Update {
+            update: Update::BotDispatch { sequence, link },
+            ..
+        } = shared_message(client).await
+        {
+            assert_eq!(link.owner, owner);
+            assert_eq!(link.target, target);
+            return sequence;
+        }
+    }
+}
+
+async fn catalog_target(endpoint: &Endpoint, id: &str) -> e_runtime::bot::Target {
+    use e_runtime::local_catalog;
+    let mut client = endpoint.connect().await.unwrap();
+    client
+        .send(&ClientMessage::LocalCatalog {
+            request: local_catalog::Request::Bot(Request::List),
+        })
+        .await
+        .unwrap();
+    let Some(local_catalog::Reply::Bot(Ok(snapshot))) = client.recv().await.unwrap() else {
+        panic!("missing Bot catalog")
+    };
+    assert!(snapshot.tasks.iter().all(|task| task.summary.is_empty()));
+    snapshot.live[id].clone()
+}
+
+async fn restored(endpoint: &Endpoint, log: &std::path::Path, owner: &str, live: &[u64]) {
+    let (mut server, mut client) = start_shared_server(endpoint, log).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: owner.into(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let mut rows = Vec::new();
+    loop {
+        let ServerMessage::History { before, entries } = shared_message(&mut client).await else {
+            continue;
+        };
+        for entry in entries.into_iter().rev() {
+            match entry.fact {
+                HistoryFact::BotDispatch(link) => {
+                    assert_eq!(link.owner, owner);
+                    rows.push(format!("link {}", entry.sequence));
+                }
+                HistoryFact::User(text) | HistoryFact::Assistant { text, .. } => rows.push(text),
+                _ => (),
+            }
+        }
+        let Some(before) = before else { break };
+        client.send(&ClientMessage::Older { before }).await.unwrap();
+    }
+    rows.reverse();
+    let card = |i: usize| format!("link {}", live[i]);
+    assert_eq!(
+        rows,
+        vec![
+            "coordinate".to_string(),
+            card(0),
+            "reply turn".into(),
+            card(1),
+            card(2),
+            "reply callback-1".into(),
+            card(3),
+            "reply callback-2".into(),
+            card(4),
+            "reply callback-3".into(),
+            card(5),
+            "reply callback-4".into(),
+            card(6),
+            "reply callback-5".into(),
+            "reply callback-6".into()
+        ]
+    );
+    server.kill().await.unwrap();
+}
+
+pub(super) async fn run() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    for file in ["managed-fixture", "workspace-bot"] {
+        fs::write(cwd.join(file), []).unwrap();
+    }
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let store = Store::open(Some(endpoint.state_dir().into()))
+        .await
+        .unwrap();
+    let id = store
+        .bot_request(Request::Create { cwd: cwd.clone() })
+        .await
+        .unwrap()
+        .selected
+        .unwrap();
+    let owner = ConversationId::parse(&id).unwrap();
+    store
+        .bot_request(Request::Remember {
+            id: id.clone(),
+            text: "first-note".into(),
+            pinned: true,
+        })
+        .await
+        .unwrap();
+    store
+        .bot_request(Request::Visibility {
+            id: id.clone(),
+            hidden: true,
+        })
+        .await
+        .unwrap();
+    let route = Route {
+        backend: BackendId::Codex,
+        model: Some(ModelSelection {
+            provider: "test".into(),
+            model: "fixture-model".into(),
+            reasoning_effort: None,
+        }),
+    };
+    let mut disabled = route.clone();
+    disabled.model.as_mut().unwrap().reasoning_effort = Some("high".into());
+    store
+        .bot_request(Request::Routes {
+            routes: vec![
+                Choice {
+                    route: route.clone(),
+                    note: "qa".into(),
+                    enabled: true,
+                },
+                continuation::choice(BackendId::Pi, "pi-fixture", "off"),
+                Choice {
+                    route: disabled,
+                    note: "disabled".into(),
+                    enabled: false,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+    let abandoned = Task {
+        id: ConversationId::random().unwrap().as_str().into(),
+        owner: id.clone(),
+        target: ConversationId::random().unwrap().as_str().into(),
+        title: "old".into(),
+        work: None,
+        role: None,
+        cwd: cwd.clone(),
+        route,
+        state: TaskState::Running,
+        delivered: false,
+        user_cancelled: false,
+        summary: String::new(),
+    };
+    assert!(store.reserve_bot_task(abandoned.clone()).await.unwrap());
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let foreign_owner = store
+        .bot_request(Request::Create { cwd: other.clone() })
+        .await
+        .unwrap()
+        .selected
+        .unwrap();
+    let foreign = Task {
+        id: ConversationId::random().unwrap().as_str().into(),
+        target: ConversationId::random().unwrap().as_str().into(),
+        cwd: other,
+        owner: foreign_owner.clone(),
+        ..abandoned.clone()
+    };
+    assert!(store.reserve_bot_task(foreign.clone()).await.unwrap());
+    let (mut server, mut client) =
+        start_shared_server(&endpoint, &temp.path().join("server.log")).await;
+    assert_eq!(
+        store.bot_tasks(owner.clone()).await.unwrap()[0].state,
+        TaskState::Uncertain
+    );
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: id.clone(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached { control, .. } = shared_message(&mut client).await else {
+        panic!()
+    };
+    assert!(!cwd.join("managed-endpoint.json").exists());
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        submit("coordinate", PromptDelivery::AfterTurn),
+        None,
+    )
+    .await;
+    admitted(&mut client).await;
+    let bridge: Value =
+        serde_json::from_slice(&fs::read(cwd.join("managed-endpoint.json")).unwrap()).unwrap();
+    let bot = |id, args| tool(&bridge, id, "e_bot", args);
+    assert!(
+        !tool(
+            &bridge,
+            2,
+            "e_spawn_session",
+            json!({"workspace":".","agent":"codex","model":"test/fixture-model","prompt":"illegal"})
+        )
+        .0
+    );
+    assert!(
+        !tool(
+            &bridge,
+            3,
+            "e_delegate",
+            json!({"agent":"codex","prompt":"illegal"})
+        )
+        .0
+    );
+    assert!(!tool(&bridge, 4, "e_session_list", json!({"all_workspaces":true})).0);
+    let (ok, recall) = bot(5, json!({"operation":"recall","query":"first"}));
+    assert!(ok, "{recall}");
+    let change = json!({"operation":"update","fact_id":recall["facts"][0]["id"],"text":"updated-note","pinned":true});
+    assert!(bot(6, change).0);
+    assert!(bot(26, json!({"operation":"remember", "text":"temporary"})).0);
+    let (_, remembered) = bot(27, json!({"operation":"recall", "query":"temporary"}));
+    assert!(
+        bot(
+            28,
+            json!({"operation":"forget", "fact_id":remembered["facts"][0]["id"]})
+        )
+        .0
+    );
+    assert!(
+        !bot(
+            7,
+            json!({"operation":"follow_up","task_id":abandoned.id,"prompt":"illegal"})
+        )
+        .0
+    );
+    assert!(!bot(23, json!({"operation":"status","task_id":foreign.id})).0);
+    assert!(!bot(24, json!({"operation":"stop","task_id":foreign.id})).0);
+    assert!(
+        !tool(
+            &bridge,
+            25,
+            "e_session_status",
+            json!({"conversation_id":foreign_owner})
+        )
+        .0
+    );
+    let launch = json!({"operation":"launch","agent":"codex","provider":"test","model":"fixture-model","title":"Visible assignment","prompt":"peer prompt"});
+    for (index, (field, value)) in [
+        ("reasoning_effort", "high"),
+        ("workspace", ".."),
+        ("provider", "other"),
+        ("prompt", "/command"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = launch.clone();
+        invalid[field] = json!(value);
+        assert!(
+            !bot(index as u32 + 8, invalid).0,
+            "accepted invalid {field}"
+        );
+    }
+    let mut owned = launch.clone();
+    owned["work"] = json!("parser");
+    owned["role"] = json!("implementation");
+    let (ok, task) = bot(12, owned);
+    assert!(ok, "{task}");
+    assert!(!bot(12, launch.clone()).0);
+    let target = task["conversation"].as_str().unwrap();
+    assert_ne!(target, id);
+    let mut live = vec![dispatch(&mut client, &id, target).await];
+    fs::write(cwd.join("release-owner"), []).unwrap();
+    admitted(&mut client).await;
+    let target_id = ConversationId::parse(target).unwrap();
+    assert!(store
+        .recent()
+        .await
+        .unwrap()
+        .iter()
+        .any(|s| s.id == target_id));
+    assert!(
+        Store::read_task_list(endpoint.state_dir().into(), owner.clone())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (ok, next) = bot(
+        13,
+        json!({"operation":"follow_up","task_id":task["task_id"],"prompt":"continue working"}),
+    );
+    assert!(ok, "{next}");
+    assert_ne!(next["task_id"], task["task_id"]);
+    assert_eq!(next["conversation"], target);
+    live.push(dispatch(&mut client, &id, target).await);
+    wait_running(&bridge, 14, &next).await;
+    let current = catalog_target(&endpoint, target).await;
+    assert_eq!(current.activity, e_runtime::bot::Activity::Working);
+    assert_eq!(current.stop.unwrap().task, next["task_id"]);
+    assert!(!bot(15, json!({"operation":"stop","task_id":task["task_id"]})).0);
+    assert!(
+        !bot(
+            51,
+            json!({"operation":"stop","task_id":next["task_id"],"dispatch_id":task["task_id"]})
+        )
+        .0
+    );
+    let (ok, reason) = bot(
+        52,
+        json!({"operation":"follow_up","task_id":next["task_id"],"prompt":"illegal","agent":"pi","provider":"test","model":"pi-fixture","reasoning_effort":"off"}),
+    );
+    assert!(
+        !ok && reason.as_str().unwrap().contains("safe idle"),
+        "{reason}"
+    );
+    let (ok, waiting) = bot(
+        29,
+        json!({"operation":"follow_up","task_id":next["task_id"],"prompt":"cancel before admission"}),
+    );
+    assert!(ok && waiting["task_id"] == next["task_id"], "{waiting}");
+    live.push(dispatch(&mut client, &id, target).await);
+    let (ok, stopped) = bot(16, json!({"operation":"stop","task_id":next["task_id"]}));
+    assert!(ok, "{stopped}");
+    fs::write(cwd.join("release-1"), []).unwrap();
+    admitted(&mut client).await;
+    let mut peer = endpoint.connect().await.unwrap();
+    peer.send(&ClientMessage::Attach {
+        target: AttachTarget::Existing {
+            conversation: target.into(),
+            cursor: None,
+        },
+    })
+    .await
+    .unwrap();
+    let ServerMessage::Attached {
+        control, binding, ..
+    } = shared_message(&mut peer).await
+    else {
+        panic!()
+    };
+    assert!(control.controller);
+    let binding = match binding {
+        Some(b) => b,
+        None => shared_routes::binding(&mut peer).await,
+    };
+    request(
+        &mut peer,
+        control,
+        Some(binding),
+        1,
+        Action::Submit {
+            text: "manual work".into(),
+            route: abandoned.route.clone(),
+            delivery: PromptDelivery::AfterTurn,
+        },
+        None,
+    )
+    .await;
+    wait_running(&bridge, 53, &next).await;
+    let (ok, reason) = bot(
+        17,
+        json!({"operation":"follow_up","task_id":next["task_id"],"prompt":"illegal"}),
+    );
+    assert!(
+        !ok && reason.as_str().unwrap().contains("safe idle"),
+        "{reason}"
+    );
+    assert!(!bot(54, json!({"operation":"stop","task_id":next["task_id"]})).0);
+    request(&mut peer, control, Some(binding), 2, Action::StopMain, None).await;
+    settled(&mut peer).await;
+    let mut failing = launch.clone();
+    failing["prompt"] = json!("fail this task");
+    let (ok, failed) = bot(19, failing);
+    assert!(ok, "{failed}");
+    live.push(dispatch(&mut client, &id, failed["conversation"].as_str().unwrap()).await);
+    fs::write(cwd.join("release-2"), []).unwrap();
+    admitted(&mut client).await;
+    let mut manual = launch;
+    manual["prompt"] = json!("continue working");
+    let (ok, active) = bot(30, manual.clone());
+    assert!(ok, "{active}");
+    live.push(dispatch(&mut client, &id, active["conversation"].as_str().unwrap()).await);
+    wait_running(&bridge, 31, &active).await;
+    let current = catalog_target(&endpoint, active["conversation"].as_str().unwrap()).await;
+    let stop = current.stop.unwrap();
+    assert_eq!(stop.owner, id);
+    assert_eq!(stop.task, active["task_id"]);
+    let mut controller = endpoint.connect().await.unwrap();
+    controller
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: active["conversation"].as_str().unwrap().into(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control, binding, ..
+    } = shared_message(&mut controller).await
+    else {
+        panic!()
+    };
+    assert!(control.controller);
+    assert!(!bot(55, json!({"operation":"stop","task_id":active["task_id"]})).0);
+    assert!(
+        !bot(
+            56,
+            json!({"operation":"follow_up","task_id":active["task_id"],"prompt":"illegal"})
+        )
+        .0
+    );
+    let binding = match binding {
+        Some(current) => Some(current),
+        None => Some(shared_routes::binding(&mut controller).await),
+    };
+    let stop_card = |job: &Value| Action::StopAssignment {
+        task: e_runtime::bot::Stop {
+            owner: id.clone(),
+            task: job["task_id"].as_str().unwrap().into(),
+            dispatch: job["task_id"].as_str().unwrap().into(),
+        },
+    };
+    request(
+        &mut controller,
+        control,
+        binding,
+        1,
+        stop_card(&next),
+        Some("Assignment changed"),
+    )
+    .await;
+    request(
+        &mut controller,
+        Control {
+            generation: control.generation - 1,
+            ..control
+        },
+        binding,
+        2,
+        stop_card(&active),
+        Some("Stale control generation"),
+    )
+    .await;
+    let mut stale = stop_card(&active);
+    if let Action::StopAssignment { task } = &mut stale {
+        task.dispatch = next["task_id"].as_str().unwrap().into();
+    }
+    request(
+        &mut controller,
+        control,
+        binding,
+        3,
+        stale,
+        Some("Assignment changed"),
+    )
+    .await;
+    request(
+        &mut controller,
+        control,
+        binding,
+        4,
+        Action::StopAssignment { task: stop },
+        None,
+    )
+    .await;
+    fs::write(cwd.join("release-3"), []).unwrap();
+    admitted(&mut client).await;
+    let (ok, status) = bot(
+        32,
+        json!({"operation":"status","task_id":failed["task_id"]}),
+    );
+    assert!(ok, "{status}");
+    assert_eq!(status["task"]["state"], "failed");
+    assert_eq!(status["task"]["delivered"], true);
+    let (ok, direct) = bot(33, manual.clone());
+    assert!(ok, "{direct}");
+    let direct_id = direct["conversation"].as_str().unwrap();
+    live.push(dispatch(&mut client, &id, direct_id).await);
+    wait_running(&bridge, 34, &direct).await;
+    let mut ordinary = endpoint.connect().await.unwrap();
+    ordinary
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: direct_id.into(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control, binding, ..
+    } = shared_message(&mut ordinary).await
+    else {
+        panic!()
+    };
+    let current = match binding {
+        Some(b) => b,
+        None => shared_routes::binding(&mut ordinary).await,
+    };
+    request(
+        &mut ordinary,
+        control,
+        Some(current),
+        1,
+        Action::StopMain,
+        None,
+    )
+    .await;
+    fs::write(cwd.join("release-4"), []).unwrap();
+    admitted(&mut client).await;
+    // The same target now runs the user's work, with no stop authority from the old card.
+    request(
+        &mut ordinary,
+        control,
+        Some(current),
+        2,
+        Action::Submit {
+            text: "manual work".into(),
+            route: abandoned.route.clone(),
+            delivery: PromptDelivery::AfterTurn,
+        },
+        None,
+    )
+    .await;
+    wait_running(&bridge, 35, &direct).await;
+    let user = catalog_target(&endpoint, direct_id).await;
+    assert_eq!(user.activity, e_runtime::bot::Activity::Working);
+    assert!(user.stop.is_none());
+    request(
+        &mut ordinary,
+        control,
+        Some(current),
+        3,
+        stop_card(&direct),
+        Some("Assignment changed"),
+    )
+    .await;
+    request(
+        &mut ordinary,
+        control,
+        Some(current),
+        4,
+        Action::StopMain,
+        None,
+    )
+    .await;
+
+    // The interrupt was accepted, but the peer actually completed first.
+    manual["prompt"] = json!("finish during stop");
+    let (ok, race) = bot(36, manual);
+    assert!(ok, "{race}");
+    let target = race["conversation"].as_str().unwrap();
+    live.push(dispatch(&mut client, &id, target).await);
+    wait_running(&bridge, 37, &race).await;
+    let mut racing = endpoint.connect().await.unwrap();
+    racing
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation: target.into(),
+                cursor: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        control, binding, ..
+    } = shared_message(&mut racing).await
+    else {
+        panic!()
+    };
+    let current = match binding {
+        Some(b) => b,
+        None => shared_routes::binding(&mut racing).await,
+    };
+    request(
+        &mut racing,
+        control,
+        Some(current),
+        1,
+        stop_card(&race),
+        None,
+    )
+    .await;
+    fs::write(cwd.join("release-5"), []).unwrap();
+    admitted(&mut client).await;
+    fs::write(cwd.join("release-6"), []).unwrap();
+    settled(&mut client).await;
+    assert!(!bot(18, json!({"operation":"remember","text":"idle"})).0);
+    let state = store
+        .bot_request(Request::Get { id: id.clone() })
+        .await
+        .unwrap();
+    assert!(state
+        .profiles
+        .iter()
+        .any(|p| p.id == owner.as_str() && p.hidden));
+    assert_eq!(state.facts.len(), 1);
+    assert_eq!(state.facts[0].text, "updated-note");
+    assert_eq!(state.tasks.len(), 8);
+    assert!(state.tasks.iter().all(|task| task.summary.is_empty()));
+    for (assignment, outcome) in [
+        (&task, TaskState::Completed),
+        (&next, TaskState::Stopped),
+        (&failed, TaskState::Failed),
+        (&active, TaskState::Stopped),
+        (&direct, TaskState::Stopped),
+        (&race, TaskState::Completed),
+    ] {
+        let stored = state
+            .tasks
+            .iter()
+            .find(|t| assignment["task_id"] == t.id)
+            .unwrap();
+        assert_eq!(stored.state, outcome);
+        assert_eq!(
+            stored.user_cancelled,
+            assignment == &active || assignment == &direct
+        );
+        assert!(stored.delivered);
+    }
+    assert_eq!(state.tasks.iter().filter(|t| t.delivered).count(), 6);
+    assert!(live.windows(2).all(|w| w[0] < w[1]));
+    server.kill().await.unwrap();
+    restored(&endpoint, &temp.path().join("restarted.log"), &id, &live).await;
+    continuation::run(&endpoint, &store, &cwd, &id, &next).await;
+}

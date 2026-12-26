@@ -46,6 +46,7 @@ pub struct SessionState {
     pub model_progress: Option<e_runtime::agent::progress::Progress>,
     pub connected: bool,
     pub controller: bool,
+    pub(crate) assignment_input: Option<tokio::sync::watch::Sender<bool>>,
     pub(crate) takeover: Takeover,
     pub connection_error: Option<String>,
     pub decision_error: Option<String>,
@@ -54,6 +55,17 @@ pub struct SessionState {
     pub review_scroll: ScrollHandle,
     pub children: Vec<crate::port::ChildRow>,
     pub callbacks_paused: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Checkpoint {
+    #[default]
+    Empty,
+    Loading,
+    EditedDuringLoad,
+    Stored,
+    Clearing,
+    Protected,
 }
 
 #[derive(Default)]
@@ -65,7 +77,8 @@ pub struct Composer {
     pub(crate) feedback: Option<crate::notifications::Feedback>,
     pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
     pub(super) cleared_send: bool,
-    pub(super) draft_loading: bool,
+    pub(super) checkpoint: std::cell::Cell<Checkpoint>,
+    pub(super) clear_generation: u64,
     pub queue_edit: Option<QueueEdit>,
     pub attachments: attachments::Draft,
     pub input_history: crate::ui::InputHistory,
@@ -147,6 +160,7 @@ impl Chat {
                 model_progress: None,
                 connected: false,
                 controller: false,
+                assignment_input: None,
                 takeover: Takeover::Idle,
                 connection_error: None,
                 decision_error: None,
@@ -332,6 +346,7 @@ impl SessionState {
         self.decision = None;
         self.force_end = None;
         self.controller = false;
+        self.assignment_input = None;
         self.takeover = Takeover::Idle;
         self.connected = false;
         self.responding = false;
@@ -360,6 +375,12 @@ impl Composer {
                 .is_some_and(|e| !e.read(cx).value().is_empty())
     }
 
+    pub(super) fn edited(&self) {
+        if self.checkpoint.get() == Checkpoint::Loading {
+            self.checkpoint.set(Checkpoint::EditedDuringLoad);
+        }
+    }
+
     pub(super) fn checkpoint(
         &self,
         drafts: &crate::drafts::Drafts,
@@ -369,7 +390,10 @@ impl Composer {
     ) {
         let Some(editor) = &self.editor else { return };
         let field = editor.read(cx);
-        if self.draft_loading && field.value().is_empty() && self.attachments.files.is_empty() {
+        if matches!(
+            self.checkpoint.get(),
+            Checkpoint::Loading | Checkpoint::EditedDuringLoad | Checkpoint::Protected
+        ) {
             return;
         }
         let pending = self.pending.as_ref().is_some_and(|text| {
@@ -387,6 +411,7 @@ impl Composer {
         if let Some(text) = dictation {
             draft.append_dictation(text);
         }
+        self.checkpoint.set(Checkpoint::Stored);
         drafts.save(id, draft);
     }
 

@@ -69,7 +69,12 @@ fn approval(child: &ChildDecision, key: &ApprovalKey) -> Action {
     }
 }
 
-fn mcp(endpoint: &Value, id: u32, method: &str, params: Value) -> io::Result<(u16, Value)> {
+pub(super) fn mcp(
+    endpoint: &Value,
+    id: u32,
+    method: &str,
+    params: Value,
+) -> io::Result<(u16, Value)> {
     let url = endpoint["url"].as_str().unwrap();
     let address = url
         .strip_prefix("http://")
@@ -108,7 +113,7 @@ fn mcp(endpoint: &Value, id: u32, method: &str, params: Value) -> io::Result<(u1
     Ok((code, serde_json::from_slice(&body).unwrap()))
 }
 
-fn tool(endpoint: &Value, id: u32, name: &str, arguments: Value) -> (bool, Value) {
+pub(super) fn tool(endpoint: &Value, id: u32, name: &str, arguments: Value) -> (bool, Value) {
     let (code, reply) = mcp(
         endpoint,
         id,

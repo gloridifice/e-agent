@@ -22,7 +22,7 @@ pub(super) fn history(entry: &HistoryEntry, receipts: Receipts<'_>) -> HistoryEn
         },
         HistoryFact::CallbackBatch(rows) => HistoryFact::CallbackBatch(super::callback_rows(rows)),
         HistoryFact::CallbackSilent => HistoryFact::CallbackSilent,
-        HistoryFact::Btw(_) | HistoryFact::Notice(_) => {
+        HistoryFact::BotDispatch(_) | HistoryFact::Btw(_) | HistoryFact::Notice(_) => {
             HistoryFact::Notice("Session update".into())
         }
         HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } => {

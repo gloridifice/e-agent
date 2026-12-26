@@ -18,6 +18,7 @@ const OBSERVATION_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub(super) struct Current {
+    pub(super) target: watch::Receiver<Option<e_runtime::bot::Target>>,
     frontend: watch::Receiver<Option<FrontendPresence>>,
     observation: watch::Receiver<Option<serde_json::Value>>,
     requested: Arc<Notify>,
@@ -41,6 +42,7 @@ impl Current {
 }
 
 pub(super) struct Publisher {
+    target: watch::Sender<Option<e_runtime::bot::Target>>,
     current: watch::Sender<Option<FrontendPresence>>,
     observation: watch::Sender<Option<serde_json::Value>>,
     requested: Arc<Notify>,
@@ -49,11 +51,13 @@ pub(super) struct Publisher {
 }
 
 pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
+    let (target, activity) = watch::channel(None);
     let (current, receiver) = watch::channel(None);
     let (observation, sampled) = watch::channel(None);
     let requested = Arc::new(Notify::new());
     (
         Publisher {
+            target,
             current,
             changed,
             observation,
@@ -61,6 +65,7 @@ pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
             next_sample: Instant::now(),
         },
         Current {
+            target: activity,
             frontend: receiver,
             observation: sampled,
             requested,
@@ -69,6 +74,14 @@ pub(super) fn channel(changed: watch::Sender<()>) -> (Publisher, Current) {
 }
 
 impl Publisher {
+    pub(super) fn publish_target(&self, target: Option<e_runtime::bot::Target>) -> bool {
+        self.target.send_if_modified(|old| {
+            let changed = *old != target;
+            *old = target;
+            changed
+        })
+    }
+
     pub(super) async fn observation_requested(&self) {
         // Keep the demand permit until the throttle expires so select cancellation is safe.
         tokio::time::sleep_until(self.next_sample).await;

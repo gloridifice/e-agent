@@ -43,6 +43,8 @@ mod shared_routes;
 mod shared_shell;
 #[path = "codex_native/shared_steering.rs"]
 mod shared_steering;
+#[path = "codex_native/bot.rs"]
+mod workspace_bot;
 
 fn submit(text: &str, delivery: PromptDelivery) -> Action {
     Action::Submit {
@@ -106,6 +108,10 @@ async fn main() {
         shared_mcp::run().await;
     } else if mode.as_deref() == Some("shared-steering") {
         steering_test().await;
+    } else if mode.as_deref() == Some("workspace-bot-pi") {
+        workspace_bot::pi().await;
+    } else if mode.as_deref() == Some("workspace-bot") {
+        workspace_bot::run().await;
     } else if mode.as_deref() == Some("background") {
         shared_children::background().await;
     } else if mode.as_deref() == Some("shared-children") {
@@ -132,6 +138,7 @@ async fn main() {
         shared_children::background().await;
         shared_children::scoped_handoff().await;
         shared_children::callback_delegation().await;
+        workspace_bot::run().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
             .await
             .expect("shared Codex queue timeout");
@@ -1467,6 +1474,7 @@ fn server() {
     let mut managed_bridge = Value::Null;
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
     let callback_fixture = std::path::Path::new("callback-fixture").exists();
+    let bot_fixture = std::path::Path::new("workspace-bot").exists();
     let queue_fixture = std::path::Path::new("queue-fixture").exists();
     let route_fixture = std::path::Path::new("routed-submission-fixture").exists();
     let mut _route_source = None;
@@ -1639,7 +1647,7 @@ fn server() {
                 let mut models = vec![
                     json!({"model":"fixture-model","displayName":"Fixture Model","description":"fixture","hidden":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High effort"}]}),
                 ];
-                if route_fixture {
+                if route_fixture || bot_fixture {
                     models.push(json!({
                         "model":"fixture-switch", "displayName":"Fixture Switch",
                         "description":"fixture", "hidden":false, "defaultReasoningEffort":"high",
@@ -1713,16 +1721,50 @@ fn server() {
             }
             Some("turn/steer") if steering_fixture => shared_steering::native_steer(id, p, &thread),
             Some("turn/start") if steering_fixture => shared_steering::native_start(id, p, &thread),
+            Some("turn/start") if bot_fixture => {
+                workspace_bot::native_start(id, p, &thread, &managed_bridge, &mut result_turns)
+            }
             Some("turn/start") if route_fixture => {
                 if p["input"][0]["text"] == shared_routes::FIRST {
                     _route_source = Some(shared_routes::hold_worker("source-lifetime"));
                 }
                 shared_routes::native_start(id, p, &thread);
             }
+            Some("turn/interrupt")
+                if bot_fixture && matches!(p["turnId"].as_str(), Some("race" | "manual")) =>
+            {
+                let status = if p["turnId"] == "race" {
+                    "completed"
+                } else {
+                    "interrupted"
+                };
+                reply(id, json!({}));
+                notify(
+                    "turn/completed",
+                    json!({"threadId":thread,"turn":{"id":p["turnId"],"status":status,"items":[]}}),
+                );
+            }
             Some("turn/interrupt") if route_fixture => {
                 shared_routes::native_interrupt(id, p, &thread)
             }
-            Some("thread/settings/update") if route_fixture => {
+            Some("thread/settings/update")
+                if bot_fixture && p["model"] == "fixture-switch" && p["effort"] == "high" =>
+            {
+                fs::write("effort-change", []).unwrap();
+                notify(
+                    "thread/settings/updated",
+                    json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"fixture-switch","effort":"high"}}),
+                );
+                reply(id, json!({}));
+            }
+            Some("thread/settings/update") if bot_fixture && p["effort"] == "high" => {
+                reply(id, json!({"unexpected":"unconfirmed"}));
+                notify(
+                    "thread/settings/updated",
+                    json!({"threadId":thread,"threadSettings":{"modelProvider":"test","model":"fixture-model","effort":"medium"}}),
+                );
+            }
+            Some("thread/settings/update") if route_fixture || bot_fixture => {
                 shared_routes::native_settings(id, p, &thread)
             }
             Some("turn/start") => {

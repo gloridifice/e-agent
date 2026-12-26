@@ -117,8 +117,19 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
     if !args.is_object() {
         return Err("Tool arguments must be an object");
     }
-    if matches!(scope, Scope::SharedMcp(_)) {
+    if matches!(scope, Scope::SharedMcp(..)) {
         match name {
+            "e_bot" if scope.bot() => {
+                return launch_action(
+                    json!({"request":args}),
+                    id,
+                    "bot",
+                    "Invalid Workspace Bot arguments",
+                )
+            }
+            "e_delegate" | "e_task_cancel" | "e_task_status" | "e_spawn_session" if scope.bot() => {
+                return Err("Use e_bot for project assignments")
+            }
             "e_session_list" | "e_session_status" | "e_session_search" | "e_session_read" => {
                 let mut args = args;
                 if args.get("action").is_some() {
@@ -197,6 +208,22 @@ fn launch_action(
     serde_json::from_value(args).map_err(|_| invalid)
 }
 
+pub(super) fn bot_tool() -> Value {
+    let text = json!({"type":"string","minLength":1});
+    let id = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
+    json!({
+        "name":"e_bot",
+        "description":"Delegate project work to independent main sessions. Before assigning, use status: no filters for enabled routes and recent tasks; work plus optional role for current owners (exact labels, up to 32 sessions, newest first); conversation for its latest task_id; or task_id for one outcome. A conversation persists across tasks. Reuse it via follow_up(task_id,prompt), including after restart or local takeover once idle. For failed work check next and prefer one new brief to the same owner, never replay or replace it on error. If blocked or it fails again, ask the user. Inherit the assignment route or, at idle, specify a full enabled agent/provider/model and exact reasoning_effort if set. launch requires that full route, title and ordinary prompt. Supply stable work and optional role labels (trimmed, 1-128 UTF-8 bytes each); workspace defaults to this checkout. stop(task_id) only for your admitted run. Running work accepts one same-route waiting follow_up. For controls after queued promotion include the current dispatch_id from status. Queued is not completion. End your turn quietly for events; never poll, replay uncertain work or resume user cancellations without explicit user direction. Explicit memory: remember(text,pinned?), update(fact_id,text,pinned), forget(fact_id), recall(query).",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{
+            "operation":{"type":"string","enum":["launch","status","follow_up","stop","remember","update","forget","recall"]},
+            "agent":{"type":"string","enum":Targets::SESSIONS.map(e_runtime::BackendId::name)},
+            "provider":text,"model":text,"reasoning_effort":text,"title":text,"workspace":text,"prompt":text,
+            "work":{"type":"string","minLength":1,"maxLength":128},"role":{"type":"string","minLength":1,"maxLength":128},
+            "conversation":id,"dispatch_id":id,"task_id":id,"fact_id":id,"text":text,"pinned":{"type":"boolean"},"query":text
+        }}
+    })
+}
+
 pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
     let tool = |name, description, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {
@@ -204,7 +231,7 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         }})
     };
     let mut history = Vec::new();
-    if matches!(scope, Scope::SharedMcp(_)) {
+    if matches!(scope, Scope::SharedMcp(..)) {
         history.push(tool("e_history_search", "Find record IDs in this conversation, including older records. Returns metadata, never message bodies. Reuse next bounds with the same filters and order.", json!({
             "keyword":{"type":"string"}, "kind":{"type":"string","enum":["user","assistant","tool_summary"]},
             "tool":{"type":"string"}, "status":{"type":"string"}, "agent":{"type":"string"},
@@ -219,7 +246,7 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
             "grant":{"type":"string","pattern":"^[a-f0-9]{32}$"}
         }), &["id"]));
     }
-    if matches!(scope, Scope::SharedMcp(_)) {
+    if matches!(scope, Scope::SharedMcp(..)) {
         let id = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
         let search = history[0]["inputSchema"].clone();
         let read = history[1]["inputSchema"].clone();
@@ -260,11 +287,20 @@ pub(super) fn tools(targets: Targets, scope: Scope) -> Vec<Value> {
         }
     }
     tools.extend(history);
-    if matches!(scope, Scope::SharedMcp(_)) {
+    if matches!(scope, Scope::SharedMcp(..)) {
         tools.extend([
             tool("resolve_model_alias","Look up a saved model letter's agent, exact provider/model and default thinking. Does not check availability or start work.",json!({"letter":{"type":"string","pattern":"^[a-z]$"}}),&["letter"]),
             tool("e_spawn_session","Only when the user explicitly requests a separate main session. Starts an independent conversation, no completion callback. Use agent and provider/model-id, or a saved model letter.",json!({"workspace":{"type":"string"},"agent":{"type":"string","enum":Targets::SESSIONS.map(e_runtime::BackendId::name)},"model":{"type":"string"},"reasoning_effort":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"}}),&["workspace","model","prompt"]),
         ]);
+    }
+    if scope.bot() {
+        tools.retain(|t| {
+            !matches!(
+                t["name"].as_str(),
+                Some("e_delegate" | "e_task_status" | "e_task_cancel" | "e_spawn_session")
+            )
+        });
+        tools.push(bot_tool());
     }
     tools
 }

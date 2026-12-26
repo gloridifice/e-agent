@@ -61,6 +61,10 @@ impl Desktop {
     fn menu_hints(&self, menu: Menu, h: &mut Hints, w: &Window) {
         match menu {
             Menu::Setup => h.name = tr("初始设置", "Initial setup"),
+            Menu::Bot => {
+                h.name = tr("Bot 资料", "Bot profile");
+                h.close();
+            }
             Menu::Settings if self.shortcuts.capture.is_some() => {
                 h.name = tr("按下组合键录入快捷键", "Press a key combination to record");
             }

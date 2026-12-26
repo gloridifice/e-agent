@@ -112,6 +112,12 @@ impl rich::Host for Resources {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ReplyMedia {
+    pub images: Option<crate::ui::ReplyImages>,
+    pub documents: Option<links::documents::Documents>,
+}
+
 pub(crate) struct MarkdownWorkspace {
     cwd: Option<Arc<Path>>,
     markdown: rich::Markdown<Resources>,
@@ -146,14 +152,18 @@ impl MarkdownWorkspace {
         images: Option<crate::ui::ReplyImages>,
         cx: &App,
     ) -> base::TextView {
-        self.reply(view, icons, images, None, None, cx)
+        let media = ReplyMedia {
+            images,
+            documents: None,
+        };
+        self.reply(view, icons, media, None, None, cx)
     }
 
     pub(super) fn reply(
         &self,
         view: base::TextView,
         icons: Icons,
-        images: Option<crate::ui::ReplyImages>,
+        ReplyMedia { images, documents }: ReplyMedia,
         layout: Option<PendingLayout>,
         blocks: Option<Entity<ReplyBlocks>>,
         cx: &App,
@@ -175,6 +185,10 @@ impl MarkdownWorkspace {
         } else {
             self.markdown.clone().plugin(icons)
         };
-        markdown.view(view, cx)
+        match documents {
+            Some(documents) => markdown.plugin(documents),
+            None => markdown,
+        }
+        .view(view, cx)
     }
 }

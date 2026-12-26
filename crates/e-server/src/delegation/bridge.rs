@@ -54,6 +54,10 @@ pub(super) struct Call {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Capabilities,
+    Bot {
+        call_id: String,
+        request: BotRequest,
+    },
     RefreshAliases,
     ResolveModelAlias {
         letter: char,
@@ -131,6 +135,67 @@ pub enum Action {
     },
 }
 
+fn supplied<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(de).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BotRequest {
+    Launch {
+        agent: String,
+        provider: String,
+        model: String,
+        reasoning_effort: Option<String>,
+        workspace: Option<String>,
+        work: Option<String>,
+        role: Option<String>,
+        title: String,
+        prompt: String,
+    },
+    Status {
+        task_id: Option<String>,
+        conversation: Option<String>,
+        work: Option<String>,
+        role: Option<String>,
+    },
+    FollowUp {
+        task_id: String,
+        #[serde(default, deserialize_with = "supplied")]
+        dispatch_id: Option<String>,
+        prompt: String,
+        #[serde(default, deserialize_with = "supplied")]
+        agent: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        provider: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        model: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        reasoning_effort: Option<String>,
+    },
+    Stop {
+        task_id: String,
+        #[serde(default, deserialize_with = "supplied")]
+        dispatch_id: Option<String>,
+    },
+    Remember {
+        text: String,
+        #[serde(default)]
+        pinned: bool,
+    },
+    Update {
+        fact_id: String,
+        text: String,
+        pinned: bool,
+    },
+    Forget {
+        fact_id: String,
+    },
+    Recall {
+        query: String,
+    },
+}
+
 pub enum Caller {
     Pi { session_id: String },
     Mcp,
@@ -176,8 +241,14 @@ pub struct Bridge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     DefaultRunner,
-    SharedMcp(e_runtime::BackendId),
-    SharedPi,
+    SharedMcp(e_runtime::BackendId, bool),
+    SharedPi(bool),
+}
+
+impl Scope {
+    fn bot(self) -> bool {
+        matches!(self, Self::SharedMcp(_, true) | Self::SharedPi(true))
+    }
 }
 
 impl Bridge {
@@ -185,20 +256,20 @@ impl Bridge {
         Self::open(Scope::DefaultRunner).await
     }
 
-    pub(crate) async fn shared_mcp(backend: e_runtime::BackendId) -> io::Result<Self> {
+    pub(crate) async fn shared_mcp(backend: e_runtime::BackendId, bot: bool) -> io::Result<Self> {
         use e_runtime::BackendId::*;
         if !matches!(backend, Codex | Antigravity | Dsh | Claude | Cursor) {
             return Err(io::Error::other("No qualified application MCP transport"));
         }
-        Self::open(Scope::SharedMcp(backend)).await
+        Self::open(Scope::SharedMcp(backend, bot)).await
     }
 
     pub(crate) fn owns_mcp(&self, backend: e_runtime::BackendId) -> bool {
-        self.scope == Scope::SharedMcp(backend)
+        matches!(self.scope, Scope::SharedMcp(owner, _) if owner == backend)
     }
 
-    pub(crate) async fn shared_pi() -> io::Result<Self> {
-        Self::open(Scope::SharedPi).await
+    pub(crate) async fn shared_pi(bot: bool) -> io::Result<Self> {
+        Self::open(Scope::SharedPi(bot)).await
     }
 
     async fn open(scope: Scope) -> io::Result<Self> {
@@ -267,9 +338,10 @@ impl Bridge {
         PiAppBridge::with_targets(
             self.url.clone(),
             self.token.clone(),
-            self.scope == Scope::SharedPi,
+            matches!(self.scope, Scope::SharedPi(_)),
             self.targets.names(),
         )
+        .with_bot_tool(self.scope.bot().then(|| mcp::bot_tool().to_string()))
     }
 
     pub async fn recv(&mut self) -> Request {
@@ -324,10 +396,16 @@ async fn serve(
     inventory: std::sync::Arc<mcp::Inventory>,
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
-        Ok(Ok((Route::Tasks, _))) if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi) => {
+        Ok(Ok((Route::Tasks, _)))
+            if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi(_)) =>
+        {
             Response::error(403, "The companion route is available only to Pi parents")
         }
         Ok(Ok((Route::Tasks, body))) => match serde_json::from_slice::<Call>(&body) {
+            Ok(Call {
+                action: Action::Bot { .. },
+                ..
+            }) if !scope.bot() => Response::error(403, "Workspace Bot required"),
             Ok(Call {
                 action: Action::ResolveModelAlias { .. },
                 ..
@@ -341,7 +419,7 @@ async fn serve(
                     | Action::SessionSearch { .. }
                     | Action::SessionRead { .. },
                 ..
-            }) if scope != Scope::SharedPi => {
+            }) if !matches!(scope, Scope::SharedPi(_)) => {
                 Response::error(403, "History tools require a shared conversation binding")
             }
             Ok(Call { session_id, action }) => {
@@ -352,7 +430,7 @@ async fn serve(
             }
             Err(_) => Response::error(400, "Invalid bridge request"),
         },
-        Ok(Ok((Route::Mcp, _))) if scope == Scope::SharedPi => {
+        Ok(Ok((Route::Mcp, _))) if matches!(scope, Scope::SharedPi(_)) => {
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {

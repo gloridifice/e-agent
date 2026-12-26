@@ -10,6 +10,7 @@ use std::{
     rc::Rc,
     sync::{LazyLock, Weak},
 };
+use yummy_gpui::kit::base::ElementExt;
 
 pub(in crate::ui) const WIDTH: f32 = 108.;
 pub(in crate::ui) const HEIGHT: f32 = 96.;
@@ -76,7 +77,7 @@ pub(in crate::ui) enum Sheet {
 }
 
 impl Sheet {
-    fn for_path(path: &Path) -> Self {
+    pub(in crate::ui) fn for_path(path: &Path) -> Self {
         let ext = path.extension().unwrap_or_default().to_string_lossy();
         match ext.to_ascii_lowercase().as_str() {
             "zip" | "7z" | "rar" | "tar" | "tgz" | "gz" | "bz2" | "xz" | "zst" | "cab" => {
@@ -199,9 +200,68 @@ impl CardArt {
             }
             return Some(Self(ReadyArt::Photo(picture), tilt));
         }
-        let sheet = Sheet::for_path(&card.path);
+        Self::file(Sheet::for_path(&card.path), tilt, w, cx)
+    }
+
+    pub(in crate::ui) fn file(
+        sheet: Sheet,
+        tilt: i32,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
         let image = w.use_asset::<Sheet>(&(sheet, tilt), cx)?;
         Some(Self(ReadyArt::File(sheet, image), tilt))
+    }
+
+    pub(in crate::ui) fn delivered_photo(
+        document: &crate::content::links::documents::Document,
+        offset: usize,
+        thumbnails: bool,
+        tilt: i32,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let frame = div().size_full().relative();
+        let placeholder = |frame: Div, cx: &App| {
+            frame.justify_center().items_center().flex().child(
+                glyph(Glyph::Image, 24.).text_color(rgb(crate::theme::colors(cx).text_secondary)),
+            )
+        };
+        if !thumbnails {
+            return placeholder(frame, cx);
+        }
+        let state = w.use_keyed_state(("delivery-photo", offset), cx, |_, _| {
+            None::<(Weak<File>, Entity<Picture>)>
+        });
+        let key = Arc::downgrade(&document.file);
+        if let Some((old, picture)) = state.read(cx)
+            && old.ptr_eq(&key)
+        {
+            if matches!(picture.read(cx), Picture::Ready(_)) {
+                return frame.child(Self(ReadyArt::Photo(picture.clone()), tilt));
+            }
+            return placeholder(frame, cx);
+        }
+        // Measuring a long reply must not decode its offscreen images.
+        let document = document.clone();
+        placeholder(frame, cx).on_prepaint(move |bounds, w, cx| {
+            if !bounds.intersects(&w.content_mask().bounds) {
+                return;
+            }
+            state.update(cx, |cached, cx| {
+                if cached.as_ref().is_some_and(|(old, _)| old.ptr_eq(&key)) {
+                    return;
+                }
+                let picture = cx.new(|cx| {
+                    Picture::load_with(w, cx, move || {
+                        let bytes = document.read()?;
+                        photo(&bytes, tilt)
+                    })
+                });
+                cx.observe(&picture, |_, _, cx| cx.notify()).detach();
+                *cached = Some((key, picture));
+            });
+        })
     }
 
     pub(in crate::ui) fn sheet(&self) -> Option<Sheet> {

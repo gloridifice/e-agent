@@ -4,6 +4,8 @@
 
 pub mod action;
 pub mod agent;
+#[cfg(feature = "local")]
+pub mod bot;
 pub mod delegation_guidance;
 mod duration;
 pub use duration::format_duration_ms;

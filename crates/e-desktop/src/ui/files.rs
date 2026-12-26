@@ -11,6 +11,7 @@ use yummy_gpui::kit::{
     component::input::{InlineToken, InputContent},
 };
 
+mod document;
 mod peek;
 pub(crate) use peek::AttachmentPeek;
 
@@ -55,7 +56,9 @@ impl Desktop {
         let draft = target.draft;
         let mut rows = self.peek_menu(target, w, cx);
         let path = card.path.clone();
-        if let Some(file) = &card.file {
+        if let Some(file) = &card.file
+            && (target.document.is_none() || file.clipboard.is_some())
+        {
             if file.image {
                 let original = file.clone();
                 rows.push(Entry::new(
@@ -112,9 +115,13 @@ impl Desktop {
                 path.to_string_lossy().into_owned(),
             ));
             if card.file.is_some() {
+                let document = target.document.clone();
                 rows.push(Entry::new(
                     tr("在文件管理器中显示", "Show in file manager"),
-                    move |_, _, cx| cx.reveal_path(&path),
+                    move |_, _, cx| match &document {
+                        Some(doc) => document::reveal(doc.clone(), cx),
+                        None => cx.reveal_path(&path),
+                    },
                 ));
             }
         }
@@ -364,6 +371,7 @@ impl DeckScroll {
 }
 
 pub(crate) struct Deck {
+    pub bot: Option<super::bot::BotFrame>,
     pub width: f32,
     pub style: AttachmentStyle,
     pub images: CardImages,

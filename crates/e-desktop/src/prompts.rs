@@ -8,7 +8,10 @@ pub const IMAGE: &str = "When presenting generated or modified images, use Markd
      with an absolute or workspace-relative local path for inline preview. Wrap paths containing spaces in angle brackets. \
      When showing or explaining online content, you may embed relevant images from trusted sources using direct HTTPS URLs \
      in Markdown image syntax. Automatic loading can expose the user's IP address to the image host. \
-     Never use suspicious or unverified links, tracking URLs, or URLs containing private data.";
+     Never use suspicious or unverified links, tracking URLs, or URLs containing private data.\n\
+     To deliver a file already written in the local workspace, put a Markdown link with the title \"attachment\" \
+     in its own paragraph, for example `[report.md](output/report.md \"attachment\")`. Use a workspace-relative path. \
+     Keep ordinary references as links without that title. This references the file; it does not upload or copy it.";
 pub const CHART: &str = "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
      Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
      and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \

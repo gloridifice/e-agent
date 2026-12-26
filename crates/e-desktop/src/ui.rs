@@ -38,6 +38,9 @@ macro_rules! primary_key {
     };
 }
 
+mod bot;
+pub(crate) use bot::BotUi;
+pub(crate) mod bot_art;
 mod branches;
 pub(crate) mod citations;
 mod files;
@@ -126,6 +129,7 @@ impl ProjectKey {
 }
 
 struct ProjectFrame {
+    bot: Option<Key>,
     project: effects::SlotFrame<ProjectKey, usize>,
     footer: bool,
     sessions: Vec<effects::SlotFrame<TreeRow, f32>>,
@@ -584,6 +588,10 @@ impl Desktop {
                     (expanded, keys, footer)
                 }
             };
+            let bot = keys
+                .first()
+                .copied()
+                .filter(|k| self.bot_profile(*k).is_some());
             let target = f32::from(expanded);
             let reveal = self
                 .heights
@@ -631,7 +639,8 @@ impl Desktop {
                         if follow && expanded && session.active && session.key.0 == followed {
                             target_top = Some(branch_top + height);
                         }
-                        height += session.extent * row_height;
+                        height +=
+                            session.extent * bot::height(row_height, bot == Some(session.key.0));
                     }
                 }
                 height += agent_group_height(children, row_height, child_height);
@@ -647,6 +656,7 @@ impl Desktop {
                 project_gap(0.) * project.extent
             };
             frames.push(ProjectFrame {
+                bot,
                 project,
                 footer,
                 sessions,
@@ -1144,6 +1154,7 @@ impl Desktop {
                         }
                         continue;
                     }
+                    let row_height = bot::height(row_height, frame.bot == Some(key));
                     y += row_height * extent;
                     let children = sessions
                         .as_slice()
@@ -1224,6 +1235,17 @@ impl Desktop {
                     } else {
                         rgb(colors.hover).opacity(NAV_HOVER * over * (1. - a))
                     };
+                    if let Some(profile) = self.bot_profile(key) {
+                        rows = rows.child(
+                            self.bot_row(session, key, profile, bg, w, cx)
+                                .absolute()
+                                .top(px(top))
+                                .w_full()
+                                .h(px(row_height - 1.))
+                                .opacity(opacity),
+                        );
+                        continue;
+                    }
                     let count = c.session.info.worktree_count;
                     let badge = effects::presence(
                         ("worktree-count", key),
@@ -1508,7 +1530,9 @@ impl Desktop {
                 );
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
-                let mark = if let Some(chat) = self.chats.get(&k) {
+                let mark = if let Some(profile) = self.bot_profile(k) {
+                    self.bot_tab(k, profile, w, cx)
+                } else if let Some(chat) = self.chats.get(&k) {
                     status(
                         ("tab-status", k),
                         chat.session.status,
@@ -1734,6 +1758,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.resolve_bot_projects(cx);
+        self.sync_assignment_input(cx);
         self.retire_viewer(w, cx);
         self.message_clock.begin_frame(cx);
         self.picker_buttons.clear();

@@ -86,6 +86,7 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
     drop(chat);
     drop(store);
     let sql = rusqlite::Connection::open(root.join("history.sqlite3"))?;
+    remove_post_v23_tables(&sql)?;
     sql.execute_batch(
         "ALTER TABLE records DROP COLUMN tool_facts;
         ALTER TABLE records DROP COLUMN context_text;
@@ -93,7 +94,6 @@ async fn legacy_inspection_upgrade_and_branch_preserve_local_facts_without_expor
         ALTER TABLE bindings DROP COLUMN context_seal;
         DROP TABLE conversation_checkpoints;
         DROP TABLE conversation_turn_ends;
-        DROP TABLE conversation_usage;
         PRAGMA user_version=16;",
     )?;
     let (readonly, version) = Database::open_read_only(Some(root.clone()))?;

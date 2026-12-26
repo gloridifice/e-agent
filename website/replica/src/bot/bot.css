@@ -1,0 +1,348 @@
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: #1b1a1d;
+}
+
+.e-replica {
+  & .bot-face {
+    display: block;
+    width: 1em;
+    height: 1em;
+    font-size: 20px;
+    flex: none;
+  }
+  & .tab .bot-face { font-size: 16px; }
+  & .popup.context {
+    min-width: min(164px, 100% - 10px);
+    max-height: calc(100dvh - 10px);
+  }
+  & .session-main button:first-child { gap: 7px; }
+  & .session-main .status { width: 24px; }
+  & .bot-row {
+    display: flex;
+    align-items: center;
+    height: 34px;
+    padding: 0 10px;
+    gap: 7px;
+  }
+  & .bot-row .avatar-button { width: 24px; height: 24px; }
+  & .bot-row.selected::before { top: 50%; transform: translateY(-50%); }
+  & .bot-row:not(.selected):hover { background: var(--soft-hover); }
+  & .bot-row button:last-child {
+    min-width: 0;
+    height: 100%;
+    flex: 1;
+    justify-content: space-between;
+    background: transparent;
+  }
+  & .bot-row strong, & .bot-head strong, & .bot-target span, & .bot-files span {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & .bot-row strong { color: var(--text); }
+  & .bot-row small { flex: none; font-size: 11px; }
+  & .bot-working {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font: 13px/1 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+  }
+  & .bot-working i {
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: bot-dot-dip 1.4s ease-in-out infinite;
+  }
+  & .bot-working i:first-child { margin-left: 1px; }
+  & .bot-working i:nth-child(2) { animation-delay: .14s; }
+  & .bot-working i:nth-child(3) { animation-delay: .28s; }
+  & .bot-row small:not(.success), & .titlebar small, & .worktrees { color: var(--text_secondary); }
+  & .bot-row.selected small:not(.success) { color: var(--message); }
+  & .avatar-button {
+    border-radius: 50%;
+    flex: none;
+    cursor: pointer;
+    transition: transform .15s;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & .avatar-button:hover { transform: scale(1.06); }
+  }
+  & .bot-options > small { display: block; font-size: 12px; color: var(--text_secondary); }
+  & .bot-picker { width: 300px; max-width: 100%; padding: 6px; }
+  & .bot-picker > div { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; }
+  & .bot-picker button { min-width: 0; padding: 0; justify-content: center; cursor: pointer; }
+  & .bot-shapes button {
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 0;
+    font-size: 11px;
+    color: var(--text_secondary);
+    border-radius: var(--md);
+  }
+  & .bot-shapes button[aria-pressed='true'] { background: var(--active); color: var(--text); }
+  & .bot-shapes .character { width: 36px; height: 36px; }
+  & .bot-colors { margin-top: 10px; }
+  & .bot-colors button { height: 34px; border-radius: 50%; }
+  & .bot-colors i {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+  }
+  & .bot-colors svg.lucide { stroke-width: 3; }
+  & .bot-picker a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin-top: 8px;
+    padding: 5px;
+    color: var(--link);
+    font-size: 12px;
+    text-decoration: none;
+    border-radius: var(--sm);
+  }
+  & .bot-picker a:hover { background: var(--hover); }
+
+  & .bot-chat {
+    display: flex;
+    flex-direction: column;
+    --inset: clamp(16px, 5%, 42px);
+  }
+  & .bot-head {
+    position: absolute;
+    z-index: 1;
+    top: 5px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: min(180px, 44cqw);
+    pointer-events: none;
+  }
+  & .bot-head button { pointer-events: auto; background: var(--panel); }
+  & .bot-head .bot-face { font-size: 50px; }
+  & .bot-head .bot-name {
+    max-width: 100%;
+    height: 29px;
+    padding-inline: 12px 7px;
+    border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+    border-radius: 18px;
+    font-size: 14px;
+    gap: 3px;
+  }
+  & .bot-name svg.lucide { width: 13px; color: var(--text_secondary); }
+  & .bot-tools { display: flex; gap: 4px; }
+  & .bot-tools button { padding: 7px 9px; font-size: 12px; color: var(--text_secondary); }
+  & .bot-profile { display: flex; align-items: center; flex-direction: column; }
+  & .bot-profile .bot-picker { padding-top: 16px; }
+  & .bot-profile .bot-face { font-size: 50px; }
+  & .bot-profile input { text-align: center; max-width: 268px; }
+  & .bot-chat .transcript { height: auto; min-height: 0; flex: 1; margin-top: 90px; }
+  & .bot-chat .reply + .reply { margin-top: 12px; }
+  & .bot-chat .markdown h3 { line-height: 1.5; color: var(--text); font-size: 18px; }
+  & .bot-chat .markdown th { color: var(--text); font-weight: 600; }
+  & .bot-chat .meta { margin: 5px 0 0 -5px; }
+  & .bot-chat .meta :is(.icon,time) { color: var(--text_secondary); }
+  & .bot-chat .meta time { font-size: 11px; }
+  & .bot-chat .meta .icon svg { width: 13px; }
+  & .bot-greeting { margin: auto; color: var(--text_secondary); }
+  & .bot-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+    user-select: none;
+  }
+  & .bot-files > div, & .bot-files :is(a, button) {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 10px;
+    border-radius: var(--lg);
+  }
+  & .bot-files > div {
+    max-width: 100%;
+    font-size: 13px;
+    color: var(--text);
+    background: var(--surface);
+  }
+  & .bot-files :is(a, button) {
+    color: inherit;
+    text-decoration: none;
+    padding: 6px 12px;
+    height: 46px;
+    cursor: pointer;
+  }
+  & .bot-files button:first-child { padding-left: 6px; cursor: zoom-in; }
+  & .bot-files button:last-child:not(:first-child) { padding-inline: 6px; }
+  & .bot-files a:hover { background: var(--hover); }
+  & .bot-files a svg:first-child { width: 21px; height: 21px; color: var(--accent); }
+  & .bot-files a svg:last-child { color: var(--text_secondary); margin-left: 8px; }
+  & .bot-files img { width: 46px; height: 34px; border-radius: var(--sm); object-fit: cover; }
+  & .bot-reference {
+    display: flex;
+    align-items: center;
+    margin-top: 12px;
+    padding: 3px 8px 3px 3px;
+    max-width: 440px;
+    user-select: none;
+  }
+  & .bot-reference > button:first-child {
+    flex: 1;
+    min-width: 0;
+    gap: 12px;
+    margin-right: 3px;
+    padding: 6px 10px;
+    font-size: 13px;
+    text-align: left;
+    border-radius: var(--md);
+  }
+  & .bot-reference .agent { height: 21px; width: 21px; }
+  & .bot-reference .icon:hover { color: var(--accent); }
+  & .ref-info { flex: 1; min-width: 0; }
+  & .ref-info :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; }
+  & .ref-info strong { font-weight: 500; color: var(--text); }
+  & .ref-info svg.lucide { width: 13px; height: 13px; vertical-align: -2px; margin-left: 5px; }
+  & .ref-info small, & .ref-working { font-size: 11.5px; color: var(--text_secondary); }
+  & .ref-info small svg.lucide { margin-inline: 9px 4px; }
+  & .ref-working { display: flex; align-items: center; gap: 5px; }
+  & .ref-working svg.lucide { width: 13px; }
+  & .bot-foot {
+    flex: none;
+    width: min(100%, 920px);
+    padding: 8px var(--inset) 16px;
+    margin-inline: auto;
+  }
+  & .bot-progress {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text_secondary);
+    font-size: 12px;
+    padding: 0 6px 9px;
+  }
+  & .bot-progress svg.lucide { width: 13px; height: 13px; }
+  & .bot-foot .footer { padding-top: 0; }
+  & .bot-foot textarea::placeholder, & .search input::placeholder { color: var(--text_secondary); }
+  & .bot-foot .bot-files { margin: -4px 2px 10px; overflow-y: auto; max-height: 100px; }
+  & .bot-foot .bot-files > div { background: var(--panel); }
+  & .bot-target { min-width: 0; max-width: 38%; }
+  & .bot-target.chosen { color: var(--accent); }
+  & .bot-options { width: min(236px, 70cqw); }
+  & .bot-options > small { margin: 7px 10px 4px; }
+  & .bot-options button:disabled { color: var(--text_muted); }
+  & .bot-options button .status { flex: none; width: 15px; }
+
+  & .bot-sheet {
+    padding: 0;
+    border: none;
+    width: min(492px, 100% - 28px);
+    border-radius: var(--xl);
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: var(--stroke), 0 16px 64px #0004;
+  }
+  & .bot-sheet::backdrop { background-color: #0007; }
+  & .bot-sheet form {
+    display: flex;
+    flex-direction: column;
+    padding: 20px 24px;
+    max-height: 88dvh;
+  }
+  & .sheet-title, & .sheet-buttons, & .bot-fact { display: flex; align-items: center; gap: 8px; }
+  & .sheet-title { justify-content: space-between; font-size: 16px; }
+  & .bot-sheet p { line-height: 1.65; margin: 7px 0 14px; }
+  & .sheet-title + p { color: var(--text_secondary); }
+  & .sheet-content { overflow-y: auto; scrollbar-color: var(--active) transparent; }
+  & .bot-route { padding: 10px 0 12px; }
+  & .bot-route + .bot-route { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  & .bot-route button { width: 100%; gap: 8px; padding: 4px 2px; }
+  & .bot-route button span { color: var(--text_secondary); overflow: hidden; text-overflow: ellipsis; }
+  & .route-toggle {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    margin-left: auto;
+    flex: none;
+    border-radius: 12px;
+    background: var(--border);
+    transition: background-color .15s;
+  }
+  & .route-toggle::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--panel);
+    transition: transform .15s;
+  }
+  & [aria-checked='true'] .route-toggle { background: var(--accent); }
+  & [aria-checked='true'] .route-toggle::after { transform: translateX(13px); }
+  & .bot-sheet input {
+    border-radius: var(--md);
+    background: var(--surface);
+    box-shadow: var(--stroke);
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    margin: 6px 0 0;
+    color: var(--text);
+  }
+  & .bot-sheet input:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+  & .bot-fact .icon { margin-top: 6px; }
+  & .bot-fact .icon:hover { color: var(--error); }
+  & .add-fact { padding: 6px; margin-top: 10px; color: var(--text_secondary); }
+  & .sheet-buttons { margin-top: 18px; justify-content: flex-end; }
+  & .sheet-buttons button { background: var(--surface); padding: 7px 18px; border-radius: var(--md); }
+  & .sheet-buttons button[type='submit'] { background: var(--accent); color: var(--background); }
+  & .sheet-buttons button[type='submit']:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
+}
+@keyframes bot-dot-dip {
+  0%, 40%, 100% { transform: translateY(0); }
+  20% { transform: translateY(3px); }
+}
+@container (max-width: 940px) {
+  .e-replica .bot-tools button span { display: none; }
+  .e-replica .bot-tools { gap: 1px; }
+  .e-replica .bot-tools button { padding: 7px; }
+}
+@container chat (min-width: 900px) {
+  .e-replica .bot-chat .transcript { margin-top: 0; }
+  .e-replica .bot-chat .flow:has(> .bubble:first-child) {
+    display: block;
+    padding-top: 36px;
+    /* Let a short opener sit beside the floating name; wider messages clear it intact. */
+    &::before { content: ''; float: left; width: calc(50% + 100px); height: 62px; }
+    & > .bubble { justify-self: end; }
+    & > .bubble:first-child { display: flow-root; width: max-content; }
+  }
+}
+@container chat (max-width: 550px) {
+  .e-replica .ref-working { display: none; }
+  .e-replica .bot-head .bot-face { font-size: 42px; }
+  .e-replica .bot-chat .markdown table { font-size: 13px; line-height: 1.6; }
+  .e-replica .bot-chat .markdown :is(th, td) { padding: 6px; }
+  .e-replica .bot-chat .markdown :is(th, td):not(:nth-child(2)) { white-space: nowrap; }
+  .e-replica .bot-foot .toolbar > button:has(+ .bot-target) { display: none; }
+  .e-replica .bot-chat .bot-files { gap: 6px; }
+  .e-replica .bot-chat .bot-files :is(a,button) { gap: 6px; font-size: 12px; padding-right: 9px; }
+}
+@media (max-height: 930px) {
+  .e-replica .bot-head { gap: 4px; }
+  .e-replica .bot-head .bot-face { font-size: 42px; }
+  .e-replica .bot-head .bot-name { height: 26px; font-size: 13px; }
+  .e-replica .bot-foot .composer textarea { min-height: 30px; max-height: 20dvh; }
+  .e-replica .bot-foot { padding-block: 4px 10px; }
+}

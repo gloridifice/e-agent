@@ -22,19 +22,39 @@ impl Service {
             .ok_or_else(closed_service)?;
         hold.confirm();
         let mut stop = self.0.lifecycle.stop_signal();
-        // Each probe owns its connection. Disabling a registration drops it and
-        // cancels the native future, including any transport retry delay.
+        // A submitted edit can commit even if the caller disconnects. Finish it
+        // and invalidate other local views; native probes are still cancellable.
+        let editing = matches!(&request, Request::Bot(bot) if bot.is_edit());
         let reply = tokio::select! {
             biased;
             _ = stop.wait_for(|stopping| *stopping) => return Ok(()),
-            _ = connection.recv::<serde::de::IgnoredAny>() => return Ok(()),
+            _ = connection.recv::<serde::de::IgnoredAny>(), if !editing => return Ok(()),
             result = timeout(Duration::from_secs(180), self.catalog_reply(request)) => result??,
         };
+        if editing && matches!(reply, Reply::Bot(Ok(_))) {
+            self.0.catalog_changed.send_replace(());
+        }
         timeout(WRITE_TIMEOUT, connection.send(&reply)).await?
     }
 
     async fn catalog_reply(&self, request: Request) -> io::Result<Reply> {
         Ok(match request {
+            Request::Bot(request) => Reply::Bot(
+                self.0
+                    .store
+                    .bot_request(request)
+                    .await
+                    .map(|mut snapshot| {
+                        let sessions = self.0.sessions.lock().unwrap();
+                        for (id, session) in &sessions.entries {
+                            if let Some(target) = session.presence.target.borrow().as_ref() {
+                                snapshot.live.insert(id.as_str().to_owned(), target.clone());
+                            }
+                        }
+                        snapshot
+                    })
+                    .map_err(|error| error.to_string()),
+            ),
             Request::Installed => Reply::Installed(
                 tokio::task::spawn_blocking(model_probes::installed_agents)
                     .await
