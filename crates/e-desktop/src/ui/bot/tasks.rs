@@ -23,6 +23,55 @@ struct Session {
 }
 
 impl Desktop {
+    // A card follows later manual work too; the Bot indicators follow only its current dispatch.
+    pub(super) fn assignment_states<'a>(
+        &'a self,
+        profile: &'a Profile,
+    ) -> impl Iterator<Item = Status> + 'a {
+        self.bots
+            .tasks
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, task)| {
+                if task.state != TaskState::Running
+                    || task.owner != profile.id
+                    || self.bots.tasks[..index]
+                        .iter()
+                        .any(|newer| newer.target == task.target)
+                {
+                    return None;
+                }
+                let live = self.bots.live.get(&task.target);
+                if live
+                    .and_then(|t| t.stop.as_ref())
+                    .is_some_and(|stop| stop.owner != task.owner || stop.task != task.id)
+                {
+                    return None;
+                }
+                let reading = self.activity.get(None, &task.target);
+                if let Some(key) = self.local_session(&task.target) {
+                    let chat = &self.chats[&key];
+                    if self.demo
+                        || chat.session.connected
+                        || reading.is_some()
+                        || chat.session.connection_error.is_some()
+                    {
+                        return Some(self.row_status(chat).0);
+                    }
+                }
+                if let Some(reading) = reading {
+                    return Some(reading.status());
+                }
+                match live.map(|t| t.activity) {
+                    Some(TargetActivity::Blocked) => Some(Status::Blocked),
+                    Some(TargetActivity::Failed) => Some(Status::Failed),
+                    Some(TargetActivity::Idle) => None,
+                    None if self.bot_ui.index.last_failed.contains_key(&task.target) => None,
+                    _ => Some(Status::Working),
+                }
+            })
+    }
+
     pub(in crate::ui) fn bot_frame(&self, k: Key, cx: &App) -> Option<BotFrame> {
         let profile = self.bot_profile(k)?.clone();
         let sessions = self
@@ -59,7 +108,7 @@ impl Desktop {
             .collect();
         Some(BotFrame {
             profile,
-            activity: Activity::new(&self.chats[&k], &self.bots),
+            activity: Activity::new(&self.chats[&k]),
             snapshot: self.bots.clone(),
             targets: self.activity.clone(),
             index: self.bot_ui.index.clone(),
@@ -122,32 +171,6 @@ impl Desktop {
 impl BotFrame {
     pub(in crate::ui) fn tail(&self, key: Key, w: &mut Window, cx: &App) -> Option<Div> {
         self.activity.busy.then(|| self.activity.badge(key, w, cx))
-    }
-
-    fn state(&self, id: &str) -> Status {
-        if let Some(session) = self.sessions.get(id) {
-            return session.status;
-        }
-        match self.snapshot.live.get(id).map(|target| target.activity) {
-            Some(TargetActivity::Working) => Status::Working,
-            Some(TargetActivity::Blocked) => Status::Blocked,
-            Some(TargetActivity::Background) => Status::ChildrenOnly,
-            Some(TargetActivity::Failed) => Status::Failed,
-            _ if self.index.last_failed.get(id) == Some(&true) => Status::Failed,
-            _ if self.index.last_failed.contains_key(id) => Status::Idle,
-            Some(TargetActivity::Idle) => Status::Idle,
-            None => match self
-                .snapshot
-                .tasks
-                .iter()
-                .find(|task| task.target == id && task.owner == self.profile.id)
-                .map(|t| t.state)
-            {
-                Some(TaskState::Running) => Status::Working,
-                Some(TaskState::Failed | TaskState::Uncertain) => Status::Failed,
-                _ => Status::Idle,
-            },
-        }
     }
 
     pub(crate) fn card(

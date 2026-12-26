@@ -18,6 +18,8 @@ Opt the local Bot subscription into inline Steering projection. Reuse the stream
 
 Aggregate active assignments into sidebar activity. Gate the transcript indicator and its spacing on the coordinator's own work. Use live reply status for unread; exclude intermediate replies during assignments, visible replies and replay. Add a profile page backed by the local catalog in doco:workspace-bot-coordination. Show service metadata, maintain a local unsaved draft for both layers and use the service for preview and save. Isolate late replies from other profiles.
 
+For new independent targets, record creation time in an optional local store table in the same transaction that first saves the assignment target. Do not backfill or infer creation from later assignments. Enrich the completed Desktop catalog before dispatch; apply the default only on insertion. Preserve explicit restores in the private layout even after tab close. Use ordinary history, navigation and host visibility publication.
+
 ## 5. Fixed decisions and discretion
 The scope, authorization boundaries, cross-team APIs and persistence rules above are fixed. Local helper names, layout details and test fixtures are discretionary. No new runtime, network authority or TUI workflow. The integration owner synchronizes shared architecture and reviews inter-package behavior. Blocked: none.
 

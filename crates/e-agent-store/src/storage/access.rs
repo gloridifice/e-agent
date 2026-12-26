@@ -88,6 +88,25 @@ impl Inspection {
         .await
     }
 
+    pub async fn bot_target_origins(&self) -> Result<std::collections::HashMap<String, i64>> {
+        self.read(|db, _| {
+            if !db.sql.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='bot_target_origins')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(Default::default());
+            }
+            let mut query = db.sql.prepare(
+                "SELECT o.target, o.created_ms FROM bot_target_origins o
+                 JOIN conversations c ON c.id=o.target WHERE c.deleted=0",
+            )?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub async fn worktree_counts(&self) -> Result<super::tracking::Counts> {
         self.read(|db, _| super::tracking::counts(db)).await
     }

@@ -30,8 +30,12 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    fn new(chat: &Chat, snapshot: &e_runtime::bot::Snapshot) -> Self {
-        let (mood, emoji, label, busy) = match chat.session.status {
+    fn new(chat: &Chat) -> Self {
+        Self::from_status(chat, chat.session.status)
+    }
+
+    fn from_status(chat: &Chat, status: Status) -> Self {
+        let (mood, emoji, label, busy) = match status {
             Status::Blocked => (
                 Mood::Wait,
                 "⏳",
@@ -48,11 +52,6 @@ impl Activity {
             Status::Working if chat.transcript.timing_tools => return Self::working(),
             Status::Working => (Mood::Think, "🤔", tr("正在思考…", "Thinking…").into(), true),
             Status::ChildrenOnly => return Self::working(),
-            Status::Idle | Status::Unread
-                if assignment_running(snapshot, &chat.session.info.id) =>
-            {
-                return Self::working();
-            }
             Status::Unread => (Mood::Done, "", tr("有新消息", "New message").into(), false),
             Status::Idle if chat.composer.editor.is_none() => {
                 (Mood::Sleep, "", String::new(), false)
@@ -92,19 +91,6 @@ impl Activity {
     }
 }
 
-// An assignment follows its dispatch, not later manual work in the target session.
-fn assignment_running(snapshot: &e_runtime::bot::Snapshot, owner: &str) -> bool {
-    snapshot.tasks.iter().any(|task| {
-        task.owner == owner
-            && task.state == TaskState::Running
-            && snapshot
-                .live
-                .get(&task.target)
-                .and_then(|target| target.stop.as_ref())
-                .is_none_or(|stop| stop.owner == owner && stop.task == task.id)
-    })
-}
-
 fn dots(key: Key, w: &mut Window, cx: &App) -> Div {
     let phase = if cx.reduce_motion() || !w.is_window_active() {
         0.
@@ -130,6 +116,26 @@ fn dots(key: Key, w: &mut Window, cx: &App) -> Div {
 }
 
 impl Desktop {
+    fn bot_activity(&self, key: Key, profile: &Profile) -> Activity {
+        let chat = &self.chats[&key];
+        let mut activity = Activity::new(chat);
+        if !matches!(activity.mood, Mood::Wait | Mood::Error) {
+            for state in self.assignment_states(profile) {
+                if matches!(state, Status::Blocked | Status::Failed) {
+                    activity = Activity::from_status(chat, state);
+                    if state == Status::Blocked {
+                        break;
+                    }
+                } else if state.session_working()
+                    && matches!(activity.mood, Mood::Idle | Mood::Sleep | Mood::Done)
+                {
+                    activity = Activity::working();
+                }
+            }
+        }
+        activity
+    }
+
     pub(super) fn bot_tab(
         &self,
         key: Key,
@@ -137,7 +143,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Cx,
     ) -> AnyElement {
-        let activity = Activity::new(&self.chats[&key], &self.bots);
+        let activity = self.bot_activity(key, profile);
         avatar(profile, activity.mood, 16., w, cx)
     }
 
@@ -151,7 +157,7 @@ impl Desktop {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let c = crate::theme::colors(cx);
-        let activity = Activity::new(&self.chats[&key], &self.bots);
+        let activity = self.bot_activity(key, profile);
         let badge = activity
             .badge(key, w, cx)
             .id(("bot-status", key))

@@ -128,6 +128,7 @@ impl Bots {
                         cwd: cwd.clone(),
                         title: "Bot".into(),
                         temporary: false,
+                        bot_created_ms: None,
                         worktree_count: 0,
                         route: Route {
                             backend: BackendId::Pi,

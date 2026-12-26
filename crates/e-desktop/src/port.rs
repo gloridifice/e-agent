@@ -158,6 +158,8 @@ impl Session {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
+    pub bot_created_ms: Option<i64>,
+    #[serde(default)]
     pub worktree_count: u32,
     #[serde(default)]
     pub temporary: bool,

@@ -317,6 +317,7 @@ fn desktop_interaction_v1() {
         cwd,
         title: "Long conversation".into(),
         temporary: false,
+        bot_created_ms: None,
         worktree_count: 0,
         route: Route {
             backend: BackendId::Pi,

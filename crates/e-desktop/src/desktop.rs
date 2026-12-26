@@ -654,6 +654,7 @@ impl Desktop {
         let mut preview = HashMap::new();
         let mut settled = HashMap::new();
         let mut hidden_at_ms = HashMap::new();
+        let mut shown_bot_targets = HashSet::new();
         let mut ordered = HashMap::<_, Vec<_>>::new();
         for (&key, c) in &self.chats {
             if c.remote.is_some() || c.session.info.id.is_empty() {
@@ -674,8 +675,13 @@ impl Desktop {
                 {
                     hidden_at_ms.insert(c.session.info.id.clone(), at);
                 }
-            } else if self.is_open_chat(key) {
-                tabs.insert(key, c.session.info.id.clone());
+            } else {
+                if c.session.info.bot_created_ms.is_some() {
+                    shown_bot_targets.insert(c.session.info.id.clone());
+                }
+                if self.is_open_chat(key) {
+                    tabs.insert(key, c.session.info.id.clone());
+                }
             }
             if c.preview.prefs != Preview::default() {
                 preview.insert(c.session.info.id.clone(), c.preview.prefs);
@@ -685,6 +691,7 @@ impl Desktop {
             layout,
             tabs,
             settled,
+            shown_bot_targets,
             hidden_at_ms,
             remote_visibility: self.remote_visibility.clone(),
             reminders: self.reminders.clone(),
@@ -979,20 +986,32 @@ impl Desktop {
                     hidden: bot,
                     ..Preview::default()
                 });
-            let settlement = saved
+            let mut settlement = saved
                 .as_ref()
                 .and_then(|s| s.settled.get(&info.id))
                 .filter(|_| !bot)
                 .copied();
-            let hidden_at_ms = (settlement == Some(Settlement::Hidden))
+            let mut hidden_at_ms = (settlement == Some(Settlement::Hidden))
                 .then(|| saved.as_ref()?.hidden_at_ms.get(&info.id).copied())
                 .flatten();
+            if !bot
+                && settlement.is_none()
+                && let Some(created) = info.bot_created_ms
+                && !saved.as_ref().is_some_and(|s| {
+                    s.tabs.contains_key(&key) || s.shown_bot_targets.contains(&info.id)
+                })
+            {
+                settlement = Some(Settlement::Hidden);
+                hidden_at_ms = Some(created);
+            }
             known.insert(info.id.clone(), key);
             self.insert(key, info, prefs);
             let session = &mut self.chats.get_mut(&key).unwrap().session;
             session.settled = settlement;
             session.hidden_at_ms = hidden_at_ms;
-            defaults.push(key);
+            if settlement.is_none() {
+                defaults.push(key);
+            }
         }
         if !first {
             return;
@@ -1228,6 +1247,7 @@ impl Desktop {
             k,
             Session {
                 temporary: false,
+                bot_created_ms: None,
                 worktree_count: 0,
                 id: String::new(),
                 title: String::new(),
@@ -2442,6 +2462,7 @@ impl Desktop {
                         c.motion.flight = None;
                     }
                     info.temporary = c.session.info.temporary;
+                    info.bot_created_ms = c.session.info.bot_created_ms;
                     if c.session.info.cwd != info.cwd {
                         c.transcript.markdown.take();
                     }

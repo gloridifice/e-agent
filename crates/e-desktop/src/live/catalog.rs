@@ -275,6 +275,7 @@ pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
                 .unwrap_or(BackendId::Pi);
             sessions.push(Session {
                 temporary: row.temporary,
+                bot_created_ms: None,
                 worktree_count: counts.get(row.id.as_str()).copied().unwrap_or(0),
                 id: row.id.as_str().into(),
                 cwd,
@@ -285,6 +286,11 @@ pub(super) async fn recent(inspection: &Inspection) -> Result<Vec<Session>> {
                 },
             });
         }
+    }
+    // Read after the last page: every published target already has its origin committed.
+    let origins = inspection.bot_target_origins().await?;
+    for session in &mut sessions {
+        session.bot_created_ms = origins.get(&session.id).copied();
     }
     Ok(sessions)
 }
