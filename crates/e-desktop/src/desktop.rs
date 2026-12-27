@@ -564,7 +564,7 @@ impl Desktop {
             show_key_hints: initial.as_ref().is_none_or(|s| s.show_key_hints),
             mask_sensitive_previews: initial.as_ref().is_none_or(|s| s.mask_sensitive_previews),
             compact_tool_calls: initial.as_ref().is_some_and(|s| s.compact_tool_calls),
-            show_activity_icons: initial.as_ref().is_none_or(|s| s.show_activity_icons),
+            show_activity_icons: initial.as_ref().is_some_and(|s| s.show_activity_icons),
             align_chat_with_sidebar: initial.as_ref().is_none_or(|s| s.align_chat_with_sidebar),
             focus,
             default_dir: cwd,

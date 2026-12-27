@@ -7,7 +7,7 @@ The single compact disclosure hides activity order and running calls. Bring the 
 ## Scope and acceptance
 Preserve transcript order, merging adjacent operations only. Show quiet localized headings with type icons, an inline hint, individual disclosures and a cumulative duration aligned to the right. Keep live pictures under their step until the group closes. Expanded rows use standard Preview targets without repeated markers. Keep one spinner per busy step and distinguish concurrent work and failures. Derive historical totals from reliable per-call observations without storing totals. Verify both list modes, history, timing, pictures and existing Standard behavior.
 
-Standard can show the same icons and lower-right working indicators in its original marker gutter. The appearance switch defaults to on and only affects Standard. Thinking durations remain visible with either setting. Preserve existing preferences, wire formats and history storage. Exclude website publication, TUI, mobile and provider behavior.
+Standard can show the same icons and lower-right working indicators in its original marker gutter. The appearance switch defaults to off and only affects Standard. Thinking durations remain visible with either setting. Preserve existing preferences, wire formats and history storage. Exclude website publication, TUI, mobile and provider behavior.
 
 In both modes, sweep a soft highlight across live activity text from left to right. Preserve layout, elapsed times and marker styling. Leave completed text and reduced-motion sessions still.
 

@@ -110,7 +110,7 @@ Settings → General → Mask sensitive previews controls [protected tool previe
 
 Settings → Appearance → Activity display switches tool and thinking groups in all desktop conversations, including loaded history, between Standard and Compact immediately. Desktop state saves `compact_tool_calls` on normal shutdown. A missing or false value selects Standard.
 
-In Standard, Show activity icons switches the leading markers immediately. Desktop saves `show_activity_icons` independently on normal shutdown. The default is enabled, including for existing layouts without this field. Compact always shows type icons.
+In Standard, Show activity icons switches the leading markers immediately. Desktop saves `show_activity_icons` independently on normal shutdown. The default is off for fresh setups and existing layouts without this field. Explicitly saved values take precedence. Compact always shows type icons.
 
 Settings → Appearance → Show keyboard shortcut hints controls the [window hint row](presentation.md#native-desktop-workspace). It takes effect immediately. Desktop state saves `show_key_hints` on normal shutdown; a missing value means enabled. Menu shortcuts remain visible independently.
 

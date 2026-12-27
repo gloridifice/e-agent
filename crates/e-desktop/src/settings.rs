@@ -127,7 +127,7 @@ pub struct Saved {
     pub mask_sensitive_previews: bool,
     #[serde(default)]
     pub compact_tool_calls: bool,
-    #[serde(default = "enabled_by_default")]
+    #[serde(default)]
     pub show_activity_icons: bool,
     #[serde(default = "enabled_by_default")]
     pub align_chat_with_sidebar: bool,
@@ -218,7 +218,7 @@ mod tests {
         assert!(saved.show_key_hints);
         assert!(saved.mask_sensitive_previews);
         assert!(!saved.compact_tool_calls);
-        assert!(saved.show_activity_icons);
+        assert!(!saved.show_activity_icons);
         assert!(saved.align_chat_with_sidebar);
         assert!(!saved.attachment_style.thumbnails);
         assert!(saved.attachment_style.rotate_attachments);
@@ -226,20 +226,22 @@ mod tests {
         saved.show_key_hints = false;
         saved.mask_sensitive_previews = false;
         saved.compact_tool_calls = true;
-        saved.show_activity_icons = false;
         saved.align_chat_with_sidebar = false;
         saved.attachment_style.align_attachment_badges = false;
-        saved.save(&path).unwrap();
-        let restored = Saved::load(&path).unwrap();
-        assert!(!restored.show_key_hints);
-        assert!(!restored.mask_sensitive_previews);
-        assert!(restored.compact_tool_calls);
-        assert!(!restored.show_activity_icons);
-        assert!(!restored.align_chat_with_sidebar);
-        let restored = restored.attachment_style;
-        assert!(!restored.thumbnails);
-        assert!(restored.rotate_attachments);
-        assert!(!restored.align_attachment_badges);
+        for show_activity_icons in [true, false] {
+            saved.show_activity_icons = show_activity_icons;
+            saved.save(&path).unwrap();
+            let restored = Saved::load(&path).unwrap();
+            assert!(!restored.show_key_hints);
+            assert!(!restored.mask_sensitive_previews);
+            assert!(restored.compact_tool_calls);
+            assert_eq!(restored.show_activity_icons, show_activity_icons);
+            assert!(!restored.align_chat_with_sidebar);
+            let restored = restored.attachment_style;
+            assert!(!restored.thumbnails);
+            assert!(restored.rotate_attachments);
+            assert!(!restored.align_attachment_badges);
+        }
     }
 
     #[test]

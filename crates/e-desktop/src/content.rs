@@ -382,7 +382,7 @@ fn activity_row(
                     } else if active {
                         rgb(colors.text_secondary)
                     } else {
-                        detail_color
+                        text_color
                     };
                     return this.child(kind.standard_marker(working, cx).text_color(color));
                 }
@@ -479,7 +479,7 @@ fn activity_row(
         row = row
             .flex_nowrap()
             .when(!nested, |r| r.w_full())
-            .child(elapsed(duration, cx).when(nested, |el| el.text_size(compact::time_size(cx))));
+            .child(elapsed(duration, cx).text_size(compact::time_size(cx)));
         if active && !clock.moving() {
             row = clock.wake_after(row, Duration::from_millis(100));
         }
