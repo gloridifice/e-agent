@@ -103,6 +103,7 @@ struct Actor {
     executable: Option<(BackendId, PathBuf)>,
     send_model: Option<ModelSelection>,
     using_backend_default: bool,
+    using_assignment_default: bool,
     using_explicit_dsh_effort: bool,
     scheduler: Scheduler,
     prompts: Arc<crate::prompts::Authority>,
@@ -275,6 +276,7 @@ pub(super) async fn run(
         );
         let handoff_deadline = actor.scheduler.interrupt_deadline();
         let delivery_deadline = actor.tasks.delivery_deadline();
+        let bot_deadline = actor.bot_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
         let pi_fence = actor.bindings.idle().cloned().map(|mut fence| {
             fence.borrow_and_update();
@@ -315,6 +317,7 @@ pub(super) async fn run(
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             Ok(()) = permission_changes.changed() => Event::Permissions,
             _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
+            _ = until(bot_deadline) => Event::BridgeDeadline,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
             (id, end) = actor.tasks.watches.next() => Event::Watch(id, end),
@@ -479,6 +482,14 @@ pub(super) async fn run(
                 explicit,
                 attachment,
             })) => {
+                if explicit
+                    && actor
+                        .subscriptions
+                        .owner()
+                        .is_some_and(|(id, _)| id == client)
+                {
+                    actor.invalidate_bot_grants("controller_detached");
+                }
                 actor.update_subscriptions(|peers| peers.leave(client, explicit));
                 drop(attachment);
             }
@@ -568,6 +579,9 @@ pub(super) async fn run(
             }
         }
         actor.advance_bridge().await;
+        if commands.is_empty() || bot_deadline.is_some_and(|d| Instant::now() >= d) {
+            actor.advance_bot_call().await;
+        }
         actor.expire_history_access();
         // Other wakeups can service stop and deadlines, but cannot advance a split batch.
         if pending.is_some() {
@@ -852,6 +866,7 @@ impl Actor {
             previous_workspace,
             executable,
             using_backend_default: route.is_none(),
+            using_assignment_default: false,
             using_explicit_dsh_effort: false,
             send_model: route,
             scheduler: Scheduler::default(),
@@ -893,15 +908,20 @@ impl Actor {
 
     fn update_subscriptions<T>(&mut self, apply: impl FnOnce(&mut SubscriptionSet) -> T) -> T {
         let owner = self.subscriptions.owner();
+        let view = self.assignment_view();
+        let controller = self.bot_controller();
         let result = apply(&mut self.subscriptions);
         if self.subscriptions.owner() != owner {
             self.last_intervention = Some(Instant::now());
             self.assignment_input = false;
-            self.invalidate_bot_grants();
+            self.bot_controller_changed(controller);
             self.operations.controller_changed();
             self.invalidate_private("Controller changed");
             self.invalidate_answer(false);
             self.scheduler.take_recovery();
+            if self.subscriptions.owner().is_none() {
+                self.preserve_assignment_view(view);
+            }
         }
         result
     }
@@ -918,7 +938,7 @@ impl Actor {
         &mut self,
         client: u64,
         remote: Option<Remote>,
-        frontend: Option<crate::prompts::Registration>,
+        frontend: Option<super::LocalFrontend>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<super::Joined> {
@@ -934,6 +954,10 @@ impl Actor {
                 visitor.scope.created(self.id.as_str())?;
             }
         }
+        let view = self.assignment_view();
+        let returning = frontend
+            .as_ref()
+            .is_some_and(|f| self.returning_bot_controller(f));
         let Join {
             stream,
             sequence,
@@ -941,7 +965,7 @@ impl Actor {
             control,
             start,
         } = self.update_subscriptions(|peers| {
-            peers.prepare(client, cursor.as_ref(), remote.as_ref())
+            peers.prepare(client, cursor.as_ref(), remote.as_ref(), returning)
         })?;
         let reviewing = self.approval.is_some() || self.history_access.reviewing();
         let (before, mode, binding, mut initial) = match start {
@@ -1061,12 +1085,16 @@ impl Actor {
         );
         if control.controller {
             if let Some(registration) = &frontend {
-                self.prompts.publish(registration)?;
+                self.prompts.publish(&registration.registration)?;
             }
         }
         let visitor = remote.as_ref().map(|_| self.resources.clone());
         self.subscriptions
             .register(client, remote, frontend, out, before);
+        if control.controller && visitor.is_none() {
+            self.preserve_assignment_view(view);
+            self.revalidate_bot_controller(client);
+        }
         Ok(super::Joined { initial, visitor })
     }
 
@@ -1187,6 +1215,10 @@ impl Actor {
                             Action::Submit { .. }
                                 | Action::SubmitRecord { .. }
                                 | Action::EditQueuedPrompt { .. }
+                                | Action::RemoveQueuedPrompt { .. }
+                                | Action::CancelQueuedPrompt { .. }
+                                | Action::WithdrawAfterTurn { .. }
+                                | Action::WithdrawAsap { .. }
                         );
                     if !matches!(
                         action,
@@ -1430,7 +1462,9 @@ impl Actor {
                         if let Some(registration) = self.subscriptions.registration(client) {
                             self.prompts.publish(registration)?;
                         }
-                        self.update_subscriptions(|peers| peers.take_control(client))
+                        self.update_subscriptions(|peers| peers.take_control(client))?;
+                        self.invalidate_bot_grants("controller_takeover");
+                        Ok(())
                     });
                 self.direct(
                     client,
@@ -2147,7 +2181,7 @@ impl Actor {
             self.bot_dispatched(operation, task_result);
         }
         if stopping {
-            self.invalidate_bot_grants();
+            self.invalidate_bot_grants("bot_stopping");
             self.stop_attempt = Some(operation);
         }
         if trust_send {

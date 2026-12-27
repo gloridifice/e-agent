@@ -32,7 +32,7 @@ const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 struct Peer {
     remote: Option<Remote>,
-    frontend: Option<crate::prompts::Registration>,
+    frontend: Option<crate::shared_session::LocalFrontend>,
     out: mpsc::Sender<Wire>,
     last_id: u64,
     before: Option<Watermark>,
@@ -82,6 +82,7 @@ pub(super) struct Join {
 pub(super) struct SubscriptionSet {
     controller: Option<u64>,
     previous_local: Option<u64>,
+    controller_loss: Option<&'static str>,
     reservation: Option<Reservation>,
     generation: u64,
     peers: HashMap<u64, Peer>,
@@ -103,6 +104,7 @@ impl SubscriptionSet {
         Self {
             controller: None,
             previous_local: None,
+            controller_loss: None,
             reservation: None,
             generation: 0,
             peers: HashMap::new(),
@@ -176,6 +178,10 @@ impl SubscriptionSet {
         }
     }
 
+    pub(super) fn take_controller_loss(&mut self) -> Option<&'static str> {
+        self.controller_loss.take()
+    }
+
     pub(super) fn owner(&self) -> Option<(u64, u64)> {
         self.controller.map(|client| (client, self.generation))
     }
@@ -211,10 +217,17 @@ impl SubscriptionSet {
         self.controller
             .and_then(|client| self.peers.get(&client))
             .filter(|peer| !peer.out.is_closed())
-            .and_then(|peer| peer.frontend.as_ref().map(|r| r.kind))
+            .and_then(|peer| peer.frontend.as_ref().map(|r| r.registration.kind))
     }
 
     pub(super) fn registration(&self, client: u64) -> Option<&crate::prompts::Registration> {
+        Some(&self.local_frontend(client)?.registration)
+    }
+
+    pub(super) fn local_frontend(
+        &self,
+        client: u64,
+    ) -> Option<&crate::shared_session::LocalFrontend> {
         self.peers.get(&client)?.frontend.as_ref()
     }
 
@@ -234,6 +247,7 @@ impl SubscriptionSet {
         client: u64,
         cursor: Option<&Cursor>,
         remote: Option<&Remote>,
+        returning_controller: bool,
     ) -> anyhow::Result<Join> {
         self.expire();
         self.retain(|_, peer| !peer.out.is_closed());
@@ -262,7 +276,7 @@ impl SubscriptionSet {
         } else {
             self.controller.is_none()
                 && !self.reserved()
-                && self.peers.values().all(|p| p.remote.is_some())
+                && (returning_controller || self.peers.values().all(|p| p.remote.is_some()))
         };
         if grant {
             self.reservation = None;
@@ -346,7 +360,7 @@ impl SubscriptionSet {
         &mut self,
         client: u64,
         remote: Option<Remote>,
-        frontend: Option<crate::prompts::Registration>,
+        frontend: Option<crate::shared_session::LocalFrontend>,
         out: mpsc::Sender<Wire>,
         before: Option<Watermark>,
     ) {
@@ -561,17 +575,34 @@ impl SubscriptionSet {
             queue.push((client, message));
             return;
         }
-        let Some(client) = client else {
-            self.retain(|_, peer| peer.out.try_send(message.clone()).is_ok());
-            self.clear_abandoned_control();
-            return;
+        let controller = self.controller;
+        let mut loss = None;
+        let mut deliver = |id, peer: &Peer| match peer.out.try_send(message.clone()) {
+            Ok(()) => true,
+            Err(error) => {
+                if Some(id) == controller {
+                    loss = Some(match error {
+                        mpsc::error::TrySendError::Full(_) => "controller_queue_full",
+                        mpsc::error::TrySendError::Closed(_) => "controller_channel_closed",
+                    });
+                }
+                false
+            }
         };
-        if self
-            .peers
-            .get(&client)
-            .is_some_and(|peer| peer.out.try_send(message).is_err())
-        {
-            self.leave(client, false);
+        if let Some(client) = client {
+            if self
+                .peers
+                .get(&client)
+                .is_some_and(|peer| !deliver(client, peer))
+            {
+                self.leave(client, false);
+            }
+        } else {
+            self.retain(deliver);
+            self.clear_abandoned_control();
+        }
+        if loss.is_some() {
+            self.controller_loss = loss;
         }
     }
 
@@ -615,7 +646,7 @@ fn desktop_guidance_follows_only_the_live_controller() {
     let (desktop, desktop_rx) = mpsc::channel(8);
     use e_runtime::prompt::Frontend::{Desktop, Tui};
     for (client, frontend, out) in [(1, Tui, terminal), (2, Desktop, desktop)] {
-        peers.prepare(client, None, None).unwrap();
+        peers.prepare(client, None, None, false).unwrap();
         let sections = if frontend == Desktop {
             ["desktop.image", "desktop.chart"]
                 .map(|id| e_runtime::prompt::Section {
@@ -628,7 +659,12 @@ fn desktop_guidance_follows_only_the_live_controller() {
         };
         let registration =
             crate::prompts::Registration::new(frontend, 0, &Default::default(), sections).unwrap();
-        peers.register(client, None, Some(registration), out, None);
+        let local = crate::shared_session::LocalFrontend {
+            registration,
+            pid: None,
+            continuity: None,
+        };
+        peers.register(client, None, Some(local), out, None);
         assert_eq!(peers.frontend(), Some(Tui));
     }
     peers.take_control(2).unwrap();

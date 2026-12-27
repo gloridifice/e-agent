@@ -10,6 +10,7 @@ impl Actor {
     ) -> anyhow::Result<()> {
         self.backend = route.backend;
         self.using_backend_default = requested.is_none();
+        self.using_assignment_default = false;
         self.using_explicit_dsh_effort = route.backend == BackendId::Dsh
             && requested.is_some_and(|model| model.reasoning_effort.is_some());
         self.send_model.clone_from(&route.model);
@@ -223,6 +224,9 @@ impl Actor {
             self.live = LiveState::default();
         }
         self.publish_confirmed_route(ready.route, ready.requested_model.as_ref())?;
+        self.using_assignment_default = self.scheduler.head().is_some_and(|head| {
+            self.assignment_default(head) && head.route.model == ready.requested_model
+        });
         retired?;
         let settings_changed = self.applied_prompts != self.preparing_prompts;
         self.compacted_binding = None;

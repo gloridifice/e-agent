@@ -204,6 +204,24 @@ pub enum BotRequest {
     },
 }
 
+// Never forward serde diagnostics: even an unknown field name can contain private input.
+fn bot_argument_error(args: &Value) -> &'static str {
+    match args["operation"].as_str() {
+        Some("follow_up") if args.get("work").is_some() || args.get("role").is_some() => {
+            e_runtime::bot::FOLLOW_UP_LABEL_ERROR
+        }
+        Some("follow_up") => "follow_up requires task_id and prompt strings; optional dispatch_id and complete agent/provider/model route with authorized reasoning_effort only. Omit unused fields, never send null.",
+        Some("launch") => "launch requires agent, provider, model, title and prompt strings; optional reasoning_effort, workspace, work and role only.",
+        Some("status") => "status accepts no fields or one filter: task_id, conversation, or work with optional role (strings).",
+        Some("stop") => "stop requires task_id and accepts only optional dispatch_id (strings).",
+        Some("remember") => "remember requires text (string) and accepts only optional pinned (boolean).",
+        Some("update") => "update requires only fact_id and text (strings) and pinned (boolean).",
+        Some("forget") => "forget requires only fact_id (string).",
+        Some("recall") => "recall requires only query (string).",
+        _ => "Provide operation: launch, status, follow_up, stop, remember, update, forget or recall.",
+    }
+}
+
 pub enum Caller {
     Pi { session_id: String },
     Mcp,
@@ -439,7 +457,14 @@ async fn serve(
                     None => return,
                 }
             }
-            Err(_) => Response::error(400, "Invalid bridge request"),
+            Err(_) => {
+                let reason = serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .filter(|v| scope.bot() && v["action"] == "bot")
+                    .map(|v| bot_argument_error(&v["request"]))
+                    .unwrap_or("Invalid bridge request");
+                Response::error(400, reason)
+            }
         },
         Ok(Ok((Route::Mcp, _))) if matches!(scope, Scope::SharedPi(_)) => {
             Response::error(403, "MCP is not registered for shared Pi parents")

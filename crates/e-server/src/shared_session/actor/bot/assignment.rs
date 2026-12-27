@@ -12,11 +12,19 @@ pub(in crate::shared_session::actor) struct Assignment {
     run: Option<RunId>,
     dispatch: String,
     generation: u64,
+    // A passive view can advance the follow-up fence, never the Bot's stop authority.
+    initial_generation: u64,
     intervened: bool,
     queued: Option<(u64, String)>,
     stopping: Option<StopSource>,
     settled: Option<(TaskState, String)>,
     children: HashMap<TaskId, AssignedChild>,
+}
+
+pub(in crate::shared_session::actor) struct AssignmentView {
+    generation: u64,
+    attached: bool,
+    last_intervention: Option<Instant>,
 }
 
 struct AssignedChild {
@@ -169,21 +177,8 @@ impl Actor {
         &self,
         mut result: Value,
     ) -> anyhow::Result<Value> {
-        let choices = self.store.bot_routes().await?;
-        let mut enabled = Vec::new();
-        for choice in choices.into_iter().filter(|c| c.enabled) {
-            let Some(model) = choice.route.model else {
-                continue;
-            };
-            let mut route = json!({
-                "agent":choice.route.backend.name(),
-                "model":format!("{}/{}", model.provider, model.model),
-            });
-            if let Some(effort) = model.reasoning_effort {
-                route["reasoning_effort"] = json!(effort);
-            }
-            enabled.push(route);
-        }
+        let choices = self.assignment_grants().await?;
+        let enabled = routes(&choices, 64 * 1024, true);
         result["targets"]
             .as_array_mut()
             .context("Missing delegation targets")?
@@ -201,9 +196,11 @@ impl Actor {
         let submission = self.scheduler.head().expect("accepted Bot submission").id;
         self.last_assignment = Some((task.id.clone(), Running));
         self.assigned_target = true;
+        let generation = self.subscriptions.generation();
         self.assignment = Some(Assignment {
             dispatch: task.id.clone(),
-            generation: self.subscriptions.generation(),
+            generation,
+            initial_generation: generation,
             intervened: false,
             task,
             submission,
@@ -213,6 +210,52 @@ impl Actor {
             settled: None,
             children: HashMap::new(),
         });
+    }
+
+    pub(in crate::shared_session::actor) fn assignment_view(&self) -> Option<AssignmentView> {
+        let job = self.assignment.as_ref()?;
+        let owner = self.subscriptions.owner();
+        if job.generation != self.subscriptions.generation()
+            || job.intervened
+            || job.stopping.is_some()
+            || self.assignment_input
+            || self.seed_draft.is_some()
+            || self.subscriptions.reserved()
+            // Only a previous automatic grant can leave passively, not a pre-existing controller.
+            || owner.is_some_and(|(id, _)| {
+                job.generation == job.initial_generation || self.subscriptions.remote(id)
+            })
+        {
+            return None;
+        }
+        Some(AssignmentView {
+            generation: job.generation,
+            attached: owner.is_some(),
+            last_intervention: self.last_intervention,
+        })
+    }
+
+    pub(in crate::shared_session::actor) fn preserve_assignment_view(
+        &mut self,
+        view: Option<AssignmentView>,
+    ) {
+        let (Some(view), Some(job)) = (view, &mut self.assignment) else {
+            return;
+        };
+        // A local join may prune a closed viewer and grant control in the same prepare call.
+        let steps = match (view.attached, self.subscriptions.owner()) {
+            (false, None) => return,
+            (true, Some(_)) => 2,
+            _ => 1,
+        };
+        let generation = self.subscriptions.generation();
+        if view.generation == job.generation
+            && view.generation.checked_add(steps) == Some(generation)
+            && !self.subscriptions.reserved()
+        {
+            job.generation = generation;
+            self.last_intervention = view.last_intervention;
+        }
     }
 
     pub(in crate::shared_session::actor) async fn intervene_assignment(
@@ -247,6 +290,17 @@ impl Actor {
         }
     }
 
+    pub(in crate::shared_session::actor) fn assignment_default(&self, head: &Submission) -> bool {
+        self.assignment
+            .as_ref()
+            .is_some_and(|job| job.submission == head.id)
+            && head
+                .route
+                .model
+                .as_ref()
+                .is_some_and(|m| m.reasoning_effort.is_none())
+    }
+
     pub(in crate::shared_session::actor) async fn check_assignment_dispatch(
         &self,
         head: &Submission,
@@ -263,15 +317,22 @@ impl Actor {
                 && job.generation == self.subscriptions.generation()
                 && !self.subscriptions.reserved()
                 && job.task.route == head.route
-                && head.route.backend == self.backend
-                && head
-                    .route
-                    .model
-                    .as_ref()
-                    .zip(self.live_model.as_ref())
-                    .is_some_and(|(expected, live)| submissions::confirms(live, expected)),
+                && head.route.model.is_some()
+                && self.route_matches(head),
             "Assignment route not confirmed"
         );
+        let effort = head
+            .route
+            .model
+            .as_ref()
+            .and_then(|m| m.reasoning_effort.as_ref());
+        if effort.is_some() || !self.models.is_empty() {
+            ensure!(
+                e_runtime::bot::model_efforts(&self.models, &head.route)
+                    .is_some_and(|levels| effort.is_none_or(|e| levels.contains(e))),
+                "Assignment model or effort no longer supported by the live catalog"
+            );
+        }
         self.require_no_assignment_draft().await?;
         self.check_assignment_route(&job.task).await
     }
@@ -303,6 +364,9 @@ impl Actor {
         control: BotControl,
     ) {
         let result = self.apply_control(&control).await;
+        if let Err(error) = &result {
+            self.log_bot_refusal(error);
+        }
         let _ = control.reply.send(result);
     }
 
@@ -377,7 +441,7 @@ impl Actor {
         if job.intervened || job.stopping.is_some() {
             return false;
         }
-        self.assignment_admitted(job)
+        self.assignment_admission(job).is_ok()
             || self.waiting_on_assignment_children()
             || (self
                 .tasks
@@ -390,18 +454,21 @@ impl Actor {
                     .is_some_and(|log| log.task_parent().1 == job.run))
     }
 
-    fn assignment_admitted(&self, job: &Assignment) -> bool {
-        job.stopping.is_none()
-            && !job.intervened
-            && job.run.is_some()
-            && self.log.as_ref().is_some_and(|log| {
-                log.ordinary_admitted()
-                    && log.task_parent().1 == job.run
-                    && self
-                        .scheduler
-                        .foreground
-                        .is_some_and(|a| log.owns(Some(a.operation)))
-            })
+    fn assignment_admission(&self, job: &Assignment) -> Result<(), &'static str> {
+        let Some(log) = self.log.as_ref().filter(|log| log.ordinary_admitted()) else {
+            return Err("Assignment run not admitted");
+        };
+        if job.run.is_none() || log.task_parent().1 != job.run {
+            return Err("Assignment run not current");
+        }
+        if !self
+            .scheduler
+            .foreground
+            .is_some_and(|a| log.owns(Some(a.operation)))
+        {
+            return Err("Assignment foreground changed");
+        }
+        Ok(())
     }
 
     async fn apply_control(&mut self, control: &BotControl) -> anyhow::Result<Value> {
@@ -410,15 +477,23 @@ impl Actor {
             self.bot.is_none()
                 && self.assigned_target
                 && !self.temporary
-                && !self.assignment_input
                 && task.target == self.id.as_str()
-                && task.cwd == self.cwd
-                && !self.subscriptions.reserved()
-                && (self.subscriptions.owner().is_none() || self.local_controller())
-                && self
-                    .last_intervention
-                    .is_none_or(|changed| changed < control.issued),
-            "Assignment unavailable: controller changed, remote reservation or pending local input"
+                && task.cwd == self.cwd,
+            "Assignment identity changed"
+        );
+        ensure!(!self.assignment_input, "Assignment has pending local input");
+        ensure!(
+            !self.subscriptions.reserved(),
+            "Assignment control reserved"
+        );
+        ensure!(
+            self.subscriptions.owner().is_none() || self.local_controller(),
+            "Assignment requires local control"
+        );
+        ensure!(
+            self.last_intervention
+                .is_none_or(|changed| changed < control.issued),
+            "Assignment interrupted by controller"
         );
         use e_runtime::shared_session::RecoveryState;
         let recovery = match self.recovery_state() {
@@ -436,14 +511,24 @@ impl Actor {
             }
             RecoveryState::NeedsEnd | RecoveryState::CleanupUnconfirmed => false,
         };
+        ensure!(
+            self.stop_attempt.is_none()
+                && self.scheduler.interrupt_operation().is_none()
+                && !self
+                    .assignment
+                    .as_ref()
+                    .is_some_and(|job| job.stopping.is_some()),
+            "Assignment stop pending"
+        );
+        let queued = self.assignment.as_ref().and_then(|job| job.queued.as_ref());
         let stopping_queued = control.prompt.is_none()
-            && self
-                .assignment
-                .as_ref()
-                .and_then(|job| job.queued.as_ref().map(|q| q.0))
-                .is_some_and(|id| {
-                    self.scheduler.pending_count() == 1 && self.scheduler.ordinary(id).is_some()
-                });
+            && queued.is_some_and(|(id, _)| {
+                self.scheduler.pending_count() == 1 && self.scheduler.ordinary(*id).is_some()
+            });
+        ensure!(
+            queued.is_none() || stopping_queued,
+            "Assignment follow-up already queued"
+        );
         ensure!(
             self.facts()
                 .check(if control.prompt.is_none() {
@@ -453,8 +538,6 @@ impl Actor {
                 })
                 .is_ok()
                 && (self.scheduler.is_empty() || stopping_queued)
-                && self.stop_attempt.is_none()
-                && self.scheduler.interrupt_operation().is_none()
                 && !self.operations.busy()
                 && self.tasks.decisions.is_empty()
                 && !self.native_children_unverified
@@ -492,17 +575,24 @@ impl Actor {
                         .last_assignment
                         .as_ref()
                         .is_some_and(|(id, _)| id == &task.id)
-                    && job.generation == self.subscriptions.generation()
-                    && job.dispatch == control.dispatch.as_ref().unwrap_or(&task.id).as_str()
-                    && job.task.id == task.id
-                    && (job.queued.is_none() || stopping_queued)
-                    && if control.prompt.is_none() {
-                        self.assignment_stoppable(job)
-                    } else {
-                        self.assignment_admitted(job)
-                    },
-                "No matching admitted assignment"
+                    && job.task.id == task.id,
+                "Assignment identity changed"
             );
+            ensure!(
+                job.generation == self.subscriptions.generation()
+                    && (control.prompt.is_some() || job.initial_generation == job.generation),
+                "Assignment controller changed"
+            );
+            ensure!(
+                job.dispatch == control.dispatch.as_ref().unwrap_or(&task.id).as_str(),
+                "Assignment dispatch changed"
+            );
+            ensure!(!job.intervened, "Assignment interrupted by controller");
+            if control.prompt.is_none() {
+                ensure!(self.assignment_stoppable(job), "Assignment not stoppable");
+            } else {
+                self.assignment_admission(job).map_err(anyhow::Error::msg)?;
+            }
         } else {
             ensure!(
                 latest.state != Running
@@ -596,7 +686,7 @@ impl Actor {
             }
             return Err(error);
         }
-        let response = json!({"task_id":next.id,"dispatch_id":control.key.as_str(),"conversation":next.target,"queued":true,"next":DISPATCH_NEXT});
+        let response = json!({"task_id":next.id,"dispatch_id":control.key.as_str(),"conversation":next.target,"route":next.route,"queued":true,"next":DISPATCH_NEXT});
         if let Some(job) = &mut self.assignment {
             job.queued = self
                 .scheduler
@@ -666,6 +756,7 @@ impl Actor {
             return;
         };
         if job.intervened
+            || job.stopping.is_some()
             || self.assignment_input
             || self.subscriptions.generation() != job.generation
         {

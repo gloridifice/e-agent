@@ -143,8 +143,8 @@ function registerApplicationDelegation(pi) {
           }
           return { content: [{ type: "text", text: JSON.stringify(result) }] };
         } catch (error) {
-          // JSONL RunStarted and the HTTP call travel on different channels. Only retry a pre-admission refusal.
-          if (error.code !== "parent_run_pending" || attempt === 20 || sessionKey(ctx) !== owner) throw error;
+          // Bot calls wait inside the actor, fenced to the original operation. Never replay them here.
+          if (action === "bot" || error.code !== "parent_run_pending" || attempt === 20 || sessionKey(ctx) !== owner) throw error;
           await delay(25, undefined, { signal: combined });
         }
       }

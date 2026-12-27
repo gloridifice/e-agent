@@ -250,7 +250,11 @@ impl Client {
             _ => BackendId::Dsh,
         };
         connection
-            .send(&ClientMessage::AttachWithPrompts { frontend, target })
+            .send(&ClientMessage::AttachWithPrompts {
+                frontend,
+                target,
+                continuity: None,
+            })
             .await
             .unwrap();
         let settings = connection

@@ -15,6 +15,12 @@ Run `e history pending <conversation-id>` from another terminal. If the session 
 
 If the worker failed and the service verified cleanup, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. If prompted, press **Y** to start a fresh native session with the existing history and resume queued work. **N** or **Esc** keeps the draft and leaves the queue on hold. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
 
+## A workspace Bot cannot continue an assignment
+
+Check the existing task card before repeating any request. A successful status lookup does not prove permission to append work. Opening an unattended target to view progress preserves eligible follow-ups, but manual work, a takeover or stop can block them. A brief automatic reconnect can restore coordination on the same run; opening a fresh tab cannot restore a revoked grant.
+
+The service writes best-effort diagnostics under the active state root in `logs/bot-coordination.log` with one bounded previous file. Compare Unix milliseconds, service-local actor number, generation, binding epoch, operation and admission status. `controller_queue_full` and `controller_channel_closed` distinguish delivery failures. `bot_admission_pending` or `bot_reconnecting` followed by `ready` means a held call passed the gate, not that work completed. `bot_grant_revoked` or a target control refusal is not a model outage. Verify dispatch and delivery records separately. Missing log lines do not prove non-delivery.
+
 ## A model is listed by the native CLI but Desktop cannot select it
 
 Refresh the agent in Desktop before changing credentials. Cursor uses the ACP catalog, not the combined aliases printed by `--list-models`. If a saved route or mark uses `gpt-6-luna-none`, reselect `gpt-6-luna`, set the reasoning level to `none`, and update the mark or startup default. Leaving effort unset uses native settings; it does not mean `none`.

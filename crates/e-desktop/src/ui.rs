@@ -781,11 +781,7 @@ impl Desktop {
         };
         let name = match project {
             ProjectKey::Local(_) if temporary => tr("临时会话", "Temporary sessions").to_owned(),
-            ProjectKey::Local(path) => path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .to_string(),
+            ProjectKey::Local(path) => e_runtime::bot::project_label(path),
             ProjectKey::Remote(_) => remote.map(|p| p.label.clone()).unwrap_or_default(),
         };
         if !frame.project.active {
@@ -1859,7 +1855,8 @@ impl Render for Desktop {
                 |root| root.on_any_mouse_down(|_, w, _| w.prevent_default()),
             )
             .when(
-                matches!(self.menu, Some((Menu::Models(_) | Menu::Settings, _))),
+                matches!(self.menu, Some((Menu::Models(_) | Menu::Settings, _)))
+                    || self.bot_picking().is_some(),
                 |root| root.key_context("DesktopPicker"),
             )
             .relative()

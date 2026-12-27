@@ -820,7 +820,9 @@ impl Desktop {
             cx.notify();
             return;
         }
-        if self.active_menu() == Some(Menu::UsageStatistics) {
+        if self.active_menu() == Some(Menu::Bot) && self.bot_picker_key(e, w, cx) {
+            // Handled before the search field or generic menu dismissal.
+        } else if self.active_menu() == Some(Menu::UsageStatistics) {
             if !self.statistics_key(e, w, cx) {
                 return;
             }

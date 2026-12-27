@@ -280,7 +280,10 @@ impl Database {
             root::sync_parent(&root.join("history.sqlite3"))?;
         }
         #[cfg(feature = "host")]
-        sql.execute_batch(include_str!("bot/results.sql"))?;
+        {
+            sql.execute_batch(include_str!("bot/results.sql"))?;
+            sql.execute_batch(include_str!("bot/routes.sql"))?;
+        }
         Ok(Self { sql, root })
     }
 

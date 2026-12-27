@@ -49,7 +49,28 @@
   - Design: [implementation](implement.md)
   - Acceptance: Preserve existing and ordinary sessions, card navigation and explicit restores across refresh, follow-up and restart. Keep hidden hints and visitor overrides.
 
+- [x] 8.1 Initialize a new project Bot once and offer global setup
+  - Acceptance: Verify displayed names, persisted appearance, repeated and linked creation, dismissible setup and chat separation.
+- [x] 8.2 Resolve Bot-decided effort separately from native and fixed grants
+  - Acceptance: Verify storage compatibility, scoped routes, concrete dispatch, continuation, child and stale catalog fences.
+- [x] 8.3 Add shared two-page selection and replacement
+  - Dependencies: 8.2
+  - Acceptance: Verify search, navigation, effort choices, cancel, duplicates and preservation of edited notes, order and enablement.
+- [x] 8.4 Synchronize contracts and verify integrated behavior
+  - Dependencies: 8.1, 8.2, 8.3
+  - Acceptance: Run isolated hidden Desktop and service scenarios, focused regressions, formatting, Clippy and Doco checks. Leave independent acceptance open.
+
+- [x] 9.1 Distinguish a rejected follow-up from a corrected dispatch
+  - Acceptance: Reject inherited labels safely on both bridges. Preserve independent failures and real tool history. Check empty normal stops, waiting, callbacks and cold history without exposing hidden tool details.
+  - Verification: `codex_native` cases `workspace-bot-pi` and `workspace-bot`, plus `e-client --features local-catalog` projection tests. In an isolated 2400 × 1600 hidden Desktop run with the installed Pi CLI and scripted loopback inference, status alone left the localized rejection visible. A separate corrected turn produced one follow-up card, no new failure and one callback. A zero-send restart retained the earlier rejection and the corrected result. A second installed Pi scenario corrected an omitted source dispatch with the explicit initial ID while the assignment was running. The queued continuation ran once, returned one callback and showed no false failure while waiting, after completion or on a zero-send restart. No hosted inference.
+
 ## Verification
+
+Verification (8.1, 8.2, 8.4 — default effort follow-up): `cargo test --locked -p e-agent --test codex_native -- workspace-bot` first reproduced the stale `high` on a Codex target, then confirmed the fixture's native `persistent` with the old grant revoked. It also rejected an active same-model change to default and inheritance after revocation. `workspace-bot-pi`, scoped storage, assignment and Desktop checks passed. After the Desktop acceptance runner's `build` and `doctor` checks, hidden Windows Desktop and isolated service runs with the installed Pi CLI and scripted loopback HTTP confirmed `high` → `low` on explicit default both hot and across a service restart, with the same target and prior context. The ledger kept `null` for default; the saved session and reopened cards showed `low`. Omitting the route while authorized retained `high`. Queued high and default stayed on their respective levels; revoking dynamic permission or removing high from the catalog prevented the second request. No hosted inference. Creation and profile edits both enforce 128 UTF-8 bytes; 42 three-byte characters fit, 43 do not. Independent acceptance remains open.
+
+Verification (8.1–8.4): On Windows, isolated hidden Desktop runs at 2400 × 1600 (2×) exercised first creation, a directory junction named differently from its target, hide/show, restart, dismissal and chat without grants. An installed Pi CLI against a scripted loopback provider sent the coordinator input at `low`, selected `high` through `e_bot` from the advertised levels and sent the independent request at `high`. The reply, SQLite task and card matched. The result returned and the card survived restart. A second fresh run reproduced these checks. No hosted inference or independent acceptance was attempted. Chinese dark and English light fixtures covered all-disabled and enabled setup, provider grouping, search across 98 models, replacement of a disabled row with an edited note, keyboard navigation, duplicate blocking and cancellation. A live model without levels offered only native default.
+
+Scoped checks passed: `e-agent-store` Bot storage (16), `e-server --features lan` assignment, takeover, stop, remote and prompt checks (5), Desktop Bot, preferences and history checks (10), and both `codex_native` fixture scenarios (`workspace-bot`, `workspace-bot-pi`). These include concurrent linked worktrees, exact-only legacy reads and writes, disabled agents, rejected effort and stale queued dispatch, idle route changes, child capability checks and callbacks. Workspace rustfmt, Clippy (existing warnings), diff and active change checks passed. Updated the architecture and current storage, interaction, runtime and presentation contracts. Keep the remaining independent review and unrelated tasks open.
 
 Verification (7.1): `cargo test --locked -p e-agent-store --features host storage::tests::bot` passed 14 tests, including legacy follow-up and origin lookup beyond the recent list. Nine scoped Desktop tests passed (`workspace_bot`, `remote_workspace_sidebar_inherits`, `remote_workspace_hidden_history`, `close_shortcut_keeps`), including catalog insertion before any Bot snapshot. Two scoped `e-server --features lan --lib` tests passed for control and stale stops. Both isolated `e-agent --test codex_native` scenarios (`workspace-bot`, `workspace-bot-pi`) passed. Scoped rustfmt and diff checks passed.
 

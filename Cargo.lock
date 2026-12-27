@@ -2449,6 +2449,7 @@ dependencies = [
  "arboard",
  "crossterm",
  "directories",
+ "e-client",
  "e-runtime",
  "e-server",
  "e-tui",

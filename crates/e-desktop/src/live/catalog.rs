@@ -115,7 +115,9 @@ impl Catalog {
                             reasoning_effort,
                         }),
                     };
-                    if !efforts.is_empty() {
+                    // Assignment setup must distinguish a discovered model without levels
+                    // from a startup preference absent from the directory.
+                    if !efforts.is_empty() || matches!(backend, BackendId::Pi | BackendId::Codex) {
                         choices.push((route.clone(), efforts));
                     }
                     routes.push(route);

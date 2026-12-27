@@ -7,6 +7,7 @@ use e_runtime::{
 
 fn choice() -> Choice {
     Choice {
+        bot_decides: false,
         route: Route {
             backend: BackendId::Codex,
             model: Some(ModelSelection {
@@ -142,9 +143,27 @@ async fn concurrent_linked_checkouts_register_only_one_main_conversation() -> an
     fs::create_dir(&nested)?;
     let a = Store::open(Some(state.clone())).await?;
     let b = Store::open(Some(state.clone())).await?;
-    let (first, second) = tokio::join!(create(&a, &nested), create(&b, &linked));
-    let first = first?;
-    assert_eq!(first, second?);
+    let (first, second) = tokio::join!(
+        a.bot_request(Request::Create { cwd: nested }),
+        b.bot_request(Request::Create {
+            cwd: linked.clone()
+        })
+    );
+    let (first, second) = (first?, second?);
+    assert_ne!(first.created, second.created);
+    assert_eq!(first.profiles, second.profiles);
+    assert_eq!(
+        first.profiles[0].name,
+        if first.created { "nested" } else { "linked" }
+    );
+    let reopened = Store::open(Some(state.clone()))
+        .await?
+        .bot_request(Request::Create { cwd: main.clone() })
+        .await?;
+    assert!(!reopened.created);
+    assert_eq!(reopened.profiles, first.profiles);
+    let first = first.selected.unwrap();
+    assert_eq!(Some(&first), second.selected.as_ref());
     assert_eq!(create(&a, &main).await?, first);
     let owner = ConversationId::parse(&first)?;
     let info = a.acquire(owner.clone()).await?.info().await?;
@@ -199,11 +218,13 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
     let tmp = tempfile::tempdir()?;
     let state = tmp.path().join("state");
     let store = Store::open(Some(state.clone())).await?;
-    let other = tmp.path().join("other");
+    let other = tmp.path().join("树".repeat(45));
     fs::create_dir(&other)?;
     isolate_project(&other);
     let id = create(&store, tmp.path()).await?;
     let foreign = create(&store, &other).await?;
+    let profile = store.bot(ConversationId::parse(&foreign)?).await?.unwrap();
+    assert_eq!(profile.name, "树".repeat(42));
     store
         .bot_request(Request::Profile {
             id: id.clone(),
@@ -271,6 +292,13 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
     let list = store.bot_request(Request::List).await?;
     assert!(list.facts.is_empty() && list.selected.is_none());
     assert_eq!(list.routes, routes);
+    let repeat = store
+        .bot_request(Request::Create {
+            cwd: tmp.path().into(),
+        })
+        .await?;
+    assert!(!repeat.created);
+    assert_eq!(repeat.profiles, list.profiles);
     let profile = list.profiles.iter().find(|p| p.id == id).unwrap();
     assert_eq!(
         (
@@ -350,7 +378,8 @@ async fn invalid_route_replacements_leave_the_allowlist_unchanged() -> Result<()
             routes: vec![choice()],
         })
         .await?;
-    let mut invalid = vec![choice(); 6];
+    let mut invalid = vec![choice(); 7];
+    invalid[6].bot_decides = true;
     invalid[0].route.backend = BackendId::Dsh;
     invalid[1].route.model = None;
     invalid[2].route.model.as_mut().unwrap().provider.clear();
@@ -393,6 +422,97 @@ fn job(owner: &str, cwd: &Path) -> Result<Task> {
         user_cancelled: false,
         summary: String::new(),
     })
+}
+
+#[tokio::test]
+async fn dynamic_grants_follow_the_directory_without_widening_legacy_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let owner = create(&store, tmp.path()).await?;
+    let mut native = choice();
+    native.route.model.as_mut().unwrap().reasoning_effort = None;
+    native.note = "native".into();
+    let dynamic = Choice {
+        bot_decides: true,
+        note: "dynamic".into(),
+        ..native.clone()
+    };
+    let mut low = choice();
+    low.route.model.as_mut().unwrap().reasoning_effort = Some("low".into());
+    low.enabled = false;
+    low.note = "fixed".into();
+    let routes = vec![choice(), dynamic.clone(), native.clone(), low.clone()];
+    store
+        .bot_request(Request::Routes {
+            routes: routes.clone(),
+        })
+        .await?;
+    let other = Store::open(Some(root.clone())).await?;
+    let snapshot = other.bot_request(Request::List).await?;
+    assert_eq!(snapshot.routes, routes);
+    let mut wire = serde_json::to_value(&snapshot)?;
+    assert_eq!(wire["routes"], serde_json::json!([choice(), native, low]));
+    let decoded: e_runtime::bot::Snapshot = serde_json::from_value(wire.clone())?;
+    assert_eq!(decoded, snapshot);
+    wire.as_object_mut().unwrap().remove("bot_decided_routes");
+    let old: e_runtime::bot::Snapshot = serde_json::from_value(wire)?;
+    assert_eq!(old.routes, [choice(), native.clone(), low.clone()]);
+    assert!(other
+        .bot_request(Request::Routes {
+            routes: vec![dynamic.clone(), dynamic.clone()]
+        })
+        .await
+        .is_err());
+    let probe = || -> Result<Task> {
+        Ok(Task {
+            route: low.route.clone(),
+            ..job(&owner, tmp.path())?
+        })
+    };
+    let scope = BotScope::random()?;
+    let denied = |r| assert!(matches!(r, Err(Error::Conflict("Bot route not enabled"))));
+    denied(store.reserve_bot_task(probe()?, scope.clone()).await);
+    let directory: Vec<ModelProvider> = serde_json::from_str(
+        r#"[{"id":"local","name":"Local","models":[{"id":"family/model","name":"Test","reasoning":{"efforts":[{"id":"high","name":"High"},{"id":"low","name":"Low"}]}}]}]"#,
+    )?;
+    other
+        .save_detached_model_catalog(BackendId::Codex, &directory)
+        .await?;
+    assert!(store.reserve_bot_task(probe()?, scope.clone()).await?);
+    other
+        .save_detached_model_catalog(BackendId::Codex, &[])
+        .await?;
+    denied(store.reserve_bot_task(probe()?, scope.clone()).await);
+    other
+        .save_detached_model_catalog(BackendId::Codex, &directory)
+        .await?;
+    let sql = rusqlite::Connection::open(root.join("history.sqlite3"))?;
+    let legacy: String = sql.query_row("SELECT choices FROM bot_routes", [], |r| r.get(0))?;
+    assert!(!legacy.contains("bot_decides"));
+    assert_eq!(
+        serde_json::from_str::<Vec<Choice>>(&legacy)?,
+        [choice(), native.clone(), low.clone()]
+    );
+    sql.execute("UPDATE bot_routes SET choices=?", [legacy])?;
+    denied(store.reserve_bot_task(probe()?, scope.clone()).await);
+    assert!(
+        store
+            .reserve_bot_task(
+                Task {
+                    route: native.route,
+                    ..probe()?
+                },
+                scope.clone()
+            )
+            .await?
+    );
+    assert!(
+        store
+            .reserve_bot_task(job(&owner, tmp.path())?, scope)
+            .await?
+    );
+    Ok(())
 }
 
 #[tokio::test]

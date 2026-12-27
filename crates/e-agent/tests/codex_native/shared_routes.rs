@@ -724,8 +724,7 @@ pub(super) fn native_pi(args: &[String]) {
         );
     }
     let cwd = std::env::current_dir().unwrap();
-    let model =
-        json!({"id":"pi-fixture","name":"Pi fixture","provider":"test","contextWindow":65536});
+    let model = json!({"id":"pi-fixture","name":"Pi fixture","provider":"test","contextWindow":65536,"reasoning":bot_fixture});
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = request["type"].as_str().unwrap();

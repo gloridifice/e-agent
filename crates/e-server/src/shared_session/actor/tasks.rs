@@ -743,6 +743,16 @@ impl Actor {
     }
 
     pub(super) async fn bridge_request(&mut self, binding: Binding, request: Request) {
+        self.bridge_request_at(binding, request, tokio::time::Instant::now())
+            .await;
+    }
+
+    pub(super) async fn bridge_request_at(
+        &mut self,
+        binding: Binding,
+        request: Request,
+        issued: tokio::time::Instant,
+    ) {
         if request.reply.is_closed() && !matches!(request.action, Action::Receipt { .. }) {
             return;
         }
@@ -759,6 +769,10 @@ impl Actor {
         let parent = match self.task_parent() {
             Ok(parent) if caller_matches && self.binding() == Some(binding) => parent,
             _ => {
+                if matches!(request.action, Action::Bot { .. }) {
+                    self.reject_inactive_bot(request);
+                    return;
+                }
                 let _ = request.reply.send(Response::error(
                     403,
                     "Parent binding or session is no longer active",
@@ -880,6 +894,18 @@ impl Actor {
             _ => !self.tasks.coordinator.awaiting_receipt() && log.admitted(),
         };
         if !allowed {
+            if matches!(action, Action::Bot { .. }) {
+                self.defer_bot_call(
+                    binding,
+                    issued,
+                    Request {
+                        caller,
+                        action,
+                        reply,
+                    },
+                );
+                return;
+            }
             // The first MCP call can beat the same prompt's admission on stdout.
             // Wait for that exact run, never treating the call itself as proof.
             if let Some(owner) = self.scheduler.foreground.filter(|owner| {
@@ -941,7 +967,7 @@ impl Actor {
             return;
         }
         if let Action::Bot { call_id, request } = action {
-            self.bot_request(&parent, &caller, &call_id, request, reply)
+            self.bot_request(&parent, &caller, &call_id, request, reply, issued)
                 .await;
             return;
         }

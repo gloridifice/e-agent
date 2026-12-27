@@ -4,16 +4,19 @@ use crate::{
     delegation::{Action as Tool, BotRequest, Caller, Parent, Response},
     storage::{BotOffer, BotScope, RunId},
 };
-use e_runtime::bot::{Choice, Fact, Request, Snapshot, Task, TaskState};
+use e_runtime::bot::{Fact, Grant, Request, Snapshot, Task, TaskState};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 mod assignment;
+mod authority;
 pub(super) use assignment::{finish, Assignment};
+use authority::Authority;
 
 #[derive(Default)]
 pub(super) struct Coordinator {
     turn: Option<Turn>,
+    pending: Option<authority::Pending>,
     scope: Option<BotScope>,
     dirty: bool,
     pub(super) blocked: Option<e_runtime::CommandSender>,
@@ -22,8 +25,9 @@ pub(super) struct Coordinator {
 }
 
 struct Turn {
+    binding: Binding,
     operation: OperationId,
-    grant: watch::Sender<()>,
+    authority: Authority,
     used: HashSet<TaskId>,
 }
 
@@ -145,20 +149,47 @@ fn reference(value: Value) -> String {
         .replace('>', "\\u003e")
 }
 
-fn routes(choices: &[Choice], budget: usize) -> Vec<Value> {
+async fn registered_agents() -> Option<e_runtime::AgentRegistry> {
+    let path = crate::permissions::path().ok()?;
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => Some(
+            toml::from_str::<e_runtime::AgentSettings>(&text)
+                .ok()?
+                .agents,
+        ),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && tokio::fs::symlink_metadata(path)
+                    .await
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Some(Default::default())
+        }
+        Err(_) => None,
+    }
+}
+
+fn routes(grants: &[Grant], budget: usize, child: bool) -> Vec<Value> {
     let mut remaining = budget;
-    choices
+    grants
         .iter()
-        .filter(|c| c.enabled)
-        .filter_map(|choice| {
+        .filter_map(|Grant { choice, efforts }| {
             let route = &choice.route;
             let model = route.model.as_ref()?;
-            let mut item = json!({
-                "agent": route.backend.name(), "provider": model.provider,
-                "model": model.model, "note": choice.note,
-            });
-            if let Some(effort) = &model.reasoning_effort {
+            let mut item = if child {
+                json!({"agent":route.backend.name(), "model":format!("{}/{}", model.provider, model.model)})
+            } else {
+                json!({"agent": route.backend.name(), "provider": model.provider,
+                    "model": model.model, "note": choice.note})
+            };
+            if choice.bot_decides {
+                item["effort_policy"] = json!("bot_decides");
+                item["supported_reasoning_efforts"] = json!(efforts);
+            } else if let Some(effort) = &model.reasoning_effort {
+                if !child { item["effort_policy"] = json!("fixed"); }
                 item["reasoning_effort"] = json!(effort);
+            } else if !child {
+                item["effort_policy"] = json!("native_default");
             }
             remaining = remaining.checked_sub(item.to_string().len() + 1)?;
             Some(item)
@@ -189,7 +220,10 @@ impl Actor {
         }
     }
 
-    pub(super) fn invalidate_bot_grants(&mut self) {
+    pub(super) fn invalidate_bot_grants(&mut self, reason: &'static str) {
+        if self.bot.as_ref().is_some_and(|bot| bot.turn.is_some()) {
+            self.bot_diagnostic(reason);
+        }
         if let Some(bot) = &mut self.bot {
             bot.turn = None;
             bot.blocked = None;
@@ -201,7 +235,7 @@ impl Actor {
         &mut self,
         reason: crate::storage::BotRetirement,
     ) -> anyhow::Result<()> {
-        self.invalidate_bot_grants();
+        self.invalidate_bot_grants("bot_scope_retired");
         if let Some(scope) = self.bot.as_mut().and_then(|bot| bot.scope.take()) {
             self.store.retire_bot_scope(scope, reason).await?;
         }
@@ -226,14 +260,18 @@ impl Actor {
     }
 
     pub(super) fn bot_dispatched(&mut self, operation: OperationId, wake: bool) {
+        let Some(binding) = self.binding() else {
+            return;
+        };
         if let Some(bot) = &mut self.bot {
             bot.wake = wake.then_some(operation);
             if !wake {
                 bot.failed_followups.clear();
             }
             bot.turn = Some(Turn {
+                binding,
                 operation,
-                grant: watch::channel(()).0,
+                authority: Authority::Live(watch::channel(()).0),
                 used: HashSet::new(),
             });
         }
@@ -241,29 +279,6 @@ impl Actor {
 
     pub(super) fn bot_wake(&self, op: Option<OperationId>) -> bool {
         op.is_some() && self.bot.as_ref().and_then(|bot| bot.wake) == op
-    }
-
-    pub(super) fn bot_turn(&self) -> bool {
-        let Some(turn) = self.bot.as_ref().and_then(|bot| bot.turn.as_ref()) else {
-            return false;
-        };
-        self.local_controller()
-            && self.stop_attempt.is_none()
-            && !self.operations.busy()
-            && !self.operations.shell()
-            && self.review.is_none()
-            && self.approval.is_none()
-            && self.question.is_none()
-            && !self.history_access.reviewing()
-            && (!self.tasks.delivering() || self.tasks.watch_callback())
-            && self
-                .scheduler
-                .foreground
-                .is_some_and(|owner| owner.operation == turn.operation && owner.run.is_some())
-            && self
-                .log
-                .as_ref()
-                .is_some_and(|log| log.owns(Some(turn.operation)) && log.admitted())
     }
 
     async fn bot_snapshot(&self) -> anyhow::Result<Snapshot> {
@@ -291,7 +306,7 @@ impl Actor {
             .find(|profile| profile.id == self.id.as_str())
             .context("Bot unavailable")?;
         let data = reference(
-            json!({"name":profile.name,"enabled_routes":routes(&snapshot.routes, 8192),
+            json!({"name":profile.name,"enabled_routes":routes(&self.assignment_grants().await?, 8192, false),
             "facts":snapshot.facts.iter().take(8).collect::<Vec<_>>() }),
         );
         Ok(format!(
@@ -338,8 +353,9 @@ impl Actor {
             }
             _ => return Ok(()),
         };
+        self.check_bot_observation()?;
         ensure!(
-            self.bot_turn() && self.store.bot_same_project(self.id.clone(), cwd).await?,
+            self.store.bot_same_project(self.id.clone(), cwd).await?,
             "Project session unavailable"
         );
         Ok(())
@@ -352,8 +368,8 @@ impl Actor {
         call_id: &str,
         request: BotRequest,
         mut reply: oneshot::Sender<Response>,
+        issued: Instant,
     ) {
-        let issued = Instant::now();
         let result = async {
             ensure!(
                 self.bot_turn()
@@ -383,7 +399,10 @@ impl Actor {
                     "Repeated or excessive Bot operation; inspect status, do not replay"
                 );
             }
-            let grant = turn.grant.subscribe();
+            let Authority::Live(grant) = &turn.authority else {
+                anyhow::bail!("Bot controller unavailable");
+            };
+            let grant = grant.subscribe();
             if let BotRequest::FollowUp { task_id, .. } | BotRequest::Stop { task_id, .. } = &request {
                 let task = self.owned_assignment(task_id).await?;
                 let (send, accepted) = oneshot::channel();
@@ -414,7 +433,10 @@ impl Actor {
         .await;
         let response = match result {
             Ok(body) => Response::ok(body),
-            Err(error) => Response::error(409, error),
+            Err(error) => {
+                self.log_bot_refusal(&error);
+                Response::error(409, error)
+            }
         };
         let _ = reply.send(response);
     }
@@ -508,11 +530,24 @@ impl Actor {
         Ok(task)
     }
 
+    async fn assignment_grants(&self) -> anyhow::Result<Vec<Grant>> {
+        let mut grants = self.store.bot_routes().await?;
+        if !grants.is_empty() {
+            let agents = registered_agents().await;
+            grants.retain(|g| {
+                agents
+                    .as_ref()
+                    .is_some_and(|a| a.contains(g.choice.route.backend))
+            });
+        }
+        Ok(grants)
+    }
+
     pub(super) async fn require_enabled_route(&self, route: &Route) -> anyhow::Result<()> {
-        let choices = self.store.bot_routes().await?;
+        let choices = self.assignment_grants().await?;
         ensure!(
-            choices.iter().any(|c| c.enabled && &c.route == route),
-            "Assignment route is disabled or not authorized"
+            choices.iter().any(|grant| grant.permits(route)),
+            "Assignment route or effort is unavailable or not authorized; check enabled_routes"
         );
         Ok(())
     }
@@ -570,7 +605,7 @@ impl Actor {
                         )
                         .await;
                 }
-                let choices = self.store.bot_routes().await?;
+                let choices = self.assignment_grants().await?;
                 let rows = if let Some(work) = work {
                     self.store.bot_work(self.id.clone(), work, role).await?
                 } else {
@@ -578,7 +613,9 @@ impl Actor {
                 };
                 let bot = self.bot.as_ref().context("Bot turn retired")?;
                 let tasks: Vec<_> = rows.iter().map(|task| bot.task_row(task)).collect();
-                return Ok(json!({"enabled_routes":routes(&choices, 64*1024),"tasks":tasks}));
+                return Ok(
+                    json!({"enabled_routes":routes(&choices, 64*1024, false),"tasks":tasks}),
+                );
             }
             Launch {
                 agent,
@@ -594,6 +631,12 @@ impl Actor {
                 validate_brief(&prompt)?;
                 let route = assignment_route(&agent, provider, model, reasoning_effort)?;
                 let backend = route.backend;
+                ensure!(
+                    registered_agents()
+                        .await
+                        .is_some_and(|a| a.contains(backend)),
+                    "Assignment agent is unavailable"
+                );
                 let cwd = match workspace {
                     Some(path) => {
                         ensure!(
@@ -675,7 +718,7 @@ impl Actor {
                 }
                 self.record_dispatch((&task).into()).await?;
                 return Ok(
-                    json!({"task_id":task.id,"dispatch_id":task.id,"conversation":task.target,"queued":true,"next":DISPATCH_NEXT}),
+                    json!({"task_id":task.id,"dispatch_id":task.id,"conversation":task.target,"route":task.route,"queued":true,"next":DISPATCH_NEXT}),
                 );
             }
             Recall { query } => Request::Recall {

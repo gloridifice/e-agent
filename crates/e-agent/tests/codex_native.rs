@@ -112,6 +112,8 @@ async fn main() {
         steering_test().await;
     } else if mode.as_deref() == Some("session-watch") {
         session_watch::run().await;
+    } else if mode.as_deref() == Some("workspace-bot-reconnect") {
+        workspace_bot::reconnect::run().await;
     } else if mode.as_deref() == Some("workspace-bot-pi") {
         workspace_bot::pi().await;
     } else if mode.as_deref() == Some("workspace-bot") {
@@ -1549,6 +1551,11 @@ fn server() {
                         .starts_with("http://127.0.0.1:"));
                     assert_eq!(p["config"]["agents.enabled"], false);
                     assert_eq!(p["config"]["features.multi_agent_v2"], false);
+                    if bot_fixture && p["model"] == "fixture-switch" {
+                        assert!(p["config"].get("model_reasoning_effort").is_none());
+                        response["model"] = p["model"].clone();
+                        response["reasoningEffort"] = json!("persistent");
+                    }
                     if managed_fixture {
                         managed_bridge = mcp.clone();
                         fs::write("managed-endpoint.json", mcp.to_string()).unwrap();

@@ -158,12 +158,33 @@ pub async fn attach(
     target: AttachTarget,
     advertisement: Advertisement,
 ) -> io::Result<(SessionClient, Attachment)> {
+    attach_local(connection, target, advertisement, None).await
+}
+
+#[cfg(feature = "local")]
+async fn attach_local(
+    connection: Connection,
+    target: AttachTarget,
+    advertisement: Advertisement,
+    previous: Option<[u8; 16]>,
+) -> io::Result<(SessionClient, Attachment)> {
+    use rand::RngCore;
     let span = connection.diagnostic_span(Phase::AttachRejected);
     let (mut reader, mut writer) = connection.split();
+    let mut local_link = None;
     let request = match advertisement {
         Advertisement::Standard => ClientMessage::Attach { target },
         Advertisement::Prompts(frontend, _) => {
-            ClientMessage::AttachWithPrompts { target, frontend }
+            let mut current = [0; 16];
+            rand::rngs::OsRng
+                .try_fill_bytes(&mut current)
+                .map_err(|_| io::Error::other("Cannot establish local subscription identity"))?;
+            local_link = Some(current);
+            ClientMessage::AttachWithPrompts {
+                target,
+                frontend,
+                continuity: Some(crate::shared_session::LocalContinuity { current, previous }),
+            }
         }
     };
     let result = async {
@@ -205,7 +226,9 @@ pub async fn attach(
         }
     };
     span.finish_as(mode, true);
-    Ok(subscribed(reader, writer, cursor, attachment))
+    let (mut client, attachment) = subscribed(reader, writer, cursor, attachment);
+    client.local_link = local_link;
+    Ok((client, attachment))
 }
 
 fn subscribed(
@@ -216,6 +239,8 @@ fn subscribed(
 ) -> (SessionClient, Attachment) {
     (
         SessionClient {
+            #[cfg(feature = "local")]
+            local_link: None,
             #[cfg(feature = "lan")]
             remote: None,
             reader,
@@ -356,6 +381,8 @@ async fn preamble(
 }
 
 pub struct SessionClient {
+    #[cfg(feature = "local")]
+    local_link: Option<[u8; 16]>,
     #[cfg(feature = "lan")]
     remote: Option<(crate::lan::visit::Transport, String, u64)>,
     reader: Reader,
@@ -386,6 +413,8 @@ pub struct Delivery {
 
 #[derive(Clone)]
 pub struct ResumePoint {
+    #[cfg(feature = "local")]
+    local_link: Option<[u8; 16]>,
     conversation: String,
     cursor: Option<Cursor>,
     binding: Option<Binding>,
@@ -408,7 +437,8 @@ impl ResumePoint {
             conversation: self.conversation.clone(),
             cursor: self.cursor.clone(),
         };
-        let (client, attachment) = attach(connection, target, advertisement).await?;
+        let (client, attachment) =
+            attach_local(connection, target, advertisement, self.local_link).await?;
         Ok(self.restore_binding(client, attachment))
     }
 
@@ -428,6 +458,8 @@ impl ResumePoint {
 impl SessionClient {
     pub fn resume_point(&self) -> ResumePoint {
         ResumePoint {
+            #[cfg(feature = "local")]
+            local_link: self.local_link,
             conversation: self.conversation.clone(),
             cursor: self.cursor(),
             binding: self.requests.binding(),

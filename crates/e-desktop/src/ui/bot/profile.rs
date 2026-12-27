@@ -1,3 +1,4 @@
+mod picker;
 mod prompts;
 
 use super::*;
@@ -19,12 +20,13 @@ enum Page {
     Appearance,
     Memory,
     Routes,
-    AddRoute,
+    PickRoute,
     Prompts,
 }
 
 struct RouteDraft {
     route: Route,
+    bot_decides: bool,
     enabled: bool,
     note: Entity<InputState>,
 }
@@ -44,6 +46,8 @@ pub(in crate::ui) struct Sheet {
     original_routes: Vec<Choice>,
     routes: Vec<RouteDraft>,
     search: Entity<InputState>,
+    picker: picker::Picker,
+    setup: bool,
     page: Page,
     scroll: ScrollHandle,
 }
@@ -91,8 +95,12 @@ impl Desktop {
         let id = profile.id.clone();
         let name = input(profile.name.clone(), w, cx);
         let search = input(String::new(), w, cx);
-        cx.subscribe(&search, |_, _, e, cx| {
-            if matches!(e, InputEvent::Change) {
+        cx.subscribe(&search, |s, field, e, cx| {
+            if matches!(e, InputEvent::Change)
+                && let Some(sheet) = &mut s.bot_ui.sheet
+                && sheet.search == field
+            {
+                sheet.picker.filter(field.read(cx).value().trim());
                 cx.notify();
             }
         })
@@ -106,6 +114,8 @@ impl Desktop {
             original_routes: Vec::new(),
             routes: Vec::new(),
             search,
+            picker: Default::default(),
+            setup: false,
             page: if avatar_only {
                 Page::Appearance
             } else {
@@ -132,6 +142,9 @@ impl Desktop {
             return;
         };
         if matches!(request, Request::Routes { .. }) {
+            if sheet.setup {
+                return self.dismiss_menu(w, cx);
+            }
             sheet.original_routes.clone_from(&self.bots.routes);
             sheet.page = Page::Profile;
             sheet.scroll = ScrollHandle::new();
@@ -156,6 +169,7 @@ impl Desktop {
                     .iter()
                     .map(|choice| RouteDraft {
                         route: choice.route.clone(),
+                        bot_decides: choice.bot_decides,
                         enabled: choice.enabled,
                         note: input(choice.note.clone(), w, cx),
                     })
@@ -180,14 +194,7 @@ impl Desktop {
             }
             sheet.page = page;
             sheet.scroll = ScrollHandle::new();
-            if page == Page::AddRoute {
-                sheet.search.update(cx, |field, cx| {
-                    field.set_value("", w, cx);
-                    field.focus(w, cx);
-                });
-            } else {
-                w.focus(&self.focus, cx);
-            }
+            w.focus(&self.focus, cx);
             if page == Page::Prompts && sheet.prompts.needs_load() {
                 self.load_bot_prompts(w, cx);
             }
@@ -264,12 +271,13 @@ impl Desktop {
                     .iter()
                     .map(|draft| Choice {
                         route: draft.route.clone(),
+                        bot_decides: draft.bot_decides,
                         enabled: draft.enabled,
-                        note: draft.note.read(cx).value().trim().to_owned(),
+                        note: draft.note.read(cx).value().to_string(),
                     })
                     .collect(),
             },
-            Page::AddRoute | Page::Prompts => return,
+            Page::PickRoute | Page::Prompts => return,
         };
         self.request_bot(request);
     }
@@ -312,13 +320,7 @@ impl Desktop {
                     "Changes apply on the next ordinary send without interrupting work. Switches affect guidance, not tool access.",
                 ),
             ),
-            Page::AddRoute => (
-                tr("添加委派模型", "Add an assignment model"),
-                tr(
-                    "选择具体的 Pi 或 Codex 模型及可选的推理级别。",
-                    "Choose an exact Pi or Codex model and optional reasoning effort.",
-                ),
-            ),
+            Page::PickRoute => sheet.picker.heading(),
         };
         let compact = matches!(page, Page::Profile | Page::Appearance);
         let size = w.viewport_size();
@@ -335,15 +337,18 @@ impl Desktop {
             .min(size.height - self.key_hint_height(w) - px(24.))
             .max(px(1.));
         let mut header = row().flex_none().gap(px(8.));
-        if !compact {
-            let back = if page == Page::AddRoute {
-                Page::Routes
-            } else {
-                Page::Profile
-            };
+        if !compact && !(page == Page::Routes && sheet.setup) {
             header = header.child(
-                tool(w, cx, "bot-back", Glyph::ArrowLeft, tr("返回", "Back"))
-                    .on_click(click(cx, move |s, w, cx| s.bot_page(back, w, cx))),
+                tool(w, cx, "bot-back", Glyph::ArrowLeft, tr("返回", "Back")).on_click(click(
+                    cx,
+                    move |s, w, cx| {
+                        if page == Page::PickRoute {
+                            s.picker_back(w, cx);
+                        } else {
+                            s.bot_page(Page::Profile, w, cx);
+                        }
+                    },
+                )),
             );
         }
         header = header
@@ -356,7 +361,7 @@ impl Desktop {
             )
             .child(
                 tool(w, cx, "bot-close", Glyph::Close, tr("关闭", "Close"))
-                    .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx))),
+                    .on_click(click(cx, |s, w, cx| s.close_bot_page(w, cx))),
             );
         let loading = self.bot_ui.pending.is_some();
         let content = if sheet.facts.is_none() {
@@ -412,8 +417,8 @@ impl Desktop {
                 }
                 Page::Prompts => sheet.prompts.panel(self.language, w, cx),
                 Page::Memory => sheet.memory(w, cx),
-                Page::Routes => sheet.routes(w, cx),
-                Page::AddRoute => sheet.available(self, w, cx),
+                Page::Routes => sheet.routes(self, w, cx),
+                Page::PickRoute => sheet.picker.panel(sheet, self, w, cx),
             }
         };
         let mut layout = column()
@@ -427,14 +432,10 @@ impl Desktop {
             .when(page != Page::Appearance, |r| {
                 r.child(description(help, cx).flex_none())
             });
-        if page == Page::AddRoute {
-            layout = layout.child(field(
-                &sheet.search,
-                tr("搜索模型或推理级别", "Search models or efforts"),
-                cx,
-            ));
+        if page == Page::Routes && sheet.facts.is_some() {
+            layout = layout.child(sheet.route_actions(self, w, cx));
         }
-        layout = if page == Page::Prompts {
+        layout = if matches!(page, Page::Prompts | Page::PickRoute) {
             layout.child(content)
         } else {
             layout.child(
@@ -496,7 +497,7 @@ impl Desktop {
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| {
                             cx.stop_propagation();
-                            s.dismiss_menu(w, cx);
+                            s.close_bot_page(w, cx);
                         }),
                     ),
             )
@@ -721,38 +722,61 @@ impl Sheet {
         body
     }
 
-    fn routes(&self, w: &mut Window, cx: &mut Cx) -> Div {
-        let enabled = self.routes.iter().filter(|draft| draft.enabled).count();
+    fn route_actions(&self, desktop: &Desktop, w: &mut Window, cx: &mut Cx) -> Div {
+        let enabled = self
+            .routes
+            .iter()
+            .filter(|draft| {
+                draft.enabled
+                    && picker::available(&desktop.efforts, &draft.route, draft.bot_decides)
+            })
+            .count();
         let status = if enabled == 0 {
             tr(
-                "未启用模型，Bot 无法派发任务。",
-                "No models enabled. Bots cannot assign tasks.",
+                "没有可用的委派模型，仍可聊天。",
+                "No usable assignment models. Chat is still available.",
             )
             .to_owned()
         } else {
             format!(
                 "{} · {enabled} / {}",
-                tr("已启用", "Enabled"),
+                tr("已启用且可用", "Enabled and available"),
                 self.routes.len()
             )
         };
-        let mut body = column().gap(px(12.)).child(
-            row()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(description(status, cx).when(enabled == 0, |r| {
-                    r.text_color(rgb(crate::theme::colors(cx).warning))
-                }))
-                .child(
-                    button(w, cx, "bot-add-route")
-                        .child(glyph(Glyph::Plus, 14.))
-                        .child(tr("添加模型", "Add model"))
-                        .on_click(click(cx, |s, w, cx| s.bot_page(Page::AddRoute, w, cx))),
-                ),
-        );
+        row()
+            .flex_none()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(description(status, cx).when(enabled == 0, |r| {
+                r.text_color(rgb(crate::theme::colors(cx).warning))
+            }))
+            .child(
+                button(w, cx, "bot-add-route")
+                    .child(glyph(Glyph::Plus, 14.))
+                    .child(tr("添加模型", "Add model"))
+                    .on_click(click(cx, |s, w, cx| s.pick_route(None, w, cx))),
+            )
+    }
+
+    fn routes(&self, desktop: &Desktop, w: &mut Window, cx: &mut Cx) -> Div {
+        let mut body = column().gap(px(12.));
         for (i, draft) in self.routes.iter().enumerate() {
-            let label = route_label(&draft.route);
+            let mut label = route_label(&draft.route);
+            if !picker::available(&desktop.efforts, &draft.route, draft.bot_decides) {
+                label.insert_str(0, tr("不可用 · ", "Unavailable · "));
+            }
+            if draft.bot_decides {
+                label.push_str(tr(" · Bot 决定", " · Bot decides"));
+            } else if draft
+                .route
+                .model
+                .as_ref()
+                .is_some_and(|m| m.reasoning_effort.is_none())
+            {
+                label.push_str(tr(" · 模型默认", " · Model default"));
+            }
             body = body.child(
                 column()
                     .flex_none()
@@ -796,6 +820,14 @@ impl Sheet {
                                     .tooltip(tooltip(label)),
                             )
                             .child(
+                                ghost_button(w, cx, ("bot-replace", i))
+                                    .child(glyph(Glyph::RefreshCw, 13.))
+                                    .child(tr("替换", "Replace"))
+                                    .on_click(click(cx, move |s, w, cx| {
+                                        s.pick_route(Some(i), w, cx)
+                                    })),
+                            )
+                            .child(
                                 tool(
                                     w,
                                     cx,
@@ -824,75 +856,6 @@ impl Sheet {
                         cx,
                     )),
             );
-        }
-        body
-    }
-
-    fn available(&self, desktop: &Desktop, w: &mut Window, cx: &mut Cx) -> Div {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let mut body = column().gap(px(4.));
-        let mut count = 0usize;
-        for route in &desktop.models {
-            if !matches!(route.backend, BackendId::Pi | BackendId::Codex) || route.model.is_none() {
-                continue;
-            }
-            let efforts = desktop
-                .efforts
-                .iter()
-                .find(|(r, _)| crate::port::same_model(route, r))
-                .into_iter()
-                .flat_map(|(_, values)| values.iter().cloned().map(Some));
-            for effort in std::iter::once(None).chain(efforts) {
-                let mut option = route.clone();
-                option.model.as_mut().unwrap().reasoning_effort = effort;
-                let label = route_label(&option);
-                if !label.to_lowercase().contains(&query)
-                    || self.routes.iter().any(|draft| draft.route == option)
-                {
-                    continue;
-                }
-                if count == 48 {
-                    return body.child(description(
-                        tr("输入更多字符以缩小范围。", "Type more to narrow results."),
-                        cx,
-                    ));
-                }
-                body = body.child(
-                    ghost_button(w, cx, ("bot-route", count))
-                        .justify_start()
-                        .gap(px(8.))
-                        .child(
-                            agent_mark(route.backend)
-                                .text_color(rgb(crate::theme::colors(cx).text_secondary))
-                                .size(px(15.)),
-                        )
-                        .child(div().flex_1().truncate().child(label.clone()))
-                        .tooltip(tooltip(label))
-                        .on_click(click(cx, move |s, w, cx| {
-                            if let Some(sheet) = &mut s.bot_ui.sheet {
-                                sheet.routes.insert(
-                                    0,
-                                    RouteDraft {
-                                        route: option.clone(),
-                                        enabled: true,
-                                        note: input(String::new(), w, cx),
-                                    },
-                                );
-                                s.bot_page(Page::Routes, w, cx);
-                            }
-                        })),
-                );
-                count += 1;
-            }
-        }
-        if count == 0 {
-            body = body.child(description(
-                tr(
-                    "没有匹配的模型。请检查已启用的 Agent 和模型列表。",
-                    "No matching model. Check enabled agents and the model catalog.",
-                ),
-                cx,
-            ));
         }
         body
     }

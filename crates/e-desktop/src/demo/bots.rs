@@ -109,6 +109,7 @@ impl Bots {
     }
 
     pub(super) fn apply(&mut self, request: Request, rows: &mut Vec<Fixture>) -> Event {
+        let mut created = false;
         let selected = match &request {
             Request::List => None,
             Request::Routes { routes } => {
@@ -119,6 +120,8 @@ impl Bots {
                 if let Some(profile) = self.snapshot.profiles.iter().find(|p| &p.root == cwd) {
                     Some(profile.id.clone())
                 } else {
+                    created = true;
+                    let name = e_runtime::bot::initial_name(cwd);
                     let mut id = format!("demo-bot-{}", rows.len());
                     while rows.iter().any(|r| r.info.id == id) {
                         id.push('_');
@@ -126,7 +129,7 @@ impl Bots {
                     let info = Session {
                         id: id.clone(),
                         cwd: cwd.clone(),
-                        title: "Bot".into(),
+                        title: name.clone(),
                         temporary: false,
                         bot_created_ms: None,
                         worktree_count: 0,
@@ -151,7 +154,7 @@ impl Bots {
                     self.snapshot.profiles.push(Profile {
                         id: id.clone(),
                         root: cwd.clone(),
-                        name: "Bot".into(),
+                        name,
                         shape: Default::default(),
                         tone: Default::default(),
                         hidden: false,
@@ -215,6 +218,7 @@ impl Bots {
             .cloned()
             .unwrap_or_default();
         snapshot.facts.sort_by_key(|f| !f.pinned);
+        snapshot.created = created;
         snapshot.selected = selected;
         Event::Bots(request, Ok(snapshot))
     }

@@ -29,12 +29,21 @@ use crate::{
     AgentEvent, ApprovalDecision, ApprovalKey, ApprovalReview, BackendId, Binding, QuestionAnswer,
 };
 
+/// Private to one local subscription. Never part of a replay cursor or visitor request.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalContinuity {
+    pub current: [u8; 16],
+    pub previous: Option<[u8; 16]>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
     AttachWithPrompts {
         target: AttachTarget,
         frontend: crate::prompt::Frontend,
+        continuity: Option<LocalContinuity>,
     },
     ReadPrompts {
         frontend: crate::prompt::Frontend,

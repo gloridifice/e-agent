@@ -399,6 +399,7 @@ async fn prompt_refresh() {
     let mut connection = connect(&endpoint, &mut process).await;
     connection
         .send(&ClientMessage::AttachWithPrompts {
+            continuity: None,
             target: target(&cwd, env::current_exe().unwrap(), None),
             frontend: Frontend::Tui,
         })
@@ -538,6 +539,7 @@ async fn prompt_refresh() {
     let mut connection = connect(&endpoint, &mut process).await;
     connection
         .send(&ClientMessage::AttachWithPrompts {
+            continuity: None,
             target: AttachTarget::Existing {
                 conversation: client.conversation.clone(),
                 cursor: Some(Cursor {

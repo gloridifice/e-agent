@@ -168,6 +168,42 @@ impl Desktop {
     }
 }
 
+fn card_model(dispatch: &Route, current: &Route) -> String {
+    let default = tr("模型默认", "Model default");
+    let now = tr("当前", "Now");
+    if let (Some(from), Some(to)) = (&dispatch.model, &current.model)
+        && dispatch.backend == current.backend
+        && from.provider == to.provider
+        && from.model == to.model
+    {
+        let effort = from.reasoning_effort.as_deref().unwrap_or(default);
+        let mut label = format!("{} · {effort}", from.model);
+        if from.reasoning_effort != to.reasoning_effort {
+            let live = to.reasoning_effort.as_deref().unwrap_or(default);
+            label.push_str(&format!(" · {now}: {live}"));
+        }
+        return label;
+    }
+    let live = current.model.as_ref().map_or_else(
+        || current.backend.display_name().to_owned(),
+        |m| {
+            format!(
+                "{} · {}",
+                m.model,
+                m.reasoning_effort.as_deref().unwrap_or(default)
+            )
+        },
+    );
+    let Some(model) = &dispatch.model else {
+        return live;
+    };
+    let mut original = profile::route_label(dispatch);
+    if model.reasoning_effort.is_none() {
+        original.push_str(&format!(" · {default}"));
+    }
+    format!("{original} · {now}: {live}")
+}
+
 impl BotFrame {
     pub(in crate::ui) fn tail(&self, key: Key, w: &mut Window, cx: &App) -> Option<Div> {
         self.activity.busy.then(|| self.activity.badge(key, w, cx))
@@ -211,15 +247,7 @@ impl BotFrame {
             .or_else(|| self.index.routes.get(&link.target))
             .unwrap_or(&link.route);
         let cwd = peer.map_or(&link.cwd, |p| &p.cwd);
-        let model = route.model.as_ref().map_or_else(
-            || route.backend.display_name().to_owned(),
-            |m| {
-                m.reasoning_effort.as_ref().map_or_else(
-                    || m.model.clone(),
-                    |effort| format!("{} · {effort}", m.model),
-                )
-            },
-        );
+        let model = card_model(&link.route, route);
         let target = link.target.clone();
         let folder = cwd
             .file_name()
@@ -238,7 +266,10 @@ impl BotFrame {
             .child(
                 column()
                     .id(("bot-session-label", token))
-                    .tooltip(tooltip(tr("打开会话", "Open session")))
+                    .tooltip(tooltip(format!(
+                        "{} · {model}",
+                        tr("打开会话", "Open session")
+                    )))
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))

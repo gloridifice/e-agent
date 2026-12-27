@@ -25,6 +25,7 @@ mod activation;
 mod activity;
 mod actor;
 mod antigravity;
+mod bot_log;
 mod catalog;
 mod claude;
 mod codex;
@@ -103,6 +104,7 @@ struct Registry {
     #[cfg(feature = "lan")]
     outgoing: outgoing::Outgoing,
     prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
+    bot_log: std::sync::OnceLock<mpsc::Sender<String>>,
     store: Store,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
@@ -155,6 +157,12 @@ struct ResourceAccess {
     store: ResourceStore,
 }
 
+struct LocalFrontend {
+    registration: crate::prompts::Registration,
+    pid: Option<u32>,
+    continuity: Option<e_runtime::shared_session::LocalContinuity>,
+}
+
 enum Command {
     SessionCreated(String),
     BotControl(Box<actor::BotControl>),
@@ -169,7 +177,7 @@ enum Command {
         client: u64,
         selected_workspace: Option<cursor::SelectedWorkspace>,
         remote: Option<Remote>,
-        frontend: Option<crate::prompts::Registration>,
+        frontend: Option<LocalFrontend>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
         reply: oneshot::Sender<Result<Joined, String>>,
@@ -378,6 +386,7 @@ impl Service {
             #[cfg(feature = "lan")]
             outgoing: Default::default(),
             prompts: Default::default(),
+            bot_log: Default::default(),
             store,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
@@ -575,7 +584,11 @@ impl Service {
                 return timeout(WRITE_TIMEOUT, connection.send(&prompts.settings(frontend)))
                     .await?;
             }
-            Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
+            Some(ClientMessage::AttachWithPrompts {
+                target,
+                frontend,
+                continuity,
+            }) => {
                 let attachment = lifecycle.reserve(pid).ok_or_else(closed_service)?;
                 let (revision, settings) = self.prompts().await?.registration(frontend);
                 timeout(WRITE_TIMEOUT, connection.send(&settings)).await??;
@@ -583,7 +596,15 @@ impl Service {
                     .await??
                     .ok_or_else(closed_service)?;
                 match crate::prompts::Registration::new(frontend, revision, &settings, sections) {
-                    Ok(registration) => (target, Some(registration), attachment),
+                    Ok(registration) => (
+                        target,
+                        Some(LocalFrontend {
+                            registration,
+                            pid,
+                            continuity,
+                        }),
+                        attachment,
+                    ),
                     Err(e) => {
                         return connection
                             .send(&ServerMessage::Error {
@@ -651,7 +672,7 @@ impl Service {
         &self,
         (mut reader, mut writer): (e_runtime::local_ipc::Reader, e_runtime::local_ipc::Writer),
         target: AttachTarget,
-        frontend: Option<crate::prompts::Registration>,
+        frontend: Option<LocalFrontend>,
         remote: Option<Remote>,
         attachment: lifecycle::Attachment,
     ) -> io::Result<()> {

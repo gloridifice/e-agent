@@ -2,6 +2,18 @@ use super::*;
 use crate::worktrees;
 use e_runtime::bot::{Shape, Tone};
 
+fn sample<T: Copy, const N: usize>(values: [T; N]) -> Result<T> {
+    let limit = 256 - 256 % N;
+    loop {
+        let mut byte = [0];
+        getrandom::fill(&mut byte).map_err(|_| Error::Entropy)?;
+        let index = usize::from(byte[0]);
+        if index < limit {
+            return Ok(values[index % N]);
+        }
+    }
+}
+
 const INVALID_PROJECT: Error = Error::Invalid("cannot verify Bot project directory");
 
 pub(super) struct Project {
@@ -133,7 +145,15 @@ impl Project {
         Ok(self.owner(sql)?.as_ref() == Some(owner))
     }
 
-    pub(super) fn insert(&self, sql: &Connection, id: &ConversationId) -> Result<()> {
+    pub(super) fn insert(
+        &self,
+        sql: &Connection,
+        id: &ConversationId,
+        requested: &Path,
+    ) -> Result<()> {
+        let name = e_runtime::bot::initial_name(requested);
+        label(&name, 128)?;
+        let appearance = (sample(Shape::ALL)?, sample(Tone::ALL)?);
         let root = workspace_path(&self.root)?;
         label(&root, 8192)?;
         let main = self.main.as_deref().map(workspace_path).transpose()?;
@@ -144,12 +164,12 @@ impl Project {
         };
         sql.execute(
             "INSERT INTO conversations(id,workspace,title,project_root,git_common_dir,worktree_root,shared_route,saved)
-             VALUES(?,?,'Bot',?,?,?,?,1)",
-            params![id, root, main, common, main.as_ref().map(|_| &root), serde_json::to_string(&route)?],
+             VALUES(?,?,?,?,?,?,?,1)",
+            params![id, root, name, main, common, main.as_ref().map(|_| &root), serde_json::to_string(&route)?],
         )?;
         sql.execute(
-            "INSERT INTO workspace_bots(conversation,project,root,name,appearance) VALUES(?,?,?,'Bot',?)",
-            params![id, self.key, root, serde_json::to_string(&(Shape::default(), Tone::default()))?],
+            "INSERT INTO workspace_bots(conversation,project,root,name,appearance) VALUES(?,?,?,?,?)",
+            params![id, self.key, root, name, serde_json::to_string(&appearance)?],
         )?;
         Ok(())
     }

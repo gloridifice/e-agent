@@ -20,6 +20,12 @@ Aggregate active assignments into sidebar activity. Gate the transcript indicato
 
 For new independent targets, record creation time in an optional local store table in the same transaction that first saves the assignment target. Do not backfill or infer creation from later assignments. Enrich the completed Desktop catalog before dispatch; apply the default only on insertion. Preserve explicit restores in the private layout even after tab close. Use ordinary history, navigation and host visibility publication.
 
+### Creation and assignment setup
+
+At 0a1460cd creation hardcodes a profile and Desktop flattens assignments into one truncated list. Derive the name from the requested project's sidebar spelling before canonicalization. Sample both existing avatar palettes only on insertion. Return a transient creation bit from the registration transaction, not a profile diff. Show the existing global editor on the correlated new tab if there is no usable route. Keep note input entities outside the two-page picker. Confirm by stable model identity and policy against the current catalog, then save the ordered draft separately.
+
+Extend local Choice with a default-false Bot decision bit. Preserve exact rows in v31 and store dynamic rows with positions in an additive table invalidated on older route writes. Never put a policy token in a native route. Resolve dynamic grants from the exact backend catalog on the storage worker; missing or stale support grants nothing. Use one projection for reference data, status and managed child capabilities. Check concrete routes again in the reservation transaction and before native input, retaining the same-route active queue fence. Keep the immutable dispatch effort distinguishable from later target changes. Coordinate with doco:workspace-bot-coordination; no change to activation, delivery or controller rights.
+
 ## 5. Fixed decisions and discretion
 The scope, authorization boundaries, cross-team APIs and persistence rules above are fixed. Local helper names, layout details and test fixtures are discretionary. No new runtime, network authority or TUI workflow. The integration owner synchronizes shared architecture and reviews inter-package behavior. Blocked: none.
 

@@ -1995,24 +1995,28 @@ impl Client {
         older: bool,
     ) {
         use e_runtime::shared_session::HistoryFact;
-        let Origin::Local { snapshots, .. } = &self.origin else {
+        let Origin::Local { snapshots, bot, .. } = &self.origin else {
             self.transcript.history(entries, older);
             return;
         };
+        let mut failed = Vec::new();
+        let inspection = Inspection::new(Some(snapshots.to_path_buf()));
         // A wire page can split a run. Keep only the unconsumed observations.
         for entry in entries.iter().rev() {
-            if matches!(
-                entry.fact,
-                HistoryFact::Tool { .. } | HistoryFact::ToolSnapshot { .. }
-            ) && !self.history_times.contains_key(&entry.sequence)
-            {
-                let inspection = Inspection::new(Some(snapshots.to_path_buf()));
-                if let Ok(times) = inspection
+            let (HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. }) =
+                &entry.fact
+            else {
+                continue;
+            };
+            if *bot && facts.status == e_runtime::shared_session::ToolStatus::Failed {
+                failed.push(entry.sequence);
+            }
+            if !self.history_times.contains_key(&entry.sequence)
+                && let Ok(times) = inspection
                     .tool_durations(&self.session.id, entry.sequence)
                     .await
-                {
-                    self.history_times.extend(times);
-                }
+            {
+                self.history_times.extend(times);
             }
         }
         let first = entries.first().map(|entry| entry.sequence);
@@ -2020,6 +2024,11 @@ impl Client {
             .history_with_durations(entries, older, |seq| {
                 self.history_times.get(&seq).copied().flatten()
             });
+        if !failed.is_empty()
+            && let Ok(tails) = inspection.bot_tool_tails(&self.session.id, failed).await
+        {
+            self.transcript.restore_bot_failures(tails).await;
+        }
         if !older {
             self.history_times.clear();
         } else if let Some(first) = first {
@@ -2368,7 +2377,7 @@ impl Client {
                     | TimelineFact::AutoCompactionFinished { error: None, .. } => self.usage = None,
                     _ => {}
                 }
-                self.transcript.append(record);
+                self.transcript.append_local(record).await;
             }
             AgentEvent::Catalog(CatalogEvent::Commands(commands)) => {
                 Arc::make_mut(&mut self.directory).commands = commands;

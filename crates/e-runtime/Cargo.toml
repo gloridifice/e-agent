@@ -11,7 +11,7 @@ autobins = false
 
 [features]
 default = ["local"]
-local = ["tokio/process"]
+local = ["tokio/process", "dep:rand"]
 lan = [
     "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:opaque-ke", "dep:quinn", "dep:rand", "dep:rustls",
     "dep:objc2-core-foundation", "dep:objc2-security",

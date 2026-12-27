@@ -62,8 +62,19 @@ impl Desktop {
         match menu {
             Menu::Setup => h.name = tr("初始设置", "Initial setup"),
             Menu::Bot => {
-                h.name = tr("Bot 资料", "Bot profile");
-                h.close();
+                if let Some(models) = self.bot_picking() {
+                    h.name = tr("委派模型", "Assignment model");
+                    h.key("↑↓", tr("选择", "Select"));
+                    if models {
+                        h.key("Tab", tr("思考强度", "Effort"));
+                        h.key("Alt+←", tr("返回", "Back"));
+                    }
+                    h.key("Enter", tr("确认", "Confirm"));
+                    h.key("Esc", tr("取消", "Cancel"));
+                } else {
+                    h.name = tr("Bot 资料", "Bot profile");
+                    h.close();
+                }
             }
             Menu::Settings if self.shortcuts.capture.is_some() => {
                 h.name = tr("按下组合键录入快捷键", "Press a key combination to record");

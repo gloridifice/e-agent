@@ -53,7 +53,9 @@ async fn open(
 ) -> anyhow::Result<Connection> {
     let mut peer = listener.accept().await?.negotiate().await?;
     let target = match peer.recv().await? {
-        Some(ClientMessage::AttachWithPrompts { target, frontend }) => {
+        Some(ClientMessage::AttachWithPrompts {
+            target, frontend, ..
+        }) => {
             assert_eq!(frontend == e_runtime::prompt::Frontend::Desktop, charts);
             peer.send(&e_runtime::prompt::Settings::default()).await?;
             let sections = peer

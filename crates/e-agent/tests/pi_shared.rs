@@ -935,6 +935,7 @@ async fn interrupted_callbacks(resume: Option<Action>) {
     if refresh {
         client
             .send(&ClientMessage::AttachWithPrompts {
+                continuity: None,
                 target,
                 frontend: e_runtime::prompt::Frontend::Tui,
             })

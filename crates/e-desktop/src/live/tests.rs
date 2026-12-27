@@ -728,6 +728,11 @@ async fn workspace_bot_opens_by_saved_id_outside_the_ordinary_picker() -> Result
         panic!("Bot creation failed")
     };
     let profile = &created.profiles[0];
+    assert!(created.created);
+    assert_eq!(
+        profile.name,
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
     assert_eq!(created.selected.as_ref(), Some(&profile.id));
     assert!(catalog::recent(&inspection).await?.is_empty());
     commands
@@ -956,6 +961,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     assert!(
         matches!(next(&events).await, Event::Bots(e_runtime::bot::Request::List, Ok(snapshot)) if snapshot.profiles.is_empty() && snapshot.facts.is_empty())
     );
+    assert!(matches!(next(&events).await, Event::Activity(_)));
     let Event::Sessions(rows) = next(&events).await else {
         panic!("missing history")
     };
@@ -1079,13 +1085,15 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         subscribe(&local_host(endpoint), target, 1, &rx, &out, models, false).await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
-    assert!(matches!(
-        ipc.recv().await?,
-        Some(ClientMessage::AttachWithPrompts {
-            frontend: e_runtime::prompt::Frontend::Desktop,
-            ..
-        })
-    ));
+    let Some(ClientMessage::AttachWithPrompts {
+        frontend: e_runtime::prompt::Frontend::Desktop,
+        continuity: Some(original),
+        ..
+    }) = ipc.recv().await?
+    else {
+        panic!("missing initial Desktop registration");
+    };
+    assert!(original.previous.is_none());
     registration(&mut ipc).await?;
     let binding = Binding {
         instance: 1,
@@ -1190,6 +1198,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         ]),
     })
     .await?;
+    assert!(matches!(next(&events).await, Event::Synchronized(1, stream) if stream == "test"));
     let Event::Queue(1, entries) = next(&events).await else {
         panic!("no waiting submission")
     };
@@ -1481,9 +1490,19 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         .await??
         .negotiate()
         .await?;
-    assert!(
-        matches!(again.recv().await?, Some(ClientMessage::AttachWithPrompts { target: AttachTarget::Existing { cursor: Some(cursor), .. }, frontend: e_runtime::prompt::Frontend::Desktop }) if cursor.sequence == 2)
-    );
+    let Some(ClientMessage::AttachWithPrompts {
+        target: AttachTarget::Existing {
+            cursor: Some(cursor),
+            ..
+        },
+        frontend: e_runtime::prompt::Frontend::Desktop,
+        continuity: Some(resumed),
+    }) = again.recv().await?
+    else {
+        panic!("missing Desktop resume registration");
+    };
+    assert_eq!(cursor.sequence, 2);
+    assert!(resumed.previous == Some(original.current) && resumed.current != original.current);
     registration(&mut again).await?;
     again
         .send(&ServerMessage::Attached {
@@ -1860,6 +1879,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 conversation,
                 cursor: None,
             },
+        ..
     }) = resumed.recv().await?
     else {
         panic!("unknown approval delivery requires an authoritative snapshot")

@@ -28,6 +28,32 @@ use super::{
     TranscriptOrigin,
 };
 
+#[cfg(feature = "local-catalog")]
+mod bot;
+#[cfg(all(test, feature = "local-catalog"))]
+mod bot_tests;
+
+#[derive(Default)]
+struct Failures {
+    other: Option<(ActivityState, String)>,
+    #[cfg(feature = "local-catalog")]
+    rejected: std::collections::BTreeSet<bot::FollowUp>,
+}
+
+impl Failures {
+    fn outcome(self, _tr: crate::conversation::Translate) -> Option<(ActivityState, String)> {
+        #[cfg(feature = "local-catalog")]
+        if !self.rejected.is_empty() && self.other.is_none() {
+            let reason = _tr(
+                "后续任务未派发：follow_up 会继承 work 和 role，请移除这两个参数。",
+                "Follow-up not dispatched: follow_up inherits work and role. Omit both fields.",
+            );
+            return Some((ActivityState::Failure, reason.into()));
+        }
+        self.other
+    }
+}
+
 const MAX_ITEMS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -96,7 +122,7 @@ pub struct Transcript {
     cancellation: Option<Cancellation>,
     pending_answer: bool,
     thinking: Option<RowKey>,
-    tool_failure: Option<(ActivityState, String)>,
+    failures: Failures,
     pub result: crate::conversation::Status,
     pub replaying: bool,
     response: ResponsePhase,
@@ -604,7 +630,7 @@ impl Transcript {
     }
 
     pub fn idle(&mut self) {
-        self.tool_failure = None;
+        self.failures = Failures::default();
         self.finish_step(None);
         self.response = ResponsePhase::Idle;
     }
@@ -966,7 +992,7 @@ impl Transcript {
         else {
             return self.append(record);
         };
-        self.tool_failure = None;
+        self.failures = Failures::default();
         let existing = self.locate(&id);
         if let Some(index) = existing {
             if source_kind.as_deref() == Some("skill-invocation")
@@ -1092,9 +1118,10 @@ impl Transcript {
             return;
         }
         if !thinking {
-            self.pending_answer = done && !self.restoring && !text.trim().is_empty();
-            if self.pending_answer {
-                self.tool_failure = None;
+            let answered = done && !text.trim().is_empty();
+            self.pending_answer = answered && !self.restoring;
+            if answered && (!self.restoring || self.inline.is_some()) {
+                self.failures = Failures::default();
             }
         }
         self.put(
@@ -1237,7 +1264,18 @@ impl Transcript {
                     };
                     label.push_str(&suffix);
                     summary.push_str(&suffix);
-                    self.tool_failure = Some((state, summary));
+                    if self.inline.is_some() {
+                        summary = if state == ActivityState::Cancelled {
+                            tr("工具执行已取消。", "Tool execution was canceled.")
+                        } else {
+                            tr(
+                                "工具执行失败，未收到确认。",
+                                "Tool execution failed without confirmation.",
+                            )
+                        }
+                        .into();
+                    }
+                    self.failures.other = Some((state, summary));
                 }
                 _ => {}
             }
@@ -1362,7 +1400,7 @@ impl Transcript {
         let tr = self.presentation.translate;
         match &fact {
             RunStarted | UserMessage { .. } => {
-                self.tool_failure = None;
+                self.failures = Failures::default();
                 self.cancellation = None;
             }
             ToolPreparation { state, .. }
@@ -1480,7 +1518,7 @@ impl Transcript {
                 {
                     return;
                 }
-                let failure = self.tool_failure.take();
+                let failure = std::mem::take(&mut self.failures).outcome(tr);
                 let canceled = interrupted
                     || (stop.is_none()
                         && error_message.is_none()
@@ -1507,6 +1545,9 @@ impl Transcript {
                 let failed_tool = matches!(failure, Some((ActivityState::Failure, _)));
                 let outcome = outcome.or_else(|| {
                     let (_, mut summary) = failure?;
+                    if self.inline.is_some() {
+                        return Some(summary);
+                    }
                     summary.push_str(tr(
                         "。本轮没有收到回复。点击对应工具行查看执行详情。",
                         ". No reply was received this turn. Click the tool row for details.",

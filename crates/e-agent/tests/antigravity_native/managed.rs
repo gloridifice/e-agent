@@ -89,6 +89,7 @@ async fn run(settled: bool, live: Option<std::path::PathBuf>) {
     };
     let attach = if live.is_none() {
         ClientMessage::AttachWithPrompts {
+            continuity: None,
             target,
             frontend: e_runtime::prompt::Frontend::Desktop,
         }

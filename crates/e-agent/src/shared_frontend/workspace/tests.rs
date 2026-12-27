@@ -192,6 +192,7 @@ async fn open_route<'a>(
                         conversation: id,
                         cursor: None,
                     },
+                ..
             }) if !fresh => assert_eq!(id, conversation),
             Some(ClientMessage::AttachWithPrompts {
                 frontend: e_runtime::prompt::Frontend::Tui,
@@ -202,6 +203,7 @@ async fn open_route<'a>(
                     | AttachTarget::NewCodex {
                         route: selected, ..
                     },
+                ..
             }) if fresh => assert_eq!(selected, route),
             _ => panic!("unexpected attachment"),
         }
@@ -513,6 +515,7 @@ async fn pane_reconnect_after_gap_preserves_edited_draft_and_sibling_control() -
                     conversation,
                     cursor: Some(cursor),
                 },
+            ..
         }) = peer.recv().await?
         else {
             panic!("expected a terminal resume")

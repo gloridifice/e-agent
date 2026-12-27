@@ -58,8 +58,15 @@ impl Conversation {
 }
 
 impl Store {
-    pub async fn bot_routes(&self) -> Result<Vec<Choice>> {
-        self.request(|db| choices(&db.sql)).await.map_err(redact)
+    pub async fn bot_routes(&self) -> Result<Vec<Grant>> {
+        self.request(|db| {
+            let tx = db.sql.unchecked_transaction()?;
+            let routes = grants(&tx)?;
+            tx.commit()?;
+            Ok(routes)
+        })
+        .await
+        .map_err(redact)
     }
 
     pub async fn bot_tasks(&self, owner: ConversationId) -> Result<Vec<Task>> {
@@ -195,7 +202,7 @@ impl Store {
             if !project.matches(&tx, &owner)? {
                 return Err(Error::Conflict("Bot does not own this project"));
             }
-            if !choices(&tx)?.iter().any(|choice| choice.enabled && choice.route == task.route) {
+            if !grants(&tx)?.iter().any(|grant| grant.permits(&task.route)) {
                 return Err(Error::Conflict("Bot route not enabled"));
             }
             check_target(&tx, &target, &task, previous.as_ref())?;

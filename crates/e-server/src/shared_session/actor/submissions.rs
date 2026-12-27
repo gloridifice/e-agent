@@ -471,9 +471,11 @@ impl Actor {
         self.publish_queue()
     }
 
-    fn route_matches(&self, route: &Route) -> bool {
-        route.backend == self.backend
-            && match &route.model {
+    pub(super) fn route_matches(&self, head: &Submission) -> bool {
+        head.route.backend == self.backend
+            && (!self.assignment_default(head)
+                || (self.using_assignment_default && self.live_model == self.send_model))
+            && match &head.route.model {
                 Some(expected) => self.live_model.as_ref().is_some_and(|current| {
                     confirms(current, expected)
                         && !(self.using_explicit_dsh_effort && expected.reasoning_effort.is_none())
@@ -531,19 +533,21 @@ impl Actor {
     }
 
     pub(super) fn needs_refresh(&self) -> bool {
+        let Some(head) = self.scheduler.head() else {
+            return false;
+        };
         self.binding().is_some()
-            && self.scheduler.head().is_some_and(|s| {
-                s.record.is_none()
-                    && !matches!(
-                        s.phase,
-                        SubmissionPhase::Failed
-                            | SubmissionPhase::Uncertain
-                            | SubmissionPhase::Dispatched
-                            | SubmissionPhase::Steering
-                            | SubmissionPhase::CancellingSteer
-                    )
-            })
+            && head.record.is_none()
+            && !matches!(
+                head.phase,
+                SubmissionPhase::Failed
+                    | SubmissionPhase::Uncertain
+                    | SubmissionPhase::Dispatched
+                    | SubmissionPhase::Steering
+                    | SubmissionPhase::CancellingSteer
+            )
             && (self.compacted_binding == self.binding()
+                || (self.assignment_default(head) && !self.route_matches(head))
                 || self.applied_prompts
                     != self
                         .prompts
@@ -567,7 +571,7 @@ impl Actor {
             }
             return Ok(());
         }
-        let route_matches = self.route_matches(&head.route);
+        let route_matches = self.route_matches(head);
         let dispatch = if !idle
             && route_matches
             && head.route.backend == self.backend
@@ -627,6 +631,8 @@ impl Actor {
         } else {
             decision
         };
+        // Neither a live setter without effort nor a resumed Pi session resets prior effort.
+        let fresh_default = self.assignment_default(&head);
         match decision {
             Decision::Interrupt => {
                 self.begin_submission(
@@ -639,11 +645,11 @@ impl Actor {
             }
             Decision::Activate => {
                 self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Starting)?;
-                self.activate(head.route, false).await
+                self.activate(head.route, fresh_default).await
             }
             Decision::Switch => {
                 self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
-                self.begin_switch(head.route, head.id, false).await
+                self.begin_switch(head.route, head.id, fresh_default).await
             }
             Decision::Send => self.send_submission(&head, Delivery::Input).await,
             Decision::Configure if self.dsh_default_reset(&head.route) => {

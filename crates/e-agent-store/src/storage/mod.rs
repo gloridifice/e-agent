@@ -2,6 +2,7 @@
 mod access;
 #[cfg(feature = "host")]
 mod bot;
+mod bot_history;
 mod config_edit;
 pub mod observation;
 pub use config_edit::ConfigEdit;

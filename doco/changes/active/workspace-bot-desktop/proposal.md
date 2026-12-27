@@ -9,5 +9,7 @@ Expose add/hide/show and profile management, native Bot chat, visible main-sessi
 
 Keep sidebar activity consistent with the transcript, and indicate only unseen final replies. Allow editing, previewing and resetting inherited Bot behavior from the profile.
 
+On first creation, initialize the Bot from the displayed project and random avatar choices. Offer global assignment setup only when needed. Support searchable provider and model selection, non-destructive replacement and a separate Bot-decided reasoning policy. Preserve existing grants and require concrete, supported efforts through assignment execution and reporting. No change to the chat model or delegation scope.
+
 ## Result
 Pending — not completed.

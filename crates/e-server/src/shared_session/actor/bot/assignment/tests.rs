@@ -1,4 +1,5 @@
 use super::*;
+use e_runtime::bot::Choice;
 
 #[tokio::test]
 async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> anyhow::Result<()> {
@@ -28,6 +29,7 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
     store
         .bot_request(Request::Routes {
             routes: vec![Choice {
+                bot_decides: false,
                 route: route.clone(),
                 note: String::new(),
                 enabled: true,
@@ -98,17 +100,23 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
         reply,
         issued: Instant::now(),
     };
-    assert!(actor.apply_control(&command).await.is_err());
+    assert_eq!(
+        actor.apply_control(&command).await.unwrap_err().to_string(),
+        "Assignment requires local control"
+    );
     actor.update_subscriptions(|peers| peers.leave(1, false));
     assert!(actor.subscriptions.reserved());
     command.issued = Instant::now();
-    assert!(actor.apply_control(&command).await.is_err());
+    assert_eq!(
+        actor.apply_control(&command).await.unwrap_err().to_string(),
+        "Assignment control reserved"
+    );
     actor.update_subscriptions(|peers| peers.release(&link));
     let (out, _local) = mpsc::channel(32);
     actor.join(2, None, None, None, out).await?;
-    assert!(
-        actor.apply_control(&command).await.is_err(),
-        "stale request crossed takeover"
+    assert_eq!(
+        actor.apply_control(&command).await.unwrap_err().to_string(),
+        "Assignment interrupted by controller"
     );
     command.issued = Instant::now();
     actor
@@ -185,10 +193,46 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
     assert!(actor.apply_control(&command).await.is_err());
     assert_eq!(std::fs::read(&checkpoint)?, b"private draft");
     std::fs::remove_file(checkpoint)?;
+    let directory: Vec<_> = serde_json::from_value(json!([{"id":"local","name":"Local","models":[
+        {"id":"fixture","name":"Fixture","reasoning":{"efforts":[{"id":"high","name":"High"}]}}
+    ]}]))?;
+    actor
+        .store
+        .save_detached_model_catalog(BackendId::Pi, &directory)
+        .await?;
+    actor
+        .store
+        .bot_request(Request::Routes {
+            routes: vec![Choice {
+                bot_decides: true,
+                route: command.route.clone(),
+                enabled: true,
+                note: String::new(),
+            }],
+        })
+        .await?;
+    command.route.model.as_mut().unwrap().reasoning_effort = Some("high".into());
     actor.apply_control(&command).await?;
     assert!(actor.bindings.fresh());
     assert!(actor.local_controller());
-    assert_eq!(actor.scheduler.head().unwrap().text, "next phase");
+    let pending = actor.scheduler.head().unwrap();
+    assert_eq!(pending.text, "next phase");
+    assert_eq!(pending.route, command.route);
+    actor.live_model = command.route.model.clone();
+    actor.models = directory.clone();
+    actor.check_assignment_dispatch(pending).await?;
+    actor.models.clear();
+    assert!(actor.check_assignment_dispatch(pending).await.is_err());
+    actor.models = directory.clone();
+    actor
+        .store
+        .save_detached_model_catalog(BackendId::Pi, &[])
+        .await?;
+    assert!(actor.check_assignment_dispatch(pending).await.is_err());
+    actor
+        .store
+        .save_detached_model_catalog(BackendId::Pi, &directory)
+        .await?;
     actor.retire("second startup failure").await;
     command.task = actor.store.bot_task_for(actor.id.clone()).await?.unwrap();
     assert_eq!(command.task.state, Failed);

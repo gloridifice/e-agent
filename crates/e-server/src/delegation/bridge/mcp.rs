@@ -120,12 +120,8 @@ fn tool_call(params: &Value, id: &Value, scope: Scope) -> Result<Action, &'stati
     if matches!(scope, Scope::SharedMcp(..)) {
         match name {
             "e_bot" if scope.bot() => {
-                return launch_action(
-                    json!({"request":args}),
-                    id,
-                    "bot",
-                    "Invalid Workspace Bot arguments",
-                )
+                let invalid = super::bot_argument_error(&args);
+                return launch_action(json!({"request":args}), id, "bot", invalid);
             }
             "e_delegate" | "e_task_cancel" | "e_task_status" | "e_spawn_session" if scope.bot() => {
                 return Err("Use e_bot for project assignments")
@@ -214,13 +210,14 @@ pub(super) fn bot_tool() -> Value {
     let id = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
     json!({
         "name":"e_bot",
-        "description":"Manage project assignments and memory. Use status: no filters for enabled routes and recent tasks; work plus optional role for current owners (exact labels, up to 32 sessions, newest first); conversation for its latest task_id; or task_id for one outcome. follow_up(task_id,prompt) continues the same conversation, including after restart or local takeover once idle. For failed work check next; never replay old input or bypass a hold. Inherit the assignment route or, at idle, specify a full enabled agent/provider/model and exact reasoning_effort if set. launch requires that full route, title and ordinary prompt. Supply stable work and optional role labels (trimmed, 1-128 UTF-8 bytes each); workspace defaults to this checkout. stop(task_id) only for your admitted run. Running work accepts one same-route waiting follow_up. For controls after queued promotion include the current dispatch_id from status. Queued is not completion. Results arrive automatically; never poll, replay uncertain work or resume user cancellations without explicit user direction. Explicit memory: remember(text,pinned?), update(fact_id,text,pinned), forget(fact_id), recall(query).",
+        "description":"Manage project assignments and memory. Use status: no filters for enabled routes and recent tasks; work plus optional role for current owners (exact labels, up to 32 sessions, newest first); conversation for its latest task_id; or task_id for one outcome. follow_up(task_id,prompt) inherits work and role: omit both, title and workspace. It continues the same conversation, including after restart or local takeover once idle. For failed work check next; never replay old input or bypass a hold. Inherit the concrete assignment route or, at idle, specify a full enabled agent/provider/model. For effort_policy bot_decides choose one supported_reasoning_efforts ID for this task; for fixed copy reasoning_effort; for native_default omit it. launch requires that full route, title and ordinary prompt. Only launch sets stable work and optional role labels (trimmed, 1-128 UTF-8 bytes each); workspace defaults to this checkout. stop(task_id) only for your admitted run. Running work accepts one same-route waiting follow_up. For controls after queued promotion include the current dispatch_id from status. Queued is not completion. Results arrive automatically; never poll, replay uncertain work or resume user cancellations without explicit user direction. Explicit memory: remember(text,pinned?), update(fact_id,text,pinned), forget(fact_id), recall(query).",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{
-            "operation":{"type":"string","enum":["launch","status","follow_up","stop","remember","update","forget","recall"]},
+            "operation":{"type":"string","enum":["launch","status","follow_up","stop","remember","update","forget","recall"],"description":"Supply only fields for this operation. Omit unused fields, never pass null. Route fields are for launch or an idle follow_up route change only."},
             "agent":{"type":"string","enum":Targets::SESSIONS.map(e_runtime::BackendId::name)},
-            "provider":text,"model":text,"reasoning_effort":text,"title":text,"workspace":text,"prompt":text,
-            "work":{"type":"string","minLength":1,"maxLength":128},"role":{"type":"string","minLength":1,"maxLength":128},
-            "conversation":id,"dispatch_id":id,"task_id":id,"fact_id":id,"text":text,"pinned":{"type":"boolean"},"query":text
+            "provider":text,"model":text,"reasoning_effort":{"type":"string","minLength":1,"description":"Concrete authorized native ID, never a policy name. Required for fixed and bot_decides routes."},"title":text,"workspace":text,"prompt":text,
+            "work":{"type":"string","minLength":1,"maxLength":128,"description":"launch label or status filter only. Inherited by follow_up; omit it."},
+            "role":{"type":"string","minLength":1,"maxLength":128,"description":"With work on launch or status only. Inherited by follow_up; omit it."},
+            "conversation":id,"dispatch_id":{"description":"Only follow_up or stop: current dispatch_id from status after promotion.","type":"string","pattern":id["pattern"]},"task_id":id,"fact_id":id,"text":text,"pinned":{"type":"boolean"},"query":text
         }}
     })
 }

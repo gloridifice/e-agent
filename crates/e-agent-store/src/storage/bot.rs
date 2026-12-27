@@ -2,20 +2,21 @@
 mod project;
 mod prompts;
 pub(super) mod results;
+mod routes;
 mod tasks;
 
 use super::*;
 use e_runtime::{
-    bot::{Choice, Fact, Profile, Request, Snapshot},
+    bot::{Choice, Fact, Grant, Profile, Request, Snapshot},
     shared_session::Route,
 };
 use project::Project;
+use routes::{choices, grants, save_choices, validate_route};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 // Leave room in one local frame for escaped paths, routes, recent tasks and one full memory.
 const MAX_PROFILES: i64 = 96;
 const MAX_FACTS: u16 = 200;
-const MAX_CHOICES: usize = 64;
 
 impl Store {
     pub async fn bot_request(&self, request: Request) -> Result<Snapshot> {
@@ -64,7 +65,7 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
     let mut lease = None;
     let selected = match request {
         Request::List => None,
-        Request::Create { .. } => {
+        Request::Create { cwd } => {
             let project = project.ok_or(Error::Invalid("missing Bot project"))?;
             project.check_workspace(&tx)?;
             if let Some(id) = project.owner(&tx)? {
@@ -77,16 +78,12 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
                 }
                 let id = ConversationId::random()?;
                 lease = Some(db.acquire(&id)?);
-                project.insert(&tx, &id)?;
+                project.insert(&tx, &id, &cwd)?;
                 Some(id)
             }
         }
         Request::Routes { routes } => {
-            validate_choices(&routes)?;
-            tx.execute(
-                "INSERT INTO bot_routes VALUES(1, ?) ON CONFLICT(singleton) DO UPDATE SET choices=excluded.choices",
-                [serde_json::to_string(&routes)?],
-            )?;
+            save_choices(&tx, &routes)?;
             None
         }
         Request::Get { id } => Some(require_bot(&tx, &id)?),
@@ -182,6 +179,7 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
         vec![]
     };
     let snapshot = Snapshot {
+        created: lease.is_some(),
         profiles: profiles(&tx, None)?,
         routes: choices(&tx)?,
         tasks: tasks::recent(&tx, None)?,
@@ -224,53 +222,6 @@ fn profiles(sql: &Connection, id: Option<&ConversationId>) -> Result<Vec<Profile
         });
     }
     Ok(profiles)
-}
-
-fn choices(sql: &Connection) -> Result<Vec<Choice>> {
-    let raw: Option<String> = sql
-        .query_row(
-            "SELECT choices FROM bot_routes WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(raw) = raw else { return Ok(vec![]) };
-    let choices: Vec<Choice> = serde_json::from_str(&raw)?;
-    validate_choices(&choices)?;
-    Ok(choices)
-}
-
-fn validate_choices(choices: &[Choice]) -> Result<()> {
-    if choices.len() > MAX_CHOICES {
-        return Err(Error::Limit("too many Bot routes"));
-    }
-    for (i, choice) in choices.iter().enumerate() {
-        validate_route(&choice.route)?;
-        validate_text(&choice.note, 1024)?;
-        if choices[..i].iter().any(|other| other.route == choice.route) {
-            return Err(Error::Invalid("duplicate Bot route"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_route(route: &Route) -> Result<()> {
-    let valid = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 256
-            && !part.starts_with('-')
-            && !part.chars().any(|c| c.is_whitespace() || c.is_control())
-    };
-    if !matches!(route.backend, BackendId::Pi | BackendId::Codex)
-        || !route.model.as_ref().is_some_and(|model| {
-            valid(&model.provider)
-                && valid(&model.model)
-                && model.reasoning_effort.as_deref().is_none_or(valid)
-        })
-    {
-        return Err(Error::Invalid("invalid Bot assignment route"));
-    }
-    Ok(())
 }
 
 fn validate_fact(text: &str) -> Result<()> {

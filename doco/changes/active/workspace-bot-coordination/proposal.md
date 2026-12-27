@@ -11,5 +11,7 @@ Provide editable, English Bot behavior modules with global defaults and per-coor
 
 Allow the assigned main session to use managed subagents on enabled Bot routes. Guide the Bot to specify model, phase and work in the assignment brief. Verify that only the final outcome returns after child settlement and callback processing, without extending command, independent launch or recursive delegation authority.
 
+Separate passive local viewing of an assigned target from intervention. Preserve eligible coordination during brief transport loss for the same local subscriber, without transferring grants or repeating a mutation. Distinguish temporary holds from permanent refusals and provide redacted diagnostics. Verify Pi and Codex with disposable service and Desktop fixtures.
+
 ## Result
 Pending — not completed.

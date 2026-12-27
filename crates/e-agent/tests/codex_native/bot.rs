@@ -6,6 +6,8 @@ use shared_children::{mcp, request, tool};
 mod continuation;
 #[path = "bot/delivery.rs"]
 mod delivery;
+#[path = "bot/reconnect.rs"]
+pub(super) mod reconnect;
 
 pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, results: &mut i32) {
     let text = p["input"][0]["text"].as_str().unwrap();
@@ -29,7 +31,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         if coordinator {
             if text.contains("<e_bot_result>") {
                 *results += 1;
-                assert!(*results <= 6);
+                assert!(*results <= 7);
                 assert!(text.contains("\"work\":\"parser\""));
                 assert!(text.contains("\"state\":\"completed\""));
             }
@@ -52,7 +54,11 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                     assert!(std::path::Path::new("live-settings").exists())
                 }
                 "human handover" => (),
-                "change effort" => assert!(std::path::Path::new("effort-change").exists()),
+                "change effort" => {
+                    assert!(std::path::Path::new("effort-change").exists());
+                    gate = Some("release-high".into());
+                }
+                "model default" => (),
                 "back to Codex" => assert!(text.contains("Pi peer settled")),
                 _ => panic!("unexpected input {text}"),
             }
@@ -127,6 +133,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         assert!(matches!(
             text,
             "peer prompt"
+                | "view while working"
                 | "continue working"
                 | "fail this task"
                 | "wait for review"
@@ -137,11 +144,18 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         assert!(!tool(bridge, 2, "e_bot", json!({"operation":"status"})).0);
         if text == "peer prompt" {
             number = "initial".into();
+        } else if text == "view while working" {
+            number = "view".into();
+            gate = Some("viewer-left".into());
         } else if text == "finish during stop" {
             number = "race".into();
         } else if text == "manual work" {
             number = "manual".into();
         }
+    }
+    if coordinator && std::path::Path::new("hold-admission").exists() {
+        fs::write("awaiting-admission", []).unwrap();
+        wait_for_gate("admit-bot");
     }
     let state = |status: &str| json!({"id":number,"status":status,"items":[]});
     reply(id, json!({"turn":state("inProgress")}));
@@ -289,6 +303,57 @@ async fn wait_running(bridge: &Value, request: u32, job: &Value) {
 }
 
 // Opt-in because this scenario executes the actual materialized Pi companion with Node.
+async fn recovered_dispatch(client: &mut Connection, root: &std::path::Path, owner: &str) {
+    use e_client::conversation::{Index, Item, Transcript};
+    use e_runtime::shared_session::ToolStatus;
+    let mut views = [false, true].map(|restoring| {
+        let mut t = Transcript::new(owner, "local", None);
+        t.enable_inline_steering();
+        t.source(root.into(), owner.into());
+        t.restoring = restoring;
+        t
+    });
+    let mut ended = false;
+    loop {
+        let ServerMessage::Update { update, .. } = shared_message(client).await else {
+            continue;
+        };
+        match update {
+            Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                ended |= matches!(&record.fact, TimelineFact::TurnEnd { reason: Some(reason), .. } if reason == "stop");
+                for view in &mut views {
+                    view.append_local(record.clone()).await;
+                }
+            }
+            Update::BotDispatch { sequence, link } => {
+                for view in &mut views {
+                    view.bot_dispatch(sequence, link.clone());
+                }
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            })) => break,
+            _ => (),
+        }
+    }
+    assert!(ended);
+    for mut view in views {
+        view.finish_restore();
+        let mut items = Vec::new();
+        Index::default().apply(&mut items, view.publish(true));
+        let mut cards = items.iter().filter(|i| matches!(i, Item::BotDispatch(_)));
+        assert!(cards.next().is_some() && cards.next().is_none());
+        let tools = items.iter().filter_map(|i| match i {
+            Item::Tool { detail, .. } => Some(detail.facts.status),
+            _ => None,
+        });
+        use ToolStatus::{Completed, Failed};
+        assert!(tools.eq([Completed, Failed, Completed, Completed]));
+        assert!(!items.iter().any(|i| matches!(i, Item::Failure { .. })));
+    }
+}
+
 pub(super) async fn pi() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
@@ -307,15 +372,25 @@ pub(super) async fn pi() {
         .unwrap()
         .selected
         .unwrap();
-    store
-        .bot_request(Request::Routes {
-            routes: vec![
-                continuation::choice(BackendId::Pi, "pi-fixture", "off"),
-                continuation::choice(BackendId::Codex, "fixture-model", "high"),
-            ],
-        })
-        .await
-        .unwrap();
+    let mut routes = Vec::new();
+    for (backend, model, effort) in [
+        (BackendId::Pi, "pi-fixture", "off"),
+        (BackendId::Codex, "fixture-model", "high"),
+    ] {
+        let mut choice = continuation::choice(backend, model, effort);
+        choice.bot_decides = true;
+        choice.route.model.as_mut().unwrap().reasoning_effort = None;
+        routes.push(choice);
+        let directory = json!([{"id":"test","name":"Test","models":[{"id":model,"name":model,"reasoning":{"efforts":[{"id":effort,"name":effort}]}}]}]);
+        store
+            .save_detached_model_catalog(
+                backend,
+                &serde_json::from_value::<Vec<_>>(directory).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    store.bot_request(Request::Routes { routes }).await.unwrap();
     let (mut server, mut client) =
         start_shared_server(&endpoint, &temp.path().join("server.log")).await;
     client
@@ -353,7 +428,11 @@ pub(super) async fn pi() {
             .await;
         }
         admitted(&mut client).await;
-        settled(&mut client).await;
+        if n == 3 {
+            recovered_dispatch(&mut client, endpoint.state_dir(), &id).await;
+        } else {
+            settled(&mut client).await;
+        }
     }
     let state = store.bot_request(Request::Get { id }).await.unwrap();
     assert_eq!(state.tasks.len(), 3);
@@ -395,7 +474,9 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
     let watch = text
         .lines()
         .find_map(|line| line.strip_prefix("Watch peer "));
-    let role = if bot && text.contains("<e_session_watch_result>") {
+    let role = if bot && text.ends_with("control reconnect") {
+        "reconnect"
+    } else if bot && text.contains("<e_session_watch_result>") {
         let (_, tail) = text.split_once("<e_session_watch_result>").unwrap();
         let result: Value =
             serde_json::from_str(tail.split_once("</e_session_watch_result>").unwrap().0).unwrap();
@@ -475,14 +556,33 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             }
         });
         assert.equal(tools.has('e_bot'),role !== 'peer');
-        if (phase === 'delegate') {
+        if (role === 'reconnect') {
+            const { existsSync, writeFileSync } = await import('node:fs');
+            const gate = async name => {
+                writeFileSync(`${name}-ready`, '');
+                const deadline = Date.now()+10000;
+                while (!existsSync(name)) {
+                    assert(Date.now()<deadline, `timeout waiting for ${name}`);
+                    await new Promise(resolve=>setTimeout(resolve,10));
+                }
+            };
+            const remember = key => tools.get('e_bot').execute(key,{operation:'remember',text:key},undefined,null,ctx);
+            await remember('pi-first');
+            await gate('disconnect');
+            await remember('pi-second');
+            await gate('takeover');
+            await assert.rejects(remember('pi-forbidden'), /bot_grant_revoked/);
+            writeFileSync('takeover-denied', '');
+        } else if (phase === 'delegate') {
             const call = async (name, args) => JSON.parse((await tools.get(name).execute(name,args,undefined,null,ctx)).content[0].text);
             const caps = await call('e_capabilities',{});
             assert(!caps.commands && !caps.session_targets.length);
             const route = caps.enabled_routes.find(r=>r.agent==='codex' && r.model==='test/fixture-model');
-            assert.equal(route.reasoning_effort,'high');
+            assert.equal(route.effort_policy,'bot_decides');
+            assert.deepEqual(route.supported_reasoning_efforts,['high']);
             await assert.rejects(call('e_command',{command:'echo forbidden'}), /unavailable/);
-            const task = await call('e_delegate',{...route,prompt:'review success',label:'Review'});
+            const {agent,model,supported_reasoning_efforts:[reasoning_effort]} = route;
+            const task = await call('e_delegate',{agent,model,reasoning_effort,prompt:'review success',label:'Review'});
             assert.equal(task.status,'running');
             for (const start of handlers.get('session_start')) start({},ctx);
             finish('Pi review pending');
@@ -499,10 +599,34 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
                 }
                 process.exit(0);
             }
+            if (role === 'owner') {
+                const status = await tools.get('e_bot').execute('lookup',{operation:'status'},undefined,null,ctx);
+                const route = JSON.parse(status.content[0].text).enabled_routes.find(r=>r.agent==='pi');
+                assert.equal(route.effort_policy,'bot_decides');
+                assert.deepEqual(route.supported_reasoning_efforts,['off']);
+            }
+            const botCall = async (toolCallId,args) => {
+                const tool = tools.get('e_bot');
+                if (role !== 'requested') return tool.execute(toolCallId,args,undefined,null,ctx);
+                const toolName = 'e_bot';
+                const content = [{type:'toolCall',id:toolCallId,name:toolName,arguments:args}];
+                if (toolCallId === 'lookup') content.unshift({type:'text',text:'Starting review'});
+                const message = {role:'assistant',content,stopReason:'toolUse'};
+                emit({type:'message_end',message});
+                emit({type:'tool_execution_start',toolCallId,toolName,args});
+                let result, error;
+                try { result = await tool.execute(toolCallId,args,undefined,null,ctx); }
+                catch (e) { error = e; result = {content:[{type:'text',text:e.message}]}; }
+                emit({type:'tool_execution_end',toolCallId,toolName,result,isError:!!error});
+                emit({type:'turn_end',message});
+                emit({type:'turn_start'});
+                if (error) throw error;
+                return result;
+            };
             let args = role === 'wake' ? {operation:'remember',text:'confirmed Pi callback'} :
                 {operation:'launch',agent:'pi',provider:'test',model:'pi-fixture',reasoning_effort:'off',work:'parser',role:'review',title:'Pi peer',prompt:'inspect peer'};
             if (role !== 'owner') {
-                const status = await tools.get('e_bot').execute('lookup',{operation:'status',work:'parser',role:'review'},undefined,null,ctx);
+                const status = await botCall('lookup',{operation:'status',work:'parser',role:'review'});
                 const tasks = JSON.parse(status.content[0].text).tasks;
                 assert.equal(tasks.length,1);
                 assert.equal(tasks[0].role,'review');
@@ -514,9 +638,15 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
                         process.exit(0);
                     }
                     assert.match(tasks[0].next,/follow_up/);
+                    if (role === 'requested') {
+                        await assert.rejects(botCall('bad-labels',{...args,work:'private-value',role:'review'}),
+                            error => /follow_up.*work.*role/.test(error.message) && !error.message.includes('private-value'));
+                        const check = await botCall('check',{operation:'status',task_id:args.task_id});
+                        assert.equal(JSON.parse(check.content[0].text).task.id,args.task_id);
+                    }
                 }
             }
-            const result = await tools.get('e_bot').execute('call-1',args,undefined,null,ctx);
+            const result = await botCall('call-1',args);
             assert(JSON.parse(result.content[0].text)[role === 'wake' ? 'saved' : 'queued']);
         }
     "#]).arg(std::path::Path::new(hook).with_file_name("pie-subagents.mjs")).arg(session)
@@ -527,7 +657,7 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
     }
     assert!(node.wait().unwrap().success());
     let partial = text == "new brief";
-    let answer = json!({"role":"assistant","content":[{"type":"text","text":if bot {"Pi coordinator"} else if partial {"partial review"} else {"Pi peer settled"}}],"stopReason":if partial {"length"} else {"stop"}});
+    let answer = json!({"role":"assistant","content":[{"type":"text","text":if role == "requested" {""} else if bot {"Pi coordinator"} else if partial {"partial review"} else {"Pi peer settled"}}],"stopReason":if partial {"length"} else {"stop"}});
     emit(json!({"type":"message_end","message":answer}));
     emit(json!({"type":"turn_end","message":answer}));
     emit(json!({"type":"agent_settled"}));
@@ -641,10 +771,12 @@ async fn restored(endpoint: &Endpoint, log: &std::path::Path, owner: &str, live:
             card(5),
             "reply callback-3".into(),
             card(6),
-            "reply callback-4".into(),
             card(7),
-            "reply callback-5".into(),
             card(8),
+            "reply callback-4".into(),
+            card(9),
+            "reply callback-5".into(),
+            card(10),
             "reply callback-6".into()
         ]
     );
@@ -709,12 +841,14 @@ pub(super) async fn run() {
             routes: vec![
                 Choice {
                     route: route.clone(),
+                    bot_decides: false,
                     note: "qa".into(),
                     enabled: true,
                 },
                 continuation::choice(BackendId::Pi, "pi-fixture", "off"),
                 Choice {
                     route: disabled,
+                    bot_decides: false,
                     note: "disabled".into(),
                     enabled: false,
                 },
@@ -871,6 +1005,16 @@ pub(super) async fn run() {
     let (ok, task) = bot(12, owned);
     assert!(ok, "{task}");
     assert!(!bot(12, launch.clone()).0);
+    for field in ["work", "role"] {
+        let (ok, reason) = bot(
+            412,
+            json!({"operation":"follow_up", "task_id":task["task_id"],
+            "prompt":"private-value", field:"private-label"}),
+        );
+        let reason = reason.as_str().unwrap();
+        assert!(!ok && reason.contains("follow_up") && reason.contains(field));
+        assert!(!reason.contains("private"));
+    }
     let target = task["conversation"].as_str().unwrap();
     assert_ne!(target, id);
     let mut live = vec![dispatch(&mut client, &id, target).await];
@@ -1132,28 +1276,95 @@ pub(super) async fn run() {
         stopped[0].child_state,
         e_server::storage::TaskChildState::Cancelled
     );
-    manual["prompt"] = json!("continue working");
+    manual["prompt"] = json!("view while working");
     let (ok, direct) = bot(33, manual.clone());
     assert!(ok, "{direct}");
     let direct_id = direct["conversation"].as_str().unwrap();
     live.push(dispatch(&mut client, &id, direct_id).await);
     wait_running(&bridge, 34, &direct).await;
-    let mut ordinary = endpoint.connect().await.unwrap();
-    ordinary
-        .send(&ClientMessage::Attach {
-            target: AttachTarget::Existing {
-                conversation: direct_id.into(),
-                cursor: None,
-            },
+    let open_target = async || {
+        let mut viewer = endpoint.connect().await.unwrap();
+        viewer
+            .send(&ClientMessage::Attach {
+                target: AttachTarget::Existing {
+                    conversation: direct_id.into(),
+                    cursor: None,
+                },
+            })
+            .await
+            .unwrap();
+        let ServerMessage::Attached {
+            control, binding, ..
+        } = shared_message(&mut viewer).await
+        else {
+            panic!()
+        };
+        assert!(control.controller);
+        (viewer, control, binding)
+    };
+    let (viewer, ..) = open_target().await;
+    let (ok, queued) = bot(
+        110,
+        json!({"operation":"follow_up","task_id":direct["task_id"],"prompt":"continue working"}),
+    );
+    assert!(ok && queued["task_id"] == direct["task_id"], "{queued}");
+    live.push(dispatch(&mut client, &id, direct_id).await);
+    let (ok, reason) = bot(111, json!({"operation":"stop","task_id":direct["task_id"]}));
+    assert!(!ok && reason == "Assignment controller changed", "{reason}");
+    drop(viewer);
+    wait_for_detach(&endpoint, direct_id).await;
+    fs::write(cwd.join("viewer-left"), []).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let target = catalog_target(&endpoint, direct_id).await;
+            if target
+                .stop
+                .is_some_and(|s| s.dispatch == queued["dispatch_id"])
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("passive detach must preserve the queued follow-up");
+
+    let (mut viewer, control, _) = open_target().await;
+    let follow = json!({
+        "operation":"follow_up", "task_id":direct["task_id"],
+        "dispatch_id":queued["dispatch_id"], "prompt":"must not run after takeover"
+    });
+    let (ok, waiting) = bot(112, follow.clone());
+    assert!(ok, "{waiting}");
+    live.push(dispatch(&mut client, &id, direct_id).await);
+    viewer
+        .send(&ClientMessage::TakeControl {
+            generation: control.generation,
+            id: 1,
         })
         .await
         .unwrap();
-    let ServerMessage::Attached {
-        control, binding, ..
-    } = shared_message(&mut ordinary).await
-    else {
-        panic!()
-    };
+    let mut took_control = false;
+    let mut pending = false;
+    let mut cleared = false;
+    while !took_control || !cleared {
+        match shared_message(&mut viewer).await {
+            ServerMessage::Reply { id: 1, .. } => took_control = true,
+            ServerMessage::Update {
+                update: Update::Submissions(entries),
+                ..
+            } => {
+                pending |= entries.iter().any(|s| s.text == follow["prompt"]);
+                cleared = pending && entries.is_empty();
+            }
+            _ => (),
+        }
+    }
+    drop(viewer);
+    wait_for_detach(&endpoint, direct_id).await;
+    let (mut ordinary, control, binding) = open_target().await;
+    let (ok, reason) = bot(113, follow);
+    assert!(!ok && reason == "Assignment controller changed", "{reason}");
     let current = match binding {
         Some(b) => b,
         None => shared_routes::binding(&mut ordinary).await,

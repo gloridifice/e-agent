@@ -215,6 +215,8 @@ impl Desktop {
                 return;
             }
         };
+        let created =
+            std::mem::take(&mut snapshot.created) && matches!(request, Request::Create { .. });
         let selected = snapshot.selected.take();
         let facts = std::mem::take(&mut snapshot.facts);
         let changed = snapshot.profiles != self.bots.profiles;
@@ -301,6 +303,9 @@ impl Desktop {
                 && let Some(k) = self.local_session(&profile.id)
             {
                 self.activate(k, None, w, cx);
+                if created && self.current == k {
+                    self.offer_bot_routes(k, w, cx);
+                }
             }
         }
     }

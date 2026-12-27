@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn choice(backend: BackendId, model: &str, effort: &str) -> Choice {
     Choice {
+        bot_decides: false,
         route: Route {
             backend,
             model: Some(ModelSelection {
@@ -25,7 +26,19 @@ pub(super) async fn run(
     let target = previous["conversation"].as_str().unwrap();
     let mut routes = store.bot_request(Request::List).await.unwrap().routes;
     routes.push(choice(BackendId::Codex, "fixture-switch", "persistent"));
-    routes.push(choice(BackendId::Codex, "fixture-switch", "high"));
+    let mut dynamic = choice(BackendId::Codex, "fixture-switch", "high");
+    dynamic.route.model.as_mut().unwrap().reasoning_effort = None;
+    dynamic.bot_decides = true;
+    dynamic.note = "Escalate for review".into();
+    routes.push(dynamic);
+    let models = serde_json::from_value::<Vec<_>>(json!([{"id":"test","name":"Test","models":[
+        {"id":"fixture-model","name":"Original","reasoning":{"efforts":[{"id":"high","name":"High"}]}},
+        {"id":"fixture-switch","name":"Switch","reasoning":{"efforts":[{"id":"persistent","name":"Persistent"},{"id":"high","name":"High"}]}}
+    ]}])).unwrap();
+    store
+        .save_detached_model_catalog(BackendId::Codex, &models)
+        .await
+        .unwrap();
     store
         .bot_request(Request::Routes {
             routes: routes.clone(),
@@ -66,6 +79,17 @@ pub(super) async fn run(
         json!({"operation":"status","work":"parser","role":"implementation"}),
     );
     assert!(ok, "{result}");
+    let dynamic = result["enabled_routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["note"] == "Escalate for review")
+        .unwrap();
+    assert_eq!(dynamic["effort_policy"], "bot_decides");
+    assert_eq!(
+        dynamic["supported_reasoning_efforts"],
+        json!(["persistent", "high"])
+    );
     let rows = result["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["task_id"], previous["task_id"]);
@@ -74,11 +98,26 @@ pub(super) async fn run(
     let mut last = previous["task_id"].clone();
     let follow =
         |id: &Value, prompt: &str| json!({"operation":"follow_up","task_id":id,"prompt":prompt});
+    let config = endpoint.state_dir().join("config/config.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("[agents]\ndisabled=['codex']\n{original}")).unwrap();
+    let (ok, disabled) = bot(108, json!({"operation":"status"}));
+    assert!(
+        ok && disabled["enabled_routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["agent"] != "codex")
+    );
+    assert!(!bot(109, follow(&last, "illegal")).0);
+    fs::write(config, original).unwrap();
     let invalid_routes = [
         json!({"provider":"test"}),
         json!({"reasoning_effort":"high"}),
         json!({"agent":"codex","provider":"test","model":"fixture-model","reasoning_effort":"high"}),
         json!({"model":null}),
+        json!({"agent":"codex","provider":"test","model":"fixture-switch"}),
+        json!({"agent":"codex","provider":"test","model":"fixture-switch","reasoning_effort":"ultra"}),
     ];
     for (n, fields) in invalid_routes.into_iter().enumerate() {
         let mut bad = follow(&last, "illegal");
@@ -87,6 +126,15 @@ pub(super) async fn run(
             .extend(fields.as_object().unwrap().clone());
         assert!(!bot(90 + n as u32, bad).0);
     }
+    let mut native = choice(BackendId::Codex, "fixture-switch", "high");
+    native.route.model.as_mut().unwrap().reasoning_effort = None;
+    routes.push(native.clone());
+    store
+        .bot_request(Request::Routes {
+            routes: routes.clone(),
+        })
+        .await
+        .unwrap();
     let mut controller = endpoint.connect().await.unwrap();
     let mut local = None;
     let mut sequences = Vec::new();
@@ -98,6 +146,7 @@ pub(super) async fn run(
         ),
         ("inherit route", None),
         ("change effort", Some(("codex", "fixture-switch", "high"))),
+        ("model default", Some(("codex", "fixture-switch", ""))),
         ("switch to Pi", Some(("pi", "pi-fixture", "off"))),
         ("back to Codex", Some(("codex", "fixture-model", ""))),
         (
@@ -147,8 +196,23 @@ pub(super) async fn run(
             assert!(!bot(65, follow(&previous["task_id"], "illegal")).0);
             local = Some((control, binding));
         }
-        if i == 6 {
-            routes.iter_mut().for_each(|c| c.enabled = true);
+        if prompt == "model default" {
+            store
+                .bot_request(Request::Routes {
+                    routes: vec![native.clone()],
+                })
+                .await
+                .unwrap();
+            let (ok, error) = bot(110, follow(&last, "illegal"));
+            assert!(
+                !ok && error.as_str().unwrap().contains("not authorized"),
+                "{error}"
+            );
+        }
+        if matches!(prompt, "switch to Pi" | "must not dispatch") {
+            if prompt == "must not dispatch" {
+                routes.iter_mut().for_each(|c| c.enabled = true);
+            }
             store
                 .bot_request(Request::Routes {
                     routes: routes.clone(),
@@ -237,7 +301,20 @@ pub(super) async fn run(
             admitted(&mut controller).await;
             settled(&mut controller).await;
         }
-        if i == 6 {
+        if prompt == "change effort" {
+            wait_running(&bridge, 111, &job).await;
+            let (ok, error) = bot(
+                112,
+                json!({"operation":"follow_up","task_id":last,"prompt":"illegal",
+                    "agent":"codex","provider":"test","model":"fixture-switch"}),
+            );
+            assert!(
+                !ok && error.as_str().unwrap().contains("safe idle"),
+                "{error}"
+            );
+            fs::write(cwd.join("release-high"), []).unwrap();
+        }
+        if prompt == "must not dispatch" {
             let target = ConversationId::parse(target).unwrap();
             tokio::time::timeout(Duration::from_secs(7), async {
                 loop {
@@ -272,6 +349,19 @@ pub(super) async fn run(
         assert_eq!(task["role"], "implementation");
         assert_eq!(task["delivered"], true, "{status}");
         assert_eq!(task["state"], "completed", "{status}");
+        if i == 3 {
+            assert_eq!(task["route"]["model"]["reasoning_effort"], "high");
+            assert_eq!(task["route"], job["route"]);
+        }
+        if prompt == "model default" {
+            assert_eq!(task["route"], json!(native.route));
+            let read = e_server::storage::Inspection::new(Some(endpoint.state_dir().to_owned()));
+            assert_eq!(
+                read.bot_index().await.unwrap().routes[target],
+                choice(BackendId::Codex, "fixture-switch", "persistent").route,
+                "model default must not reuse the revoked high effort"
+            );
+        }
         if i == 1 || i == 2 {
             assert_eq!(
                 task["route"],
@@ -280,7 +370,7 @@ pub(super) async fn run(
         }
     }
     assert!(sequences.windows(2).all(|s| s[0] < s[1]));
-    fs::write(cwd.join("resume-6"), []).unwrap();
+    fs::write(cwd.join("resume-7"), []).unwrap();
     settled(&mut client).await;
     server.kill().await.unwrap();
 }
