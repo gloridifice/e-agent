@@ -14,7 +14,7 @@ impl Mobile {
     ) -> Div {
         let owner = task.as_ref().map_or_else(
             || "Main agent".to_owned(),
-            |task| format!("Subtask · {task}"),
+            |task| task_name("Subtask", task),
         );
         let mut card = group(cx).gap(px(8.));
         match review {
@@ -81,22 +81,74 @@ impl Mobile {
                 session_id,
                 questions,
             } => {
-                card = card.child(caption(format!("Questions · {owner}"), cx));
+                let panel = &self.reader.actions;
+                let reviewing = panel.reviewing == Some(idx);
+                let collapsed = panel.collapsed.contains(&idx);
+                card = card.child(
+                    row()
+                        .justify_between()
+                        .child(caption(format!("Questions · {owner}"), cx).flex_1())
+                        .child(
+                            action(
+                                ("toggle-questions", idx),
+                                if collapsed { "Expand" } else { "Collapse" },
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    dismiss(w, cx);
+                                    let collapsed = &mut this.reader.actions.collapsed;
+                                    if !collapsed.remove(&idx) {
+                                        collapsed.insert(idx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+                if collapsed {
+                    return card;
+                }
+                if idx == 0 && self.reader.chat.as_ref().is_some_and(|chat| chat.follow_up) {
+                    card = card.child(caption("Your answers will be sent as a follow-up.", cx));
+                }
                 let mut answers = Vec::new();
                 for (q, question) in questions.iter().enumerate() {
                     card = card.child(heading(question.question.clone()));
                     let key = (idx, q);
                     let multi = question.multi_select;
-                    let id = question.id.clone();
-                    let panel = &self.reader.actions;
                     let answer = panel.answers.get(&key);
+                    let custom = panel
+                        .custom
+                        .get(&key)
+                        .map(|editor| editor.read(cx).text().to_string())
+                        .filter(|s| !s.trim().is_empty());
+                    let selected = answer.cloned().unwrap_or_default();
+                    if !selected.is_empty() || custom.is_some() {
+                        if reviewing {
+                            let summary = selected
+                                .iter()
+                                .chain(custom.iter())
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            card = card.child(caption(summary, cx));
+                        }
+                        answers.push(QuestionAnswer {
+                            id: question.id.clone(),
+                            selected,
+                            custom,
+                        });
+                    }
+                    if reviewing {
+                        continue;
+                    }
                     if multi {
                         card = card.child(caption("Select all that apply", cx));
                     }
                     for (j, item) in question.options.iter().flatten().enumerate() {
                         let label = item.label.clone();
-                        let id = id.clone();
-                        let selected = answer.is_some_and(|a| a.selected.contains(&label));
+                        let selected = answer.is_some_and(|a| a.contains(&label));
                         let symbol = if selected {
                             Glyph::CircleCheck
                         } else {
@@ -107,29 +159,25 @@ impl Mobile {
                                 option(
                                     SharedString::from(format!("answer-{idx}-{q}-{j}")),
                                     symbol,
-                                    label.clone(),
+                                    if item.recommended {
+                                        format!("{label} · Recommended")
+                                    } else {
+                                        label.clone()
+                                    },
                                     cx,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, w, cx| {
                                         dismiss(w, cx);
                                         let panel = &mut this.reader.actions;
-                                        panel.custom.remove(&key);
-                                        let answer =
-                                            panel.answers.entry(key).or_insert_with(|| {
-                                                QuestionAnswer {
-                                                    id: id.clone(),
-                                                    selected: vec![],
-                                                    custom: None,
-                                                }
-                                            });
-                                        if !multi {
-                                            answer.selected.clear();
-                                        }
+                                        let answer = panel.answers.entry(key).or_default();
                                         if selected {
-                                            answer.selected.retain(|v| *v != label);
+                                            answer.retain(|v| *v != label);
                                         } else {
-                                            answer.selected.push(label.clone());
+                                            if !multi {
+                                                answer.clear();
+                                            }
+                                            answer.push(label.clone());
                                         }
                                         cx.notify();
                                     },
@@ -147,22 +195,17 @@ impl Mobile {
                                     .min_h(px(44.)),
                             ),
                         );
-                        let text = editor.read(cx).text().to_string();
-                        if !text.trim().is_empty() {
-                            answers.push(QuestionAnswer {
-                                id,
-                                selected: vec![],
-                                custom: Some(text),
-                            });
-                        }
-                    } else {
-                        if let Some(answer) = answer.filter(|a| !a.selected.is_empty()) {
-                            answers.push(answer.clone());
-                        }
+                    } else if question.allow_other
+                        || question.options.as_ref().is_none_or(Vec::is_empty)
+                    {
                         card = card.child(
                             action(
                                 SharedString::from(format!("custom-{idx}-{q}")),
-                                "Write an answer",
+                                if question.options.as_ref().is_some_and(|v| !v.is_empty()) {
+                                    "Other / Note"
+                                } else {
+                                    "Write an answer"
+                                },
                                 cx,
                             )
                             .on_click(cx.listener(
@@ -175,7 +218,6 @@ impl Mobile {
                                     cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                                     editor.update(cx, |s, cx| s.focus(w, cx));
                                     w.request_virtual_keyboard();
-                                    this.reader.actions.answers.remove(&key);
                                     this.reader.actions.custom.insert(key, editor);
                                     cx.notify();
                                 },
@@ -183,8 +225,28 @@ impl Mobile {
                         );
                     }
                 }
-                for cancel in [false, true] {
-                    if !cancel && answers.len() != questions.len() {
+                let complete = !questions.is_empty() && answers.len() == questions.len();
+                if questions.len() > 1 && complete {
+                    card = card.child(
+                        button(
+                            ("review-answers", idx),
+                            if reviewing {
+                                "Edit answers"
+                            } else {
+                                "Review answers"
+                            },
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            dismiss(w, cx);
+                            this.reader.actions.reviewing = (!reviewing).then_some(idx);
+                            cx.notify();
+                        })),
+                    );
+                }
+                let mut controls = row().flex_none().justify_end().gap(px(12.));
+                for cancel in [true, false] {
+                    if !cancel && (!complete || (questions.len() > 1 && !reviewing)) {
                         continue;
                     }
                     let (task, request_id, session_id, answers) = (
@@ -194,42 +256,45 @@ impl Mobile {
                         answers.clone(),
                     );
                     let choice = if cancel {
-                        danger(("cancel-questions", idx), "Cancel questions", cx)
+                        action(("cancel-questions", idx), "Cancel", cx)
+                            .aria_label("Cancel questions")
+                            .text_color(rgb(theme::colors(cx).text_secondary))
                     } else {
                         primary(("send-answers", idx), "Send answers", cx)
                     };
-                    card = card.child(choice.on_click(cx.listener(move |this, _, w, cx| {
-                        dismiss(w, cx);
-                        let (request_id, session_id, answers) =
-                            (request_id.clone(), session_id.clone(), answers.clone());
-                        this.act(
-                            match task.clone() {
-                                Some(task) => Action::RespondToChild {
-                                    task,
-                                    response: if cancel {
-                                        ChildResponse::CancelQuestions { request_id }
-                                    } else {
-                                        ChildResponse::Answers {
-                                            request_id,
-                                            answers,
-                                        }
+                    controls =
+                        controls.child(choice.on_click(cx.listener(move |this, _, w, cx| {
+                            dismiss(w, cx);
+                            let (request_id, session_id, answers) =
+                                (request_id.clone(), session_id.clone(), answers.clone());
+                            this.act(
+                                match task.clone() {
+                                    Some(task) => Action::RespondToChild {
+                                        task,
+                                        response: if cancel {
+                                            ChildResponse::CancelQuestions { request_id }
+                                        } else {
+                                            ChildResponse::Answers {
+                                                request_id,
+                                                answers,
+                                            }
+                                        },
+                                    },
+                                    None if cancel => Action::CancelQuestions {
+                                        request_id,
+                                        session_id,
+                                    },
+                                    None => Action::AnswerQuestions {
+                                        request_id,
+                                        session_id,
+                                        answers,
                                     },
                                 },
-                                None if cancel => Action::CancelQuestions {
-                                    request_id,
-                                    session_id,
-                                },
-                                None => Action::AnswerQuestions {
-                                    request_id,
-                                    session_id,
-                                    answers,
-                                },
-                            },
-                            cx,
-                        );
-                    })));
+                                cx,
+                            );
+                        })));
                 }
-                card
+                card.child(controls)
             }
         }
     }

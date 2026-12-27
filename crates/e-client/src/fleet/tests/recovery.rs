@@ -382,7 +382,17 @@ async fn expired_continuation(adapter: Adapter) -> Result<()> {
 async fn direct_lost_write_and_late_resource() -> Result<()> {
     timeout(
         Duration::from_secs(15),
-        transport_continuity(Adapter::Direct),
+        transport_continuity(Adapter::Direct, false),
+    )
+    .await?
+}
+
+#[cfg(feature = "direct")]
+#[tokio::test]
+async fn direct_remounts_after_host_restart_without_replaying_write() -> Result<()> {
+    timeout(
+        Duration::from_secs(15),
+        transport_continuity(Adapter::Direct, true),
     )
     .await?
 }
@@ -392,7 +402,7 @@ async fn direct_lost_write_and_late_resource() -> Result<()> {
 async fn proxy_lost_write_and_late_resource() -> Result<()> {
     timeout(
         Duration::from_secs(15),
-        transport_continuity(Adapter::Proxy),
+        transport_continuity(Adapter::Proxy, false),
     )
     .await?
 }
@@ -487,7 +497,7 @@ async fn preview(connection: &Connection, index: Option<u64>) -> Result<Transfer
 
 // The peer reads one complete mutation and drops the connection without replying.
 // Only the visitor implementation can send it again on the replacement stream.
-async fn transport_continuity(adapter: Adapter) -> Result<()> {
+async fn transport_continuity(adapter: Adapter, restart: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let host_root = local_ipc::Endpoint::new(root.path().join("host"))?;
     let host = Identity::load_or_create(host_root.state_dir())?;
@@ -503,7 +513,7 @@ async fn transport_continuity(adapter: Adapter) -> Result<()> {
         request: 1,
         address: listener.local_addr()?.to_string().parse()?,
         secret: gate.issue(None).await?.1.context("no invitation")?,
-        remember: false,
+        remember: restart,
     })?;
     let ((first, link), ()) = tokio::try_join!(accept(&listener, &gate, false), async {
         loop {
@@ -548,6 +558,7 @@ async fn transport_continuity(adapter: Adapter) -> Result<()> {
     let mut point = client.resume_point();
     point.require_snapshot();
     let saved = workspace.checkpoint(point);
+    let watch = visitor.workspace(&key).unwrap();
     first.close(1u32.into(), b"lost before reply");
     gate.lost(&link, &first).await;
     assert!(
@@ -556,9 +567,35 @@ async fn transport_continuity(adapter: Adapter) -> Result<()> {
     );
     assert!(matches!(visitor.next().await, Event::Changed));
     assert!(!workspace.live() && visitor.view().outgoing[0].reconnecting);
-    let (second, resumed) = accept(&listener, &gate, true).await?;
-    assert_eq!(resumed, link);
+    assert!(watch.borrow().is_none());
+    let second = if restart {
+        let restarted = Gate::open(host_root.state_dir().into()).await?;
+        restarted
+            .present(Peer {
+                name: "Restarted host".into(),
+                fingerprint: host.fingerprint().into(),
+            })
+            .await;
+        let stale = listener.accept().await.unwrap().await?;
+        assert!(restarted.accept(&stale).await.is_err());
+        stale.close(1u32.into(), b"unavailable");
+        let (second, fresh) = accept(&listener, &restarted, false).await?;
+        assert_ne!(fresh, link);
+        assert!(matches!(visitor.next().await, Event::Changed));
+        let (request, reply) = rpc(&second).await?;
+        assert!(
+            matches!(request, Request::Mount { workspace, revision: 0 } if workspace.0 == "keep")
+        );
+        assert!(watch.borrow().is_none() && visitor.view().projects[0].path.is_none());
+        reply.reply(&Reply::Ok).await?;
+        second
+    } else {
+        let (second, resumed) = accept(&listener, &gate, true).await?;
+        assert_eq!(resumed, link);
+        second
+    };
     let workspace = mounted(&mut visitor, &key).await?;
+    assert!(watch.borrow().as_ref().is_some_and(RemoteWorkspace::live));
     let ((mut client, _), (index, mut peer, _writer)) =
         tokio::try_join!(workspace.resume(&saved), attachment(&second, observe(0)))?;
     client.older().await?;

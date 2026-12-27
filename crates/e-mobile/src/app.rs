@@ -16,7 +16,16 @@ use yummy_gpui::kit::{component::input::InputState, prelude::FluentBuilder, *};
 mod connect;
 mod devices;
 mod discovery;
+mod navigation;
 mod reader;
+use navigation::{Navigation, Page};
+
+fn sync_motion(cx: &mut App) {
+    unsafe extern "C" {
+        fn UIAccessibilityIsReduceMotionEnabled() -> bool;
+    }
+    cx.set_reduce_motion(unsafe { UIAccessibilityIsReduceMotionEnabled() });
+}
 
 fn localized(zh: &'static str, en: &'static str) -> &'static str {
     unsafe extern "C" {
@@ -31,8 +40,12 @@ fn localized(zh: &'static str, en: &'static str) -> &'static str {
 
 pub struct Mobile {
     reader: reader::Reader,
+    navigation: Navigation,
     tx: mpsc::Sender<Command>,
     devices: VisitorState,
+    activity: e_client::activity::View,
+    clock: Option<Task<()>>,
+    message_clock: e_native_ui::content::activity::AnimationClock,
     connect: connect::Connect,
     expanded: Option<ServerId>,
     collapsed: std::collections::HashSet<ServerId>,
@@ -49,11 +62,12 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) ->
 
 impl Mobile {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        sync_motion(cx);
         let (tx, mut updates) = client::start();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(update) = updates.recv().await {
                 if this
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, w, cx| {
                         match update {
                             Update::Devices(view) => {
                                 this.connect.update(view.pairing, this.devices.pairing);
@@ -67,7 +81,9 @@ impl Mobile {
                                 }
                                 this.reader.update_catalog(&view.projects);
                                 this.devices = view;
+                                this.finish_reconnect(w, cx);
                             }
+                            Update::Activity(view) => this.activity = view,
                             Update::Error(error) => this.notice = Some(error),
                         }
                         cx.notify();
@@ -81,8 +97,8 @@ impl Mobile {
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
             if w.is_window_active() {
-                let _ = this.tx.try_send(Command::Refresh);
-                this.reader.resume();
+                sync_motion(cx);
+                this.reader.refresh_titles();
             } else {
                 this.connect.discover(false, cx);
                 w.blur(cx);
@@ -93,8 +109,12 @@ impl Mobile {
         .detach();
         Self {
             reader: reader::Reader::new(window, cx),
+            navigation: Navigation::default(),
             tx,
             devices: VisitorState::default(),
+            activity: Default::default(),
+            clock: None,
+            message_clock: Default::default(),
             connect: connect::Connect::new(window, cx),
             expanded: None,
             collapsed: Default::default(),
@@ -104,12 +124,14 @@ impl Mobile {
     }
 
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.notice = self
-            .tx
-            .try_send(command)
-            .err()
-            .map(|_| "Not sent. Client unavailable or busy.");
+        self.try_send(command, cx);
+    }
+
+    fn try_send(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        let sent = self.tx.try_send(command).is_ok();
+        self.notice = (!sent).then_some("Not sent. Client unavailable or busy.");
         cx.notify();
+        sent
     }
 
     fn banner(&self, text: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -151,8 +173,30 @@ impl Mobile {
 impl Render for Mobile {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = theme::colors(cx);
+        self.message_clock.begin_frame(cx);
         let inset = w.insets().effective();
         let wide = w.viewport_size().width - inset.left - inset.right >= px(820.);
+        if !w.is_window_active() || self.reader.page() == Page::Preview || cx.reduce_motion() {
+            self.reader.stop_motion();
+        }
+        if wide {
+            self.navigation = Navigation::default();
+        }
+        if w.is_window_active() && self.needs_clock(wide) {
+            self.clock.get_or_insert_with(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.clock = None;
+                        cx.notify();
+                    });
+                })
+            });
+        } else {
+            self.clock = None;
+        }
         let devices_page = self.reader.project.is_none()
             && !self.connect.adding
             && !self.devices.outgoing.is_empty();
@@ -160,13 +204,11 @@ impl Render for Mobile {
             && (self.connect.adding || self.devices.outgoing.is_empty())
             && !matches!(self.devices.pairing, Some((_, Pairing::Waiting)));
         self.connect.discover(pairing && w.is_window_active(), cx);
-        let reveal =
-            e_native_ui::components::motion::changed("devices-reveal", devices_page, 200., w, cx);
-        let body = if self.reader.project.is_none() {
-            self.devices(false, w, cx).when(devices_page, |page| {
-                page.relative().top(px(54. * (1. - reveal))).opacity(reveal)
-            })
-        } else if wide {
+        let body = if !wide {
+            self.phone(w, cx)
+        } else if self.reader.project.is_none() {
+            self.devices(false, w, cx)
+        } else {
             row()
                 .flex_1()
                 .min_h_0()
@@ -179,9 +221,7 @@ impl Render for Mobile {
                         .border_color(rgb(c.border).opacity(0.5))
                         .child(self.sidebar(w, cx)),
                 )
-                .child(self.workspace(w, cx))
-        } else {
-            self.workspace(w, cx)
+                .child(self.workspace(self.reader.page(), w, cx))
         };
         column()
             .size_full()

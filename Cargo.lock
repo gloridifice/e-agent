@@ -2612,6 +2612,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "cc",
+ "chrono",
  "e-client",
  "e-native-ui",
  "e-runtime",

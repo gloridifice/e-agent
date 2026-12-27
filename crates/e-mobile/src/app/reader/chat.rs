@@ -3,6 +3,15 @@ use e_native_ui::components::surface::Surface;
 
 mod activity;
 
+fn answering(chat: &Chat) -> bool {
+    use e_runtime::shared_session::ChildReview;
+    matches!(chat.review, Some(ChildReview::Questions { .. }))
+        || chat
+            .children
+            .iter()
+            .any(|c| matches!(c.review, ChildReview::Questions { .. }))
+}
+
 impl Mobile {
     fn message(&self, at: usize, msg: &Item, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
@@ -23,7 +32,11 @@ impl Mobile {
                     .flex_shrink_0()
                     .text_center()
                     .text_size(px(13.))
-                    .text_color(rgb(c.message_secondary))
+                    .text_color(rgb(if matches!(msg, Item::Failure { .. }) {
+                        c.error
+                    } else {
+                        c.message_secondary
+                    }))
                     .child(text.clone());
             }
             Item::Status(s) => (
@@ -32,17 +45,62 @@ impl Mobile {
             ),
             Item::BotDispatch(_) => return column(),
             Item::CallbackSilent => (
-                None,
-                "The model received the callback and decided no further action was needed.".into(),
+                Some(Glyph::Info),
+                "Result received. No further action needed.".into(),
             ),
-            Item::ChildResult { label, summary, .. } => (
-                Some(Glyph::Workflow),
-                if summary.is_empty() {
-                    label.clone()
+            Item::ChildResult {
+                batch,
+                label,
+                task,
+                succeeded,
+                command,
+                summary,
+                ..
+            } => {
+                let same_batch = |item: &Item| matches!(item, Item::ChildResult { batch: other, .. } if batch.is_some() && batch == other);
+                let first = at == 0 || !same_batch(&r.items[at - 1]);
+                let count = if first {
+                    r.items[at..]
+                        .iter()
+                        .take_while(|row| same_batch(row))
+                        .count()
                 } else {
-                    summary.clone()
-                },
-            ),
+                    0
+                };
+                let kind = if *command { "Command" } else { label.as_str() };
+                let state = if *succeeded { "completed" } else { "failed" };
+                let name = task
+                    .as_ref()
+                    .map_or_else(|| kind.to_owned(), |id| task_name(kind, id));
+                return column()
+                    .flex_none()
+                    .when(count > 1, |v| {
+                        v.child(caption(format!("{count} results returned"), cx))
+                    })
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                glyph(
+                                    if *command {
+                                        Glyph::Terminal
+                                    } else {
+                                        Glyph::Workflow
+                                    },
+                                    16.,
+                                )
+                                .text_color(rgb(if *succeeded {
+                                    c.success
+                                } else {
+                                    c.error
+                                })),
+                            )
+                            .child(caption(format!("{name} · {state}"), cx).flex_1()),
+                    )
+                    .when(!summary.is_empty(), |v| {
+                        v.child(caption(summary.clone(), cx))
+                    });
+            }
             Item::Btw(exchange) => (Some(Glyph::MessageSquare), exchange.question.clone()),
         };
         let text = SharedString::from(body);
@@ -56,23 +114,33 @@ impl Mobile {
                     .child(caption(text, cx).flex_1()),
             );
         }
-        if matches!(msg, Item::Answer(_)) {
+        if let Item::Answer(answer) = msg {
             let prose = rich::prose(text.clone(), ("prose", i), w, cx);
+            let view = r.motion.reply(i, r.index.source(at), prose, w, cx);
             block
-                .child(
-                    r.markdown
-                        .clone()
-                        .view(base::TextView::markdown(("body", i), prose), cx),
-                )
-                .child(self.copy_button(at, text, cx))
+                .child(r.markdown.clone().view(view, cx))
+                .child(row().child(self.copy_button(at, text, answer.completed.as_deref(), cx)))
         } else {
             let source = r.index.source(at);
             let showing = r.copying == Some(source);
+            let t = if r.chat.as_ref().is_some_and(|chat| chat.controller)
+                && r.following()
+                && matches!(
+                    r.index.stamp(at).map(|s| &s.key),
+                    Some(e_runtime::transcript_key::RowKey::Submission { .. })
+                ) {
+                r.motion.arrival(i, w, cx)
+            } else {
+                1.
+            };
             block
                 .items_end()
                 .child(
                     div()
                         .id(("bubble", i))
+                        .relative()
+                        .top(px(16. * (1. - t)))
+                        .opacity(t)
                         .role(Role::Button)
                         .aria_label("Message actions")
                         .aria_expanded(showing)
@@ -89,7 +157,7 @@ impl Mobile {
                         .child(text.clone()),
                 )
                 .when(showing, |v| {
-                    v.child(self.copy_button(at, text, cx).justify_end())
+                    v.child(self.copy_button(at, text, None, cx).justify_end())
                 })
         }
     }
@@ -97,7 +165,7 @@ impl Mobile {
     pub(super) fn chat(&self, chat: &Chat, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
-        // Keep one child per projected row for logical scroll restoration.
+        // The temporary indicator follows the scroll anchors, never a source row.
         let list = column()
             .id("transcript")
             .flex_1()
@@ -111,7 +179,7 @@ impl Mobile {
                     },
                 )))
             })
-            .when(!chat.older && r.items.is_empty(), |v| {
+            .when(!chat.older && r.items.is_empty() && !chat.responding, |v| {
                 v.child(
                     empty(
                         Glyph::MessageSquare,
@@ -128,7 +196,7 @@ impl Mobile {
                     .my_auto(),
                 )
             })
-            .children(self.transcript(chat.older, w, cx));
+            .children(self.transcript(chat, w, cx));
         let page = column().flex_1().min_h_0().child(list);
         let mut dock = column()
             .id("chat-dock")
@@ -217,7 +285,13 @@ impl Mobile {
 
     fn submit(&mut self, delivery: PromptDelivery, w: &mut Window, cx: &mut Context<Self>) {
         let r = &self.reader;
-        if r.uncertain || r.pending.is_some() || !r.chat.as_ref().is_some_and(|c| c.controller) {
+        if r.uncertain
+            || r.pending.is_some()
+            || !r
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.controller && !answering(c))
+        {
             return;
         }
         let text = r.composer.read(cx).text().to_string();
@@ -273,7 +347,7 @@ impl Mobile {
                     })),
             );
         }
-        if r.route.is_some() && !r.uncertain {
+        if r.route.is_some() && !r.uncertain && !answering(chat) {
             let tint = if r.composer.read(cx).text().len() == 0 {
                 c.text_muted
             } else {

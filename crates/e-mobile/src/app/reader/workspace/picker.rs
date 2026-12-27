@@ -68,6 +68,20 @@ impl Mobile {
             )
     }
 
+    fn sheet_swipe(&mut self, event: &BackGestureEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.phase != BackGesturePhase::Committed {
+            return;
+        }
+        if let Some(picker) = &mut self.reader.choosing
+            && picker.nested()
+        {
+            picker.back();
+            cx.notify();
+        } else {
+            self.workspace_back(w, cx);
+        }
+    }
+
     pub(super) fn sheet(
         &self,
         title: &'static str,
@@ -78,6 +92,7 @@ impl Mobile {
         let sheet = column()
             .relative()
             .occlude()
+            .on_back_gesture(cx.listener(Self::sheet_swipe))
             .w_full()
             .max_w(px(560.))
             .max_h(relative(0.82))
@@ -129,6 +144,7 @@ impl Mobile {
                     .occlude()
                     .bg(rgba(0x00000080))
                     .id("sheet-backdrop")
+                    .on_back_gesture(cx.listener(Self::sheet_swipe))
                     .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
             )
             .child(sheet.with_animation(

@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::Cell, ops::Range};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 // A verb and its operand may have different fonts and truncation. Measure their
 // visible extents together before painting either part of the same sweep.
@@ -10,10 +10,10 @@ struct Band {
     light: bool,
 }
 
-pub(super) struct Sweep(Option<Rc<Band>>);
+pub struct Sweep(Option<Rc<Band>>);
 
 impl Sweep {
-    pub(super) fn new(active: bool, clock: &AnimationClock, cx: &App) -> Self {
+    pub fn new(active: bool, clock: &AnimationClock, cx: &App) -> Self {
         Self((active && clock.moving()).then(|| {
             Rc::new(Band {
                 span: Cell::new(None),
@@ -24,14 +24,14 @@ impl Sweep {
         }))
     }
 
-    pub(super) fn text(&self, text: impl Into<SharedString>) -> AnyElement {
-        self.label(activity::ActivityLabel {
+    pub fn text(&self, text: impl Into<SharedString>) -> AnyElement {
+        self.label(ActivityLabel {
             text: text.into(),
             highlights: Vec::new(),
         })
     }
 
-    pub(super) fn label(&self, label: activity::ActivityLabel) -> AnyElement {
+    pub fn label(&self, label: ActivityLabel) -> AnyElement {
         let Some(band) = &self.0 else {
             return label.styled().into_any_element();
         };

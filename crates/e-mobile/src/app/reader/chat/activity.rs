@@ -1,10 +1,10 @@
 use super::*;
 use e_native_ui::content::{
-    activity::{self, ACTIVITY_HEIGHT, ACTIVITY_PADDING, Block, Group},
+    activity::{self, ACTIVITY_HEIGHT, ACTIVITY_PADDING, AnimationClock, Block, Group, Sweep},
     code::{foldable_file, tool_parts},
 };
 use e_runtime::shared_session::ToolStatus;
-use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 use yummy_gpui::kit::base::ElementExt;
 
 // Touch areas extend beyond the compact desktop lines. Resolve overlaps to the
@@ -63,43 +63,31 @@ fn grouping(item: &Item) -> Group {
     }
 }
 
-fn marker(active: bool, status: ToolStatus, cx: &App) -> Div {
+fn marker(active: bool, status: ToolStatus, clock: &AnimationClock, cx: &App) -> Div {
+    if active {
+        return activity::working_marker(clock, cx);
+    }
     let c = theme::colors(cx);
-    let icon = if active {
-        let moving = !cx.reduce_motion();
-        let angle = if moving {
-            static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            let seconds = EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64();
-            (seconds / 1.257).fract() as f32 * std::f32::consts::TAU
-        } else {
-            0.
-        };
-        activity::spinner(angle, cx).on_prepaint(move |bounds, window, _| {
-            if moving && bounds.intersects(&window.content_mask().bounds) {
-                window.request_animation_frame();
-            }
-        })
-    } else {
-        let (symbol, color) = match status {
-            ToolStatus::Failed => ("×", c.error),
-            ToolStatus::Cancelled => ("–", c.message_secondary),
-            _ => ("•", c.message_secondary),
-        };
-        div().text_center().text_color(rgb(color)).child(symbol)
+    let (symbol, color) = match status {
+        ToolStatus::Failed => ("×", c.error),
+        ToolStatus::Cancelled => ("–", c.message_secondary),
+        _ => ("•", c.message_secondary),
     };
+    let icon = div().text_center().text_color(rgb(color)).child(symbol);
     activity::activity_icon(icon.flex_none(), cx)
 }
 
 impl Mobile {
     pub(super) fn transcript(
         &self,
-        older: bool,
+        chat: &Chat,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let items = &self.reader.items;
-        let mut out = Vec::with_capacity(items.len());
-        let mut previous = older.then_some(Block::Emphasis);
+        let mut out = Vec::with_capacity(items.len() + usize::from(chat.responding));
+        let mut previous = chat.older.then_some(Block::Emphasis);
+        let mut responding = chat.responding;
         while out.len() < items.len() {
             let at = out.len();
             let mut lines = Vec::new();
@@ -108,6 +96,9 @@ impl Mobile {
                 items.get(end)
             {
                 let start = end;
+                if matches!(items[start], Item::Progress(_)) {
+                    responding = false;
+                }
                 end += activity::group_len(&items[start..], grouping);
                 if !matches!(&items[start], Item::Thinking(s) if s.text.trim().is_empty()) {
                     lines.push(start..end);
@@ -117,6 +108,15 @@ impl Mobile {
                 let block = match items[at] {
                     Item::Answer(_) | Item::Btw(_) | Item::Skill { .. } | Item::User(_) => {
                         Block::Message
+                    }
+                    Item::ChildResult {
+                        batch: Some(ref batch),
+                        ..
+                    } if at > 0
+                        && matches!(&items[at - 1], Item::ChildResult { batch: Some(prev), .. } if prev == batch) =>
+                    {
+                        out.push(self.message(at, &items[at], w, cx).pt(px(4.)));
+                        continue;
                     }
                     _ => Block::Emphasis,
                 };
@@ -139,6 +139,21 @@ impl Mobile {
                 }
                 out.resize_with(end, div);
             }
+        }
+        if responding {
+            // Keep the tail height stable as the scroll crosses the follow threshold.
+            let slot = column()
+                .flex_none()
+                .pt(px(Block::Activity.gap_after(previous)));
+            out.push(if self.reader.following() {
+                slot.child(activity::progress(
+                    localized("响应中...", "Responding..."),
+                    &self.message_clock,
+                    cx,
+                ))
+            } else {
+                slot.child(div().h(typography::mono(cx, ACTIVITY_HEIGHT)))
+            });
         }
         out
     }
@@ -168,11 +183,7 @@ impl Mobile {
             if fold && work(line.start) {
                 fold = false;
                 let key = r.index.token(line.start);
-                let phase = if closed { "closed-work" } else { "live-work" };
-                let open = w.with_element_namespace((phase, r.composer.entity_id()), |w| {
-                    w.use_keyed_state(("activity-open", key), cx, |_, _| false)
-                });
-                collapsed = !*open.read(cx);
+                collapsed = !r.expanded_work.contains(&(key, closed));
                 let unit = if count == 1 { "entry" } else { "entries" };
                 let (marker, action) = if !collapsed {
                     ("⌃", " · Collapse")
@@ -193,12 +204,16 @@ impl Mobile {
                         cx,
                     ))
                     .child(label);
-                block = block.child(touches.bind(compact(control, w, cx), move |_, _, cx| {
-                    open.update(cx, |value, cx| {
-                        *value = !*value;
+                block = block.child(touches.bind(
+                    compact(control, w, cx),
+                    cx.listener(move |this, _, _, cx| {
+                        let expanded = &mut this.reader.expanded_work;
+                        if !expanded.remove(&(key, closed)) {
+                            expanded.insert((key, closed));
+                        }
                         cx.notify();
-                    });
-                }));
+                    }),
+                ));
             }
             if !collapsed || !work(line.start) {
                 block = block.child(self.activity_line(line.clone(), &touches, w, cx));
@@ -226,10 +241,8 @@ impl Mobile {
         };
         // Use the desktop's emphasized ink on touch screens without hover.
         let mut line = activity::line(indent, cx).text_color(rgb(c.message));
-        let active = items.iter().any(|item| {
-            matches!(item, Item::Tool { timing, .. } if timing.active())
-                || matches!(item, Item::Progress(_))
-        });
+        let clock = &self.message_clock;
+        let active = items.iter().any(Item::is_active_work);
         let mut images = row()
             .flex_wrap()
             .gap(px(8.))
@@ -265,44 +278,44 @@ impl Mobile {
                 }
                 _ => unreachable!(),
             };
-            let mut target =
-                div()
-                    .id(("inspect", i))
-                    .flex()
-                    .items_center()
-                    .max_w_full()
-                    .min_w(px(44.))
-                    .px(px(ACTIVITY_PADDING))
-                    .rounded(px(5.))
-                    .when(items.len() == 1, |d| d.flex_1())
-                    .when(at == range.start, |d| {
-                        d.ml(-indent).child(marker(active, status, cx))
-                    })
-                    .child(
+            let sweep = Sweep::new(item.is_active_work(), clock, cx);
+            let mut target = div()
+                .id(("inspect", i))
+                .flex()
+                .items_center()
+                .max_w_full()
+                .min_w(px(44.))
+                .px(px(ACTIVITY_PADDING))
+                .rounded(px(5.))
+                .when(items.len() == 1, |d| d.flex_1())
+                .when(at == range.start, |d| {
+                    d.ml(-indent).child(marker(active, status, clock, cx))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .text_color(rgb(c.message_secondary))
+                        .child(sweep.text(verb.to_owned())),
+                )
+                .when_some(skill, |d, name| {
+                    d.child(div().ml(px(4.)).min_w_0().truncate().child(sweep.label(
+                        activity::skill_label(name, None, c, rgb(c.message_secondary)),
+                    )))
+                })
+                .when(!operand.is_empty(), |d| {
+                    d.child(
                         div()
-                            .flex_none()
-                            .max_w_full()
+                            .ml(px(4.))
+                            .min_w_0()
                             .truncate()
-                            .text_color(rgb(c.message_secondary))
-                            .child(verb.to_owned()),
+                            .child(sweep.text(operand.to_owned())),
                     )
-                    .when_some(skill, |d, name| {
-                        d.child(div().ml(px(4.)).min_w_0().truncate().child(
-                            activity::skill_identity(name, None, c, rgb(c.message_secondary)),
-                        ))
-                    })
-                    .when(!operand.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .ml(px(4.))
-                                .min_w_0()
-                                .truncate()
-                                .child(operand.to_owned()),
-                        )
-                    })
-                    .when(at + 1 < range.end, |d| {
-                        d.child(div().flex_none().child(";"))
-                    });
+                })
+                .when(at + 1 < range.end, |d| {
+                    d.child(div().flex_none().child(";"))
+                });
             target = compact(target, w, cx);
             if let Item::Tool { detail, .. } = item
                 && let Some(occ) = detail.remote.clone()
@@ -337,23 +350,29 @@ impl Mobile {
                     }),
                 );
             }
-            line = line.child(target);
+            line = line.child(target.opacity(r.motion.arrival(i, w, cx)));
             if let Some(occ) = item.remote_image() {
                 images = images.child(self.thumbnail(at, occ.clone(), cx));
             }
         }
-        if let [
-            Item::Tool {
-                label,
-                detail,
-                timing,
-                ..
-            },
-        ] = items
-            && detail.skill_read.is_none()
-            && !foldable_file(label)
-            && let Some(duration) = timing.elapsed()
-        {
+        if active && items.len() > 1 && clock.moving() {
+            line = clock.animate(line);
+        }
+        let elapsed = match items {
+            [
+                Item::Tool {
+                    label,
+                    detail,
+                    timing,
+                    ..
+                },
+            ] if detail.skill_read.is_none() && !foldable_file(label) => {
+                timing.elapsed_at(clock.now())
+            }
+            [Item::Thinking(body)] => body.timing.elapsed_at(clock.now()),
+            _ => None,
+        };
+        if let Some(duration) = elapsed {
             line = line.flex_nowrap().w_full().child(
                 activity::elapsed(
                     e_runtime::format_duration_ms(duration.as_millis() as u64),

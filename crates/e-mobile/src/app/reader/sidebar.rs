@@ -9,6 +9,45 @@ pub(in crate::app) struct Sidebar {
 }
 
 impl Mobile {
+    pub(super) fn todo_mark(cx: &App) -> Div {
+        let color = rgb(theme::colors(cx).warning);
+        div()
+            .flex_none()
+            .rounded(px(6.))
+            .px(px(7.))
+            .py(px(3.))
+            .bg(color.opacity(0.12))
+            .text_color(color)
+            .text_size(px(12.))
+            .child("To do")
+    }
+
+    pub(super) fn activity_label(&self, key: &WorkspaceKey, id: &str, cx: &App) -> Option<Div> {
+        use e_runtime::session_activity::Activity;
+        let reading = self.activity.get(Some(key), id)?;
+        let c = theme::colors(cx);
+        let (state, color) = match reading.state() {
+            Activity::Idle => return None,
+            Activity::Working => ("Working", c.accent),
+            Activity::Background => ("Background", c.text_secondary),
+            Activity::Blocked => ("Waiting", c.warning),
+            Activity::Failed => ("Failed", c.error),
+        };
+        let label = match reading.working_seconds().filter(|s| *s > 0) {
+            Some(s) => format!(
+                "{state} · {}",
+                e_runtime::format_duration_ms(s.saturating_mul(1000))
+            ),
+            None => state.to_owned(),
+        };
+        Some(
+            caption(label, cx)
+                .text_size(px(12.))
+                .text_color(rgb(color))
+                .truncate(),
+        )
+    }
+
     pub(in crate::app) fn sidebar(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.sidebar.manage || self.connect.adding || self.devices.outgoing.is_empty() {
             return self.devices(true, w, cx);
@@ -88,12 +127,12 @@ impl Mobile {
             }
             let active_chat = r.chat.as_ref();
             let mut entries = Vec::new();
-            if let Some(chat) = active_chat {
-                entries.push((chat.id.clone(), chat.title.clone(), true));
-            }
+            let mut current = active_chat;
             if let Some(page) = r.catalog.as_ref().or(self.sidebar.recent.as_ref()) {
                 for item in &page.conversations {
-                    if active_chat.is_some_and(|chat| chat.id == item.id) {
+                    if current.is_some_and(|chat| chat.id == item.id) {
+                        entries.push((item.id.clone(), item.title.clone(), true));
+                        current = None;
                         continue;
                     }
                     let visible = r
@@ -106,6 +145,9 @@ impl Mobile {
                     }
                 }
             }
+            if let Some(chat) = current {
+                entries.push((chat.id.clone(), chat.title.clone(), true));
+            }
             let mut found = false;
             for (j, (id, title, selected)) in entries.into_iter().enumerate() {
                 if !title.to_lowercase().contains(&query) {
@@ -113,7 +155,9 @@ impl Mobile {
                 }
                 found = true;
                 let key = (project.key.clone(), id.clone());
-                let busy = selected && active_chat.is_some_and(|chat| chat.busy);
+                let activity = self.activity_label(&project.key, &id, cx);
+                let busy =
+                    activity.is_none() && selected && active_chat.is_some_and(|chat| chat.busy);
                 let draft = r.drafts.contains_key(&key);
                 let entry = target(("recent", j), title.clone(), cx)
                     .flex_1()
@@ -150,7 +194,14 @@ impl Mobile {
                             .bg(rgb(c.text_muted))
                             .into_any_element()
                     }))
-                    .child(div().min_w_0().flex_1().truncate().child(title))
+                    .child(
+                        column()
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().truncate().child(title))
+                            .children(activity),
+                    )
+                    .when(r.todos.contains(&key), |v| v.child(Self::todo_mark(cx)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if !selected {
                             this.reader.visibility.insert(key.clone(), true);

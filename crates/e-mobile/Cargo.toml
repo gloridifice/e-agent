@@ -10,6 +10,7 @@ cc = "1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 e-client = { path = "../e-client", default-features = false, features = ["direct"] }
 e-runtime = { path = "../e-runtime", default-features = false, features = ["lan"] }

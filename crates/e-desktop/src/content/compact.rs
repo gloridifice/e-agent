@@ -47,7 +47,7 @@ pub(super) fn header(
             .selected
             .and_then(|t| index.resolve(t))
             .is_some_and(|at| range.contains(&at));
-    let summary = Summary::new(kind, &chat.transcript.items[range], frame.clock.now);
+    let summary = Summary::new(kind, &chat.transcript.items[range], frame.clock.now());
     let colors = crate::theme::colors(cx);
     let (over, change) =
         window.with_element_namespace(("step-hover", key), |w| hover_state(&token.into(), w));

@@ -135,31 +135,37 @@ impl Mobile {
     pub(super) fn copy_button(
         &self,
         at: usize,
-        text: impl Into<SharedString>,
+        text: SharedString,
+        time: Option<&str>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = ("copy", self.reader.index.token(at));
         let source = self.reader.index.source(at);
-        let text = text.into();
         let c = theme::colors(cx);
         let copied = self
             .reader
             .copied
             .as_ref()
             .is_some_and(|(key, _)| *key == source);
-        let button = if copied {
-            let label = localized("已复制", "Copied");
-            target(id, label, cx)
-                .text_color(rgb(c.success))
-                .text_size(px(14.))
-                .child(glyph(Glyph::Check, 16.))
-                .child(label)
+        let label = if copied {
+            localized("已复制", "Copied")
         } else {
-            target(id, "Copy", cx)
-                .w(px(44.))
-                .text_color(rgb(c.text_secondary))
-                .child(glyph(Glyph::Copy, 16.))
+            "Copy"
         };
+        let button = target(id, label, cx)
+            .gap(px(6.))
+            .text_color(rgb(if copied { c.success } else { c.text_secondary }))
+            .text_size(px(14.))
+            .child(glyph(if copied { Glyph::Check } else { Glyph::Copy }, 16.))
+            .when(copied && time.is_none(), |v| v.child(label))
+            .when_some(time, |v, time| {
+                v.child(
+                    caption(time.to_owned(), cx)
+                        .font(typography::mono_font(cx))
+                        .text_size(px(12.))
+                        .line_height(px(16.)),
+                )
+            });
         button.on_click(cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             let reset = cx.spawn(async move |this, cx| {
