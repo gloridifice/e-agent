@@ -41,6 +41,10 @@ impl File {
         }))
     }
 
+    pub fn supports_preview(&self) -> bool {
+        self.image || self.text_candidate()
+    }
+
     pub fn text_candidate(&self) -> bool {
         if self.image {
             return false;

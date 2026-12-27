@@ -34,10 +34,8 @@ impl Target {
                             _ => false,
                         })
                         .unwrap_or_else(|| {
-                            let previewable = card
-                                .file
-                                .as_ref()
-                                .is_some_and(|f| f.image || f.text_candidate());
+                            let previewable =
+                                card.file.as_ref().is_some_and(|f| f.supports_preview());
                             (
                                 Rc::new(card.clone()),
                                 Rc::new(Anchor {
@@ -60,6 +58,10 @@ impl Target {
 
     pub(super) fn previewable(&self) -> bool {
         self.anchor.upgrade().is_some_and(|a| a.previewable)
+            && self
+                .document
+                .as_ref()
+                .is_none_or(Document::within_preview_limit)
     }
 
     pub(super) fn measure(&self, bounds: Bounds<Pixels>, lift: Pixels, w: &Window) {

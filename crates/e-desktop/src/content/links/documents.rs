@@ -11,6 +11,8 @@ use std::{collections::HashMap, path::Component};
 #[cfg(test)]
 mod tests;
 
+const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+
 #[derive(Clone)]
 pub(crate) struct Document {
     root: PathBuf,
@@ -45,8 +47,7 @@ fn project_file(root: &Path, relative: &Path) -> Option<Arc<File>> {
     else {
         return None;
     };
-    let file = File::inspect(path, None).ok()?;
-    (file.bytes <= e_runtime::remote_resources::MAX_RESOURCE_BYTES).then_some(file)
+    File::inspect(path, None).ok()
 }
 
 impl Document {
@@ -81,9 +82,16 @@ impl Document {
             .then(|| current.path.clone())
     }
 
+    pub(crate) fn within_preview_limit(&self) -> bool {
+        self.file.bytes <= MAX_PREVIEW_BYTES
+    }
+
     // Revalidate on the worker, then give the existing attachment UI only bounded
     // bytes. Neither the viewer nor the preview menu should reopen a delayed path.
     pub(crate) fn read(&self) -> Option<Arc<File>> {
+        if !self.within_preview_limit() || !self.file.supports_preview() {
+            return None;
+        }
         let path = self.recheck()?;
         let data = e_runtime::transcript_image::load(
             &self.root,

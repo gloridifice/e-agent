@@ -19,7 +19,14 @@
   - Dependencies: 2.1
   - Acceptance: Keep independent history keys, including consecutive dispatches, through older page prepends. Exclude foreign, visitor and ordinary text matches. Preserve existing attachment behavior.
 
+- [x] 5.1 Show and locate large local deliveries without loading their contents
+  - Design: [implementation](implement.md)
+  - Dependencies: 2.1
+  - Acceptance: Files above 16 MiB retain their card and revalidated location, without thumbnail, hover or viewer reads. Files at the limit remain eligible for preview.
+
 ## Verification
+- 5.1 follow-up: Replayed the 43,120,697-byte Windows installer from build 536f4b55 in a hidden Bot fixture. Before, both it and a 16 MiB + 1 byte TXT appeared as links while a small EXE had a card. After, all three had cards in Bot and ordinary chats. Verified the EXE menu, TXT and PNG hover, image viewer and rejection after resizing the TXT. The added small binary read guard failed before the fix and passed with all 15 link tests. No installer was launched.
+- 5.1: The size-boundary regression first failed with `missing file card`. `cargo test --locked -p e-desktop --bin e-desktop --features preview -- content::links:: --test-threads=1` then passed all 15 Windows tests. Hidden 2400 × 1600 fixtures at 2× showed the 41 MB installer in both ordinary and Bot chats. At 16 MiB, TXT and PNG previews and the image viewer worked. One byte above, cards retained location and path actions without previews. Changing the file size before reveal produced “Attachment unavailable”. The hidden platform does not launch Explorer.
 - `cargo test --locked -p e-client --lib -- workspace_bot` passed: 68 distinct links, a repeated live update, matching plain text, foreign owner and remote negative controls. `cargo test --locked -p e-desktop --bin e-desktop -- workspace_bot native_commands_use_the_advertising_pi_binding content::links:: --test-threads=1` passed 17 tests. Independent visual acceptance stays with the Desktop change.
 - `cargo test --locked -p e-desktop --bin e-desktop content::links::documents`: 2 passed on Windows. Running the same test binary with `content::links:: --test-threads=1` passed all 13 link, resource and gesture tests. The Unix symlink test was not run on Windows.
 - Isolated `--hidden --fixture` with the desktop-hidden-test launcher, disposable workspace, state and configuration, 2400 × 1600 at 2×: inspected Ferra and Light mixed replies. Verified a spaced filename from disk rather than the link label, two paper cards, missing-link fallback, ordinary link, separate inline gallery, text and PNG hover panels, context menu, and Bot timeline suppression with the error still visible. Switching to the ordinary session restored thinking, tool and Preview. PID and hidden status matched; closed all clients.

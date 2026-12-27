@@ -74,6 +74,33 @@ fn consecutive_deliveries_share_a_block_without_crossing_other_markdown() {
 }
 
 #[test]
+fn delivery_size_and_type_limit_preview_but_not_the_card_or_reveal() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = r#"[setup](setup.exe "attachment")"#;
+    fs::write(temp.path().join("setup.exe"), b"not an executable").unwrap();
+    let delivery = resolve_files(binary, temp.path());
+    let setup = &delivery.files[binary];
+    assert!(setup.recheck().is_some());
+    assert!(setup.read().is_none());
+
+    let path = temp.path().join("report.txt");
+    let file = fs::File::create(&path).unwrap();
+    let marker = r#"[report](report.txt "attachment")"#;
+    let limit = 16 * 1024 * 1024;
+    for bytes in [limit + 1, limit] {
+        file.set_len(bytes).unwrap();
+        let delivery = resolve_files(marker, temp.path());
+        let doc = delivery.files.get(marker).expect("missing file card");
+        assert_eq!(doc.file.bytes, bytes);
+        assert_eq!(
+            doc.recheck().unwrap().canonicalize().unwrap(),
+            path.canonicalize().unwrap()
+        );
+        assert_eq!(doc.read().is_some(), bytes <= limit);
+    }
+}
+
+#[test]
 fn delivery_markers_do_not_expand_project_or_image_authority() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("project");
@@ -81,17 +108,12 @@ fn delivery_markers_do_not_expand_project_or_image_authority() {
     let external = temp.path().join("outside.png");
     fs::write(&external, "outside").unwrap();
     fs::write(cwd.join("ok.png"), "image").unwrap();
-    fs::File::create(cwd.join("big.txt"))
-        .unwrap()
-        .set_len(e_runtime::remote_resources::MAX_RESOURCE_BYTES + 1)
-        .unwrap();
     let mut body = String::new();
     for target in [
         "../outside.png",
         "%2e%2e%2foutside.png",
         "../project/ok.png",
         "ok.png:stream",
-        "big.txt",
         "missing",
         ".",
         "https://example.org/test.png",

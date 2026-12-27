@@ -35,6 +35,7 @@ impl Deck {
         };
         let mut target = peek::Target::new(&card, None, w);
         target.document = Some(document.clone());
+        let previewable = target.previewable();
         let hover = target.clone();
         let anchor = target.clone();
         let menu = target.clone();
@@ -52,7 +53,12 @@ impl Deck {
                 frame.children(CardArt::file(sheet, -8, w, cx))
             } else {
                 frame.child(CardArt::delivered_photo(
-                    &document, offset, thumbnails, -8, w, cx,
+                    &document,
+                    offset,
+                    thumbnails && previewable,
+                    -8,
+                    w,
+                    cx,
                 ))
             }
         } else {
@@ -97,7 +103,9 @@ impl Deck {
                     return;
                 }
                 let _ = click.update(cx, |s, cx| {
-                    if open_file.file.image {
+                    if !previewable {
+                        reveal(open_file.clone(), cx);
+                    } else if open_file.file.image {
                         let doc = open_file.clone();
                         cx.spawn_in(w, async move |view, cx| {
                             let result = cx.background_spawn(async move { doc.read() }).await;
@@ -111,10 +119,8 @@ impl Deck {
                             });
                         })
                         .detach();
-                    } else if target.previewable() {
-                        s.show_attachment(&target, w, cx);
                     } else {
-                        reveal(open_file.clone(), cx);
+                        s.show_attachment(&target, w, cx);
                     }
                 });
             })
