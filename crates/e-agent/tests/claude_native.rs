@@ -1007,12 +1007,29 @@ async fn owned_turns() {
             .count(),
         4
     );
+    entries.sort_by_key(|entry| entry.sequence);
+    let replies: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match &entry.fact {
+            HistoryFact::Assistant {
+                text,
+                interrupted,
+                completed_unix_ms,
+            } => {
+                assert!(completed_unix_ms.is_some(), "missing reply time: {text}");
+                Some((text.as_str(), *interrupted))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        entries
-            .iter()
-            .filter(|e| matches!(e.fact, HistoryFact::Assistant { .. }))
-            .count(),
-        3
+        replies,
+        [
+            ("progress 1 and final", false),
+            ("progress 2 and final", false),
+            ("progress 3", true),
+            ("progress 4 and final", false),
+        ]
     );
     assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } if facts.status == ToolStatus::Failed)));
     assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Tool { facts, .. } | HistoryFact::ToolSnapshot { facts, .. } if facts.status == ToolStatus::Completed)));

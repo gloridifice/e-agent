@@ -395,6 +395,21 @@ fn use_paths(source: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+// Only `pub(in path)` names a scope. A public tuple field such as
+// `pub (crate::module::Type,)` still carries a dependency.
+fn visibility_end(chars: &[char], after_pub: usize) -> Option<usize> {
+    let mut rest = chars[after_pub..].iter().copied();
+    if rest.find(|c| !c.is_whitespace())? != '('
+        || rest.find(|c| !c.is_whitespace())? != 'i'
+        || rest.next()? != 'n'
+        || !rest.next()?.is_whitespace()
+    {
+        return None;
+    }
+    rest.find(|&c| c == ')')?;
+    Some(chars.len() - rest.len())
+}
+
 fn is_identifier_start(character: char) -> bool {
     character.is_ascii_alphabetic() || character == '_'
 }
@@ -420,6 +435,12 @@ fn qualified_paths(source: &str) -> Vec<Vec<String>> {
         let mut end = index + 1;
         while end < chars.len() && is_identifier_continue(chars[end]) {
             end += 1;
+        }
+        if chars[index..end] == ['p', 'u', 'b'] {
+            if let Some(after_scope) = visibility_end(&chars, end) {
+                index = after_scope;
+                continue;
+            }
         }
         let mut path = vec![chars[index..end].iter().collect::<String>()];
         let mut cursor = end;
@@ -810,6 +831,28 @@ fn render() {
     );
     assert!(!graph.contains_key("fixtures"));
     assert!(!graph.contains_key("test_support"));
+}
+
+#[test]
+fn scanner_distinguishes_visibility_from_real_ancestor_dependencies() {
+    let fixture = SourceFixture::new();
+    fixture.write("lib.rs", "mod outer;\n");
+    fixture.write("outer.rs", "mod inner;\nstruct State;\n");
+    fixture.write("outer/inner.rs", "mod leaf;\n");
+    fixture.write(
+        "outer/inner/leaf.rs",
+        "pub(in crate::outer) struct Handle;\n",
+    );
+    assert!(production_graph(&fixture.root)["outer::inner::leaf"].is_empty());
+
+    fixture.write(
+        "outer/inner/leaf.rs",
+        "pub(in crate::outer) struct Handle(pub (crate::outer::State,));\n",
+    );
+    assert_eq!(
+        production_graph(&fixture.root)["outer::inner::leaf"],
+        BTreeSet::from(["outer".into()])
+    );
 }
 
 #[test]
