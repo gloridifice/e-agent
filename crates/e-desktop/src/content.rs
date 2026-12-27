@@ -12,8 +12,8 @@ pub(crate) use step::StepKind;
 mod failure;
 mod file_label;
 mod indicator;
-pub(crate) use indicator::AnimationClock;
-use indicator::{MessageIndicator, Symbol, WorkingIndicator};
+pub(crate) use e_native_ui::content::activity::AnimationClock;
+use indicator::{MessageIndicator, Symbol};
 use rows::{Activity, MessageKind};
 pub(crate) mod links;
 mod reveal;
@@ -23,12 +23,10 @@ pub(crate) use rows::bot_rows;
 pub use rows::{Fold, Row, rows};
 mod send;
 mod status;
-mod sweep;
 pub(crate) use reveal::Reveal;
 pub(crate) use rich::{MarkdownWorkspace, ReplyBlocks, reveal_line};
 pub(crate) use send::BubbleFrame;
 pub(crate) use send::SendFlight;
-use sweep::Sweep;
 
 use std::{borrow::Cow, path::Path, rc::Rc, sync::Arc, time::Duration};
 
@@ -155,7 +153,7 @@ fn target(index: usize, preview: &Preview) -> Stateful<Div> {
         .on_click(move |ev, window, cx| preview(index, ev.click_count() >= 2, window, cx))
 }
 
-use e_native_ui::content::activity::{self, marker_inset, skill_identity};
+use e_native_ui::content::activity::{self, Sweep, marker_inset, progress, skill_identity};
 pub(crate) use e_native_ui::content::activity::{ACTIVITY_HEIGHT, ACTIVITY_PADDING, activity_icon};
 use e_runtime::shared_session::ToolStatus;
 
@@ -165,17 +163,6 @@ pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
 
 fn activity_marker(indicator: impl MessageIndicator, clock: &AnimationClock, cx: &App) -> Div {
     activity_icon(div().flex_none().child(indicator.render(clock, cx)), cx)
-}
-
-fn progress(label: impl Into<SharedString>, clock: &AnimationClock, cx: &App) -> Div {
-    h_flex()
-        .pl(px(ACTIVITY_PADDING))
-        .font(mono_font(cx))
-        .text_size(mono(cx, 13.))
-        .line_height(mono(cx, ACTIVITY_HEIGHT))
-        .text_color(rgb(crate::theme::colors(cx).activity_detail))
-        .child(activity_marker(WorkingIndicator, clock, cx))
-        .child(Sweep::new(true, clock, cx).text(label))
 }
 
 pub(crate) fn responding(
@@ -273,10 +260,7 @@ fn activity_row(
             .pr(px(ACTIVITY_PADDING))
             .text_size(compact::detail_size(cx))
     });
-    let working = |item: &Item| {
-        matches!(item, Item::Tool { timing, .. } if timing.active()) || item.is_streaming_thought()
-    };
-    let active = items.iter().any(working);
+    let active = items.iter().any(Item::is_active_work);
     let failed = items.iter().any(|item| {
         matches!(item, Item::Tool { detail, .. } if detail.facts.status == ToolStatus::Failed)
     });
@@ -289,9 +273,9 @@ fn activity_row(
                 ..
             },
         ] if (nested && active) || (detail.skill_read.is_none() && !foldable_file(label)) => {
-            timing.elapsed_at(clock.now)
+            timing.elapsed_at(clock.now())
         }
-        [Item::Thinking(thought)] => thought.timing.elapsed_at(clock.now),
+        [Item::Thinking(thought)] => thought.timing.elapsed_at(clock.now()),
         _ => None,
     };
     for (offset, item) in items.iter().enumerate() {
@@ -387,7 +371,7 @@ fn activity_row(
                     return this.child(kind.standard_marker(working, cx).text_color(color));
                 }
                 if active {
-                    return this.child(activity_marker(WorkingIndicator, clock, cx));
+                    return this.child(activity::working_marker(clock, cx));
                 }
                 let color = if failed {
                     colors.error
@@ -418,7 +402,7 @@ fn activity_row(
             row = row.child(target.aria_label(format!("{verb} {operand}")).child(label));
             continue;
         }
-        let sweep = Sweep::new(working(item), clock, cx);
+        let sweep = Sweep::new(item.is_active_work(), clock, cx);
         row = row.child(
             target
                 .child(

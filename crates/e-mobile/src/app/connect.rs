@@ -56,6 +56,14 @@ impl Connect {
         }
     }
 
+    pub fn page(&self) -> Page {
+        if self.help || self.nearby {
+            Page::PairingDetail
+        } else {
+            Page::Connect
+        }
+    }
+
     pub fn discover(&mut self, active: bool, cx: &mut Context<Mobile>) {
         if active != self.browser.is_some() {
             self.browser = active.then(|| discovery::Browser::new(cx));
@@ -148,14 +156,34 @@ impl Mobile {
         self.send(Command::Device(command), cx);
     }
 
-    pub(super) fn pairing(&self, sidebar: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn pairing_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connect.nearby || self.connect.help {
+            self.connect.nearby = false;
+            self.connect.help = false;
+        } else {
+            self.connect.adding = false;
+            self.connect.password = pairing_input(true, w, cx);
+        }
+        w.blur(cx);
+        w.dismiss_virtual_keyboard();
+        cx.notify();
+    }
+
+    pub(super) fn pairing(
+        &self,
+        sidebar: bool,
+        page: Page,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let c = theme::colors(cx);
         let form = &self.connect;
         let editing = form.address.focus_handle(cx).is_focused(w)
             || form.password.focus_handle(cx).is_focused(w);
         let waiting = self.devices.pairing.filter(|(_, p)| *p == Pairing::Waiting);
-        let back =
-            form.help || form.nearby || (!self.devices.outgoing.is_empty() && waiting.is_none());
+        let help = page == Page::PairingDetail && form.help;
+        let show_nearby = page == Page::PairingDetail && form.nearby;
+        let back = help || show_nearby || (!self.devices.outgoing.is_empty() && waiting.is_none());
         let nearby = form
             .browser
             .as_ref()
@@ -168,18 +196,12 @@ impl Mobile {
                     .aria_label("Back")
                     .child(glyph(Glyph::ArrowLeft, 18.))
                     .child("Back")
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        if this.connect.nearby {
-                            this.connect.nearby = false;
-                        } else if this.connect.help {
-                            this.connect.help = false;
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if sidebar {
+                            this.pairing_back(w, cx)
                         } else {
-                            this.connect.adding = false;
-                            this.connect.password = pairing_input(true, w, cx);
+                            this.back(w, cx)
                         }
-                        w.blur(cx);
-                        w.dismiss_virtual_keyboard();
-                        cx.notify();
                     })),
             );
         } else {
@@ -195,7 +217,7 @@ impl Mobile {
                         w.dismiss_virtual_keyboard();
                     }),
             );
-        } else if !form.help && !form.nearby && waiting.is_none() {
+        } else if !help && !show_nearby && waiting.is_none() {
             bar = bar.child(
                 touch_button("pair-help", Variant::Ghost, cx)
                     .aria_label("Pairing help")
@@ -212,11 +234,11 @@ impl Mobile {
             .max_w(px(476.))
             .flex_none()
             .gap(px(16.))
-            .when(!form.help, |v| v.mt_auto())
-            .when(!form.help && !form.nearby, |v| v.mb_auto());
-        if form.nearby {
+            .when(!help, |v| v.mt_auto())
+            .when(!help && !show_nearby, |v| v.mb_auto());
+        if show_nearby {
             content = content.child(self.lan_devices(nearby, cx));
-        } else if form.help {
+        } else if help {
             content = content.child(setup(cx));
         } else if let Some((request, _)) = waiting {
             content = content
@@ -286,7 +308,11 @@ impl Mobile {
             )
             .child(
                 column()
-                    .id("pairing")
+                    .id(if page == Page::PairingDetail {
+                        "pairing-detail"
+                    } else {
+                        "pairing"
+                    })
                     .flex_1()
                     .w_full()
                     .overflow_y_scroll()

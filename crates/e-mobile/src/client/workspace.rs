@@ -44,6 +44,7 @@ pub enum Signal {
     Thumbnail(Source, Option<Vec<u8>>),
     Suggestions(u64, Option<Vec<String>>),
     Confirm(RequestKey),
+    Withdraw(e_runtime::shared_session::WithdrawalReview),
     Receipt(bool),
     Error(&'static str),
     Lost,
@@ -57,7 +58,7 @@ pub enum Op {
     Resource(Source, Occurrence, ResourceKind),
     Resync,
     Older,
-    Refresh,
+    ReloadCatalog,
 }
 
 fn thumbnail(bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -168,7 +169,7 @@ impl Open {
                     }
                     op = ops.recv() => match op {
                         Some(Op::More(cursor)) => self.emit(Signal::More(ws.conversations(Some(cursor)).await?)).await?,
-                        Some(Op::Refresh) => {
+                        Some(Op::ReloadCatalog) => {
                             let (page,models) = tokio::join!(ws.conversations(None),ws.models());
                             self.emit(Signal::Catalog(page?,models.ok(),tx.clone())).await?;
                         }
@@ -181,12 +182,19 @@ impl Open {
             Some(point) => ws.resume(point).await?,
             None => ws.attach(existing.clone(), route.clone()).await?,
         };
-        // Replacement snapshots avoid reinstalling an obsolete decision after suspension.
+        // Only transport recovery needs a new snapshot; foregrounding keeps this stream.
         let mut point = session.resume_point();
         point.require_snapshot();
         *saved = Some(ws.checkpoint(point));
-        *retries = 0;
         let mut chat = transcript::Projection::new(attachment);
+        // Do not expose intermediate decisions or an empty view during initial replay.
+        while session.synchronized_stream().is_none() {
+            let delivery = session.next().await?;
+            chat.apply(delivery.message, delivery.replayed);
+            session.commit(delivery.token)?;
+        }
+        ensure!(ws.live());
+        *retries = 0;
         let mut reset = true;
         self.emit(Signal::Session(tx)).await?;
         let mut pending = None;
@@ -201,12 +209,17 @@ impl Open {
             tokio::select! {
                 result = session.next() => {
                     let delivery = result?;
-                    if let ServerMessage::Reply{error,..} = &delivery.message && pending.is_some() && pending == delivery.request {
-                        pending = None;
-                        self.emit(Signal::Receipt(error.is_none())).await?;
-                    }
-                    if matches!(delivery.message, ServerMessage::RecoveryRequired{..}) && pending.is_some() && pending==delivery.request {
-                        self.emit(Signal::Confirm(pending.take().unwrap())).await?;
+                    if pending.is_some() && pending == delivery.request {
+                        let response = match &delivery.message {
+                            ServerMessage::Reply { error, .. } => Some(Signal::Receipt(error.is_none())),
+                            ServerMessage::RecoveryRequired { .. } => Some(Signal::Confirm(pending.take().unwrap())),
+                            ServerMessage::WithdrawalRequired { review, .. } => Some(Signal::Withdraw(*review)),
+                            _ => None,
+                        };
+                        if let Some(response) = response {
+                            pending = None;
+                            self.emit(response).await?;
+                        }
                     }
                     chat.apply(delivery.message, delivery.replayed);
                     session.commit(delivery.token)?;
@@ -232,7 +245,6 @@ impl Open {
                     self.emit(result?.unwrap_or(Signal::Error("Resource unavailable or protected."))).await?;
                 }
                 op = ops.recv() => match op {
-                    Some(Op::Refresh) => { if pending.is_none() && uploads.is_empty() {anyhow::bail!("refresh");} }
                     Some(Op::Complete(id, query)) => {
                         completions.abort_all();
                         let workspace = ws.clone();

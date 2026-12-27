@@ -195,6 +195,12 @@ impl Item {
         matches!(self, Self::Thinking(thought) if thought.timing.active())
     }
 
+    pub fn is_active_work(&self) -> bool {
+        self.is_streaming_thought()
+            || matches!(self, Self::Tool { timing, .. } if timing.active())
+            || matches!(self, Self::Progress(_))
+    }
+
     pub fn remote_image(&self) -> Option<&e_runtime::remote_resources::Occurrence> {
         match self {
             Self::Tool { label, detail, .. } if label == "Image" && detail.succeeded => {

@@ -36,6 +36,10 @@ final class Actions: XCTestCase {
                 case "landscape": XCUIDevice.shared.orientation = .landscapeLeft
                 case "swipeUp": app.swipeUp()
                 case "swipeDown": app.swipeDown()
+                case "edgeBack", "cancelBack":
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: step.action == "edgeBack" ? 0.8 : 0.18, dy: 0.5))
+                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
                 case "type": app.typeText(try XCTUnwrap(step.text))
                 case "address": app.typeText(try XCTUnwrap(environment["MOBILE_QA_ADDRESS"]))
                 case "code": app.typeText(try XCTUnwrap(environment["MOBILE_QA_CODE"]))

@@ -16,8 +16,12 @@ fn icon(id: impl Into<ElementId>, label: &'static str, g: Glyph, cx: &App) -> St
 impl Mobile {
     pub(super) fn devices(&self, sidebar: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.connect.adding || self.devices.outgoing.is_empty() {
-            return self.pairing(sidebar, w, cx);
+            return self.pairing(sidebar, self.connect.page(), w, cx);
         }
+        self.device_list(sidebar, cx)
+    }
+
+    pub(super) fn device_list(&self, sidebar: bool, cx: &mut Context<Self>) -> Div {
         let actions = row()
             .w_full()
             .max_w(px(560.))
@@ -137,7 +141,7 @@ impl Mobile {
                 cx.notify();
             }));
         let server = host.server.clone();
-        let retry = host.trusted && !host.connected && !host.reconnecting;
+        let retry = host.trusted && !host.connected;
         let menu = icon(("details", i), "Host details", Glyph::Ellipsis, cx)
             .when(retry, |v| v.justify_start().pl(px(5.)))
             .aria_expanded(expanded)

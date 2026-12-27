@@ -69,6 +69,7 @@ impl Mobile {
     pub(in crate::app::reader::workspace) fn model_sheet(
         &self,
         picker: &ModelPicker,
+        w: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let Some(models) = self
@@ -106,7 +107,21 @@ impl Mobile {
                 self.providers(models, agent, cx).into_any_element(),
             )
         };
-        self.sheet(title, column().min_h_0().h(px(372.)).child(body), cx)
+        let depth = f32::from(picker.nested()) + f32::from(picker.model.is_some());
+        let shift =
+            depth - e_native_ui::components::motion::scalar("picker-step", depth, 190., w, cx);
+        self.sheet(
+            title,
+            column().h(px(372.)).overflow_hidden().child(
+                column()
+                    .flex_1()
+                    .relative()
+                    .left(relative(shift * 0.18))
+                    .opacity(1. - shift.abs().min(1.))
+                    .child(body),
+            ),
+            cx,
+        )
     }
 
     fn select_route(&mut self, route: Route, cx: &mut Context<Self>) {

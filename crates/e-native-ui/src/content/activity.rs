@@ -3,6 +3,11 @@ use super::*;
 use crate::components::glyph;
 use std::ops::Range;
 
+mod clock;
+mod sweep;
+pub use clock::AnimationClock;
+pub use sweep::Sweep;
+
 pub const ACTIVITY_PADDING: f32 = 5.;
 pub const ACTIVITY_HEIGHT: f32 = 20.;
 const MARKER_WIDTH: f32 = 14.;
@@ -80,11 +85,22 @@ pub fn line(indent: Pixels, cx: &App) -> Div {
         .line_height(mono(cx, ACTIVITY_HEIGHT))
 }
 
-pub fn spinner(angle: f32, cx: &App) -> Div {
-    spinner_at_size(angle, 13., cx)
+pub fn working_marker(clock: &AnimationClock, cx: &App) -> Div {
+    activity_icon(div().flex_none().child(clock.spinner(13., cx)), cx)
 }
 
-pub fn spinner_at_size(angle: f32, size: f32, cx: &App) -> Div {
+pub fn progress(label: impl Into<SharedString>, clock: &AnimationClock, cx: &App) -> Div {
+    h_flex()
+        .pl(px(ACTIVITY_PADDING))
+        .font(mono_font(cx))
+        .text_size(mono(cx, 13.))
+        .line_height(mono(cx, ACTIVITY_HEIGHT))
+        .text_color(rgb(crate::theme::colors(cx).activity_detail))
+        .child(working_marker(clock, cx))
+        .child(Sweep::new(true, clock, cx).text(label))
+}
+
+fn spinner_at_size(angle: f32, size: f32, cx: &App) -> Div {
     div().flex().items_center().justify_center().child(
         glyph(Glyph::LoaderCircle, size)
             .rotate(Radians(angle))

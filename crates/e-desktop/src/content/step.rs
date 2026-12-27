@@ -84,8 +84,7 @@ impl StepKind {
     }
 
     fn marker(self, size: f32, working: Option<(&AnimationClock, Rgba)>, cx: &App) -> Div {
-        let badge =
-            working.map(|(clock, background)| (WorkingIndicator::badge(clock, cx), background));
+        let badge = working.map(|(clock, background)| (clock.spinner(8., cx), background));
         let icon = indicator::marker(glyph(self.icon(), size), badge);
         activity_icon(h_flex().flex_none().justify_center().child(icon), cx)
     }

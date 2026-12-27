@@ -14,11 +14,15 @@ pub(super) struct Panel {
     pub visible: bool,
     pub files: Vec<File>,
     pub stopping: bool,
+    pub withdrawal: Option<e_runtime::shared_session::WithdrawalReview>,
+    discard: Option<String>,
     pub mentions: mentions::Mentions,
     picking: Option<Task<()>>,
     editing: Option<queue::Edit>,
     review_generation: u64,
-    answers: HashMap<(usize, usize), QuestionAnswer>,
+    reviewing: Option<usize>,
+    collapsed: std::collections::HashSet<usize>,
+    answers: HashMap<(usize, usize), Vec<String>>,
     custom: HashMap<(usize, usize), Entity<TextareaState>>,
 }
 
@@ -37,6 +41,27 @@ impl Panel {
             self.retire();
             return;
         }
+        if let Some(review) = self.withdrawal {
+            fn steering(chat: &Chat) -> impl Iterator<Item = u64> + '_ {
+                chat.queue
+                    .iter()
+                    .filter(|q| q.delivery == PromptDelivery::Asap)
+                    .map(|q| q.id)
+            }
+            if steering(chat).count() != review.count
+                || !steering(chat).any(|id| id == review.submission)
+                || previous.is_some_and(|old| !steering(old).eq(steering(chat)))
+            {
+                self.withdrawal = None;
+            }
+        }
+        if self
+            .discard
+            .as_ref()
+            .is_some_and(|id| !chat.tasks.iter().any(|t| &t.task == id && t.returning()))
+        {
+            self.discard = None;
+        }
         if !has_work(chat) {
             self.stopping = false;
         }
@@ -44,6 +69,8 @@ impl Panel {
             && (old.review != chat.review || old.children != chat.children)
         {
             self.review_generation += 1;
+            self.reviewing = None;
+            self.collapsed.clear();
             let remap = |(idx, q): (usize, usize)| {
                 if idx == 0 {
                     return (old.review == chat.review).then_some((idx, q));
@@ -213,6 +240,9 @@ impl Mobile {
         let available = w.viewport_size().height - inset.top - inset.bottom - px(50.);
         let limit = (available * 0.42).clamp(px(104.), px(340.));
         let mut area = column().flex_none();
+        if let Some(review) = p.withdrawal {
+            return area.child(self.withdrawal_review(review, cx));
+        }
         if p.stopping && has_work(chat) {
             return area.child(self.stop_confirmation(cx));
         }
@@ -223,6 +253,7 @@ impl Mobile {
             area = area.child(self.paths(limit, cx));
         } else if chat.review.is_some()
             || !chat.children.is_empty()
+            || !chat.tasks.is_empty()
             || chat.queue.iter().any(|q| q.record.is_none())
         {
             let mut strip = column()
@@ -240,9 +271,104 @@ impl Mobile {
                 strip =
                     strip.child(self.review(i + 1, Some(child.task.clone()), &child.review, cx));
             }
-            area = area.child(strip.children(self.queued(chat, cx)));
+            area = area.child(
+                strip
+                    .children(self.queued(chat, w, cx))
+                    .children(self.task_rows(chat, cx)),
+            );
         }
         area.child(self.composer(chat, cx))
+    }
+
+    fn task_rows(&self, chat: &Chat, cx: &Context<Self>) -> Vec<Div> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        chat.tasks
+            .iter()
+            .enumerate()
+            .map(|(i, task)| {
+                let kind = if task.command { "Command" } else { "Task" };
+                let state = if task.returning() {
+                    if chat.callbacks_paused {
+                        "Return paused"
+                    } else {
+                        "Return queued"
+                    }
+                } else if task.retrying {
+                    "Retrying"
+                } else {
+                    "Running"
+                };
+                let elapsed = e_runtime::format_duration_ms(
+                    task.finished_unix_ms
+                        .unwrap_or(now)
+                        .saturating_sub(task.started_unix_ms),
+                );
+                let mut line = row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .min_h(px(44.))
+                    .child(glyph(
+                        if task.command {
+                            Glyph::Terminal
+                        } else {
+                            Glyph::Workflow
+                        },
+                        16.,
+                    ))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .truncate()
+                                    .child(task_name(kind, &task.task)),
+                            )
+                            .child(caption(format!("{state} · {elapsed}"), cx).text_size(px(13.))),
+                    );
+                if task.returning() {
+                    let id = task.task.clone();
+                    let confirm = self.reader.actions.discard.as_ref() == Some(&id);
+                    if confirm {
+                        line = line.child(action(("keep-result", i), "Keep", cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reader.actions.discard = None;
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    let discard = if confirm {
+                        danger(("confirm-discard", i), "Discard", cx)
+                    } else {
+                        action(("discard-result", i), "Discard", cx)
+                            .text_color(rgb(theme::colors(cx).error))
+                    };
+                    line = line.child(discard.on_click(cx.listener(move |this, _, _, cx| {
+                        if confirm && this.reader.actions.discard.as_ref() == Some(&id) {
+                            this.reader.actions.discard = None;
+                            this.act(Action::DiscardCallback { task: id.clone() }, cx);
+                        } else {
+                            this.reader.actions.discard = Some(id.clone());
+                            cx.notify();
+                        }
+                    })));
+                }
+                if self.reader.actions.discard.as_ref() == Some(&task.task) {
+                    group(cx)
+                        .child(caption(
+                            "Discard this result without sending it to the agent?",
+                            cx,
+                        ))
+                        .child(line)
+                } else {
+                    line
+                }
+            })
+            .collect()
     }
 
     fn stop_confirmation(&self, cx: &mut Context<Self>) -> Div {

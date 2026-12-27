@@ -8,16 +8,25 @@ use crate::lan::{
     Identity, IncompatibleAdmission,
 };
 use anyhow::{ensure, Context, Result};
-use std::{net::SocketAddrV4, time::Duration};
+use std::{net::SocketAddrV4, sync::Arc, time::Duration};
+use tokio::sync::Notify;
 use tokio::time::{interval, timeout, timeout_at, Instant, MissedTickBehavior};
 
 /// Scoped to one admitted transport, never rebound on recovery.
 #[derive(Clone)]
-pub struct Access(pub(super) Connection);
+pub struct Access {
+    pub(super) connection: Connection,
+    pub(super) replaced: bool,
+}
 
 impl Access {
+    /// The host admitted a new link, not a continuation of the old mounts.
+    pub fn replaced_link(&self) -> bool {
+        self.replaced
+    }
+
     pub async fn closed(&self) {
-        self.0.closed().await;
+        self.connection.closed().await;
     }
 
     pub async fn call(&self, request: Request) -> Result<Reply> {
@@ -29,15 +38,15 @@ impl Access {
             ),
             "not a workspace request"
         );
-        call(&self.0, request).await.inspect_err(|_| {
+        call(&self.connection, request).await.inspect_err(|_| {
             if membership {
-                self.0.close(1u32.into(), b"membership uncertain");
+                self.connection.close(1u32.into(), b"membership uncertain");
             }
         })
     }
 
     pub async fn session(&self) -> Result<crate::session_client::remote::SessionStream> {
-        streams::session(&self.0).await
+        streams::session(&self.connection).await
     }
 
     #[cfg(feature = "local")]
@@ -46,7 +55,7 @@ impl Access {
         ipc: crate::local_ipc::Connection,
         request: streams::TransferRequest,
     ) -> Result<()> {
-        streams::relay_content(&self.0, ipc, request).await
+        streams::relay_content(&self.connection, ipc, request).await
     }
 }
 
@@ -60,6 +69,7 @@ pub trait Publisher: Send {
 #[derive(Default)]
 pub struct Driver {
     current: Option<Connection>,
+    retry: Option<Arc<Notify>>,
 }
 
 impl Drop for Driver {
@@ -70,19 +80,79 @@ impl Drop for Driver {
     }
 }
 
-async fn pinned(
-    key: &Identity,
+struct Pinned<'a> {
+    key: &'a Identity,
     address: SocketAddrV4,
-    pin: &str,
-    token: Option<String>,
-) -> Result<(Connection, Welcome)> {
-    ensure!(key.fingerprint() != pin, "cannot connect to self");
-    let connection = key.connect(address.into(), pin).await?;
-    let welcome = admission::join(&connection, discovery::local_name(), token).await?;
-    Ok((connection, welcome))
+    pin: &'a str,
+    retry: Option<&'a Notify>,
+}
+
+impl Pinned<'_> {
+    async fn connect(&self) -> Result<Connection> {
+        ensure!(self.key.fingerprint() != self.pin, "cannot connect to self");
+        let dial = || self.key.connect(self.address.into(), self.pin);
+        let Some(retry) = self.retry else {
+            return dial().await;
+        };
+        // A tap can restart the transport handshake, never a partially committed admission.
+        let limit = Duration::from_secs(3);
+        timeout(limit * 2, async {
+            loop {
+                tokio::select! {
+                    result = dial() => return result,
+                    _ = tokio::time::sleep(limit) => (),
+                    _ = retry.notified() => (),
+                }
+            }
+        })
+        .await?
+    }
+
+    async fn trusted(&self) -> Result<(Connection, Welcome)> {
+        let connection = self.connect().await?;
+        let welcome = admission::join(&connection, discovery::local_name(), None).await?;
+        Ok((connection, welcome))
+    }
+
+    async fn recover(&self, old: &Welcome) -> Result<(Connection, Welcome, bool)> {
+        let connection = self.connect().await?;
+        match admission::join(
+            &connection,
+            discovery::local_name(),
+            Some(old.resume.clone()),
+        )
+        .await
+        {
+            Ok(welcome) => Ok((connection, welcome, false)),
+            // A verified host may have restarted or expired the in-memory link.
+            Err(error)
+                if old.remembered
+                    && self.retry.is_some()
+                    && !error.is::<IncompatibleAdmission>()
+                    && peer_closed(&connection, 1) =>
+            {
+                drop(connection);
+                let (connection, welcome) = self.trusted().await?;
+                Ok((connection, welcome, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn peer_closed(connection: &Connection, code: u32) -> bool {
+    matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(reason)) if reason.error_code == code.into())
 }
 
 impl Driver {
+    /// Direct visitors can expedite a pending retry and reauthenticate remembered hosts.
+    pub fn direct(retry: Arc<Notify>) -> Self {
+        Self {
+            current: None,
+            retry: Some(retry),
+        }
+    }
+
     pub async fn disconnect(&mut self) {
         if let Some(link) = self.current.as_ref() {
             let _ = timeout(Duration::from_secs(2), call(link, Request::Disconnect)).await;
@@ -115,8 +185,17 @@ impl Driver {
                 )
                 .await?,
             ),
-            Dial::Return { address, pin } => (address, pinned(key, address, &pin, None).await?),
+            Dial::Return { address, pin } => {
+                let target = Pinned {
+                    key,
+                    address,
+                    pin: &pin,
+                    retry: self.retry.as_deref(),
+                };
+                (address, target.trusted().await?)
+            }
         };
+        let mut replaced = false;
         let mut recovery: Option<RetryWindow> = None;
         loop {
             // Admission rotates the credential before the directory can fail.
@@ -128,7 +207,10 @@ impl Driver {
                 self.current = Some(connection.clone());
                 owner
                     .publish(Update::Connected {
-                        handle: Access(connection.clone()),
+                        handle: Access {
+                            connection: connection.clone(),
+                            replaced: std::mem::take(&mut replaced),
+                        },
                         peer: welcome.peer.clone(),
                         remembered: welcome.remembered,
                         available,
@@ -142,28 +224,38 @@ impl Driver {
                     result = refresh(&connection, owner, &changed) => result?,
                 }
             }
-            let terminated = matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(reason)) if reason.error_code == 0u32.into());
+            let terminated = peer_closed(&connection, 0);
             self.current.take();
             connection.close(1u32.into(), b"link unavailable");
             if terminated {
                 return Ok(());
             }
-            let window = recovery.get_or_insert_with(|| RetryWindow::new(Instant::now()));
+            let retry = self.retry.as_deref().filter(|_| welcome.remembered);
+            let window =
+                recovery.get_or_insert_with(|| RetryWindow::new(Instant::now(), retry.is_some()));
             loop {
                 owner.publish(Update::Recovering).await?;
                 let next = window
                     .next_attempt(Instant::now())
                     .context("recovery expired")?;
-                tokio::time::sleep_until(next).await;
-                let attempt = pinned(
+                if let Some(retry) = retry {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(next) => (),
+                        _ = retry.notified() => (),
+                    }
+                } else {
+                    tokio::time::sleep_until(next).await;
+                }
+                let target = Pinned {
                     key,
                     address,
-                    &welcome.peer.fingerprint,
-                    Some(welcome.resume.clone()),
-                );
-                match timeout_at(window.deadline, attempt).await? {
-                    Ok(joined) => {
-                        (connection, welcome) = joined;
+                    pin: &welcome.peer.fingerprint,
+                    retry,
+                };
+                match timeout_at(window.deadline, target.recover(&welcome)).await? {
+                    Ok((link, next, fresh)) => {
+                        replaced |= fresh;
+                        (connection, welcome) = (link, next);
                         break;
                     }
                     Err(error) if error.is::<IncompatibleAdmission>() => return Err(error),
@@ -221,19 +313,21 @@ async fn heartbeat(connection: &Connection, changed: &tokio::sync::Notify) {
 struct RetryWindow {
     deadline: Instant,
     delay: Duration,
+    max_delay: Duration,
 }
 
 impl RetryWindow {
-    fn new(lost: Instant) -> Self {
+    fn new(lost: Instant, direct: bool) -> Self {
         Self {
             deadline: lost + Duration::from_secs(30),
-            delay: Duration::from_secs(1),
+            delay: Duration::from_millis(if direct { 350 } else { 1000 }),
+            max_delay: Duration::from_secs(if direct { 3 } else { 8 }),
         }
     }
 
     fn next_attempt(&mut self, now: Instant) -> Option<Instant> {
         let next = now.checked_add(self.delay)?;
-        self.delay = (self.delay * 2).min(Duration::from_secs(8));
+        self.delay = (self.delay * 2).min(self.max_delay);
         (next < self.deadline).then_some(next)
     }
 }
@@ -242,14 +336,14 @@ impl RetryWindow {
 #[test]
 fn retries_back_off_but_never_restart_the_recovery_deadline() {
     let loss = Instant::now();
-    let mut retry = RetryWindow::new(loss);
+    let mut retry = RetryWindow::new(loss, false);
     let mut now = loss;
     for second in [1, 3, 7, 15, 23] {
         now = retry.next_attempt(now).unwrap();
         assert_eq!(now.duration_since(loss), Duration::from_secs(second));
     }
     assert!(retry.next_attempt(now).is_none());
-    let mut stalled = RetryWindow::new(loss);
+    let mut stalled = RetryWindow::new(loss, false);
     assert!(stalled
         .next_attempt(loss + Duration::from_secs(29))
         .is_none());

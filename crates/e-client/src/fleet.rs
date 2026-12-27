@@ -14,9 +14,14 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddrV4,
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, task::JoinSet, time::timeout};
+use tokio::{
+    sync::{watch, Notify},
+    task::JoinSet,
+    time::timeout,
+};
 
 mod provider;
 use provider::{Owner, Provider, Reader, Status};
@@ -51,6 +56,7 @@ struct Node {
     device: Device,
     link: Link,
     recovering: bool,
+    retry: Arc<Notify>,
     owner: Option<Owner>,
     visitor: Option<Visitor>,
     available: Vec<Listing>,
@@ -74,6 +80,7 @@ enum Target {
 }
 
 struct Opened {
+    retry: Arc<Notify>,
     reader: Reader,
     owner: Owner,
     status: Status,
@@ -194,7 +201,11 @@ impl Visitors {
                     .available
                     .iter()
                     .find(|w| w.id.0 == bookmark.key.workspace)
-                    .filter(|_| self.workspaces.contains_key(&bookmark.key))
+                    .filter(|_| {
+                        self.workspaces
+                            .get(&bookmark.key)
+                            .is_some_and(|w| w.borrow().is_some())
+                    })
                     .map(|w| w.path.clone()),
                 reconnecting: host.reconnecting,
             });
@@ -214,7 +225,9 @@ impl Visitors {
                 .as_ref()
                 .filter(|_| !node.pending.contains_key(key))
                 .and_then(|v| v.workspace(&self.directory, key, *node.confirmed.get(key)?));
-            if current.is_none() && !node.recovering {
+            let remounting =
+                node.pending.get(key) == Some(&MountIntent::Attach) && previous.contains_key(key);
+            if current.is_none() && !node.recovering && !remounting {
                 continue;
             }
             let updates = previous
@@ -252,6 +265,7 @@ impl Visitors {
                 device,
                 link: link.clone(),
                 recovering: false,
+                retry: Arc::default(),
                 owner: None,
                 visitor: None,
                 available: vec![],
@@ -275,6 +289,7 @@ impl Visitors {
             self.provider.clone(),
             Target::Return(link.clone()),
             dial,
+            self.nodes[link.server()].retry.clone(),
         ));
         self.nodes.get_mut(link.server()).unwrap().joining = Some(task);
         Ok(())
@@ -333,11 +348,22 @@ impl Visitors {
                     self.provider.clone(),
                     Target::Pair(request, address),
                     dial,
+                    Arc::default(),
                 ));
                 self.pairing = Some((request, task));
             }
             VisitorCommand::CancelPair { request } => self.cancel_pair(request),
             VisitorCommand::Retry(server) => {
+                #[cfg(feature = "direct")]
+                if matches!(self.provider, Provider::Direct(_))
+                    && let Some(node) = self.nodes.get(&server)
+                {
+                    ensure!(node.device.trusted, "pairing required");
+                    if node.visitor.is_none() {
+                        node.retry.notify_one();
+                    }
+                    return Ok(());
+                }
                 let device = self
                     .directory
                     .bookmarks()
@@ -469,7 +495,9 @@ impl Visitors {
     }
 
     fn opened(&mut self, link: Link, opened: Opened) -> Result<Option<Event>> {
-        self.nodes.get_mut(link.server()).unwrap().owner = Some(opened.owner);
+        let node = self.nodes.get_mut(link.server()).unwrap();
+        node.owner = Some(opened.owner);
+        node.retry = opened.retry;
         self.apply(Done::Update(link, Box::new(opened.reader), opened.status))
     }
 
@@ -575,6 +603,17 @@ impl Visitors {
                     self.disconnect(link.server());
                     return Ok(Some(Event::Failed));
                 }
+                if handle.replaced_link {
+                    // Even an identical revision belongs to a different host-side link.
+                    node.confirmed.clear();
+                    node.pending.retain(|_, intent| {
+                        if *intent == MountIntent::Remove {
+                            return false;
+                        }
+                        *intent = MountIntent::Attach;
+                        true
+                    });
+                }
                 node.device.name = peer.name;
                 node.device.trusted = remembered;
                 node.available = available;
@@ -589,7 +628,7 @@ impl Visitors {
                 node.recovering = false;
                 node.visitor = Some(Visitor {
                     link: link.clone(),
-                    connection: handle,
+                    connection: handle.transport,
                 });
                 node.uncertain.clear();
                 for (key, intent) in std::mem::take(&mut node.pending) {
@@ -695,13 +734,14 @@ fn labels(rows: &[Listing]) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn connect(provider: Provider, target: Target, dial: Dial) -> Done {
+async fn connect(provider: Provider, target: Target, dial: Dial, retry: Arc<Notify>) -> Done {
     let result = async {
-        let (mut reader, owner) = provider.open(dial).await?;
+        let (mut reader, owner) = provider.open(dial, retry.clone()).await?;
         loop {
             let status = reader.next().await?;
             if !matches!(status, Status::Recovering) || matches!(target, Target::Return(_)) {
                 break Ok(Box::new(Opened {
+                    retry,
                     reader,
                     owner,
                     status,

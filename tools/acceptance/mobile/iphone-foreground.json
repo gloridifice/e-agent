@@ -1,0 +1,9 @@
+[
+  {"action":"expect","text":"Collapse"},
+  {"action":"tap","text":"command"}, {"action":"expect","text":"Preview"},
+  {"action":"home"}, {"action":"activate"},
+  {"action":"absent","text":"Connecting"}, {"action":"expect","text":"Preview"},
+  {"action":"tap","text":"Back"}, {"action":"expect","text":"Collapse"},
+  {"action":"home"}, {"action":"activate"},
+  {"action":"absent","text":"Connecting"}, {"action":"expect","text":"Collapse"}
+]

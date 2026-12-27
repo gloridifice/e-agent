@@ -18,7 +18,12 @@ use e_runtime::{
 #[cfg(feature = "direct")]
 use tokio::sync::{mpsc, oneshot};
 
-pub(super) type Status = Update<Transport>;
+pub(super) struct Connection {
+    pub transport: Transport,
+    pub replaced_link: bool,
+}
+
+pub(super) type Status = Update<Connection>;
 
 #[derive(Clone)]
 pub(super) enum Provider {
@@ -43,7 +48,11 @@ pub(super) enum Owner {
 }
 
 impl Provider {
-    pub(super) async fn open(self, dial: Dial) -> Result<(Reader, Owner)> {
+    pub(super) async fn open(
+        self,
+        dial: Dial,
+        _retry: std::sync::Arc<tokio::sync::Notify>,
+    ) -> Result<(Reader, Owner)> {
         match self {
             #[cfg(feature = "lan")]
             Self::Proxy(local) => {
@@ -59,7 +68,7 @@ impl Provider {
                 let (tx, rx) = mpsc::channel(8);
                 let (stop, stopped) = oneshot::channel();
                 let task = tokio::spawn(async move {
-                    let mut driver = Driver::default();
+                    let mut driver = Driver::direct(_retry);
                     let mut sink = Sink(tx);
                     tokio::select! {
                         biased;
@@ -96,13 +105,23 @@ impl Reader {
                 .recv::<visit::Status>()
                 .await?
                 .context("visitor service closed")?
-                .map(|handle| Ok(Transport::Local(Visit::new(endpoint.clone(), handle)))),
+                .map(|handle| {
+                    Ok(Connection {
+                        transport: Transport::Local(Visit::new(endpoint.clone(), handle)),
+                        replaced_link: false,
+                    })
+                }),
             #[cfg(feature = "direct")]
             Self::Direct(reader) => reader
                 .recv()
                 .await
                 .context("visitor closed")?
-                .map(|access| Ok(access.into())),
+                .map(|access| {
+                    Ok(Connection {
+                        replaced_link: access.replaced_link(),
+                        transport: access.into(),
+                    })
+                }),
         }
     }
 }

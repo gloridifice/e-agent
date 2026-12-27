@@ -9,12 +9,12 @@ use tokio::sync::mpsc;
 
 pub enum Command {
     Device(VisitorCommand),
-    Refresh,
     Open(Box<workspace::Open>),
 }
 
 pub enum Update {
     Devices(VisitorState),
+    Activity(e_client::activity::View),
     Error(&'static str),
 }
 
@@ -52,11 +52,30 @@ fn private_root() -> Result<PathBuf> {
 async fn run(mut commands: mpsc::Receiver<Command>, ui: &mpsc::Sender<Update>) -> Result<()> {
     let root = tokio::task::spawn_blocking(private_root).await??;
     let mut fleet = Visitors::direct(root.clone(), root).await?;
-    while ui.send(Update::Devices(fleet.view())).await.is_ok() {
+    let (mut monitor, mut changes) = e_client::activity::Monitor::new();
+    let output = ui.clone();
+    tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let view = changes.borrow_and_update().clone();
+            if output.send(Update::Activity(view)).await.is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let devices = fleet.view();
+        monitor.remote(
+            devices
+                .projects
+                .iter()
+                .filter_map(|project| fleet.workspace(&project.key)?.borrow().clone()),
+        );
+        if ui.send(Update::Devices(devices)).await.is_err() {
+            break;
+        }
         let error = tokio::select! {
             command = commands.recv() => match command {
                 None => break,
-                Some(Command::Refresh) => None,
                 Some(Command::Open(open)) => {
                     let mount = fleet.workspace(&open.key);
                     tokio::spawn(open.run(mount));
@@ -74,6 +93,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, ui: &mpsc::Sender<Update>) -
             let _ = ui.send(Update::Error(text)).await;
         }
     }
+    drop(monitor);
     fleet.shutdown().await;
     Ok(())
 }

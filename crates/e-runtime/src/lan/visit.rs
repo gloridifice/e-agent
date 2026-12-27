@@ -180,7 +180,14 @@ pub enum Transport {
 impl Transport {
     pub async fn call(&self, request: Request) -> Result<Reply> {
         match self {
-            Self::Direct(link) => Access(link.clone()).call(request).await,
+            Self::Direct(link) => {
+                Access {
+                    connection: link.clone(),
+                    replaced: false,
+                }
+                .call(request)
+                .await
+            }
             #[cfg(feature = "local")]
             Self::Local(visit) => visit.call(request).await,
         }
@@ -222,7 +229,7 @@ impl Transport {
 
 impl From<Access> for Transport {
     fn from(access: Access) -> Self {
-        Self::Direct(access.0)
+        Self::Direct(access.connection)
     }
 }
 
