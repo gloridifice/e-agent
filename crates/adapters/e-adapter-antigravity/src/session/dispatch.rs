@@ -713,7 +713,14 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
         false,
     )?);
     let mut prompt = session.prompt.take().ok_or_else(uncertain)?;
-    let question = prompt.question.take().filter(|q| q.pending);
+    let question = prompt.question.take().filter(|q| {
+        reason == "end_turn"
+            && match q.phase {
+                QuestionPhase::Running => false,
+                QuestionPhase::Pending => true,
+                QuestionPhase::PendingOnly => q.echo.as_ref() == Some(&prompt.text),
+            }
+    });
     if reason == "end_turn" {
         // agy resumes this tool on the next ordinary prompt, not via request_permission.
         let handed_off = question.as_ref().map(|q| q.id.as_str()).or_else(|| {
@@ -728,10 +735,16 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
             session.evidence.remove(id);
         }
     }
+    if question
+        .as_ref()
+        .is_some_and(|q| q.echo.as_ref() == Some(&prompt.text))
+    {
+        prompt.text.clear();
+    }
     if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
     }
-    if let Some(question) = question.filter(|_| reason == "end_turn") {
+    if let Some(question) = question {
         out.push(interaction(
             key,
             InteractionEvent::Question {
@@ -1018,6 +1031,27 @@ fn project_text(
         }
         if !text.trim().is_empty() {
             p.unanswered_decline = false;
+        }
+        // Hold only a matching native echo until end_turn confirms the handoff.
+        if let Some(q) = p
+            .question
+            .as_mut()
+            .filter(|q| q.phase != QuestionPhase::Running)
+        {
+            if let Some(echo) = &q.echo {
+                if echo
+                    .strip_prefix(&p.text)
+                    .is_some_and(|rest| rest.starts_with(text))
+                {
+                    p.text.push_str(text);
+                    return Ok(());
+                }
+                let release = !p.text.is_empty() && echo.starts_with(&p.text);
+                q.echo = None;
+                if release {
+                    effects.push(chunk(p, p.text.clone(), String::new()));
+                }
+            }
         }
         while !text.is_empty() {
             let end = text.floor_char_boundary((MAX_TEXT - p.text.len()).min(text.len()));

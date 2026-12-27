@@ -792,6 +792,11 @@ async fn expect_question(client: &mut Connection, id: &str) {
                 );
                 let question = &questions[0];
                 assert!(question.multi_select && question.allow_other);
+                if id == "fixture-question-answer" {
+                    assert_eq!(questions.len(), 2);
+                    assert_eq!(questions[1].question, "Theme?");
+                    assert!(!questions[1].multi_select);
+                }
                 let options = question.options.as_ref().unwrap();
                 assert_eq!(options[0].label, "Compact");
                 assert!(options[0].recommended);
@@ -905,11 +910,18 @@ pub(super) async fn follow_up_questions() {
     let answer = |label: &str| Action::AnswerQuestions {
         session_id: NATIVE.into(),
         request_id: "fixture-question-answer".into(),
-        answers: vec![QuestionAnswer {
-            id: "q1".into(),
-            selected: vec![label.into(), "Preview".into()],
-            custom: Some("Keep shortcuts".into()),
-        }],
+        answers: vec![
+            QuestionAnswer {
+                id: "q1".into(),
+                selected: vec![label.into(), "Preview".into()],
+                custom: Some("Keep shortcuts".into()),
+            },
+            QuestionAnswer {
+                id: "q2".into(),
+                selected: vec!["Dark".into()],
+                custom: None,
+            },
+        ],
     };
     act(
         &mut client,
@@ -993,6 +1005,32 @@ pub(super) async fn follow_up_questions() {
     )
     .await;
     expect_resolution(&mut client, "fixture-question-supersede", "superseded").await;
+    let mut text = String::new();
+    loop {
+        let ServerMessage::Update {
+            update: Update::Agent(event),
+            ..
+        } = next(&mut client).await
+        else {
+            continue;
+        };
+        match event {
+            AgentEvent::Interaction(InteractionEvent::Question { .. }) => {
+                panic!("a different answer list cannot corroborate a pending-only tool")
+            }
+            AgentEvent::Timeline(TimelineEvent::Append(record)) => {
+                if let TimelineFact::AssistantChunk { text: chunk, .. } = record.fact {
+                    text.push_str(&chunk);
+                }
+            }
+            AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed, .. }) => {
+                assert!(!confirmed);
+                assert_eq!(text, "\nLayout?\n- [1] A different option\n");
+                break;
+            }
+            _ => (),
+        }
+    }
     client.send(&ClientMessage::Detach).await.unwrap();
     server.kill().await.unwrap();
 }
@@ -1043,27 +1081,46 @@ pub(super) fn fixture(cwd: &str) {
                 assert_eq!(params["sessionId"], NATIVE);
                 let chunk = |text| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
                 let input = params["prompt"][0]["text"].as_str().unwrap();
-                if input.starts_with("fixture-question-") {
+                if input.starts_with("fixture-question-") || input == "fixture-ordinary-replacement"
+                {
                     if input == "fixture-question-answer" {
                         wait_for("question-queued");
                     }
-                    super::update(chunk("Please choose the layout details."));
-                    ask_question(
+                    if input != "fixture-ordinary-replacement" {
+                        super::update(chunk("Please choose the layout details."));
+                    }
+                    if matches!(
                         input,
-                        "What layout should we use?",
-                        json!(["(Recommended) Compact", "Preview"]),
-                    );
+                        "fixture-question-answer" | "fixture-ordinary-replacement"
+                    ) {
+                        super::update(json!({
+                            "sessionUpdate":"tool_call", "toolCallId":input, "name":"ask_question",
+                            "status":"pending", "kind":"other", "rawInput":{"questions":[
+                                {"question":"Layout?","options":["(Recommended) Compact","Preview"],"is_multi_select":true},
+                                {"question":"Theme?","options":["Light","Dark"],"is_multi_select":false}
+                            ]}
+                        }));
+                        super::update(chunk("\nLayout?\n- [1] "));
+                        super::update(chunk(if input == "fixture-question-answer" {
+                            "(Recommended) Compact\n- [2] Preview\n\nTheme?\n- [1] Light\n- [2] Dark\n"
+                        } else {
+                            "A different option\n"
+                        }));
+                    } else {
+                        ask_question(
+                            input,
+                            "What layout should we use?",
+                            json!(["(Recommended) Compact", "Preview"]),
+                        );
+                    }
                     super::reply(id, json!({"stopReason":"end_turn"}));
                     continue;
                 } else if input.starts_with("Answers to your questions:") {
-                    assert_eq!(input, "Answers to your questions:\n1. What layout should we use?: Compact; Preview; Keep shortcuts\n");
+                    assert_eq!(input, "Answers to your questions:\n1. Layout?: Compact; Preview; Keep shortcuts\n2. Theme?: Dark\n");
                     fs::write("question-answered", []).unwrap();
                     super::reply(id, json!({"stopReason":"end_turn"}));
                     continue;
-                } else if matches!(
-                    input,
-                    "fixture-already-queued" | "fixture-ordinary-replacement"
-                ) {
+                } else if input == "fixture-already-queued" {
                     assert!(
                         Path::new("question-answered").exists(),
                         "queued input overtook the answer"

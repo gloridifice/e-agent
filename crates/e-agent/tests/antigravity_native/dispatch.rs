@@ -379,6 +379,10 @@ pub(super) async fn check() {
         submit(&runtime, id, request(text), Target::BindingOnly, None);
         batch(&mut runtime, |b| {
             assert!(!on(b, id, |f| matches!(f, Fact::Detached)));
+            assert!(!on(b, id, |f| matches!(evidence(f),
+                Some(AgentEvent::Timeline(TimelineEvent::Append(r))) if matches!(&r.fact,
+                    TimelineFact::AssistantChunk { text, .. } | TimelineFact::AssistantMessage { text, .. }
+                    if text.contains("Drink?")))), "native question echoed in transcript");
             confirmed(b, id)
         })
         .await;
@@ -391,6 +395,9 @@ pub(super) async fn check() {
         None,
     );
     let detached = batch(&mut runtime, |b| on(b, 7, |f| matches!(f, Fact::Detached))).await;
+    assert!(on(&detached, 7, |f| matches!(evidence(f),
+        Some(AgentEvent::Interaction(InteractionEvent::Question { request_id, .. })) if request_id == "call_43"
+    )));
     assert!(on(&detached, 7, |f| matches!(
         evidence(f),
         Some(AgentEvent::Interaction(
@@ -959,9 +966,11 @@ pub(super) fn peer(cwd: &str) {
                                 json!({"sessionUpdate":event,"toolCallId":"call_42","kind":"other","name":"ask_question","status":status,"rawInput":{"questions":[{"question":"Drink?","options":["Tea","Coffee"],"is_multi_select":false}]}}),
                             );
                         }
-                        update(
-                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Drink?\n- [1] Tea\n- [2] Coffee"}}),
-                        );
+                        for text in ["\nDrink?\n", "- [1] Tea\n- [2] Coffee\n"] {
+                            update(
+                                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+                            );
+                        }
                     }
                     "Coffee" => {
                         for status in ["in_progress", "completed"] {
@@ -974,6 +983,12 @@ pub(super) fn peer(cwd: &str) {
                         assert_eq!(mode, "default");
                         update(
                             json!({"sessionUpdate":"tool_call","toolCallId":"detached-tool","kind":"other","title":"Detached tool","status":"in_progress"}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"call_43","kind":"other","name":"ask_question","status":"pending","rawInput":{"questions":[{"question":"Wait?","options":["Yes","No"]}]}}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\nWait?\n- [1] Yes\n- [2] No\n"}}),
                         );
                     }
                     other => panic!("unexpected or duplicated native input: {other}"),

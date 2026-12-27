@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fmt::Write as _,
     path::PathBuf,
     time::Duration,
 };
@@ -139,11 +140,19 @@ struct Prompt {
 struct PendingQuestion {
     id: String,
     questions: Vec<Question>,
-    pending: bool,
+    phase: QuestionPhase,
+    echo: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuestionPhase {
+    Running,
+    Pending,
+    PendingOnly,
 }
 
 impl PendingQuestion {
-    fn parse(id: &str, update: &Value) -> Option<Self> {
+    fn parse(id: &str, update: &Value, phase: QuestionPhase) -> Option<Self> {
         let input = update
             .get("rawInput")
             .filter(|value| !value.is_null())
@@ -186,9 +195,39 @@ impl PendingQuestion {
         Some(Self {
             id: id.into(),
             questions,
-            pending: false,
+            phase,
+            echo: Self::native_echo(entries),
         })
     }
+
+    // ACP also emits this exact rendering as assistant text. Never parse prose into a request.
+    fn native_echo(entries: &[Value]) -> Option<String> {
+        let mut echo = String::new();
+        for entry in entries {
+            writeln!(echo, "\n{}", entry["question"].as_str()?).ok()?;
+            let options = entry["options"].as_array().filter(|o| !o.is_empty())?;
+            for (i, option) in options.iter().enumerate() {
+                let label = option.as_str().filter(|s| !s.trim().is_empty())?;
+                writeln!(echo, "- [{}] {label}", i + 1).ok()?;
+                if echo.len() > MAX_TEXT {
+                    return None;
+                }
+            }
+        }
+        Some(echo)
+    }
+}
+
+fn native_question_entries(update: &Value) -> Option<&[Value]> {
+    let input = &update["rawInput"];
+    if update["name"] != "ask_question"
+        || update["kind"] != "other"
+        || !update["_meta"].is_null()
+        || input.as_object()?.len() != 1
+    {
+        return None;
+    }
+    input["questions"].as_array().map(Vec::as_slice)
 }
 
 struct QuestionHandoff {
@@ -210,15 +249,7 @@ impl QuestionHandoff {
     }
 
     fn observe(previous: Option<Self>, id: &str, update: &Value) -> Option<Self> {
-        let input = &update["rawInput"];
-        if update["name"] != "ask_question"
-            || update["kind"] != "other"
-            || !update["_meta"].is_null()
-            || input.as_object()?.len() != 1
-        {
-            return None;
-        }
-        let questions = input["questions"].as_array()?;
+        let questions = native_question_entries(update)?;
         if questions.is_empty() {
             return None;
         }
@@ -800,24 +831,31 @@ impl Session {
         if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
             match status {
                 Some("in_progress") if update["name"] == "ask_question" => {
-                    prompt.question = PendingQuestion::parse(id, update);
+                    prompt.question = PendingQuestion::parse(id, update, QuestionPhase::Running);
                 }
                 Some("pending") => {
                     if let Some(question) = prompt.question.as_mut().filter(|q| q.id == id) {
-                        question.pending = true;
-                    } else if update["name"] == "ask_question"
-                        && self
-                            .tools
-                            .get(id)
-                            .is_some_and(|(call, _)| call.state == ActivityState::Running)
-                    {
-                        prompt.question = PendingQuestion::parse(id, update).map(|mut q| {
-                            q.pending = true;
-                            q
-                        });
+                        if question.phase == QuestionPhase::Running {
+                            question.phase = QuestionPhase::Pending;
+                        }
+                    } else if update["name"] == "ask_question" {
+                        let phase = match self.tools.get(id) {
+                            Some((call, _)) if call.state == ActivityState::Running => {
+                                Some(QuestionPhase::Pending)
+                            }
+                            None if prompt.question.is_none()
+                                && native_question_entries(update).is_some() =>
+                            {
+                                Some(QuestionPhase::PendingOnly)
+                            }
+                            _ => None,
+                        };
+                        if let Some(phase) = phase {
+                            prompt.question = PendingQuestion::parse(id, update, phase);
+                        }
                     }
                 }
-                Some("completed" | "failed" | "cancelled")
+                Some("in_progress" | "completed" | "failed" | "cancelled")
                     if prompt.question.as_ref().is_some_and(|q| q.id == id) =>
                 {
                     prompt.question = None;
