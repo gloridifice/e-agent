@@ -9,6 +9,7 @@ const MAX_CALLS: usize = 4096;
 const MAX_REVIEWS: usize = 32;
 const MAX_REVIEW_PAYLOAD: usize = 256 * 1024;
 const MAX_PATCH_REVIEWS: usize = 8;
+const INVALID_REQUEST: &str = "incomplete, unsafe or unsupported Codex action or grant scope";
 
 #[derive(Default)]
 pub(super) struct Reviews {
@@ -81,6 +82,39 @@ impl Reviews {
         }
         self.serial += 1; // bounded by MAX_CALLS; tokens are never reused
         Ok(self.serial)
+    }
+
+    fn claim(
+        &mut self,
+        session: &Session,
+        method: &str,
+        params: &Value,
+        key: ApprovalKey,
+    ) -> std::result::Result<(String, Kind, InteractionEvent), &'static str> {
+        if !params["startedAtMs"].is_null() && !params["startedAtMs"].is_u64() {
+            return Err(INVALID_REQUEST);
+        }
+        let full = session.level() == Some(PermissionLevel::Full);
+        if method == interaction::mcp::METHOD {
+            return self.mcp.claim(params, key, full, session.local_environment);
+        }
+        let item = self.claim_item(method, params).ok_or(INVALID_REQUEST)?;
+        let (kind, event) = interaction::present(
+            method,
+            params,
+            &session.thread,
+            &key,
+            self.patches.get(&item).map(Vec::as_slice),
+            session.local_environment,
+        )
+        .or_else(|| {
+            if !full {
+                return None;
+            }
+            interaction::one_time_callback(method, params, key, session.local_environment)
+        })
+        .ok_or(INVALID_REQUEST)?;
+        Ok((item, kind, event))
     }
 
     fn claim_item(&mut self, method: &str, params: &Value) -> Option<String> {
@@ -175,15 +209,18 @@ impl Reviews {
         completed: bool,
         stopping: bool,
     ) -> sdk::Effects {
-        if completed || value_size(&item["arguments"]) <= MAX_REVIEW_PAYLOAD {
-            self.mcp.observe(id, item, completed);
-        }
         if completed {
+            self.mcp.end(id);
             self.patches.remove(id);
             self.withdraw("item ended", !stopping, |r| {
                 r.decision.owner == owner && r.item == id
             })
         } else {
+            self.mcp.start(
+                id,
+                item,
+                value_size(&item["arguments"]) <= MAX_REVIEW_PAYLOAD,
+            );
             if self.patches.len() < MAX_PATCH_REVIEWS {
                 if let Some(fields) = interaction::file_fields(item) {
                     self.patches.insert(id.into(), fields);
@@ -297,7 +334,7 @@ pub(super) fn receive(
     };
     let token = runs.reviews.reserve_call(id)?;
     let active = runs.reverse_owner(session, view, params);
-    let mut refusal = "incomplete, unsafe or unsupported Codex action or grant scope";
+    let mut refusal = INVALID_REQUEST;
     if let Some((owner, native_auto)) = active.filter(|_| {
         !view.stopping()
             && session.sandbox.is_none()
@@ -305,54 +342,15 @@ pub(super) fn receive(
             && runs.reviews.pending.len() < MAX_REVIEWS
             && value_size(params) <= MAX_REVIEW_PAYLOAD
     }) {
-        let full = session.level() == Some(PermissionLevel::Full);
-        let item = if !params["startedAtMs"].is_null() && !params["startedAtMs"].is_u64() {
-            None
-        } else if method != interaction::mcp::METHOD {
-            runs.reviews.claim_item(method, params)
-        } else if !full {
-            refusal = "Codex MCP approval requires Full access";
-            None
-        } else {
-            match runs.reviews.mcp.claim(params) {
-                Ok(id) => {
-                    refusal = "Codex MCP approval has an unsupported environment or request scope";
-                    Some(id)
-                }
-                Err(reason) => {
-                    refusal = reason;
-                    None
-                }
-            }
+        let request = format!("codex-{token}");
+        let key = ApprovalKey {
+            binding: owner.binding,
+            request_id: request.clone(),
         };
-        if let Some(item) = item.filter(|id| !runs.completed_item(id)) {
-            let request = format!("codex-{token}");
-            let key = ApprovalKey {
-                binding: owner.binding,
-                request_id: request.clone(),
-            };
-            let fields = runs.reviews.patches.get(&item).map(Vec::as_slice);
-            if let Some((kind, mut event)) = interaction::present(
-                method,
-                params,
-                &request,
-                &session.thread,
-                key.clone(),
-                fields,
-                session.local_environment,
-            )
-            .or_else(|| {
-                full.then(|| {
-                    interaction::one_time_callback(
-                        method,
-                        params,
-                        &request,
-                        key,
-                        session.local_environment,
-                    )
-                })
-                .flatten()
-            }) {
+        match runs.reviews.claim(session, method, params, key) {
+            Err(reason) => refusal = reason,
+            Ok((item, _, _)) if runs.completed_item(&item) => refusal = "the Codex item has ended",
+            Ok((item, kind, mut event)) => {
                 let mut full_only = false;
                 if let InteractionEvent::Approval {
                     review: Some(review),

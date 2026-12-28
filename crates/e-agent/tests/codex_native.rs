@@ -94,6 +94,7 @@ async fn main() {
     } else if mode.as_deref() == Some("policy-loopback") {
         policy_loopback::run().await;
     } else if mode.as_deref() == Some("permissions") {
+        shared_mcp::app_reviews().await;
         shared_children::unattended().await;
         lifecycle().await;
         continuation_and_policy().await;
@@ -135,6 +136,7 @@ async fn main() {
         }
         shared_routes::run().await;
         shared_mcp::run().await;
+        shared_mcp::app_reviews().await;
         lifecycle().await;
         unsolicited_route_change().await;
         continuation_and_policy().await;
@@ -1477,6 +1479,7 @@ fn server() {
     let mut result_turns = 0;
     let mut mcp_reloaded = false;
     let mut decision_scope = "";
+    let mut app_replies = std::collections::HashSet::new();
     let mut unattended_replies = std::collections::HashSet::new();
     let mut managed_bridge = Value::Null;
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
@@ -1822,6 +1825,12 @@ fn server() {
                     json!({"threadId":thread,"turnId":"turn"}),
                 );
                 let text = p["input"][0]["text"].as_str().unwrap();
+                if matches!(text, "fixture-app-deny" | "fixture-app-allow") {
+                    reply(id, json!({"turn":turn("inProgress")}));
+                    notify("turn/started", scoped(&thread, "inProgress"));
+                    shared_mcp::request_app(&thread, text == "fixture-app-deny");
+                    continue;
+                }
                 if text == "fixture-route-drift" {
                     reply(id, json!({"turn":turn("inProgress")}));
                     notify(
@@ -2097,6 +2106,23 @@ fn server() {
             }
             None if queue_fixture && id == shared_queue::REVIEW => {
                 shared_queue::native_decision(&thread, &msg["result"]);
+            }
+            None if matches!(id.as_u64(), Some(301..=309)) => {
+                let callback = id.as_u64().unwrap();
+                assert!(app_replies.insert(callback));
+                let expected = if callback == 302 {
+                    json!({"action":"accept","content":{},"_meta":null})
+                } else {
+                    json!({"action":"decline","content":null,"_meta":null})
+                };
+                assert_eq!(msg["result"], expected, "wrong reply to {callback}");
+                if callback == 301 {
+                    shared_mcp::invalid_apps(&thread);
+                }
+                if callback == 302 || app_replies.len() == 8 {
+                    mark("app-replies-checked");
+                    notify("turn/completed", scoped(&thread, "completed"));
+                }
             }
             None if matches!(id.as_u64(), Some(201..=217)) => {
                 let callback = id.as_u64().unwrap();
