@@ -9,6 +9,10 @@ mod profile;
 mod tasks;
 pub(crate) use tasks::BotFrame;
 
+const BADGE_NORMAL: Duration = Duration::from_secs(10);
+const BADGE_CYCLE: Duration = Duration::from_secs(13);
+const BADGE_FADE: Duration = Duration::from_millis(150);
+
 #[derive(Default)]
 pub(crate) struct BotUi {
     pub(crate) roots: HashMap<PathBuf, PathBuf>,
@@ -115,25 +119,118 @@ fn dots(key: Key, w: &mut Window, cx: &App) -> Div {
     }))
 }
 
+struct AssignmentActivity {
+    working: usize,
+    alert: Option<Status>,
+}
+
 impl Desktop {
-    fn bot_activity(&self, key: Key, profile: &Profile) -> Activity {
-        let chat = &self.chats[&key];
-        let mut activity = Activity::new(chat);
-        if !matches!(activity.mood, Mood::Wait | Mood::Error) {
-            for state in self.assignment_states(profile) {
-                if matches!(state, Status::Blocked | Status::Failed) {
-                    activity = Activity::from_status(chat, state);
-                    if state == Status::Blocked {
-                        break;
-                    }
-                } else if state.session_working()
-                    && matches!(activity.mood, Mood::Idle | Mood::Sleep | Mood::Done)
-                {
-                    activity = Activity::working();
-                }
+    fn assignment_activity(&self, profile: &Profile) -> AssignmentActivity {
+        let mut activity = AssignmentActivity {
+            working: 0,
+            alert: None,
+        };
+        for state in self.assignment_states(profile) {
+            if state.session_working() {
+                activity.working += 1;
+            } else if state == Status::Blocked
+                || (state == Status::Failed && activity.alert.is_none())
+            {
+                activity.alert = Some(state);
             }
         }
         activity
+    }
+
+    fn bot_activity(&self, key: Key, assignments: &AssignmentActivity) -> Activity {
+        let chat = &self.chats[&key];
+        let activity = Activity::new(chat);
+        if matches!(activity.mood, Mood::Wait | Mood::Error) {
+            return activity;
+        }
+        if let Some(alert) = assignments.alert {
+            return Activity::from_status(chat, alert);
+        }
+        if assignments.working > 0 && matches!(activity.mood, Mood::Idle | Mood::Sleep | Mood::Done)
+        {
+            return Activity::working();
+        }
+        activity
+    }
+
+    fn bot_badge(
+        &self,
+        key: Key,
+        activity: Activity,
+        count: usize,
+        w: &mut Window,
+        cx: &App,
+    ) -> Div {
+        let clock = &self.message_clock;
+        let now = clock.now();
+        let elapsed = w.with_global_id(("bot-badge-cycle", key).into(), |id, w| {
+            w.with_element_state(id, |start: Option<Option<Instant>>, _| {
+                let start = (count > 0).then(|| start.flatten().unwrap_or(now));
+                (start.map(|at| now.saturating_duration_since(at)), start)
+            })
+        });
+        let (alpha, wake) = elapsed.map_or((0., None), |elapsed| {
+            let phase = Duration::new(
+                elapsed.as_secs() % BADGE_CYCLE.as_secs(),
+                elapsed.subsec_nanos(),
+            );
+            let showing_count = phase >= BADGE_NORMAL;
+            let next = if showing_count {
+                BADGE_CYCLE
+            } else {
+                BADGE_NORMAL
+            };
+            let fade_elapsed = if showing_count {
+                phase - BADGE_NORMAL
+            } else if elapsed >= BADGE_CYCLE {
+                phase
+            } else {
+                BADGE_FADE
+            };
+            let progress = if !cx.reduce_motion() && fade_elapsed < BADGE_FADE {
+                w.request_animation_frame();
+                let t = fade_elapsed.as_secs_f32() / BADGE_FADE.as_secs_f32();
+                t * t * (3. - 2. * t)
+            } else {
+                1.
+            };
+            let alpha = if showing_count {
+                progress
+            } else {
+                1. - progress
+            };
+            (alpha, Some(next - phase))
+        });
+        let layer = || row().absolute().inset_0().justify_end();
+        row()
+            .relative()
+            .flex_none()
+            .w(px(36.))
+            .h(px(20.))
+            .when_some(wake, |slot, after| clock.wake_after(slot, after))
+            .when(alpha < 1., |slot| {
+                slot.child(
+                    layer()
+                        .opacity(1. - alpha)
+                        .child(activity.badge(key, w, cx)),
+                )
+            })
+            .when(alpha > 0., |slot| {
+                slot.child(
+                    layer()
+                        .opacity(alpha)
+                        .gap(px(4.))
+                        .text_size(px(13.))
+                        .text_color(rgb(crate::theme::colors(cx).text_secondary))
+                        .child(clock.spinner(13., cx))
+                        .child(count.to_string()),
+                )
+            })
     }
 
     pub(super) fn bot_tab(
@@ -143,7 +240,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Cx,
     ) -> AnyElement {
-        let activity = self.bot_activity(key, profile);
+        let activity = self.bot_activity(key, &self.assignment_activity(profile));
         avatar(profile, activity.mood, 16., w, cx)
     }
 
@@ -157,14 +254,14 @@ impl Desktop {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let c = crate::theme::colors(cx);
-        let activity = self.bot_activity(key, profile);
-        let badge = activity
-            .badge(key, w, cx)
-            .id(("bot-status", key))
-            .when(!activity.label.is_empty(), |r| {
-                r.tooltip(tooltip(activity.label.clone()))
-            });
+        let assignments = self.assignment_activity(profile);
+        let activity = self.bot_activity(key, &assignments);
         let icon = avatar(profile, activity.mood, 20., w, cx);
+        let label = activity.label.clone();
+        let badge = self
+            .bot_badge(key, activity, assignments.working, w, cx)
+            .id(("bot-status", key))
+            .when(!label.is_empty(), |r| r.tooltip(tooltip(label)));
         let line = row_view
             .pl(px(7.))
             .pr(px(10.))
