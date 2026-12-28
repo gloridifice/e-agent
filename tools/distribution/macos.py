@@ -176,7 +176,7 @@ def smoke(stage, tarball, dmg, pins, identity, build):
 
 
 def dmg_name(build):
-    return f'e-desktop-{build.label}-macos-arm64.dmg'
+    return f'e-desktop-{build.desktop_label}-macos-arm64.dmg'
 
 
 def packages(directory, build):
@@ -298,6 +298,7 @@ def main(args, build):
     out = target / 'macos-arm64' / build.folder
     out.mkdir(parents=True, exist_ok=True)
     with exclusive(target / 'macos.lock'), tempfile.TemporaryDirectory(dir=out) as tmp:
+        build = build.for_desktop_package()
         stage = Path(tmp)
         binaries = stage / 'binaries'
         binaries.mkdir()

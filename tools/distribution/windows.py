@@ -102,6 +102,7 @@ def package(args, build):
     dest = pack / release.TARGET / build.folder
     dest.mkdir(parents=True, exist_ok=True)
     with exclusive(pack / 'windows.lock'), tempfile.TemporaryDirectory(dir=pack) as tmp:
+        build = build.for_desktop_package()
         stage, out = Path(tmp) / 'app', Path(tmp) / 'dist'
         out.mkdir()
         voice.engines(stage)
@@ -111,7 +112,7 @@ def package(args, build):
         if not local:
             release.prepare(stage, out, build)
         archive_symbols(pack, profile, stage)
-        names = release.names(build.label)
+        names = release.names(build.desktop_label)
         product = 'gloridifice.e-desktop' + ('-preview' if build.variant == 'preview' else '')
         if setup:
             title = 'e Desktop Preview' if build.variant == 'preview' else 'e Desktop'

@@ -112,6 +112,10 @@ impl Desktop {
         } else {
             "Release"
         };
+        let build = crate::local_package_label().map_or_else(
+            || format!("{tag} · {channel}"),
+            |label| format!("{tag} · {label}"),
+        );
         let mut actions = row().flex_wrap().gap(px(8.));
         if enabled {
             actions = actions.child(
@@ -135,10 +139,7 @@ impl Desktop {
             .flex_none()
             .gap(px(14.))
             .child(section("e Desktop", cx))
-            .child(
-                setting_row(tr("当前构建", "Current build"))
-                    .child(secondary_label(format!("{tag} · {channel}"), cx)),
-            )
+            .child(setting_row(tr("当前构建", "Current build")).child(secondary_label(build, cx)))
             .child(
                 setting_row(tr("安装来源", "Installed via"))
                     .child(secondary_label(source_name(self.install_source), cx)),

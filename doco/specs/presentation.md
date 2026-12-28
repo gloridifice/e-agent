@@ -168,6 +168,8 @@ See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, 
 
 **Settings → Updates** shows the running Desktop build, its installation source and how to update it. Identify this copy, not a CLI or service found on `PATH`. Windows Setup and WinGet use the same installer and share one label. The portable bundle marker identifies the distribution, not the location of user data. Recommend Homebrew only when its Cask links to the running app. Show an unknown source when the evidence is insufficient.
 
+A locally packaged optimized Desktop build shows `Preview YY.MMDD.HHMM` or `Stable YY.MMDD.HHMM` as muted, non-interactive text in the custom title bar. Keep menus, window dragging and controls usable at narrow widths. **Current build** shows the same label after the product version, for example `v0.5.0 · Preview 26.1228.1235`. The timestamp is not part of the release identifier and is absent from other builds, including direct Cargo builds and rehearsals.
+
 **Check for updates** runs without blocking the interface. On installations with the [Windows updater](#windows-desktop-updates), Settings and the title bar share discovery, download or local copy, verification, retry and restart confirmation. Checking alone never transfers a package. Other installations only compare GitHub release metadata and direct the user to update through the original channel. Tagged Preview builds compare Preview releases; other builds compare stable versions. Demo and fixture sessions keep the check disabled and make no update requests.
 
 ### Windows Desktop updates

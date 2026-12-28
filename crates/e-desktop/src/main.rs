@@ -56,6 +56,26 @@ fn lan_enabled() -> bool {
     cfg!(any(debug_assertions, feature = "device-entry")) && e_runtime::lan::SUPPORTED
 }
 
+fn local_package_time() -> Option<&'static str> {
+    if cfg!(any(debug_assertions, feature = "update-rehearsal"))
+        || releases::PREVIEW_TAG.is_some()
+        || option_env!("E_DESKTOP_UPDATE_CHANNEL") != Some("disabled")
+    {
+        return None;
+    }
+    option_env!("E_DESKTOP_LOCAL_PACKAGE_TIME")
+}
+
+fn local_package_label() -> Option<String> {
+    let time = local_package_time()?;
+    let variant = if cfg!(feature = "preview") {
+        "Preview"
+    } else {
+        "Stable"
+    };
+    Some(format!("{variant} {time}"))
+}
+
 fn build_info() -> anyhow::Result<()> {
     let variant = if cfg!(debug_assertions) {
         "debug"
@@ -82,19 +102,20 @@ fn build_info() -> anyhow::Result<()> {
     let (update_trust, update_key) = update::trust_info()?;
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     let (update_trust, update_key) = (None::<&str>, None::<String>);
+    let mut info = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "variant": variant,
+        "capabilities": capabilities,
+        "channel": option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled"),
+        "previewTag": releases::PREVIEW_TAG,
+        "updateTrust": update_trust,
+        "updateKeySha256": update_key,
+    });
+    if let Some(time) = local_package_time() {
+        info["localPackageTime"] = time.into();
+    }
     let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(
-        &mut stdout,
-        &serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "variant": variant,
-            "capabilities": capabilities,
-            "channel": option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled"),
-            "previewTag": releases::PREVIEW_TAG,
-            "updateTrust": update_trust,
-            "updateKeySha256": update_key,
-        }),
-    )?;
+    serde_json::to_writer(&mut stdout, &info)?;
     writeln!(stdout)?;
     stdout.flush()?;
     Ok(())

@@ -387,15 +387,28 @@ impl Desktop {
                     .child(format!("{} · {tag}", tr("更新演练", "Update rehearsal"))),
             );
         }
-        let drag = chrome::title_drag_space();
+        let stamp = crate::local_package_label().map(|label| {
+            div()
+                .ml_auto()
+                .mr(px(8.))
+                .min_w_0()
+                .truncate()
+                .text_size(type_size(11.))
+                .text_color(rgb(colors.text_muted))
+                .child(label)
+        });
+        let drag = chrome::title_drag_space().when(stamp.is_some(), |drag| drag.min_w_0());
         #[cfg(target_os = "macos")]
         let drag = drag.child(
             component::TitleBar::new()
                 .h(px(TITLE_HEIGHT))
                 .pl_0()
                 .border_0()
-                .bg(transparent_black()),
+                .bg(transparent_black())
+                .children(stamp),
         );
+        #[cfg(not(target_os = "macos"))]
+        let drag = drag.when_some(stamp, |drag, stamp| drag.flex().items_center().child(stamp));
         bar = bar.children(self.voice_indicator(w, cx)).child(drag);
         #[cfg(target_os = "windows")]
         {

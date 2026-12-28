@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from distribution import release, signing, voice, windows
-from distribution.build import (ROOT, Build, digest, exclusive, helper_pins, preview_number,
+from distribution.build import (LOCAL_PACKAGE_TIME_ENV, ROOT, Build, digest, exclusive, helper_pins, preview_number,
                                 require, run, workspace_version)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -143,7 +143,7 @@ def main():
     vs = windows.toolchain()
     env = dict(os.environ, E_DESKTOP_UPDATE_CHANNEL='disabled', E_DESKTOP_REHEARSAL_PUBLIC_KEY=public,
                GITHUB_REPOSITORY='offline/update-rehearsal')
-    for name in ('E_DESKTOP_PUBLIC_KEY', 'E_DESKTOP_PREVIEW_TAG', 'EAGENT_CONFIG_DIR'):
+    for name in ('E_DESKTOP_PUBLIC_KEY', 'E_DESKTOP_PREVIEW_TAG', LOCAL_PACKAGE_TIME_ENV, 'EAGENT_CONFIG_DIR'):
         env.pop(name, None)
     out.parent.mkdir(parents=True, exist_ok=True)
     with exclusive(target / '.e-update-rehearsal.lock'), tempfile.TemporaryDirectory(prefix='e-rehearsal-', dir=out.parent) as tmp:

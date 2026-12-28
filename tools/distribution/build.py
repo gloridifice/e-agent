@@ -9,13 +9,14 @@ import subprocess
 import sys
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINES = ('whisper', 'sensevoice')
 CLIENTS = ('e', 'e-server', 'e-desktop')
+LOCAL_PACKAGE_TIME_ENV = 'E_DESKTOP_LOCAL_PACKAGE_TIME'
 PREVIEW = r'preview-([0-9]{8})\.([1-9][0-9]{0,3})'
 
 
@@ -69,6 +70,7 @@ class Build:
     variant: str
     mode: str
     tag: str = ''
+    local_package_time: str | None = None
 
     @classmethod
     def select(cls, mode, variant=None):
@@ -102,6 +104,15 @@ class Build:
             return self.preview_tag
         return self.version if self.variant == 'release' else f'{self.version}-{self.variant}'
 
+    def for_desktop_package(self):
+        if self.mode == 'local' and self.variant in ('preview', 'release') and self.local_package_time is None:
+            return replace(self, local_package_time=datetime.now().strftime('%y.%m%d.%H%M'))
+        return self
+
+    @property
+    def desktop_label(self):
+        return f'{self.label}-{self.local_package_time}' if self.local_package_time else self.label
+
     @property
     def folder(self):
         return self.variant if self.mode == 'local' else 'ci-' + self.mode
@@ -128,6 +139,8 @@ class Build:
         expected = {'version': version, 'variant': self.variant, 'channel': self.channel,
                     'capabilities': capabilities, 'previewTag': self.preview_tag,
                     'updateTrust': trust, 'updateKeySha256': fingerprint}
+        if self.local_package_time:
+            expected['localPackageTime'] = self.local_package_time
         actual = json.loads(subprocess.check_output([exe.resolve(), '--build-info'], timeout=15))
         require(actual == expected, f'Expected Desktop {self.variant} {version} {expected}, got {actual!r}')
 
@@ -161,6 +174,7 @@ def helper_pins(directory, suffix=''):
 
 def build_clients(binaries, pins, build, cargo_target):
     env = dict(os.environ, **pins, E_DESKTOP_UPDATE_CHANNEL=build.channel)
+    env.pop(LOCAL_PACKAGE_TIME_ENV, None)
     for key in ('E_DESKTOP_PREVIEW_TAG', 'E_DESKTOP_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_TAG'):
         env.pop(key, None)
     if sys.platform == 'win32' and build.channel != 'disabled':
@@ -176,6 +190,8 @@ def build_clients(binaries, pins, build, cargo_target):
     run(*flags, '-p', 'e-agent', '--bin', 'e-server', env=env)
     if build.variant == 'preview':
         flags += ['--features', 'e-desktop/preview']
+    if build.local_package_time:
+        env = dict(env, **{LOCAL_PACKAGE_TIME_ENV: build.local_package_time})
     run(*flags, '-p', 'e-agent', '--bin', 'e', '-p', 'e-desktop', '--bin', 'e-desktop', env=env)
     profile = cargo_target / ('debug' if build.variant == 'debug' else 'release')
     for name in CLIENTS:

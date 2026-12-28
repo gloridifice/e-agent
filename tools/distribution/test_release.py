@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -18,7 +19,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from . import publish, release, signing
+from . import macos, publish, release, signing
 from .build import Build, key_fingerprint, preview_number, workspace_version
 
 
@@ -28,6 +29,31 @@ def test_anchor():
 
 
 class ReleaseContract(unittest.TestCase):
+    def test_local_desktop_artifacts_share_one_stamp_without_changing_release_labels(self):
+        tag = 'preview-20261228.1'
+        for mode, variant, release_tag, label, stamp in (
+            ('local', 'preview', '', '0.5.0-preview', '26.1228.1235'),
+            ('local', 'release', '', '0.5.0', '26.1228.1235'),
+            ('local', 'debug', '', '0.5.0-debug', None),
+            ('manual', 'release', '', '0.5.0', None),
+            ('stable', 'release', 'v0.5.0', '0.5.0', None),
+            ('preview', 'preview', tag, tag, None),
+            ('rehearsal', 'preview', tag, tag, None),
+        ):
+            with self.subTest(mode=mode, variant=variant), patch(f'{Build.__module__}.datetime', wraps=datetime) as clock:
+                clock.now.side_effect = [datetime(2026, 12, 28, 12, 35), datetime(2026, 12, 28, 12, 36)]
+                build = Build('0.5.0', variant, mode, release_tag).for_desktop_package()
+                names = release.names(build.desktop_label)
+                tarball, dmg = macos.packages(Path('.'), build)
+                desktop = label + ('-26.1228.1235' if stamp else '')
+                self.assertEqual(names['setup'], f'e-desktop-{desktop}-windows-x64-setup.exe')
+                self.assertEqual(names['portable'], f'e-desktop-{desktop}-windows-x64-portable.zip')
+                self.assertEqual(dmg.name, f'e-desktop-{desktop}-macos-arm64.dmg')
+                self.assertEqual(tarball.name, f'TUIONLY_e-tui-{label}-macos-arm64.tar.gz')
+                self.assertEqual(build.local_package_time, stamp)
+                self.assertEqual(build.label, label)
+                self.assertEqual(clock.now.call_count, int(stamp is not None))
+
     def test_server_fingerprint_tracks_native_source_but_not_non_server_source(self):
         version = workspace_version()
         build = Build(version, 'release', 'stable', 'v' + version)
