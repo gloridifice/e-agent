@@ -267,7 +267,7 @@ Push the candidate to a `release/*` branch to run the release build matrix witho
 
 #### Preview publication
 
-Automatic Preview publishes only when there is no published Preview yet or the formal release commit strictly descends from the highest-numbered published Preview. It compares against the commit behind that Preview's Git tag, not the release's target hint. Matching, older and diverged commits are skipped with a reason. To publish from the protected development branch without that ancestry requirement, select `dev/main` in **Actions → Publish Preview → Run workflow**, or run `gh workflow run preview.yml --ref dev/main`.
+Automatic Preview publishes only when there is no published Preview yet or the formal release commit strictly descends from the highest-numbered published Preview. It compares against the commit behind that Preview's Git tag, not the release's target hint. Matching, older and diverged commits are skipped with a reason. To publish manually without that ancestry requirement, select the protected `master` branch in **Actions → Publish Preview → Run workflow**, or run `gh workflow run preview.yml --ref master`. No other branch can publish a manual Preview.
 
 Both sources must match or advance the workspace version in the current Preview's signed Windows `preview.json`. A higher Preview number alone is not enough for Windows clients to upgrade. Automatic Preview skips a known downgrade with a reason; a manual downgrade fails. An unavailable or unverifiable baseline stops either source rather than being treated as a first release.
 
@@ -275,9 +275,9 @@ Both sources share one Preview queue and build Windows x64 and Apple Silicon fro
 
 Before enabling Preview:
 
-1. Protect `dev/main` and restrict creation of stable release tags to trusted maintainers or release automation. Protect release tags against modification and deletion. The workflow's ref check does not replace repository rules.
-2. In `preview-signing`, select only the `dev/main` **branch** and stable-tag pattern (for example `v*.*.*`) as a **tag** rule. Require reviewer approval. Use a separate Ed25519 pair as below: repository variable `PREVIEW_UPDATE_PUBLIC_KEY` and environment secret `PREVIEW_UPDATE_PRIVATE_KEY`. Never put the private key in repository secrets. Keep `release-signing` restricted to stable tags; do not allow `dev/main` there. Allow the publishing workflow's `GITHUB_TOKEN` to create `preview-*` tags; do not put Preview tags under the Stable tag creation rule.
-3. Land the workflow and packager together on the default branch and sync that revision into `dev/main` before dispatching. Create new stable tags only from commits containing the new workflow. Let old Preview runs finish or cancel them before rollout; do not rerun the old publisher afterwards.
+1. Protect `master` and restrict creation of stable release tags to trusted maintainers or release automation. Protect release tags against modification and deletion. The workflow's ref check does not replace repository rules.
+2. In `preview-signing`, select only the `master` **branch** and stable-tag pattern (for example `v*.*.*`) as a **tag** rule. Remove any former `dev/main` allowance, including from `macos-preview-signing` if configured. Require reviewer approval. Use a separate Ed25519 pair as below: repository variable `PREVIEW_UPDATE_PUBLIC_KEY` and environment secret `PREVIEW_UPDATE_PRIVATE_KEY`. Never put the private key in repository secrets. Keep `release-signing` restricted to stable tags with no branch allowance. Allow the publishing workflow's `GITHUB_TOKEN` to create `preview-*` tags; do not put Preview tags under the Stable tag creation rule.
+3. Land the workflow and packager together on the default `master` branch before dispatching. Create new stable tags only from commits containing the new workflow. Let old Preview runs finish or cancel them before rollout; do not rerun the old publisher afterwards.
 
 #### OS signing
 

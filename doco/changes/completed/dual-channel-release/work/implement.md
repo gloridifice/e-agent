@@ -2,11 +2,11 @@
 
 ## Baseline and goals
 
-`preview.yml` currently dispatches only from the Preview development branch and calls the shared `release.yml`. The Python packager controls source qualification, numbering and draft verification. Windows already publishes independent update manifests; optional macOS Developer ID signing currently shares an environment with Stable. The package-manager workflow listens to `Release`, not `Publish Preview`.
+Before this change, `preview.yml` dispatched only from dev/main and called the shared `release.yml`. The Python packager controls source qualification, numbering and draft verification. Windows already publishes independent update manifests; optional macOS Developer ID signing currently shares an environment with Stable. The package-manager workflow listens to `Release`, not `Publish Preview`.
 
 ## Overall approach
 
-Put Preview admission and allocation before the shared build matrix. Both Preview sources use one queue in `preview.yml`; neither needs the Stable run.
+Put Preview admission and allocation before the shared build matrix. Admit a manual dispatch only on protected `master`, and admit automatic runs only on protected stable workspace tag creation. Both Preview sources use one queue in `preview.yml`; neither needs the Stable run.
 
 ## APIs and data model
 

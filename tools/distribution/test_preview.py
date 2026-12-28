@@ -21,7 +21,7 @@ class PreviewPlan(unittest.TestCase):
 
         def release(tag, *, draft=False, prerelease=True):
             # The release target hint is deliberately not the Git tag's commit.
-            return {'tag_name': tag, 'draft': draft, 'prerelease': prerelease, 'target_commitish': 'dev/main'}
+            return {'tag_name': tag, 'draft': draft, 'prerelease': prerelease, 'target_commitish': 'master'}
 
         catalog = [[release('preview-20261219.9'), release('preview-20261219.11', draft=True)],
                    [release(latest), release('preview-20261219.8', prerelease=False),
@@ -109,7 +109,7 @@ class PreviewPlan(unittest.TestCase):
                                  GITHUB_REPOSITORY='test/repository', GITHUB_OUTPUT=str(result),
                                  PREVIEW_UPDATE_PUBLIC_KEY=(root / 'test-public-key.txt').read_text(),
                                  GITHUB_EVENT_NAME='workflow_dispatch' if manual else 'push',
-                                 GITHUB_REF='refs/heads/dev/main' if manual else f'refs/tags/v{version}')):
+                                 GITHUB_REF='refs/heads/master' if manual else f'refs/tags/v{version}')):
                     if isinstance(expected, type):
                         with self.assertRaises(expected) as failure:
                             publish.preview_tag()

@@ -61,8 +61,8 @@ def preview_linked(version):
     event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
     linked = event == 'push' and ref == f'refs/tags/v{version}'
     require(os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GITHUB_REF_PROTECTED') == 'true' and
-            (linked or (event == 'workflow_dispatch' and ref == 'refs/heads/dev/main')),
-            'Preview requires dispatch from protected dev/main or a protected stable workspace tag push')
+            (linked or (event == 'workflow_dispatch' and ref == 'refs/heads/master')),
+            'Preview requires dispatch from protected master or a protected stable workspace tag push')
     return linked
 
 

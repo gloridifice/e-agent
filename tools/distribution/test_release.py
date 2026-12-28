@@ -226,15 +226,15 @@ class ReleaseContract(unittest.TestCase):
         version = workspace_version()
         tag = 'preview-20261219.1'
         stable = f'refs/tags/v{version}'
-        dev = 'refs/heads/dev/main'
+        master = 'refs/heads/master'
         for event, ref, protected, allowed in (
-            ('workflow_dispatch', dev, 'true', True),
+            ('workflow_dispatch', master, 'true', True),
             ('push', stable, 'true', True),
-            ('push', dev, 'true', False),
+            ('push', master, 'true', False),
             ('workflow_dispatch', stable, 'true', False),
-            ('workflow_dispatch', 'refs/heads/master', 'true', False),
-            ('workflow_dispatch', 'refs/heads/Dev/Main', 'true', False),
-            ('workflow_dispatch', dev, 'false', False),
+            ('workflow_dispatch', 'refs/heads/dev/main', 'true', False),
+            ('workflow_dispatch', 'refs/heads/Master', 'true', False),
+            ('workflow_dispatch', master, 'false', False),
             ('push', stable, 'false', False),
             ('push', 'refs/tags/v99.0.0', 'true', False),
             ('push', stable + '-rc.1', 'true', False),
@@ -372,7 +372,7 @@ class ReleaseContract(unittest.TestCase):
                 baseline_version = '0.6.0'
                 publish.distribution('publish', out, build)
                 self.assertIn('workspace version 0.5.1 is lower than preview-20261219.1 (0.6.0)', log.getvalue())
-                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/dev/main'):
+                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/master'):
                     with self.assertRaisesRegex(ValueError, 'Refusing manual Preview downgrade'):
                         publish.distribution('publish', out, build)
                 self.assertEqual(calls, [])
@@ -396,6 +396,6 @@ class ReleaseContract(unittest.TestCase):
                 responses['releases?per_page=100'][0]['tag_name'] = build.tag
                 responses[f'git/ref/tags/{build.tag}'] = {'object': {'type': 'commit', 'sha': source}}
                 publish.distribution('publish', out, build)
-                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/dev/main'):
+                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/master'):
                     publish.distribution('publish', out, build)
                 self.assertEqual(calls, [])

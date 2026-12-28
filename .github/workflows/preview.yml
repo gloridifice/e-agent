@@ -16,7 +16,7 @@ jobs:
   plan:
     if: >-
       github.ref_protected &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev/main') ||
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
        (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created))
     runs-on: ubuntu-24.04
     outputs:

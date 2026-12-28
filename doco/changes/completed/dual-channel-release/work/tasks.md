@@ -13,6 +13,10 @@
   Dependencies: 1.2
   Acceptance: The two sources accept equal or greater signed Windows manifest versions and prevent lower versions before allocation and before drafting. Both qualification uploads accept replacement only when requested by Preview.
 
+- [x] 1.5 Move manual Preview dispatch to protected master only.
+  Dependencies: 1.4
+  Acceptance: The workflow and shared package/signing check admit protected master and deny the former source; protected version tags still start automatic Preview.
+
 ## Verification
 
 - Python distribution suite: 12 tests passed. The new source-admission regression rejected a valid linked source on the baseline, as expected.
@@ -20,3 +24,4 @@
 - Actionlint passed for seven affected and dependent workflows with only its known false positive on the documented `concurrency.queue` key filtered. A local dry run evaluated real workflow expressions with synthetic events and checked routing, signing environments and stable package-channel isolation.
 - Initial read-only GitHub API checks returned a valid first-Preview tag plan and a known `ahead` comparison. Hosted builds, signing, settings changes and publishing were not run.
 - Version-floor follow-up: the allocation and publication regressions failed on the previous review commit and pass in the 12-test distribution suite. The local workflow dry run confirmed that both qualification uploads replace artifacts on Preview reruns only. No remote operations were used for the follow-up.
+- Protected-master cutover: the old implementation admitted the former branch and denied master in the updated regression. The 12-test suite, workflow expression dry run, workflow lint and direct packager source checks passed after the change.
