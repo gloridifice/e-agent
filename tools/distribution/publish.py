@@ -7,20 +7,76 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import cli, macos, release, signing
-from .build import PREVIEW, Build, digest, output, require, run
+from .build import digest, output, preview_linked, preview_number, require, run, workspace_version
+
+
+def github(path, *, paged=False):
+    endpoint = f'repos/{os.environ["GITHUB_REPOSITORY"]}/{path}'
+    data = json.loads(output('gh', 'api', endpoint, *(['--paginate', '--slurp'] if paged else [])))
+    if paged:
+        require(isinstance(data, list) and data and all(isinstance(page, list) for page in data),
+                f'Invalid paginated GitHub response for {path}')
+        return [item for page in data for item in page]
+    return data
+
+
+def newest_preview(tags):
+    newest = (0, '')
+    for tag in tags:
+        try:
+            newest = max(newest, (preview_number(tag), tag))
+        except ValueError:
+            continue  # Ignore names the Preview client cannot discover.
+    return newest[1]
+
+
+def preview_state():
+    releases = github('releases?per_page=100', paged=True)
+    require(all(isinstance(r['prerelease'], bool) and isinstance(r['draft'], bool) for r in releases),
+            'Invalid GitHub release state')
+    current = newest_preview(r['tag_name'] for r in releases if r['prerelease'] and not r['draft'])
+    refs = github('git/matching-refs/tags/preview-', paged=True)
+    allocated = newest_preview([r['tag_name'] for r in releases] +
+                               [r['ref'].removeprefix('refs/tags/') for r in refs])
+    return current, allocated
+
+
+def tag_commit(tag):
+    obj = github(f'git/ref/tags/{tag}')['object']
+    seen = set()
+    while True:
+        sha = obj['sha']
+        require(re.fullmatch(r'[0-9a-f]{40}', sha) and sha not in seen, 'Invalid Preview tag target')
+        if obj['type'] == 'commit':
+            return sha
+        require(obj['type'] == 'tag', 'Preview tag does not point to a commit')
+        seen.add(sha)
+        obj = github(f'git/tags/{sha}')['object']
+
+
+def preview_advances(current, source):
+    previous = tag_commit(current)
+    status = 'identical' if previous == source else github(f'compare/{previous}...{source}?per_page=1')['status']
+    require(status in ('identical', 'ahead', 'behind', 'diverged'), 'Unknown GitHub commit comparison status')
+    if status == 'ahead':
+        return True
+    print(f'::notice::Skip automatic Preview: source is {status} relative to {current} ({previous}).')
+    return False
 
 
 def preview_tag():
+    linked = preview_linked(workspace_version())
+    current, allocated = preview_state()
+    if linked and current and not preview_advances(current, output('git', 'rev-parse', 'HEAD')):
+        return
     date = datetime.now(UTC).strftime('%Y%m%d')
-    prefix = f'preview-{date}.'
-    refs = output('gh', 'api', '--paginate', f'repos/{{owner}}/{{repo}}/git/matching-refs/tags/{prefix}',
-                  '--jq', '.[].ref').splitlines()
-    tags = [ref.removeprefix('refs/tags/') for ref in refs]
-    sequence = max((int(m[2]) for tag in tags if (m := re.fullmatch(PREVIEW, tag))), default=0) + 1
-    os.environ['RELEASE_TAG'] = prefix + str(sequence)
-    build = Build.select('preview')
+    last = preview_number(allocated) if allocated else 0
+    require(last // 10000 <= int(date), f'Preview tag {allocated} is later than today in UTC')
+    sequence = last % 10000 + 1 if last // 10000 == int(date) else 1
+    tag = f'preview-{date}.{sequence}'
+    preview_number(tag)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
-        print(f'tag={build.tag}', file=stream)
+        print(f'tag={tag}', file=stream)
 
 
 def checksums(folder):
@@ -42,7 +98,7 @@ def manifest_paths(folder, build, prepare):
     return [windows, mac]
 
 
-def write_notes(notes, build):
+def write_notes(notes, build, source):
     changelog = '' if build.preview_tag else notes.read_text('utf-8')
     base = f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/download/{build.tag}'
     windows = release.names(build.label)
@@ -66,7 +122,7 @@ def write_notes(notes, build):
             if changes := changes.strip('\n'):
                 stream.write('\n\n<details>\n<summary>View full changelog</summary>\n\n'
                              f'{changes}\n\n</details>')
-        stream.write(f'\n\nSource: `{os.environ["GITHUB_SHA"]}`\n')
+        stream.write(f'\n\nSource: `{source}`\n')
 
 
 def distribution(phase, folder, build):
@@ -92,13 +148,29 @@ def distribution(phase, folder, build):
             f'Unexpected release files: {actual ^ expected}')
     if phase == 'verify':
         return
-    checksums(folder)
-    notes = Path('RELEASE_NOTES.md')
-    write_notes(notes, build)
     args = ['--verify-tag', '--title', build.tag]
     if build.preview_tag:
-        args = ['--target', os.environ['GITHUB_SHA'], '--prerelease', '--latest=false', '--generate-notes',
+        source = output('git', 'rev-parse', 'HEAD')
+        linked = preview_linked(build.version)
+        current, allocated = preview_state()
+        if linked and current and not preview_advances(current, source):
+            return
+        if not linked and current == build.tag and tag_commit(current) == source:
+            print(f'::notice::Preview {current} is already published for {source}.')
+            return
+        require(not allocated or preview_number(build.tag) > preview_number(allocated),
+                f'Preview tag {build.tag} is no longer available after {allocated}; inspect drafts and rerun the entire workflow')
+        args = ['--verify-tag', '--prerelease', '--latest=false', '--generate-notes',
                 '--title', 'e Desktop Preview ' + build.tag.removeprefix('preview-')]
+    else:
+        source = os.environ['GITHUB_SHA']
+    checksums(folder)
+    notes = Path('RELEASE_NOTES.md')
+    write_notes(notes, build, source)
+    if build.preview_tag:
+        # Claim the number atomically and bind it to the built SHA before drafting the release.
+        run('gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/git/refs', '--method', 'POST',
+            '-f', f'ref=refs/tags/{build.tag}', '-f', f'sha={source}', '--silent')
     run('gh', 'release', 'create', build.tag, *sorted(folder.iterdir()), '--draft', '--notes-file', notes, *args)
     with tempfile.TemporaryDirectory() as tmp:
         run('gh', 'release', 'download', build.tag, '--dir', tmp)

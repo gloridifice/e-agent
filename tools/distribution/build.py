@@ -56,6 +56,16 @@ def workspace_version():
     return version
 
 
+def preview_linked(version):
+    """Validate the source and distinguish a linked tag push from a manual dispatch."""
+    event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
+    linked = event == 'push' and ref == f'refs/tags/v{version}'
+    require(os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GITHUB_REF_PROTECTED') == 'true' and
+            (linked or (event == 'workflow_dispatch' and ref == 'refs/heads/dev/main')),
+            'Preview requires dispatch from protected dev/main or a protected stable workspace tag push')
+    return linked
+
+
 def preview_number(tag):
     match = re.fullmatch(PREVIEW, tag)
     require(match, 'Invalid Preview tag')
@@ -81,12 +91,12 @@ class Build:
         if mode == 'manual':
             return cls(version, 'release', mode)
         tag = os.environ['RELEASE_TAG']
-        event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
         if mode == 'stable':
+            event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
             require(event == 'push' and tag == 'v' + version and ref == 'refs/tags/' + tag, 'Expected stable workspace tag push')
             return cls(version, 'release', mode, tag)
-        require(mode == 'preview' and event == 'workflow_dispatch' and ref == 'refs/heads/dev/main',
-                'Preview publication requires manual dispatch from dev/main')
+        require(mode == 'preview', 'Unknown publication mode')
+        preview_linked(version)
         preview_number(tag)
         return cls(version, 'preview', mode, tag)
 

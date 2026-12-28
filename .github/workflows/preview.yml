@@ -1,16 +1,44 @@
 name: Publish Preview
 
 on:
+  push:
+    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: preview-publication
+  queue: max
+
 jobs:
+  plan:
+    if: >-
+      github.ref_protected &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created))
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Preview eligibility and allocate a tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I tools/package.py preview-tag
+
   preview:
-    if: github.ref == 'refs/heads/dev/main'
+    needs: plan
+    if: needs.plan.outputs.tag != ''
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      preview: true
+      preview_tag: ${{ needs.plan.outputs.tag }}
