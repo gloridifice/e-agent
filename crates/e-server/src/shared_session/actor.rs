@@ -429,7 +429,7 @@ pub(super) async fn run(
                             .await?;
                     }
                     actor
-                        .submit_ordinary(0, None, prompt, route, PromptDelivery::AfterTurn)
+                        .submit_ordinary(None, prompt, route, PromptDelivery::AfterTurn)
                         .await?;
                     Ok::<_, anyhow::Error>(())
                 }
@@ -930,7 +930,6 @@ impl Actor {
             self.operations.controller_changed();
             self.invalidate_private("Controller changed");
             self.invalidate_answer(false);
-            self.scheduler.take_recovery();
             if self.subscriptions.owner().is_none() {
                 self.preserve_assignment_view(view);
             }
@@ -1144,9 +1143,6 @@ impl Actor {
             ServerMessage::WorkspaceTrustRequired { .. } => {
                 crate::acceptance::voxel("decision", "cursor_trust")
             }
-            ServerMessage::RecoveryRequired { .. } => {
-                crate::acceptance::voxel("decision", "recovery")
-            }
             ServerMessage::WithdrawalRequired { .. } => {
                 crate::acceptance::voxel("decision", "withdrawal")
             }
@@ -1235,14 +1231,6 @@ impl Actor {
                     );
                     if !matches!(
                         action,
-                        Action::ConfirmRecovery { .. }
-                            | Action::Btw { .. }
-                            | Action::DiscardCallback { .. }
-                    ) {
-                        self.scheduler.take_recovery();
-                    }
-                    if !matches!(
-                        action,
                         Action::Submit { .. }
                             | Action::SubmitRecord { .. }
                             | Action::EditQueuedPrompt { .. }
@@ -1294,15 +1282,13 @@ impl Actor {
                                 self.submit_files(files?, (client, generation), route, delivery)
                                     .await?;
                             } else {
-                                private_reply = self
-                                    .submit_ordinary(
-                                        id,
-                                        Some((client, generation)),
-                                        text,
-                                        route,
-                                        delivery,
-                                    )
-                                    .await?;
+                                self.submit_ordinary(
+                                    Some((client, generation)),
+                                    text,
+                                    route,
+                                    delivery,
+                                )
+                                .await?;
                             }
                             Ok(())
                         }
@@ -1312,10 +1298,6 @@ impl Actor {
                             answers,
                         } if self.matches_follow_up(&session_id, &request_id) => {
                             self.answer_follow_up((client, generation), answers).await
-                        }
-                        Action::ConfirmRecovery { request, proceed } => {
-                            self.confirm_recovery(request, proceed, (client, generation))
-                                .await
                         }
                         Action::DecideWorkspaceTrust { key, trust } => {
                             self.decide_workspace_trust((client, generation), key, trust)
@@ -1697,7 +1679,6 @@ impl Actor {
             | Action::Mcp { .. }
             | Action::Submit { .. }
             | Action::SubmitRecord { .. }
-            | Action::ConfirmRecovery { .. }
             | Action::DecideWorkspaceTrust { .. }
             | Action::EditQueuedPrompt { .. }
             | Action::RemoveQueuedPrompt { .. }
@@ -2011,9 +1992,12 @@ impl Actor {
             lease.unsettled(None).await?.is_empty(),
             "Unsettled input; inspect history pending and do not replay uncertain work"
         );
-        if route.backend == BackendId::Dsh {
+        if route.backend == BackendId::Dsh && lease.has_unsettled_tasks().await? {
             ensure!(
-                !lease.has_unsettled_tasks().await?,
+                self.scheduler.controller_send_at_head()
+                    && !self.tasks.has_callback_work()
+                    && !self.tasks.delivering()
+                    && !self.tasks.coordinator.has_live_children(),
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
@@ -2809,7 +2793,6 @@ impl Actor {
         }
         self.native_compaction = None;
         self.finish_start(Some(error));
-        self.scheduler.take_recovery();
         if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
             if self.backend == BackendId::Dsh
                 && !lease

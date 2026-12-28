@@ -33,7 +33,6 @@ pub(super) struct Decisions {
     question: Option<(QuestionTarget, Vec<Question>)>,
     shown_question: Option<(QuestionTarget, QuestionPrompt)>,
     children: Vec<ChildDecision>,
-    recovery: Option<(u64, String)>,
     workspace_trust: Option<WorkspaceTrustReview>,
     nonce: u64,
     shown: Option<u64>,
@@ -79,25 +78,10 @@ impl Decisions {
     }
 
     pub fn control_changed(&mut self) {
-        self.recovery = None;
         self.workspace_trust = None;
         self.shown_question = None;
         self.changed = true;
         self.questions_changed = true;
-    }
-
-    pub fn recovery(&mut self, id: u64, text: &str) {
-        self.recovery = Some((
-            id,
-            format!(
-                "{}\n\n{text}",
-                tr(
-                    "先前的输入可能已经执行，结果未知，不会重试。是否新建原生会话并继续处理队列和以下消息？",
-                    "The previous input may have run. Its outcome is unknown and it won't be retried. Start a new native session and continue with the queue and the message below?"
-                )
-            ),
-        ));
-        self.changed = true;
     }
 
     pub fn workspace_trust(&mut self, review: WorkspaceTrustReview) {
@@ -238,8 +222,7 @@ impl Decisions {
     }
 
     pub fn blocked(&self) -> bool {
-        self.recovery.is_some()
-            || self.workspace_trust.is_some()
+        self.workspace_trust.is_some()
             || self.approval.is_some()
             || self.question.is_some()
             || !self.children.is_empty()
@@ -355,8 +338,6 @@ impl Decisions {
             DecisionReview::WorkspaceTrust {
                 workspace: review.workspace.clone(),
             }
-        } else if let Some((_, text)) = &self.recovery {
-            DecisionReview::Recovery(text.as_str().into())
         } else if let Some(approval) = &self.approval {
             DecisionReview::Standard(approval.text.clone())
         } else {
@@ -381,9 +362,6 @@ impl Decisions {
 
     pub fn sent(&mut self) {
         self.shown = None;
-        if self.recovery.take().is_some() {
-            self.changed = true;
-        }
     }
 
     pub fn answer(&self, nonce: u64, allow: bool) -> Option<Action> {
@@ -399,11 +377,6 @@ impl Decisions {
             Action::DecideWorkspaceTrust {
                 key: review.key,
                 trust: allow,
-            }
-        } else if let Some((request, _)) = &self.recovery {
-            Action::ConfirmRecovery {
-                request: *request,
-                proceed: allow,
             }
         } else if let Some(approval) = &self.approval {
             if let Some(session_id) = &approval.confirmation_session {

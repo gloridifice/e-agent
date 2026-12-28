@@ -218,10 +218,6 @@ pub enum Action {
         route: Route,
         delivery: PromptDelivery,
     },
-    ConfirmRecovery {
-        request: u64,
-        proceed: bool,
-    },
     DecideWorkspaceTrust {
         key: WorkspaceTrustKey,
         trust: bool,
@@ -424,7 +420,8 @@ pub struct SwitchNotice {
 pub use crate::prompt_queue::SubmissionPhase;
 
 /// Service-owned state, not a native permission review or a delivery receipt.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RecoveryState {
     #[default]
     Ready,
@@ -436,12 +433,11 @@ pub enum RecoveryState {
 impl RecoveryState {
     pub const KEY: &'static str = "e.session-recovery";
     pub const FRESH_SEND_NOTICE: &'static str = "Send a new message to continue with this history in a fresh native session. Queued work is paused.";
-    pub const CONTINUED_NOTICE: &'static str = "Continuing with a fresh native session. Previous work was not retried; its outcome remains unknown.";
     const FRESH_SEND: &'static str = "Send a new message to continue with this history.";
     const NEEDS_END: &'static str = "Native work has not settled.";
     const CLEANUP_UNCONFIRMED: &'static str = "Previous work could not be verified as stopped.";
 
-    pub fn blocks_send(self) -> bool {
+    pub fn blocks_update_restart(self) -> bool {
         matches!(self, Self::NeedsEnd | Self::CleanupUnconfirmed)
     }
 
@@ -590,9 +586,6 @@ pub enum ServerMessage {
         conversation: String,
         editor: Option<String>,
         continuation: BranchContinuation,
-    },
-    RecoveryRequired {
-        id: u64,
     },
     WithdrawalRequired {
         id: u64,

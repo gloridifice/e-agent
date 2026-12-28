@@ -36,7 +36,7 @@ async fn deliver(
 }
 
 #[tokio::test]
-async fn takeover_precedes_its_reply_and_recovery_cannot_cross_owners() -> io::Result<()> {
+async fn takeover_precedes_its_reply_and_only_controller_can_submit() -> io::Result<()> {
     let (mut client, mut peer) = session().await?;
     let takeover = client.request(Intent::TakeControl).await.unwrap();
     assert!(matches!(
@@ -85,20 +85,14 @@ async fn takeover_precedes_its_reply_and_recovery_cannot_cross_owners() -> io::R
         deliver(
             &mut client,
             &mut peer,
-            ServerMessage::RecoveryRequired { id: 2 }
+            ServerMessage::Reply { id: 2, error: None }
         )
         .await?,
-        Some(submitted.clone())
+        Some(submitted)
     );
     deliver(&mut client, &mut peer, transfer(2, false)).await?;
-    deliver(&mut client, &mut peer, transfer(3, true)).await?;
     assert!(matches!(
-        client
-            .request(Intent::Confirm {
-                original: submitted,
-                proceed: true
-            })
-            .await,
+        client.request(submit()).await,
         Err(SendError::Unsent(_))
     ));
     client.detach().await?;
@@ -181,7 +175,7 @@ async fn workspace_trust_intent_requires_the_current_private_review() -> io::Res
 }
 
 #[tokio::test]
-async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::Result<()> {
+async fn reused_wire_id_cannot_release_a_new_owners_request() -> io::Result<()> {
     let (mut first, mut old) = session().await?;
     let original = first.request(submit()).await.unwrap();
     assert!(matches!(
@@ -198,47 +192,14 @@ async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::
         peer.recv().await?,
         Some(ClientMessage::Act { id: 1, .. })
     ));
-    deliver(
-        &mut client,
-        &mut peer,
-        ServerMessage::RecoveryRequired { id: 1 },
-    )
-    .await?;
-    assert!(matches!(
-        client
-            .request(Intent::Confirm {
-                original: original.clone(),
-                proceed: true
-            })
-            .await,
-        Err(SendError::Unsent(_))
-    ));
-    let confirm = client
-        .request(Intent::Confirm {
-            original: current,
-            proceed: true,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        peer.recv().await?,
-        Some(ClientMessage::Act {
-            id: 2,
-            action: Action::ConfirmRecovery {
-                request: 1,
-                proceed: true
-            },
-            ..
-        })
-    ));
     assert_eq!(
         deliver(
             &mut client,
             &mut peer,
-            ServerMessage::Reply { id: 2, error: None }
+            ServerMessage::Reply { id: 1, error: None }
         )
         .await?,
-        Some(confirm)
+        Some(current)
     );
     let hold = client
         .request(Intent::Act(Action::AcquireLocalShell))
@@ -246,12 +207,12 @@ async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::
         .unwrap();
     assert!(matches!(
         peer.recv().await?,
-        Some(ClientMessage::Act { id: 3, .. })
+        Some(ClientMessage::Act { id: 2, .. })
     ));
     deliver(
         &mut client,
         &mut peer,
-        ServerMessage::Reply { id: 3, error: None },
+        ServerMessage::Reply { id: 2, error: None },
     )
     .await?;
     assert!(client.release_shell(&original).await.is_err());
@@ -260,7 +221,7 @@ async fn reused_wire_id_cannot_confirm_or_release_a_new_owners_request() -> io::
         peer.recv().await?,
         Some(ClientMessage::ReleaseLocalShell {
             generation: 7,
-            hold: 3
+            hold: 2
         })
     ));
     assert!(client.release_shell(&hold).await.is_err());

@@ -206,7 +206,7 @@ impl Desktop {
         }
         if self.chats.iter().any(|(&key, chat)| {
             chat.busy()
-                || chat.session.recovery.blocks_send()
+                || chat.session.recovery.blocks_update_restart()
                 || chat.session.stopping
                 || chat.session.compacting
                 || matches!(chat.session.takeover, Takeover::Pending)

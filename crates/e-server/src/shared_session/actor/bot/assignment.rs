@@ -500,8 +500,7 @@ impl Actor {
                 .is_ok()
                 && !self.operations.busy()
                 && self.tasks.decisions.is_empty()
-                && !self.native_children_unverified
-                && !self.scheduler.awaiting_confirmation(),
+                && !self.native_children_unverified,
             "Wait for assignment work or decisions to settle"
         );
         Ok(())
@@ -724,18 +723,13 @@ impl Actor {
         }
         let result = async {
             ensure!(live(), "Bot turn retired");
-            ensure!(
-                self.submit_ordinary(
-                    0,
-                    None,
-                    prompt.clone(),
-                    next.route.clone(),
-                    PromptDelivery::AfterTurn
-                )
-                .await?
-                .is_none(),
-                "Controller recovery required"
-            );
+            self.submit_ordinary(
+                None,
+                prompt.clone(),
+                next.route.clone(),
+                PromptDelivery::AfterTurn,
+            )
+            .await?;
             Ok::<_, anyhow::Error>(())
         }
         .await;

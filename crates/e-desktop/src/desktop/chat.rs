@@ -818,11 +818,6 @@ impl Chat {
                 "请先处理待确认请求",
                 "Resolve the pending decision first.",
             ))
-        } else if self.session.recovery.blocks_send() {
-            Some(tr(
-                "尚未确认先前的任务已停止",
-                "Previous work has not been verified as stopped.",
-            ))
         } else if self.has_questions() {
             Some(tr(
                 "请先完成上方问题回答",
@@ -846,10 +841,6 @@ impl Chat {
             self.session.connected
                 && self.session.controller
                 && !self.session.stopping
-                && (!matches!(
-                    self.session.decision,
-                    Some((_, crate::port::DecisionReview::Recovery(_)))
-                ))
                 && (self.session.status.session_working()
                     || !self.session.children.is_empty()
                     || (fence.binding.is_some()

@@ -65,7 +65,6 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
         Actor::open(store, target, 1, None, BranchLaunch::default(), Weak::new()).await?;
     actor
         .submit_ordinary(
-            0,
             None,
             "not sent".into(),
             route.clone(),
@@ -126,7 +125,6 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
     command.issued = Instant::now();
     actor
         .submit_ordinary(
-            1,
             Some((2, actor.subscriptions.generation())),
             "my queue".into(),
             route,
@@ -172,25 +170,19 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
         )
         .await?;
     assert!(actor.apply_control(&command).await.is_err());
-    assert!(actor.scheduler.is_empty() && !actor.scheduler.awaiting_confirmation());
-    let owner = (2, actor.subscriptions.generation());
-    assert!(matches!(
-        actor
-            .submit_ordinary(
-                42,
-                Some(owner),
-                "private input".into(),
-                command.route.clone(),
-                PromptDelivery::AfterTurn
-            )
-            .await?,
-        Some(ServerMessage::RecoveryRequired { id: 42 })
-    ));
+    assert!(actor.scheduler.is_empty());
+    assert!(actor
+        .submit_ordinary(
+            None,
+            "unattended input".into(),
+            command.route.clone(),
+            PromptDelivery::AfterTurn
+        )
+        .await
+        .is_err());
     lease
         .transition_delivery(operation, DeliveryState::Uncertain, DeliveryState::Rejected)
         .await?;
-    assert!(actor.apply_control(&command).await.is_err());
-    actor.confirm_recovery(42, false, owner).await?;
     let client = actor.store.root.join("private-drafts/desktop-protected");
     std::fs::create_dir_all(&client)?;
     let checkpoint = client.join(format!("{}.json", actor.id.as_str()));

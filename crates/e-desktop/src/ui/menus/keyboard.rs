@@ -242,24 +242,8 @@ impl Desktop {
         }
         if terminal.is_none()
             && let Some(chat) = self.chats.get(&k)
-            && let Some((
-                nonce,
-                review @ (crate::port::DecisionReview::Standard(_)
-                | crate::port::DecisionReview::Recovery(_)),
-            )) = &chat.session.decision
+            && let Some((nonce, crate::port::DecisionReview::Standard(_))) = &chat.session.decision
         {
-            if matches!(review, crate::port::DecisionReview::Recovery(_)) {
-                let proceed = key.code == KeyCode::Enter && key.modifiers == Mods::SHIFT;
-                if proceed
-                    || (key.modifiers.is_empty()
-                        && matches!(key.code, KeyCode::Esc | KeyCode::Enter))
-                {
-                    if !held {
-                        self.dispatch(Command::Decide(k, *nonce, proceed));
-                    }
-                    return true;
-                }
-            }
             let scroll = &chat.session.review_scroll;
             if key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down) {
                 let mut offset = scroll.offset();

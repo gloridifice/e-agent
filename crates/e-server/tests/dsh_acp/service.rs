@@ -1197,23 +1197,13 @@ async fn unconfirmed(input: &str) {
         .inbox
         .iter()
         .any(|msg| ended(msg, "end_turn") || ended(msg, "cancelled")));
-    let retry = client.submit("must-not-dispatch").await;
-    if cfg!(windows) {
-        client
-            .receive_until(
-                |msg| matches!(msg, ServerMessage::RecoveryRequired { id } if *id == retry),
-            )
-            .await;
-    } else {
-        assert!(client
-            .reply(retry)
-            .await
-            .unwrap()
-            .contains("previous native work"));
-    }
+    let next = client.submit("after-loss").await;
+    assert_eq!(client.reply(next).await, None);
+    client.answer("answer-after-loss").await;
+    client.finish("end_turn").await;
     assert_eq!(
         fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
-        format!("launch\n{input}\n")
+        format!("launch\n{input}\nlaunch\nafter-loss\n")
     );
     stop_server(&mut server).await;
 }
@@ -2086,6 +2076,12 @@ fn peer() {
                             && input.contains("answer-follow-up")
                     );
                     "back"
+                } else if input.starts_with("after-loss\n") {
+                    assert!(
+                        input.contains("<historical-reference>")
+                            && input.contains("before-failure")
+                    );
+                    "after-loss"
                 } else if input.starts_with("replacement\n") {
                     assert!(
                         input.contains("<historical-reference>") && input.contains("answer-first")
@@ -2168,7 +2164,9 @@ fn peer() {
                         message("progress");
                     }
                     "queue-asap" | "queue-after" | "first" | "replacement" | "refreshed"
-                    | "to-dsh" | "follow-up" | "back" => message(&format!("answer-{input}")),
+                    | "to-dsh" | "follow-up" | "back" | "after-loss" => {
+                        message(&format!("answer-{input}"))
+                    }
                     "recovery" => {
                         let raw = json!({"command":"pwd","cwd":cwd});
                         let mut ask = |tool: Value, expected: Value| {

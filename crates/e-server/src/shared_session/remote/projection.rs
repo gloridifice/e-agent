@@ -96,7 +96,6 @@ pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) 
             id: *id,
             review: *review,
         },
-        M::RecoveryRequired { id } => M::RecoveryRequired { id: *id },
         M::Reply { id, error } => M::Reply {
             id: *id,
             error: failure(error),

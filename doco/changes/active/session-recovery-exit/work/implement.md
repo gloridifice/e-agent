@@ -14,11 +14,11 @@ Use a reserved shared session status field through the existing bounded extensio
 
 ## Algorithms and rules
 
-Stop All drops waiting messages and requests native cancellation. Do not try to withdraw an uncertain or dispatched input. Force End bypasses native waits via the service's existing owned shutdown handles and waits for teardown. Do not turn a task join without cleanup evidence into a cleanup receipt. Use the existing storage retirement ledger to qualify an explicitly force-ended DSH binding only after verified teardown. This does not change the original delivery state. Ordinary recovery retains the unsent queue; explicit stop discards it. No recovery path can widen control, decide a review, resend old input, or remove history. The Desktop preserves any pending queue edit and embedded panels when closing a blocked tab.
+Stop All drops waiting messages and requests native cancellation. Do not try to withdraw an uncertain or dispatched input. Force End bypasses native waits via the service's existing owned shutdown handles and waits for teardown. Do not turn a task join without cleanup evidence into a cleanup receipt. Use the storage retirement ledger to exclude an old binding from future execution, independently of whether its outcome or cleanup was proven. A new controller submission can select a fresh binding after retirement; background launches and Bot management do not receive that authority. This does not change the original delivery state. Ordinary recovery retains the unsent queue; explicit stop discards it. No recovery path can widen control, decide a review, resend old input, or remove history. The Desktop preserves any pending queue edit and embedded panels when closing a blocked tab.
 
 ## Fixed decisions and discretion
 
-No native backend or delegation coordinator changes. LAN retains ordinary stopping and approvals only; the last-resort force operation is local. Cancellation of a private fresh-send review leaves the unchanged draft. Confirmation is separate from tool permission, with a distinct affirmative keyboard gesture.
+No native backend or delegation coordinator changes. LAN retains ordinary stopping and approvals only; the last-resort force operation is local. Remove the private recovery handshake from all peers. Only a new controller message requests continuation. Never interpret it as tool permission, workspace trust, takeover or Force End.
 
 ## Verification and documentation impact
 

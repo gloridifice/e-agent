@@ -8,7 +8,7 @@ use e_client::{
 use e_runtime::{
     host_catalog::{ConversationCursor, ConversationPage, Models},
     remote_resources::{MAX_IMAGE_PIXELS, Occurrence, ResourceKind, UploadSource},
-    session_client::{Intent, RequestKey, StagedFiles},
+    session_client::{Intent, StagedFiles},
     shared_session::{Route, ServerMessage},
 };
 use std::time::Duration;
@@ -43,7 +43,6 @@ pub enum Signal {
     Image(Source, Vec<u8>),
     Thumbnail(Source, Option<Vec<u8>>),
     Suggestions(u64, Option<Vec<String>>),
-    Confirm(RequestKey),
     Withdraw(e_runtime::shared_session::WithdrawalReview),
     Receipt(bool),
     Error(&'static str),
@@ -212,7 +211,6 @@ impl Open {
                     if pending.is_some() && pending == delivery.request {
                         let response = match &delivery.message {
                             ServerMessage::Reply { error, .. } => Some(Signal::Receipt(error.is_none())),
-                            ServerMessage::RecoveryRequired { .. } => Some(Signal::Confirm(pending.take().unwrap())),
                             ServerMessage::WithdrawalRequired { review, .. } => Some(Signal::Withdraw(*review)),
                             _ => None,
                         };

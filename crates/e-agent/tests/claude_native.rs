@@ -1257,17 +1257,14 @@ async fn failure_cases() {
             })
             .await;
             client.binding = None;
-            let id = client.action(submit("do not replay")).await;
-            find(&mut client.connection, |m| {
-                matches!(m, ServerMessage::RecoveryRequired { id: got } if got == id).then_some(())
-            })
-            .await;
             let inspection = Inspection::new(Some(endpoint.state_dir().into()));
             assert!(!inspection
                 .pending(ConversationId::parse(&client.conversation).unwrap(), None)
                 .await
                 .unwrap()
                 .is_empty());
+            let id = client.action(submit("do not replay")).await;
+            assert_eq!(client.reply(id).await, None);
         }
         drop(client);
         server_process.kill().await.unwrap();

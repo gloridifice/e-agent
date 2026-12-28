@@ -9,6 +9,10 @@
   Dependencies: 1.1, 1.2
   Acceptance: Record offline evidence and explicitly identify any checks deferred to integration.
 
+- [x] 2.1 Let a direct controller send again without a recovery review, including after unknown cleanup or reopening. Remove the recovery-only prompt from clients.
+  - Hidden Windows Desktop fixture: Enter and pointer submission from `CleanupUnconfirmed`, without a recovery dialog. Actor tests: cold reopen, unavailable saved workspace, retry, unchanged old input and task result, plus stop, control and Bot fences. Isolated Pi queue and DSH, Claude and Cursor integration checks passed. Physical iOS and live-model acceptance were not run.
+  Acceptance: New input reaches dispatch once, actual errors remain visible and retryable, and old outcomes, live work and authority boundaries remain intact. Verify service and Desktop interaction in isolation.
+
 ## Verification
 
 - `cargo test --locked -p e-server --lib actor::recovery`: three passed. `actor::bindings::tests`: two passed.

@@ -151,7 +151,6 @@ impl Actor {
     pub(super) fn permits_remote(&self, action: &Action) -> bool {
         match action {
             Action::Submit { .. }
-            | Action::ConfirmRecovery { .. }
             | Action::Interrupt
             | Action::StopMain
             | Action::StopAll

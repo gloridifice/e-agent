@@ -14,14 +14,17 @@ pub(super) enum DshRecovery {
 }
 
 impl Actor {
+    pub(super) fn orphaned_route(&self) -> bool {
+        self.operations
+            .route()
+            .is_some_and(|control| control.submission.is_none() && control.deadline.is_none())
+    }
+
     pub(super) fn recovery_state(&self) -> RecoveryState {
         let cleanup_hold = self.dsh_recovery == DshRecovery::Held
             || (self.bindings.awaiting_send() && self.native_children_unverified);
         let unresolved_work = self.antigravity_work_unconfirmed()
-            || self
-                .operations
-                .route()
-                .is_some_and(|control| control.submission.is_none() && control.deadline.is_none())
+            || self.orphaned_route()
             || self
                 .scheduler
                 .head()
@@ -98,7 +101,7 @@ impl Actor {
         }
         ensure!(
             self.recovery_state() == RecoveryState::FreshSend,
-            "Previous work could not be verified as stopped. You can close this tab without deleting history."
+            "Previous work could not be verified as stopped. A new message will not retry it."
         );
         Ok(())
     }

@@ -311,7 +311,6 @@ pub struct QuestionPrompt {
 
 pub enum DecisionReview {
     Standard(ReviewText),
-    Recovery(ReviewText),
     WorkspaceTrust { workspace: String },
 }
 

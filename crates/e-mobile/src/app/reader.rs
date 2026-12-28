@@ -72,7 +72,6 @@ pub(super) struct Reader {
     image: Option<std::sync::Arc<Image>>,
     zoom: f32,
     image_scroll: ScrollHandle,
-    confirm: Option<e_runtime::session_client::RequestKey>,
     pub project: Option<ProjectView>,
     listener: Option<Task<()>>,
     reconnect: Option<Task<()>>,
@@ -120,7 +119,6 @@ impl Reader {
             image: None,
             zoom: 1.0,
             image_scroll: ScrollHandle::new(),
-            confirm: None,
             listener: None,
             reconnect: None,
             position: None,
@@ -262,7 +260,6 @@ impl Reader {
         self.preview = None;
         self.actions = actions::Panel::default();
         self.image = None;
-        self.confirm = None;
         self.scroll = ScrollHandle::new();
         cx.notify();
     }
@@ -606,7 +603,6 @@ impl Mobile {
                 r.thumbnails = Default::default();
                 r.resource = None;
                 r.image = None;
-                r.confirm = None;
                 r.ops = None;
                 r.choosing = None;
             }
@@ -625,7 +621,6 @@ impl Mobile {
                 }
             }
             Signal::Suggestions(id, rows) => r.actions.mentions.receive(id, rows),
-            Signal::Confirm(key) => r.confirm = Some(key),
             Signal::Preview(source, text) => {
                 if r.index.current(source).is_some() {
                     r.resource = Some(source);

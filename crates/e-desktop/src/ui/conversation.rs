@@ -250,7 +250,7 @@ impl Desktop {
             body = body.child(handle);
         }
         if let Some((nonce, review)) = &c.session.decision
-            && let DecisionReview::Standard(message) | DecisionReview::Recovery(message) = review
+            && let DecisionReview::Standard(message) = review
             && c.session.controller
             && c.session.connected
         {
@@ -669,17 +669,12 @@ fn approval_overlay(
                 .child(tr("↑ ↓  滚动详情", "↑ ↓  Scroll details")),
         );
     }
-    let recovering = matches!(
-        chat.session.decision,
-        Some((_, DecisionReview::Recovery(_)))
-    );
     let grant = match message.tool.as_ref().map(|tool| tool.scope) {
-        _ if recovering => tr("继续 · Shift+Enter", "Continue · Shift+Enter"),
         Some(ApprovalScope::Once) => tr("仅允许一次", "Allow once"),
         Some(ApprovalScope::Turn) => tr("本回合允许", "Allow for this turn"),
         None => tr("允许此次操作", "Allow this action"),
     };
-    if !recovering && chat.can_force_end().is_some() {
+    if chat.can_force_end().is_some() {
         actions = actions.child(
             button_with(w, cx, ("decision-force-end", k), Variant::Default)
                 .child(tr("强制结束…", "Force End…"))
@@ -687,16 +682,7 @@ fn approval_overlay(
         );
     }
     for (allow, label, variant, icon) in [
-        (
-            false,
-            if recovering {
-                tr("取消", "Cancel")
-            } else {
-                tr("拒绝", "Deny")
-            },
-            Variant::Default,
-            Glyph::Ban,
-        ),
+        (false, tr("拒绝", "Deny"), Variant::Default, Glyph::Ban),
         (true, grant, Variant::Primary, Glyph::Check),
     ] {
         if allow && !readable {
@@ -790,13 +776,13 @@ fn approval_overlay(
                     )),
             );
     } else {
-        header = header.child(div().text_size(type_size(17.)).child(if recovering {
-            tr("继续同一会话？", "Continue this conversation?").to_owned()
-        } else if message.heading.is_empty() {
-            tr("等待确认", "Decision required").to_owned()
-        } else {
-            message.heading.clone()
-        }));
+        header = header.child(div().text_size(type_size(17.)).child(
+            if message.heading.is_empty() {
+                tr("等待确认", "Decision required").to_owned()
+            } else {
+                message.heading.clone()
+            },
+        ));
     }
     let mut pinned_header = Some(header);
     if !readable {
@@ -1270,12 +1256,12 @@ fn recovery_bar(k: Key, chat: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let message = match chat.session.recovery {
         Ready | FreshSend => return None,
         NeedsEnd => tr(
-            "原生任务尚未确认结束。请停止任务，或关闭标签页离开。",
-            "Native work has not settled. Stop it, or close the tab to leave.",
+            "上次操作的结果未知。发送新消息不会重试上次操作。",
+            "The previous outcome is unknown. Sending a new message won't retry that operation.",
         ),
         CleanupUnconfirmed => tr(
-            "无法确认先前的任务已停止。不能继续发送，但可以关闭标签页并保留历史。",
-            "Previous work could not be verified as stopped. You can close the tab without losing history, but cannot continue here.",
+            "无法确认先前的任务已停止。可以发送新消息，先前的任务不会重试。",
+            "Previous work may still be running. You can send a new message without retrying it.",
         ),
     };
     let colors = crate::theme::colors(cx);

@@ -308,16 +308,7 @@ impl Desktop {
         }
         if let Some(editor) = editor {
             if blocked {
-                if matches!(
-                    c.session.decision,
-                    Some((_, crate::port::DecisionReview::Recovery(_)))
-                ) {
-                    h.name = tr("继续会话", "Continue conversation");
-                    h.key("Shift+Enter", tr("继续", "Continue"));
-                    h.key("Esc", tr("取消", "Cancel"));
-                } else {
-                    h.name = tr("等待处理", "Needs attention");
-                }
+                h.name = tr("等待处理", "Needs attention");
                 h.key(key(CloseTab), tr("关闭标签页", "Close tab"));
                 return;
             }

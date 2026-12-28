@@ -572,7 +572,7 @@ impl<'a> Workspace<'a> {
 
     fn modal(&mut self) -> bool {
         let client = &self.focused().client;
-        if client.confirming_recovery() || client.workspace_trust.is_some() {
+        if client.workspace_trust.is_some() {
             return true;
         }
         let state = self.focused().client.state.lock().unwrap();
@@ -813,7 +813,7 @@ impl<'a> Workspace<'a> {
                 main.as_ref().and_then(|output| output.cursor)
             };
             let chooser_focused = self.draw_fork(frame);
-            let confirming = self.confirming || self.focused().client.confirming_recovery();
+            let confirming = self.confirming;
             let client = &mut self.focused().client;
             overlay = chooser_focused || confirming || client.workspace_trust.is_some();
             let cursor = if let Some((review, view)) =
@@ -823,16 +823,7 @@ impl<'a> Workspace<'a> {
                 None
             } else if confirming {
                 let area = frame.area();
-                let (message, width, height) = if self.confirming {
-                    (
-                        "Detach from this busy conversation? [y/N]".to_owned(),
-                        56,
-                        3,
-                    )
-                } else {
-                    let language = self.focused().client.config.language;
-                    (e_tui::i18n::tr(language, "recovery.confirm"), 72, 7)
-                };
+                let (message, width, height) = ("Detach from this busy conversation? [y/N]", 56, 3);
                 let width = area.width.min(width);
                 let height = area.height.min(height);
                 let rect = Rect::new(
@@ -1342,19 +1333,6 @@ async fn drive<'a>(
                     if let Some(trust) = view.input(event) {
                         let key = review.key;
                         workspace.focused().client.request(Some(Action::DecideWorkspaceTrust { key, trust }), None).await?;
-                    }
-                } else if workspace.focused().client.confirming_recovery() {
-                    if let Event::Key(key) = event {
-                        if key.kind == KeyEventKind::Press && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
-                            let proceed = match key.code {
-                                KeyCode::Char('y' | 'Y') => Some(true),
-                                KeyCode::Char('n' | 'N') | KeyCode::Esc => Some(false),
-                                _ => None,
-                            };
-                            if let Some(proceed) = proceed {
-                                workspace.focused().client.confirm_recovery(proceed).await?;
-                            }
-                        }
                     }
                 } else {
                     let closing = workspace.input(event, size, area, endpoint, executable.as_ref(), drafts).await?;
