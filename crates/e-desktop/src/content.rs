@@ -582,7 +582,7 @@ pub fn transcript(
                 else {
                     continue;
                 };
-                stack = stack.child(bot.card(key, token, link, window, cx));
+                stack = stack.child(bot.card(key, token, link, deck.width, window, cx));
             }
             Item::Btw(BtwExchange {
                 question: message, ..

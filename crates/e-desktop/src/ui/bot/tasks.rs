@@ -214,10 +214,13 @@ impl BotFrame {
         owner: Key,
         token: usize,
         link: &SessionLink,
+        available_width: f32,
         w: &mut Window,
         cx: &mut Cx,
     ) -> impl IntoElement {
         let c = crate::theme::colors(cx);
+        let compact = available_width <= 288.;
+        let narrow = available_width <= 320.;
         let peer = self.sessions.get(&link.target);
         let (state, elapsed) = if let Some(peer) = peer {
             (peer.status, peer.elapsed)
@@ -254,20 +257,20 @@ impl BotFrame {
             .unwrap_or(cwd.as_os_str())
             .to_string_lossy()
             .into_owned();
-        let mut body = row()
+        let body = row()
             .w_full()
             .min_w_0()
-            .gap(px(9.))
             .child(
                 agent_mark(route.backend)
                     .text_color(rgb(c.text_secondary))
-                    .size(px(18.)),
+                    .size(px(18.))
+                    .mr(px(9.6)), // 12 physical pixels at the reference's 125% scale.
             )
             .child(
                 column()
                     .id(("bot-session-label", token))
                     .tooltip(tooltip(format!(
-                        "{} · {model}",
+                        "{} · {model}\n{folder}",
                         tr("打开会话", "Open session")
                     )))
                     .flex_1()
@@ -286,32 +289,47 @@ impl BotFrame {
                         row()
                             .w_full()
                             .min_w_0()
-                            .gap(px(5.))
+                            .justify_between()
+                            .gap(px(6.4))
                             .text_color(rgb(c.text_secondary))
-                            .text_size(type_size(12.))
+                            .text_size(type_size(if compact { 11. } else { 12. }))
                             .line_height(type_size(17.))
-                            .child(div().min_w_0().truncate().child(model))
-                            .child(glyph(Glyph::Folder, 13.).flex_none())
-                            .child(div().min_w_0().truncate().child(folder)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .when(compact, |model| {
+                                        model.max_w(relative(0.60)).flex_shrink_0()
+                                    })
+                                    .truncate()
+                                    .child(model),
+                            )
+                            .child(
+                                row()
+                                    .when(!compact, |workspace| workspace.flex_none())
+                                    .min_w_0()
+                                    .max_w(relative(0.45))
+                                    .gap(px(5.))
+                                    .child(glyph(Glyph::Folder, 13.).flex_none())
+                                    .child(div().min_w_0().truncate().child(folder)),
+                            ),
                     ),
-            )
-            .when_some(elapsed, |row, seconds| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .font(mono_font(cx))
-                        .text_size(mono(cx, 11.))
-                        .text_color(rgb(c.text_muted))
-                        .child(elapsed_label(seconds)),
-                )
-            })
-            .child(status(
-                ("bot-target", token),
-                state,
-                peer.is_some_and(|p| p.draft),
-                w,
-                cx,
-            ));
+            );
+        let time = elapsed.map(|seconds| {
+            div()
+                .flex_none()
+                .font(mono_font(cx))
+                .text_size(mono(cx, 11.))
+                .when(compact, |time| time.line_height(mono(cx, 13.)))
+                .text_color(rgb(c.text_muted))
+                .child(elapsed_label(seconds))
+        });
+        let mut controls = row().flex_none().gap(px(6.4)).child(status(
+            ("bot-target", token),
+            state,
+            peer.is_some_and(|p| p.draft),
+            w,
+            cx,
+        ));
         if state == Status::Working {
             let fence = self
                 .snapshot
@@ -330,7 +348,7 @@ impl BotFrame {
                 )
             };
             let id = target.clone();
-            body = body.child(
+            controls = controls.child(
                 div()
                     .flex_none()
                     .opacity(if fence.is_some() { 1. } else { 0.5 })
@@ -346,14 +364,36 @@ impl BotFrame {
                     ),
             );
         }
+        let controls = controls.child(
+            glyph(Glyph::ChevronRight, 14.)
+                .flex_none()
+                .text_color(rgb(c.text_secondary)),
+        );
+        let actions_gap = px(if compact {
+            5.6
+        } else if narrow {
+            6.4
+        } else {
+            8.8
+        });
+        let actions = match (time, compact) {
+            (Some(time), true) => column()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .child(time)
+                .child(controls),
+            (Some(time), false) => row().flex_none().gap(px(6.4)).child(time).child(controls),
+            (None, _) => controls,
+        };
         bot_art::card(cx)
             .id(("bot-card", token))
             .flex_none()
             .w(px(440.))
             .max_w_full()
             .overflow_hidden()
-            .px(px(12.))
-            .py(px(9.))
+            .px(px(if narrow { 12. } else { 17. }))
+            .py(px(13.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(c.hover)))
             .aria_label(format!(
@@ -361,13 +401,7 @@ impl BotFrame {
                 tr("打开会话", "Open session"),
                 link.title
             ))
-            .child(
-                body.child(
-                    glyph(Glyph::ChevronRight, 14.)
-                        .flex_none()
-                        .text_color(rgb(c.text_secondary)),
-                ),
-            )
+            .child(body.child(actions.ml(actions_gap)))
             .on_click(click(cx, move |s, w, cx| s.open_assignment(&target, w, cx)))
     }
 }
