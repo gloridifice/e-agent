@@ -39,17 +39,18 @@ jobs:
     timeout-minutes: 15
     concurrency: winget-${{ needs.stable.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - name: Ensure WinGet is available on the disposable runner
+      - name: Require WinGet with manifest schema 1.28 support
         run: |
-          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue) -or
+              [version](winget --version).TrimStart('v') -lt [version]'1.28.0') {
             Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force
-            Repair-WinGetPackageManager -AllUsers -Latest
+            Repair-WinGetPackageManager -Latest
           }
           winget --version
       - name: Validate manifests and submit when authorized
@@ -62,7 +63,7 @@ jobs:
           if ($env:SUBMIT -eq 'true') { $options += '--submit' }
           else { Write-Output '::notice::WINGET_TOKEN not configured; upload manifests for manual submission.' }
           python tools/distribution/channels/winget.py @options
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: winget-${{ needs.stable.outputs.tag }}
@@ -78,7 +79,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           install: false
           cache: false
