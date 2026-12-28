@@ -194,7 +194,7 @@ pub enum Progress {
     Interaction(Box<ChildEvent>),
     ActivityChanged,
     ReceiptExpired,
-    NativeDeliveryExpired,
+    ReceiverRegistrationExpired,
 }
 
 impl Delegation {
@@ -483,7 +483,7 @@ impl Delegation {
         Ok(Vec::new())
     }
 
-    pub async fn next(&mut self, native_deadline: Option<Instant>) -> Progress {
+    pub async fn next(&mut self, receiver_deadline: Option<Instant>) -> Progress {
         tokio::select! {
             biased;
             Some(event) = self.events.1.recv() => Progress::Interaction(event),
@@ -498,11 +498,11 @@ impl Delegation {
                 }
             } => Progress::ReceiptExpired,
             _ = async {
-                match native_deadline {
+                match receiver_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
-            } => Progress::NativeDeliveryExpired,
+            } => Progress::ReceiverRegistrationExpired,
         }
     }
 

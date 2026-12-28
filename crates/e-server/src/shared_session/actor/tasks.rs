@@ -1,4 +1,6 @@
 mod session;
+#[cfg(test)]
+mod tests;
 mod watches;
 use super::work::Outcome;
 
@@ -68,7 +70,7 @@ pub(super) struct Tasks {
     pub bridge: Option<(Binding, Bridge)>,
     awaiting_run: Option<AwaitingRun>,
     pub aliases: Option<Snapshot>,
-    receiver_deadline: Option<tokio::time::Instant>,
+    pub(super) receiver_deadline: Option<tokio::time::Instant>,
     pub(super) callbacks_paused: bool,
     stopping: std::collections::HashSet<String>,
     user_cancelled: std::collections::HashSet<TaskId>,
@@ -307,13 +309,6 @@ impl Tasks {
 
     pub(super) fn admission_deadline(&self) -> Option<tokio::time::Instant> {
         self.awaiting_run.as_ref().map(|wait| wait.deadline)
-    }
-
-    pub(super) fn delivery_deadline(&self) -> Option<tokio::time::Instant> {
-        self.delivery
-            .as_ref()
-            .map(|delivery| delivery.deadline)
-            .or(self.receiver_deadline)
     }
 
     pub(super) fn owns_delivery(&self, operation: Option<OperationId>) -> bool {
@@ -1732,10 +1727,12 @@ impl Actor {
                 }
                 return Err(error.into());
             }
-            Progress::NativeDeliveryExpired if self.assignment.is_some() => {
-                anyhow::bail!("Assignment callback delivery timed out")
+            Progress::ReceiverRegistrationExpired => {
+                self.tasks.receiver_deadline = None;
+                if self.assignment.is_some() {
+                    anyhow::bail!("Assignment callback receiver registration timed out")
+                }
             }
-            Progress::NativeDeliveryExpired => return self.finish_task_delivery(false).await,
             Progress::ReceiptExpired => {
                 self.work.note(Outcome::Uncertain);
                 let discarded = self

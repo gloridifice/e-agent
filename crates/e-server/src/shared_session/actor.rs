@@ -276,7 +276,7 @@ pub(super) async fn run(
                 .then(|| actor.subscriptions.presence()),
         );
         let handoff_deadline = actor.scheduler.interrupt_deadline();
-        let delivery_deadline = actor.tasks.delivery_deadline();
+        let receiver_deadline = actor.tasks.receiver_deadline;
         let bot_deadline = actor.bot_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
         let pi_fence = actor.bindings.idle().cloned().map(|mut fence| {
@@ -320,7 +320,7 @@ pub(super) async fn run(
             _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
             _ = until(bot_deadline) => Event::BridgeDeadline,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
-            progress = actor.tasks.coordinator.next(delivery_deadline) => Event::Task(progress),
+            progress = actor.tasks.coordinator.next(receiver_deadline) => Event::Task(progress),
             (id, end) = actor.tasks.watches.next() => Event::Watch(id, end),
             event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
         };

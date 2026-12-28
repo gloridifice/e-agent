@@ -238,8 +238,12 @@ impl Actor {
                 Fact::BranchOffered(_) => anyhow::bail!("Unrequested native branch offer"),
             }
         }
-        if end.is_some() && end == self.scheduler.foreground {
+        if let Some(owner) = end.filter(|key| Some(*key) == self.scheduler.foreground) {
             self.scheduler.set_foreground(None);
+            // A terminal run cannot supply missing callback evidence later.
+            if self.tasks.owns_delivery(Some(owner.operation)) {
+                self.finish_task_delivery(false).await?;
+            }
         }
         if let Some(error) = failure {
             return Err(error);
