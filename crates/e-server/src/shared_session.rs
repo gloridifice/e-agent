@@ -38,11 +38,13 @@ mod gateway;
 #[cfg(feature = "lan")]
 mod identity;
 mod lifecycle;
+mod local_frontend;
 #[cfg(feature = "lan")]
 mod outgoing;
 mod pi;
 mod presence;
 mod remote;
+use local_frontend::LocalFrontend;
 use remote::Remote;
 
 impl e_agent_adapter::mcp::Endpoint for crate::delegation::Bridge {
@@ -155,12 +157,6 @@ struct Joined {
 struct ResourceAccess {
     lease: crate::storage::Conversation,
     store: ResourceStore,
-}
-
-struct LocalFrontend {
-    registration: crate::prompts::Registration,
-    pid: Option<u32>,
-    continuity: Option<e_runtime::shared_session::LocalContinuity>,
 }
 
 enum Command {

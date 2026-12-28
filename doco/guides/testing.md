@@ -25,6 +25,8 @@ cargo clippy --all-targets
 
 Before committing Rust changes, `cargo fmt --all --check` must pass.
 
+When changing `e-server` production module dependencies, run `cargo test --locked -p e-server --test architecture` before committing.
+
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
 ## Client composition

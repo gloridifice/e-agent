@@ -35,8 +35,8 @@ use crate::{
 };
 
 use super::{
-    activation, codex, cursor, lifecycle, measure, pi, presence, remote::Scope, BranchLaunch,
-    Command, Registry, Remote, Wire, HISTORY_REVIEW_PREFIX,
+    activation, codex, cursor, lifecycle, local_frontend::LocalFrontend, measure, pi, presence,
+    remote::Scope, BranchLaunch, Command, Registry, Remote, Wire, HISTORY_REVIEW_PREFIX,
 };
 
 mod batches;
@@ -938,7 +938,7 @@ impl Actor {
         &mut self,
         client: u64,
         remote: Option<Remote>,
-        frontend: Option<super::LocalFrontend>,
+        frontend: Option<LocalFrontend>,
         cursor: Option<Cursor>,
         out: mpsc::Sender<Wire>,
     ) -> anyhow::Result<super::Joined> {

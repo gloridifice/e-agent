@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::{Remote, Scope};
+use crate::shared_session::local_frontend::LocalFrontend;
 use anyhow::{ensure, Context};
 use e_runtime::{
     agent::InteractionEvent,
@@ -32,7 +33,7 @@ const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 struct Peer {
     remote: Option<Remote>,
-    frontend: Option<crate::shared_session::LocalFrontend>,
+    frontend: Option<LocalFrontend>,
     out: mpsc::Sender<Wire>,
     last_id: u64,
     before: Option<Watermark>,
@@ -224,10 +225,7 @@ impl SubscriptionSet {
         Some(&self.local_frontend(client)?.registration)
     }
 
-    pub(super) fn local_frontend(
-        &self,
-        client: u64,
-    ) -> Option<&crate::shared_session::LocalFrontend> {
+    pub(super) fn local_frontend(&self, client: u64) -> Option<&LocalFrontend> {
         self.peers.get(&client)?.frontend.as_ref()
     }
 
@@ -360,7 +358,7 @@ impl SubscriptionSet {
         &mut self,
         client: u64,
         remote: Option<Remote>,
-        frontend: Option<crate::shared_session::LocalFrontend>,
+        frontend: Option<LocalFrontend>,
         out: mpsc::Sender<Wire>,
         before: Option<Watermark>,
     ) {
@@ -659,7 +657,7 @@ fn desktop_guidance_follows_only_the_live_controller() {
         };
         let registration =
             crate::prompts::Registration::new(frontend, 0, &Default::default(), sections).unwrap();
-        let local = crate::shared_session::LocalFrontend {
+        let local = LocalFrontend {
             registration,
             pid: None,
             continuity: None,

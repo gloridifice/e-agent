@@ -1,5 +1,5 @@
 use super::*;
-use crate::delegation::Request as BridgeRequest;
+use crate::{delegation::Request as BridgeRequest, shared_session::local_frontend::LocalFrontend};
 
 const RECONNECT: Duration = Duration::from_secs(5);
 const CALL_WAIT: Duration = Duration::from_secs(2);
@@ -13,7 +13,7 @@ pub(in crate::shared_session::actor) struct Controller {
 }
 
 impl Controller {
-    fn continues(&self, frontend: &crate::shared_session::LocalFrontend) -> bool {
+    fn continues(&self, frontend: &LocalFrontend) -> bool {
         frontend.pid == self.pid
             && frontend.registration.kind == self.frontend
             && frontend.continuity.as_ref().is_some_and(|link| {
@@ -183,7 +183,7 @@ impl Actor {
 
     pub(in crate::shared_session::actor) fn returning_bot_controller(
         &self,
-        frontend: &crate::shared_session::LocalFrontend,
+        frontend: &LocalFrontend,
     ) -> bool {
         let Some(turn) = self.bot.as_ref().and_then(|b| b.turn.as_ref()) else {
             return false;
