@@ -341,6 +341,12 @@ impl Bindings {
         self.state = State::Detached(Intent::AwaitingSend);
     }
 
+    pub(super) fn fresh_after_retirement(&mut self) {
+        assert!(matches!(self.state, State::Detached(_)));
+        self.state = State::Detached(Intent::Fresh);
+        self.recovery = Recovery::default();
+    }
+
     pub(super) fn confirm_send(&mut self) {
         if let State::Detached(intent) = &mut self.state {
             self.recovery.confirm_send(intent);

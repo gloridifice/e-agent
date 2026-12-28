@@ -1527,18 +1527,6 @@ async fn queue_after_turn() {
         tokio::time::sleep(Duration::from_millis(10)).await;
         c = endpoint.connect().await.unwrap();
     };
-    c.send(&ClientMessage::Act {
-        generation,
-        id: 1,
-        binding: None,
-        action: queue("previous controller"),
-    })
-    .await
-    .unwrap();
-    assert!(matches!(
-        next(&mut c).await,
-        ServerMessage::RecoveryRequired { id: 1 }
-    ));
     let mut successor = endpoint.connect().await.unwrap();
     successor
         .send(&ClientMessage::Attach {
@@ -1557,55 +1545,30 @@ async fn queue_after_turn() {
         .await
         .unwrap();
     assert_eq!(reply(&mut successor, 1).await, None);
-    let generation = generation + 1;
-    successor
-        .send(&ClientMessage::Act {
-            generation,
-            id: 2,
-            binding: None,
-            action: Action::ConfirmRecovery {
-                request: 1,
-                proceed: true,
-            },
-        })
-        .await
-        .unwrap();
-    assert!(reply(&mut successor, 2)
-        .await
-        .unwrap()
-        .contains("no longer active"));
+    c.send(&ClientMessage::Act {
+        generation,
+        id: 1,
+        binding: None,
+        action: queue("previous controller"),
+    })
+    .await
+    .unwrap();
+    assert!(reply(&mut c, 1).await.is_some());
+    assert_eq!(
+        fs::read_to_string(cwd.join("native-wire")).unwrap(),
+        "start\ninitial\nsecond\nuncertain\n"
+    );
     drop(c);
     let mut c = successor;
-    for (id, proceed) in [(3, false), (5, true)] {
-        c.send(&ClientMessage::Act {
-            generation,
-            id,
-            binding: None,
-            action: queue(if proceed { "continue" } else { "declined" }),
-        })
-        .await
-        .unwrap();
-        assert!(
-            matches!(next(&mut c).await, ServerMessage::RecoveryRequired { id: request } if request == id),
-            "a send after a crash must ask before releasing held work"
-        );
-        assert_eq!(
-            fs::read_to_string(cwd.join("native-wire")).unwrap(),
-            "start\ninitial\nsecond\nuncertain\n"
-        );
-        c.send(&ClientMessage::Act {
-            generation,
-            id: id + 1,
-            binding: None,
-            action: Action::ConfirmRecovery {
-                request: id,
-                proceed,
-            },
-        })
-        .await
-        .unwrap();
-        assert_eq!(reply(&mut c, id + 1).await, None);
-    }
+    c.send(&ClientMessage::Act {
+        generation: generation + 1,
+        id: 2,
+        binding: None,
+        action: queue("continue"),
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply(&mut c, 2).await, None);
     let replacement = loop {
         if let ServerMessage::Update {
             update: Update::Binding(Some(current)),

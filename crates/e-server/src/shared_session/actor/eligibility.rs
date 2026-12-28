@@ -110,11 +110,7 @@ impl Actor {
             bot::TaskState, session_activity::Activity, shared_session::RecoveryState,
         };
         let facts = self.facts();
-        if facts.decision
-            || facts.child_decision
-            || self.workspace_trust.is_some()
-            || self.scheduler.awaiting_confirmation()
-        {
+        if facts.decision || facts.child_decision || self.workspace_trust.is_some() {
             Activity::Blocked
         } else if self.recovery_state() != RecoveryState::Ready {
             Activity::Failed

@@ -55,7 +55,6 @@ pub(super) struct Scheduler {
     withdrawal: Option<Withdrawal>,
     clearing: Option<(OperationId, Vec<u64>)>,
     last_id: u64,
-    recovery: Option<Recovery>,
     flight: Option<Flight>,
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
@@ -68,6 +67,7 @@ pub(super) struct Scheduler {
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
     trust_owners: Vec<(u64, (u64, u64))>,
+    controller_sends: Vec<u64>,
     frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
     declined_trust: Option<u64>,
 }
@@ -174,12 +174,6 @@ struct Interrupt {
     deadline: Option<Instant>,
 }
 
-pub(super) struct Recovery {
-    pub id: u64,
-    pub entry: Submission,
-    pub binding: Option<crate::storage::BindingId>,
-}
-
 pub(super) struct Conditions {
     pub bound: Option<BackendId>,
     pub idle: bool,
@@ -225,6 +219,17 @@ pub(super) enum Undo {
 impl Scheduler {
     pub fn head(&self) -> Option<&Submission> {
         self.queue.first()
+    }
+
+    pub fn remember_controller_send(&mut self, id: u64) {
+        self.controller_sends
+            .retain(|key| self.queue.iter().any(|entry| entry.id == *key));
+        self.controller_sends.push(id);
+    }
+
+    pub fn controller_send_at_head(&self) -> bool {
+        self.head()
+            .is_some_and(|entry| self.controller_sends.contains(&entry.id))
     }
 
     pub fn remember_frontend(&mut self, id: u64, frontend: Option<e_runtime::prompt::Frontend>) {
@@ -297,16 +302,18 @@ impl Scheduler {
             .any(|entry| entry.record.is_some() && entry.display.is_none())
     }
 
-    pub fn awaiting_confirmation(&self) -> bool {
-        self.recovery.is_some()
-    }
-
-    pub fn set_recovery(&mut self, recovery: Recovery) {
-        self.recovery = Some(recovery);
-    }
-
-    pub fn take_recovery(&mut self) -> Option<Recovery> {
-        self.recovery.take()
+    pub fn discard_unsent_records(&mut self) -> bool {
+        let mut discarded = false;
+        while let Some(id) = self
+            .queue
+            .iter()
+            .find(|entry| entry.record.is_some() && entry.display.is_none())
+            .map(|entry| entry.id)
+        {
+            self.remove(id);
+            discarded = true;
+        }
+        discarded
     }
 
     pub fn hold_declined_trust(&mut self, submission: u64) {

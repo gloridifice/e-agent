@@ -63,7 +63,6 @@ impl PendingWrite {
 pub enum Intent {
     Act(Action),
     TakeControl,
-    Confirm { original: RequestKey, proceed: bool },
 }
 
 enum Expected {
@@ -102,7 +101,6 @@ pub(super) struct Requests {
     control: Control,
     binding: Option<Binding>,
     replies: Vec<Awaiting>,
-    recovery: Option<u64>,
     workspace_trust: Option<WorkspaceTrustKey>,
     shell: Option<(u64, u64)>,
     mcp: Option<String>,
@@ -116,7 +114,6 @@ impl Requests {
             control,
             binding,
             replies: vec![],
-            recovery: None,
             workspace_trust: None,
             shell: None,
             mcp: None,
@@ -144,22 +141,6 @@ impl Requests {
         let action = match intent {
             Intent::TakeControl => None,
             _ if !self.control.controller => return Err(invalid("session is read-only")),
-            Intent::Confirm { original, proceed }
-                if self
-                    .recovery
-                    .is_some_and(|request| self.key(request) == original) =>
-            {
-                Some(Action::ConfirmRecovery {
-                    request: original.id,
-                    proceed,
-                })
-            }
-            Intent::Confirm { .. } | Intent::Act(Action::ConfirmRecovery { .. }) => {
-                return Err(invalid("stale session recovery"))
-            }
-            Intent::Act(_) if self.recovery.is_some() => {
-                return Err(invalid("session recovery pending"))
-            }
             Intent::Act(Action::DecideWorkspaceTrust { key, .. })
                 if self.workspace_trust != Some(key) =>
             {
@@ -248,7 +229,6 @@ impl Requests {
             _ => false,
         };
         if changed {
-            self.recovery = None;
             self.workspace_trust = None;
             self.mcp = None;
         }
@@ -262,8 +242,7 @@ impl Requests {
             ServerMessage::Reply { id, .. }
             | ServerMessage::Branched { id, .. }
             | ServerMessage::WithdrawalRequired { id, .. }
-            | ServerMessage::BranchChoices { id, .. }
-            | ServerMessage::RecoveryRequired { id } => *id,
+            | ServerMessage::BranchChoices { id, .. } => *id,
             ServerMessage::WorkspaceTrustRequired { review }
                 if self.control.controller
                     && self.control.generation == review.generation
@@ -309,9 +288,6 @@ impl Requests {
             && request.binding == self.binding
             && self.control.controller;
         match (message, request.expected) {
-            (ServerMessage::RecoveryRequired { .. }, Expected::Submit) if current => {
-                self.recovery = Some(id)
-            }
             (ServerMessage::WithdrawalRequired { .. }, Expected::Withdrawal)
             | (ServerMessage::Branched { .. }, Expected::Branch)
             | (ServerMessage::BranchChoices { .. }, Expected::Choices)
@@ -456,7 +432,6 @@ impl SessionClient {
             || !current.control.controller
             || current.control.generation != request.generation
             || current.binding != request.binding
-            || current.recovery.is_some()
         {
             return Err(SendError::Unsent(invalid("upload lost ownership")));
         }
@@ -481,7 +456,6 @@ impl SessionClient {
             Ok(()) => (),
         }
         self.requests.last_id = request.id;
-        self.requests.recovery = None;
         if matches!(
             message,
             ClientMessage::Act {

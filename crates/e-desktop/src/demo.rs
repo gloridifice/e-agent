@@ -154,6 +154,8 @@ struct Fixture {
     questions: Option<DemoQuestions>,
     #[serde(default)]
     status: Status,
+    #[serde(default)]
+    recovery: e_runtime::shared_session::RecoveryState,
     context: Option<String>,
     #[serde(default)]
     children: Vec<ChildTaskStatus>,
@@ -503,6 +505,7 @@ impl Demo {
                     observer: false,
                     items: vec![],
                     status: Status::Idle,
+                    recovery: Default::default(),
                     context: None,
                     children: vec![],
                     callbacks_paused: false,
@@ -805,6 +808,7 @@ impl Demo {
                         questions: None,
                         items: vec![],
                         status: Status::Idle,
+                        recovery: Default::default(),
                         context: None,
                         children: vec![],
                         callbacks_paused: false,
@@ -831,6 +835,7 @@ impl Demo {
                         },
                     ),
                     Event::Control(key, !r.observer),
+                    Event::Recovery(key, r.recovery, None),
                     Event::ContextUsage(key, r.context.clone()),
                     directory(key),
                     view.publish(key, r, origin, false),
@@ -1015,6 +1020,8 @@ impl Demo {
                     ]);
                 } else {
                     r.info.route = route;
+                    r.recovery = Default::default();
+                    batch.push(Event::Recovery(key, r.recovery, None));
                     r.status = Status::Working;
                     r.items.extend([
                         Item::submitted(text),

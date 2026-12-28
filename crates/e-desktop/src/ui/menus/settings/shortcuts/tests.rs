@@ -844,7 +844,7 @@ fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppC
     let app = open_desktop(cx);
     let k = app.k;
     app.tx
-        .try_send(Event::Recovery(k, RecoveryState::FreshSend, None))
+        .try_send(Event::Recovery(k, RecoveryState::CleanupUnconfirmed, None))
         .unwrap();
     app.tx.try_send(Event::State(k, Status::Failed)).unwrap();
     cx.run_until_parked();
@@ -867,10 +867,7 @@ fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppC
     app.tx
         .try_send(Event::Decision(
             k,
-            Some((
-                91,
-                crate::port::DecisionReview::Recovery("Continue?".into()),
-            )),
+            Some((91, crate::port::DecisionReview::Standard("Allow?".into()))),
         ))
         .unwrap();
     app.tx.try_send(Event::State(k, Status::Blocked)).unwrap();

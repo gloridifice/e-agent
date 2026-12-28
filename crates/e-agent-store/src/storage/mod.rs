@@ -447,6 +447,12 @@ pub struct Conversation {
     lease: Arc<fs::File>,
 }
 
+enum Retirement {
+    Failed,
+    StoppedDsh,
+    ControllerSend,
+}
+
 impl Conversation {
     pub fn store(&self) -> &Store {
         &self.store
@@ -583,19 +589,27 @@ impl Conversation {
     }
 
     pub async fn retire_failed_binding(&self, binding: BindingId, confirmed: bool) -> Result<()> {
-        self.retire_binding(binding, confirmed, false).await
+        self.retire_binding(binding, confirmed, Retirement::Failed)
+            .await
     }
 
-    /// Requires verified process cleanup and explicit user confirmation of recovery or force end.
+    /// Exclude the old binding from dispatch without changing its delivery evidence.
+    pub async fn retire_for_new_input(&self, binding: BindingId) -> Result<()> {
+        self.retire_binding(binding, true, Retirement::ControllerSend)
+            .await
+    }
+
+    /// Requires verified process cleanup and explicit user confirmation of force end.
     pub async fn retire_stopped_dsh(&self, binding: BindingId) -> Result<()> {
-        self.retire_binding(binding, true, true).await
+        self.retire_binding(binding, true, Retirement::StoppedDsh)
+            .await
     }
 
     async fn retire_binding(
         &self,
         binding: BindingId,
         confirmed: bool,
-        stopped_dsh: bool,
+        reason: Retirement,
     ) -> Result<()> {
         self.request(move |db, id| {
             let changed = db.sql.execute(
@@ -603,18 +617,27 @@ impl Conversation {
                  SELECT c.id, b.id FROM conversations c JOIN bindings b
                  ON b.conversation = c.id AND b.id = c.active_binding
                  WHERE c.id = ?1 AND b.id = ?2 AND (
-                    (NOT ?4 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor'))
-                    OR (?4 AND b.agent_instance = 'dsh')
+                    (?4 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor'))
+                    OR (?5 AND b.agent_instance = 'dsh')
                  )
                  AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
                     WHERE conversation = ?1 AND (binding <> ?2 OR NOT ?3))",
-                params![id, binding, confirmed, stopped_dsh],
+                params![
+                    id,
+                    binding,
+                    confirmed,
+                    !matches!(reason, Retirement::StoppedDsh),
+                    !matches!(reason, Retirement::Failed)
+                ],
             )?;
             if confirmed && changed != 1 {
-                return Err(Error::Conflict("Recovery no longer matches the failed native binding"));
+                return Err(Error::Conflict(
+                    "Recovery no longer matches the failed native binding",
+                ));
             }
             Ok(())
-        }).await
+        })
+        .await
     }
 
     pub async fn requires_fresh_binding(&self) -> Result<bool> {

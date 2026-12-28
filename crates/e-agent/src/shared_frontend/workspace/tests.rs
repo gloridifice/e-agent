@@ -336,18 +336,7 @@ async fn delayed_reply_separates_keystrokes_and_recovers_rejected_input() -> any
     assert!(
         matches!(next_action(&mut peer, 3).await?, Action::Submit { text, .. } if text == "你好B!")
     );
-    peer.send(&ServerMessage::RecoveryRequired { id: 3 })
-        .await?;
-    apply(&mut pane, &endpoint).await?;
-    pane.client.confirm_recovery(false).await?;
-    assert!(matches!(
-        next_action(&mut peer, 4).await?,
-        Action::ConfirmRecovery {
-            request: 3,
-            proceed: false
-        }
-    ));
-    peer.send(&ServerMessage::Reply { id: 4, error: None })
+    peer.send(&ServerMessage::Reply { id: 3, error: None })
         .await?;
     apply(&mut pane, &endpoint).await?;
     let state = pane.client.state.lock().unwrap();

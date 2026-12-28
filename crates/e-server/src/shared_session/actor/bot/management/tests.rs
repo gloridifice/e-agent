@@ -128,7 +128,6 @@ async fn takeover_fences_remote_control_reservations_and_local_intervention() ->
     actor.operations.release_shell(2, generation, 3);
     actor
         .submit_ordinary(
-            4,
             Some((2, generation)),
             "human work".into(),
             route,
@@ -237,20 +236,11 @@ async fn recovery_retires_only_the_failed_binding_and_never_confirms_private_inp
         "takeover is not recovery consent"
     );
     command.recover = true;
-    assert!(matches!(
-        actor
-            .submit_ordinary(
-                1,
-                Some(controller),
-                "private".into(),
-                route,
-                PromptDelivery::AfterTurn
-            )
-            .await?,
-        Some(ServerMessage::RecoveryRequired { id: 1 })
-    ));
-    assert!(actor.apply_management(&command, &inbox).await.is_err());
-    actor.confirm_recovery(1, false, controller).await?;
+    assert!(actor
+        .submit_ordinary(None, "unattended".into(), route, PromptDelivery::AfterTurn)
+        .await
+        .is_err());
+    assert!(actor.scheduler.is_empty());
     let dir = actor.store.root.join("private-drafts/desktop-local");
     std::fs::create_dir_all(&dir)?;
     let checkpoint = dir.join(format!("{}.json", actor.id.as_str()));

@@ -1,54 +1,48 @@
 use super::*;
-use e_runtime::shared_session::{SubmissionProgress, SwitchNotice};
-use scheduler::{Cancellation, Conditions, Decision, Delivery, Recovery};
+use e_runtime::shared_session::{RecoveryState, SubmissionProgress, SwitchNotice};
+use scheduler::{Cancellation, Conditions, Decision, Delivery};
 
 impl Actor {
     pub(super) async fn submit_ordinary(
         &mut self,
-        id: u64,
         owner: Option<(u64, u64)>,
         text: String,
         route: Route,
         delivery: PromptDelivery,
-    ) -> anyhow::Result<Option<ServerMessage>> {
-        use e_runtime::shared_session::RecoveryState;
-        // Live settlement barriers hold dispatch, not admission to the waiting queue.
-        ensure!(
-            self.recovery_state() != RecoveryState::CleanupUnconfirmed,
-            "Cannot verify that the previous native work stopped"
-        );
+    ) -> anyhow::Result<()> {
         let entry = self.prepare_submission(text, route, delivery, None)?;
-        if owner.is_some_and(|(client, _)| self.subscriptions.scope(client).is_some()) {
-            self.remember_prompt(&entry.text, entry.text.len()).await?;
-        }
-        if self.bindings.awaiting_send() {
+        if let Some((client, _)) = owner {
+            if self.subscriptions.scope(client).is_some() {
+                self.remember_prompt(&entry.text, entry.text.len()).await?;
+            }
+            self.prepare_controller_send().await?;
+        } else {
+            self.require_no_local_shell()?;
             ensure!(
-                !self.scheduler.has_unsent_record(),
-                "Cancel queued commands tied to the previous binding before continuing"
+                matches!(
+                    self.recovery_state(),
+                    RecoveryState::Ready | RecoveryState::FreshSend
+                ),
+                "Controller recovery required"
             );
-            let binding = match &self.lease {
-                Some(lease) => lease
-                    .unsettled(None)
-                    .await?
-                    .first()
-                    .map(|d| d.binding.clone()),
-                None => None,
-            };
-            if binding.is_some()
-                || self.dsh_recovery == recovery::DshRecovery::ForceEnded
-                || self
-                    .scheduler
-                    .head()
-                    .is_some_and(|item| item.phase == SubmissionPhase::Uncertain)
-            {
-                ensure!(owner.is_some(), "Recovery requires a controller");
-                self.scheduler.set_recovery(Recovery { id, entry, binding });
-                return Ok(Some(ServerMessage::RecoveryRequired { id }));
+            if self.bindings.awaiting_send() {
+                ensure!(
+                    self.dsh_recovery == recovery::DshRecovery::Normal
+                        && !self.scheduler.has_unsent_record()
+                        && !self
+                            .scheduler
+                            .head()
+                            .is_some_and(|s| s.phase == SubmissionPhase::Uncertain)
+                        && match &self.lease {
+                            Some(lease) => lease.unsettled(None).await?.is_empty(),
+                            None => true,
+                        },
+                    "Controller recovery required"
+                );
             }
         }
         self.enqueue_ordinary(entry, owner, false)?;
-        self.resolve_follow_up("superseded")?;
-        Ok(None)
+        self.resolve_follow_up("superseded")
     }
 
     pub(super) async fn submit_follow_up(
@@ -60,6 +54,7 @@ impl Actor {
             backend: self.backend,
             model: self.live_model.clone(),
         };
+        self.require_no_local_shell()?;
         let entry = self.prepare_submission(text, route, PromptDelivery::Asap, None)?;
         if self.subscriptions.scope(owner.0).is_some() {
             self.remember_prompt(&entry.text, entry.text.len()).await?;
@@ -67,26 +62,60 @@ impl Actor {
         self.enqueue_ordinary(entry, Some(owner), true)
     }
 
-    pub(super) async fn confirm_recovery(
-        &mut self,
-        request: u64,
-        proceed: bool,
-        owner: (u64, u64),
-    ) -> anyhow::Result<()> {
-        let pending = self
-            .scheduler
-            .take_recovery()
-            .filter(|pending| pending.id == request && self.bindings.awaiting_send())
-            .context("This recovery request is no longer active")?;
-        if !proceed {
+    async fn prepare_controller_send(&mut self) -> anyhow::Result<()> {
+        if self.recovery_state() == RecoveryState::Ready {
             return Ok(());
         }
-        self.retire_recovery_binding(pending.binding).await?;
-        self.enqueue_ordinary(pending.entry, Some(owner), false)?;
-        self.resolve_follow_up("superseded")?;
-        self.broadcast(Update::Notice(
-            e_runtime::shared_session::RecoveryState::CONTINUED_NOTICE.into(),
-        ))
+        ensure!(
+            self.scheduler.foreground.is_none()
+                && self.stop_attempt.is_none()
+                && (!self.operations.busy() || self.orphaned_route())
+                && !self.bindings.starting()
+                && !self.bindings.switching()
+                && self.review.is_none()
+                && self.question.is_none()
+                && self.approval.is_none()
+                && self.follow_up_question.is_none()
+                && self.workspace_trust.is_none()
+                && !self.history_access.reviewing()
+                && self.tasks.decisions.is_empty()
+                && !self.tasks.delivering()
+                && !self.tasks.coordinator.has_live_children()
+                && self.btw.is_empty(),
+            "Another operation or decision is still active"
+        );
+        if self.bindings.worker().is_some() {
+            ensure!(
+                self.scheduler.prompt().is_none()
+                    && !self.scheduler.steering_in_flight()
+                    && matches!(self.status, AgentStatus::Idle | AgentStatus::Error),
+                "The native worker is still running"
+            );
+            self.retire("Previous native operation was not confirmed; it will not be retried")
+                .await;
+        }
+        if let Some(lease) = &self.lease {
+            if let Some(old) = lease.unsettled(None).await?.first() {
+                lease.retire_for_new_input(old.binding.clone()).await?;
+            }
+        }
+        if self.scheduler.discard_unsent_records() {
+            self.publish_queue()?;
+            self.broadcast(Update::Failure(
+                "Commands tied to the retired binding were not sent".into(),
+            ))?;
+        }
+        self.bindings.require_send();
+        Ok(())
+    }
+
+    fn accept_controller_send(&mut self, id: u64) {
+        self.scheduler.remember_controller_send(id);
+        if self.bindings.awaiting_send() {
+            self.bindings.fresh_after_retirement();
+            self.native_children_unverified = false;
+            self.dsh_recovery = recovery::DshRecovery::Normal;
+        }
     }
 
     pub(super) async fn retire_recovery_binding(
@@ -122,11 +151,15 @@ impl Actor {
         record: Option<e_runtime::shared_session::SubmittedRecord>,
     ) -> anyhow::Result<Submission> {
         if record.is_some() {
+            self.require_no_local_shell()?;
             records::validate(&text, &self.live)?;
         } else {
             validate_prompt(&text)?;
+            ensure!(
+                !self.operations.shell(),
+                "Wait for the controller's local shell to finish"
+            );
         }
-        self.require_no_local_shell()?;
         ensure!(
             route.model.as_ref().is_none_or(|model| {
                 [&model.provider, &model.model]
@@ -169,10 +202,6 @@ impl Actor {
         route: Route,
         delivery: PromptDelivery,
     ) -> anyhow::Result<()> {
-        ensure!(
-            self.recovery_state() == e_runtime::shared_session::RecoveryState::Ready,
-            "resolve recovery before uploading attachments"
-        );
         let entry = self.prepare_submission(files.message().to_owned(), route, delivery, None)?;
         let id = entry.id;
         let cursor = entry.route.backend == BackendId::Cursor;
@@ -186,7 +215,8 @@ impl Actor {
             "controller retired"
         );
         // The actor cannot process another command between this reservation and publication.
-        let undo = self.scheduler.insert(entry, false)?;
+        self.prepare_controller_send().await?;
+        let undo = self.scheduler.insert(entry, true)?;
         let accepted = async {
             self.subscriptions
                 .check_queue_frame(Update::Submissions(self.submission_projection()))?;
@@ -198,7 +228,7 @@ impl Actor {
             return Err(error);
         }
         self.publish_change(undo)?;
-        self.bindings.confirm_send();
+        self.accept_controller_send(id);
         self.scheduler
             .remember_trust_owner(id, cursor.then_some(owner));
         self.resolve_follow_up("superseded")
@@ -211,28 +241,38 @@ impl Actor {
         answer: bool,
     ) -> anyhow::Result<()> {
         let id = entry.id;
+        let direct = owner.is_some() && !answer;
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
-        self.insert_submission(entry, answer)?;
-        self.dsh_recovery = recovery::DshRecovery::Normal;
+        self.insert_submission(entry, answer, direct)?;
+        if direct {
+            self.accept_controller_send(id);
+        } else {
+            self.bindings.confirm_send();
+        }
         self.scheduler.remember_frontend(id, frontend);
         self.scheduler.remember_trust_owner(id, owner);
         Ok(())
     }
 
     pub(super) fn enqueue_submission(&mut self, entry: Submission) -> anyhow::Result<()> {
-        self.insert_submission(entry, false)
+        self.insert_submission(entry, false, false)
     }
 
-    fn insert_submission(&mut self, entry: Submission, answer: bool) -> anyhow::Result<()> {
+    fn insert_submission(
+        &mut self,
+        entry: Submission,
+        answer: bool,
+        direct: bool,
+    ) -> anyhow::Result<()> {
         #[cfg(feature = "acceptance")]
         crate::acceptance::send(&self.cwd, &entry.route)?;
-        let undo = self
-            .scheduler
-            .insert_ordered(entry, self.bindings.awaiting_send(), answer)?;
-        self.publish_change(undo)?;
-        self.bindings.confirm_send();
-        Ok(())
+        let undo = self.scheduler.insert_ordered(
+            entry,
+            direct || self.bindings.awaiting_send(),
+            answer,
+        )?;
+        self.publish_change(undo)
     }
 
     fn publish_change(&mut self, undo: scheduler::Undo) -> anyhow::Result<()> {

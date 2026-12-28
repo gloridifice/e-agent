@@ -204,63 +204,24 @@ impl Mobile {
             .max_h(relative(0.9))
             .overflow_y_scroll();
         if r.uncertain {
-            dock =
-                dock.child(
-                    row()
-                        .flex_shrink_0()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .gap(px(8.))
-                        .bg(rgb(c.warning).opacity(0.08))
-                        .text_color(rgb(c.warning))
-                        .child(glyph(Glyph::TriangleAlert, 18.))
-                        .child(div().flex_1().min_w_0().text_size(px(14.)).child(
-                            "Delivery unknown. Check history and queue before sending again.",
-                        ))
-                        .child(action("ack", "Dismiss", cx).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.reader.uncertain = false;
-                                cx.notify();
-                            },
-                        ))),
-                );
-        }
-        if let Some(key) = &r.confirm {
-            let mut choices = row().gap(px(12.));
-            for proceed in [false, true] {
-                let original = key.clone();
-                let choice = if proceed {
-                    danger("proceed", "Continue", cx)
-                } else {
-                    button("cancel", "Cancel", cx)
-                };
-                choices =
-                    choices.child(choice.flex_1().on_click(cx.listener(move |this, _, _, cx| {
-                        if this.op(
-                            Op::Write(
-                                Box::new(Intent::Confirm {
-                                    original: original.clone(),
-                                    proceed,
-                                }),
-                                vec![],
-                            ),
-                            cx,
-                        ) {
-                            this.reader.confirm = None;
-                        }
-                    })));
-            }
-            return page.child(
-                dock.child(
-                    column()
-                        .flex_shrink_0()
-                        .p(px(16.))
-                        .gap(px(8.))
-                        .bg(rgb(c.panel))
-                        .child(heading("Session recovery"))
-                        .child("Continue without the original native session?")
-                        .child(choices),
-                ),
+            dock = dock.child(
+                row()
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .gap(px(8.))
+                    .bg(rgb(c.warning).opacity(0.08))
+                    .text_color(rgb(c.warning))
+                    .child(glyph(Glyph::TriangleAlert, 18.))
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(
+                        "Previous delivery unknown. Check history and queue to avoid duplicates.",
+                    ))
+                    .child(
+                        action("ack", "Dismiss", cx).on_click(cx.listener(|this, _, _, cx| {
+                            this.reader.uncertain = false;
+                            cx.notify();
+                        })),
+                    ),
             );
         }
         if r.pending.is_some() {
@@ -285,8 +246,7 @@ impl Mobile {
 
     fn submit(&mut self, delivery: PromptDelivery, w: &mut Window, cx: &mut Context<Self>) {
         let r = &self.reader;
-        if r.uncertain
-            || r.pending.is_some()
+        if r.pending.is_some()
             || !r
                 .chat
                 .as_ref()
@@ -347,7 +307,7 @@ impl Mobile {
                     })),
             );
         }
-        if r.route.is_some() && !r.uncertain && !answering(chat) {
+        if r.route.is_some() && !answering(chat) {
             let tint = if r.composer.read(cx).text().len() == 0 {
                 c.text_muted
             } else {

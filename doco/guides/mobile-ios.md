@@ -27,7 +27,7 @@ Compact mode shows the latest tool call or thought while work continues. Tap the
 
 Switching apps keeps the current conversation, expanded work and Preview open while the connection is healthy. If the connection drops, the app hides remote content until the host confirms access and provides a fresh view. If automatic recovery fails, tap **Reconnect** in the project to retry a remembered host. You may need to **Take control** again. Temporary access can require a new invitation.
 
-If delivery is unknown, check the queue and history. **Dismiss** restores the send controls without sending anything. Drafts are held in memory, not saved across process termination. A rapid restart while the host still retains a previous link can require an explicit Reconnect after that link expires. Do not re-pair to bypass a failed device pin.
+If delivery is unknown, check the queue and history. **Dismiss** hides the warning. It is not required to send a new message. Drafts are held in memory, not saved across process termination. A rapid restart while the host still retains a previous link can require an explicit Reconnect after that link expires. Do not re-pair to bypass a failed device pin.
 
 Remove only the simulator you created:
 

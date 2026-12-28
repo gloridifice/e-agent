@@ -146,6 +146,7 @@ impl Bots {
                         approval: None,
                         questions: None,
                         status: Status::Idle,
+                        recovery: Default::default(),
                         context: None,
                         children: Vec::new(),
                         callbacks_paused: false,

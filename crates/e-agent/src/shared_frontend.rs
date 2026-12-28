@@ -69,7 +69,6 @@ fn queue_acknowledgment_preserves_a_newer_composer() {
             .input
             .take_submitted(&prompt, &Config::default()),
         prompt: Some(prompt),
-        recovery: None,
         dismissed_task: None,
         shell: None,
     };
@@ -810,7 +809,6 @@ struct Pending {
     prompt_edit: bool,
     prompt: Option<PromptInput>,
     draft: Option<Box<InputState>>,
-    recovery: Option<RequestKey>,
     dismissed_task: Option<String>,
     shell: Option<PendingShell>,
 }
@@ -1499,11 +1497,6 @@ impl Client {
                     }));
                 }
             }
-            ServerMessage::RecoveryRequired { .. } => {
-                let pending = self.pending.as_mut().context("missing submitted draft")?;
-                pending.recovery = Some(owner.context("missing recovery owner")?);
-                self.state.lock().unwrap().starting_backend = false;
-            }
             ServerMessage::WorkspaceTrustRequired { review } => {
                 self.workspace_trust = Some((review, WorkspaceTrustView::default()));
             }
@@ -1953,25 +1946,8 @@ impl Client {
         self.request(Some(action), Some(prompt)).await
     }
 
-    fn confirming_recovery(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.recovery.is_some())
-    }
-
-    async fn confirm_recovery(&mut self, proceed: bool) -> anyhow::Result<()> {
-        let mut pending = self.pending.take().context("No pending recovery")?;
-        let intent = Intent::Confirm {
-            original: pending.recovery.take().context("missing recovery owner")?,
-            proceed,
-        };
-        if !proceed {
-            self.notice(self.recover_draft(pending, "Recovery cancelled.".into()));
-            return self.send_intent(intent, None, None).await;
-        }
-        self.continue_prompt(intent, pending).await
-    }
-
     fn cancel_unsent(&mut self, message: &str) {
-        if self.confirming_recovery() || self.waiting_for_models() {
+        if self.waiting_for_models() {
             let pending = self.pending.take().expect("pending prompt");
             self.notice(self.recover_draft(pending, message.into()));
         }
@@ -2081,7 +2057,6 @@ impl Client {
             prompt_edit,
             prompt,
             draft: None,
-            recovery: None,
             dismissed_task,
             shell,
         });

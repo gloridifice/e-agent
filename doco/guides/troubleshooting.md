@@ -13,7 +13,7 @@ The report includes the panic location, thread, full captured stack and executab
 
 Run `e history pending <conversation-id>` from another terminal. If the session uses `--state-dir`, pass the same absolute path before `history`. The command reads the delivery ledger without taking control. `Uncertain` means native admission could not be confirmed; `Accepted` without settlement means the input was admitted but its completion is unknown. Reconnecting restores the recorded state, not proof that an interrupted native process finished. Do not repeat the prompt or remove the lock file to clear the warning.
 
-If the worker failed and the service verified cleanup, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. If prompted, press **Y** to start a fresh native session with the existing history and resume queued work. **N** or **Esc** keeps the draft and leaves the queue on hold. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
+If the worker failed, check for any effects of the interrupted work, then send a new ordinary message in the same e conversation. This starts a fresh native session with the existing history and resumes unsent queued work. No recovery confirmation is needed, even if cleanup was not verified. Previous work may still have effects. The failed input is not resent. A still-running worker or a lost frontend connection alone does not qualify for recovery.
 
 ## A workspace Bot cannot continue an assignment
 

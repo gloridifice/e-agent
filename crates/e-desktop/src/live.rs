@@ -1143,7 +1143,6 @@ struct Request {
     cancel_trust: Option<u64>,
     key: RequestKey,
     text: Option<String>,
-    recovering: bool,
     takeover: bool,
     edit: bool,
     deciding: bool,
@@ -1716,13 +1715,7 @@ impl Client {
                 "当前只读，请先接管会话",
                 "Read-only. Take control of this session first.",
             ))
-        } else if self.main_stop.is_some()
-            || (!main_stop
-                && self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|request| !request.recovering || !deciding))
-        {
+        } else if self.main_stop.is_some() || (!main_stop && self.pending.is_some()) {
             Some(tr(
                 "请等待上一个请求确认",
                 "Wait for the previous request to be acknowledged.",
@@ -1736,7 +1729,6 @@ impl Client {
         }
         let edit = matches!(command, Command::Edit(..));
         let mut text = None;
-        let mut confirmation = None;
         let delivery = |requested| {
             if self.transcript.compacting() {
                 PromptDelivery::AfterTurn
@@ -1863,16 +1855,6 @@ impl Client {
                     .await;
                     return Ok(());
                 };
-                if matches!(action, Action::ConfirmRecovery { .. }) {
-                    let original = self.pending.as_ref().context("missing recovery owner")?;
-                    confirmation = Some(Intent::Confirm {
-                        original: original.key.clone(),
-                        proceed: allow,
-                    });
-                    if allow {
-                        text = original.text.clone();
-                    }
-                }
                 Some(action)
             }
             _ => unreachable!(),
@@ -1891,8 +1873,7 @@ impl Client {
             Some(Action::DecideWorkspaceTrust { key, trust: false }) => Some(key.submission),
             _ => None,
         };
-        let intent =
-            confirmation.unwrap_or_else(|| action.map_or(Intent::TakeControl, Intent::Act));
+        let intent = action.map_or(Intent::TakeControl, Intent::Act);
         if let Origin::Visitor(mount) = &self.origin
             && !uploads.is_empty()
         {
@@ -1905,7 +1886,7 @@ impl Client {
         let PendingWrite { key, failure } =
             match PendingWrite::track(subscription.request(intent).await) {
                 Ok(write) => write,
-                Err(_) => {
+                Err(error) => {
                     let reason = tr(
                         "请求未发送，请检查会话状态",
                         "Request not sent. Check session state.",
@@ -1925,7 +1906,12 @@ impl Client {
                     } else if edit {
                         Event::Edited(self.key, Err(reason.into()))
                     } else if let Some(text) = text {
-                        Event::Rejected(self.key, text, reason.into(), NoticeSource::Local)
+                        Event::Rejected(
+                            self.key,
+                            text,
+                            format!("{}: {error}", tr("请求未发送", "Request not sent")),
+                            NoticeSource::Local,
+                        )
                     } else {
                         Event::failure(NoticeSource::Local, failure_kind, Some(self.key), reason)
                     };
@@ -1935,18 +1921,6 @@ impl Client {
             };
         if deciding {
             self.decisions.sent();
-            if text.is_none()
-                && let Some(original) = self.pending.as_mut().and_then(|r| r.text.take())
-            {
-                self.out
-                    .send(Event::Rejected(
-                        self.key,
-                        original,
-                        tr("已取消恢复，未发送", "Recovery canceled. Not sent.").into(),
-                        NoticeSource::Local,
-                    ))
-                    .await?;
-            }
         }
         let slot = if main_stop {
             &mut self.main_stop
@@ -1962,7 +1936,6 @@ impl Client {
             permission_edit,
             prompt_edit,
             text,
-            recovering: false,
             takeover,
             edit,
         });
@@ -2010,7 +1983,6 @@ impl Client {
             deciding: false,
             question: None,
             stopping: false,
-            recovering: false,
             takeover: false,
             edit: false,
             permission_edit: false,
@@ -2109,21 +2081,6 @@ impl Client {
                         .await?;
                 }
             }
-            ServerMessage::RecoveryRequired { id } => {
-                let request = self
-                    .pending
-                    .as_mut()
-                    .filter(|request| !request.recovering)
-                    .context(tr("无效的恢复请求", "Invalid recovery request"))?;
-                self.decisions.recovery(
-                    id,
-                    request
-                        .text
-                        .as_deref()
-                        .context(tr("缺少待恢复输入", "Missing input to recover"))?,
-                );
-                request.recovering = true;
-            }
             ServerMessage::WorkspaceTrustRequired { review } => {
                 self.decisions.workspace_trust(review)
             }
@@ -2198,25 +2155,6 @@ impl Client {
             Update::Control(control) => {
                 if control.generation != self.control.generation {
                     self.decisions.control_changed();
-                    if self
-                        .pending
-                        .as_ref()
-                        .is_some_and(|request| request.recovering)
-                        && let Some(text) = self.pending.take().and_then(|request| request.text)
-                    {
-                        self.out
-                            .send(Event::Rejected(
-                                key,
-                                text,
-                                tr(
-                                    "控制权已转移，未恢复发送",
-                                    "Control transferred. Recovered input was not sent.",
-                                )
-                                .into(),
-                                NoticeSource::Service,
-                            ))
-                            .await?;
-                    }
                 }
                 if control.controller != self.control.controller {
                     self.out
@@ -2307,7 +2245,6 @@ impl Client {
                     );
                 }
             }
-            Update::Notice(message) if message == RecoveryState::CONTINUED_NOTICE => (),
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message),
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),

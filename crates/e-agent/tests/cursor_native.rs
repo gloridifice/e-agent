@@ -105,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
             ] {
                 prompt_failure(&fixture, input, failure).await?;
             }
-            println!("ok: auth, incompatible ACP, rejected model, missing CLI, open and detached tools, diagnostic redaction, explicit recovery without replay");
+            println!("ok: auth, incompatible ACP, rejected model, missing CLI, open and detached tools, diagnostic redaction, direct continuation without replay");
             let root = tempfile::tempdir()?;
             let help = packaged_command(env!("CARGO_BIN_EXE_e"), root.path())?;
             let out = isolate(help, root.path())?
@@ -1366,22 +1366,13 @@ async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
         )
     })
     .await;
-    let next = peer.submit("require explicit recovery", None).await;
-    peer.until(|m| matches!(m, ServerMessage::RecoveryRequired { id, .. } if *id == next))
-        .await;
-    assert_eq!(fs::read_to_string(cwd.join("prompts"))?, "unsettled tool\n");
-    let confirmed = peer
-        .act(Action::ConfirmRecovery {
-            request: next,
-            proceed: true,
-        })
-        .await;
-    peer.ack(confirmed, true).await;
+    let next = peer.submit("new message", None).await;
+    peer.ack(next, true).await;
     peer.finish("end_turn").await;
     assert_ne!(peer.binding, failed);
     assert_eq!(
         fs::read_to_string(cwd.join("prompts"))?,
-        "unsettled tool\nrequire explicit recovery\n"
+        "unsettled tool\nnew message\n"
     );
     peer.connection.send(&ClientMessage::Detach).await?;
     drop(peer);
@@ -1674,7 +1665,7 @@ fn fixture(trust: bool) {
                     );
                 }
                 let input = [
-                    "require explicit recovery",
+                    "new message",
                     "return to Cursor",
                     "fresh binding with application history",
                     "remember synthetic orange",
@@ -1813,7 +1804,7 @@ fn fixture(trust: bool) {
                         chunk("\n\nError: private diagnostic");
                         end(id, "end_turn");
                     }
-                    "require explicit recovery" => {
+                    "new message" => {
                         assert!(text.contains("Before loss"));
                         chunk("Recovered with application history");
                         end(id, "end_turn");

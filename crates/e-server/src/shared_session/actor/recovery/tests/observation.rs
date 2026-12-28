@@ -119,7 +119,7 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
             ));
             let (tx, mut out) = mpsc::channel(128);
             actor.subscriptions.register(7, None, None, tx, None);
-            submit(&mut actor, 1, "Observe another conversation").await?;
+            submit(&mut actor, "Observe another conversation").await?;
             actor.dispatch_queued().await?;
             dispatched(&mut peer).await;
             let prompt = actor.scheduler.prompt().unwrap();

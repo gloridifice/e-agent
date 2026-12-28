@@ -1,11 +1,8 @@
-use std::time::Duration;
-
 use e_runtime::{
     agent::{InteractionEvent, TimelineEvent, TimelineFact},
     shared_session::ChildTaskStatus,
     AgentEvent, BackendId, OperationId, PromptInput,
 };
-use tokio::time::Instant;
 
 use crate::storage::{Conversation, TaskDeliveryState, TaskId};
 
@@ -233,7 +230,6 @@ pub struct NativeDelivery {
     operation: Option<OperationId>,
     completed: bool,
     pub(crate) steered: bool,
-    pub deadline: Instant,
     timing: CallbackTiming,
 }
 
@@ -260,7 +256,6 @@ impl NativeDelivery {
                 operation: None,
                 completed: false,
                 steered: false,
-                deadline: Instant::now() + Duration::from_secs(15 * 60),
                 timing: CallbackTiming::new(),
             },
             PromptInput::text(prompt),
