@@ -141,6 +141,6 @@ See [configuration and storage contracts](specs/configuration-and-storage.md).
 
 Generation and verification entry points live in `tools/`. Build, deployment, testing, troubleshooting, key mapping, performance, and demo-recording procedures live in `doco/guides/`; they explain workflows without duplicating architecture or contracts.
 
-Stable and [Preview](guides/development.md#preview-publication) have independent GitHub workflow runs, permissions and signing environments. Both reuse the same packaging and draft verification graph. The Preview workflow serializes its sources, and the publisher rechecks the published Git ancestry and number before accepting an automatic release. Only the Stable workflow feeds the package channels.
+Stable and [Preview](guides/development.md#preview-publication) have independent GitHub workflow runs, permissions and signing environments. Both reuse the same packaging and draft verification graph. The Preview workflow serializes its sources. The publisher rechecks the signed workspace version and Preview number for both sources, and the published Git ancestry for automatic releases. Only the Stable workflow feeds the package channels.
 
 Doco owns all detailed project documentation and managed change packages, with one [documentation index](README.md). `readme/` contains only README assets and translations; obsolete documents are deleted rather than archived in the working tree. Document ownership is defined by [ADR-0001](decisions/0001-document-ownership.md).

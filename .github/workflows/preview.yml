@@ -28,10 +28,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install -r tools/distribution/requirements.txt
       - name: Check Preview eligibility and allocate a tag
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
         run: python -I tools/package.py preview-tag
 
   preview:

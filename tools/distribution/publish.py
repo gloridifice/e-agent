@@ -2,12 +2,15 @@
 import json
 import os
 import re
+import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import cli, macos, release, signing
-from .build import digest, output, preview_linked, preview_number, require, run, workspace_version
+from .build import (
+    digest, output, preview_linked, preview_number, publication_key, require, run, semver, workspace_version,
+)
 
 
 def github(path, *, paged=False):
@@ -54,6 +57,36 @@ def tag_commit(tag):
         obj = github(f'git/tags/{sha}')['object']
 
 
+def preview_version_allows(current, version, linked):
+    from cryptography.exceptions import InvalidSignature
+
+    try:
+        key = publication_key('preview')
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'preview.json'
+            run('gh', 'release', 'download', current, '--repo', os.environ['GITHUB_REPOSITORY'], '--dir', tmp,
+                '--pattern', manifest.name, '--pattern', manifest.name + '.sig')
+            signing.verify(manifest, key)
+            data = json.loads(manifest.read_bytes())
+        identity = {'schemaVersion': 1, 'target': release.TARGET, 'channel': 'preview', 'tag': current}
+        require(isinstance(data, dict) and identity.items() <= data.items(),
+                'Unexpected Windows Preview manifest identity')
+        previous = data.get('version')
+        require(isinstance(previous, str), 'Missing or invalid version in Windows Preview manifest')
+        baseline = semver(previous)
+        require(max(baseline) < 2**64, 'Baseline version exceeds the supported SemVer range')
+    except (InvalidSignature, OSError, ValueError, subprocess.CalledProcessError) as error:
+        detail = 'invalid manifest signature' if isinstance(error, InvalidSignature) else str(error)
+        raise ValueError(f'Cannot determine published Preview version for {current}: {detail}') from error
+    if semver(version) >= baseline:
+        return True
+    reason = f'workspace version {version} is lower than {current} ({previous})'
+    if not linked:
+        raise ValueError(f'Refusing manual Preview downgrade: {reason}')
+    print(f'::notice::Skip automatic Preview: {reason}.')
+    return False
+
+
 def preview_advances(current, source):
     previous = tag_commit(current)
     status = 'identical' if previous == source else github(f'compare/{previous}...{source}?per_page=1')['status']
@@ -65,9 +98,11 @@ def preview_advances(current, source):
 
 
 def preview_tag():
-    linked = preview_linked(workspace_version())
+    version = workspace_version()
+    linked = preview_linked(version)
     current, allocated = preview_state()
-    if linked and current and not preview_advances(current, output('git', 'rev-parse', 'HEAD')):
+    if current and (not preview_version_allows(current, version, linked) or
+                    (linked and not preview_advances(current, output('git', 'rev-parse', 'HEAD')))):
         return
     date = datetime.now(UTC).strftime('%Y%m%d')
     last = preview_number(allocated) if allocated else 0
@@ -153,7 +188,8 @@ def distribution(phase, folder, build):
         source = output('git', 'rev-parse', 'HEAD')
         linked = preview_linked(build.version)
         current, allocated = preview_state()
-        if linked and current and not preview_advances(current, source):
+        if current and (not preview_version_allows(current, build.version, linked) or
+                        (linked and not preview_advances(current, source))):
             return
         if not linked and current == build.tag and tag_commit(current) == source:
             print(f'::notice::Preview {current} is already published for {source}.')

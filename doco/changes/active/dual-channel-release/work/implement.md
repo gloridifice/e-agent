@@ -14,9 +14,9 @@ Pass only the selected Preview tag into the existing reusable release graph. Sou
 
 ## Algorithms and rules
 
-Use the highest valid published Preview number as the baseline. Resolve the release's Git tag to a commit (including annotated tags); never compare the release's target hint or infer ancestry from a shallow clone. Compare the prior commit to checked-out HEAD using GitHub's commit comparison API. A successful comparison decides eligibility; operational or malformed responses fail closed.
+Use the highest valid published Preview number as the baseline. Resolve the release's Git tag to a commit (including annotated tags); never compare the release's target hint or infer ancestry from a shallow clone. Compare the prior commit to checked-out HEAD using GitHub's commit comparison API. For both sources, download only the baseline's Windows Preview manifest and detached signature, verify them with the Preview public key, and compare plain workspace SemVer numerically before allocating and again before publishing. Operational or malformed responses fail closed.
 
-Inspect release records and Git tags when allocating a number. Recheck ancestry and tag availability at publication to cover job-only reruns with cached outputs, then claim the tag by creating its Git ref at the built commit. The release must use that existing tag. Failed drafts and refs are kept; rerun from allocation when a number is no longer usable. In a Preview rerun, artifact uploads can replace earlier artifacts with the same name in that run.
+Inspect release records and Git tags when allocating a number. Recheck ancestry and tag availability at publication to cover job-only reruns with cached outputs, then claim the tag by creating its Git ref at the built commit. The release must use that existing tag. Failed drafts and refs are kept; rerun from allocation when a number is no longer usable. In a Preview rerun, artifact uploads can replace earlier artifacts with the same name in that run, including both runtime qualification artifacts.
 
 ## Fixed decisions and discretion
 

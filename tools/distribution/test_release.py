@@ -286,7 +286,7 @@ class ReleaseContract(unittest.TestCase):
         key = Ed25519PrivateKey.generate()
         secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
         public = base64.b64encode(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
-        build = Build('1.2.3', 'preview', 'preview', 'preview-20261219.2')
+        build = Build('0.5.1', 'preview', 'preview', 'preview-20261219.2')
         with (tempfile.TemporaryDirectory() as temp,
               patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', UPDATE_PUBLIC_KEY=public,
                          UPDATE_PRIVATE_KEY=base64.b64encode(secret).decode(), PREVIEW_UPDATE_PUBLIC_KEY=public)):
@@ -299,7 +299,7 @@ class ReleaseContract(unittest.TestCase):
             for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt',
                          'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt', 'Inter-OFL.txt'):
                 (stage / 'licenses' / name).touch()
-            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
+            identity = {'version': build.version, 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
                         'channel': 'preview', 'previewTag': build.tag, 'updateTrust': 'preview',
                         'updateKeySha256': key_fingerprint(public)}
             with (patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
@@ -331,8 +331,16 @@ class ReleaseContract(unittest.TestCase):
             # Dry-run the verified draft transaction; only the GitHub boundary is replaced.
             source, old = 'b' * 40, 'a' * 40
             calls = []
+            baseline_version = build.version
 
             def gh(*args):
+                if args[1:3] == ('release', 'download') and '--pattern' in args:
+                    tag = args[3]
+                    manifest = Path(args[args.index('--dir') + 1]) / 'preview.json'
+                    manifest.write_text(json.dumps(dict(schemaVersion=1, target='windows-x64', channel='preview',
+                                                        tag=tag, version=baseline_version)), 'utf-8')
+                    signing.sign([manifest], public)
+                    return
                 calls.append(args)
                 if args[1:3] == ('release', 'download'):
                     for artifact in out.iterdir():
@@ -340,9 +348,9 @@ class ReleaseContract(unittest.TestCase):
 
             with (chdir(root), patch.object(publish, 'run', side_effect=gh),
                   patch.object(publish, 'output', return_value=source),
-                  patch.object(publish, 'github') as api, redirect_stdout(io.StringIO()),
+                  patch.object(publish, 'github') as api, redirect_stdout(io.StringIO()) as log,
                   patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REF_PROTECTED='true',
-                             GITHUB_REF='refs/tags/v1.2.3', GITHUB_EVENT_NAME='push',
+                             GITHUB_REF=f'refs/tags/v{build.version}', GITHUB_EVENT_NAME='push',
                              GITHUB_SHA='not-the-checked-out-commit', MACOS_SIGNING_MODE='adhoc')):
                 newer = 'preview-20261219.3'
                 responses = {'releases?per_page=100': [{'tag_name': newer, 'draft': False, 'prerelease': True}],
@@ -360,6 +368,17 @@ class ReleaseContract(unittest.TestCase):
                 responses['releases?per_page=100'][0]['tag_name'] = 'preview-20261219.1'
                 responses['git/ref/tags/preview-20261219.1'] = responses.pop(f'git/ref/tags/{newer}')
                 responses[f'compare/{old}...{source}?per_page=1']['status'] = 'ahead'
+                # A job retry may have a fresh tag number but an obsolete workspace version.
+                baseline_version = '0.6.0'
+                publish.distribution('publish', out, build)
+                self.assertIn('workspace version 0.5.1 is lower than preview-20261219.1 (0.6.0)', log.getvalue())
+                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/dev/main'):
+                    with self.assertRaisesRegex(ValueError, 'Refusing manual Preview downgrade'):
+                        publish.distribution('publish', out, build)
+                self.assertEqual(calls, [])
+                self.assertFalse((out / 'SHA256SUMS').exists())
+
+                baseline_version = build.version
                 publish.distribution('publish', out, build)
                 ref, create, download, edit = calls
                 self.assertEqual(ref[:5], ('gh', 'api', 'repos/test/repository/git/refs', '--method', 'POST'))
