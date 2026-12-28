@@ -226,7 +226,9 @@ Desktop records submitted inputs before attachment mapping. In the focused deskt
 
 ### Desktop reply references
 
-Select text within one finalized assistant reply, including part of a code block, multiple lines of code or text within a Markdown table cell. The quote action inserts a reference at the owning composer's prior caret without replacing other text. Selection copy still works. Escape, an outside click or scrolling dismisses the action. With the action open, Tab focuses it and Enter or Space inserts the reference. Tool output, reasoning, Preview and selections spanning messages do not offer the action.
+In ordinary and Workspace Bot chats, use Quote under a finalized reply to insert its original Markdown, including all paragraphs and code blocks, at the prior caret. Focus the composer without replacing the draft or sending it. If the full source is unavailable or exceeds the reference limits, report the problem without inserting a partial reference.
+
+To quote a passage, select text within one finalized assistant reply, including part of a code block, multiple lines of code or text within a Markdown table cell. The quote action inserts a reference at the owning composer's prior caret without replacing other text. Selection copy still works. Escape, an outside click or scrolling dismisses the action. With the action open, Tab focuses it and Enter or Space inserts the reference. Tool output, reasoning, Preview and selections spanning messages do not offer the action.
 
 Multiple references can coexist with ordinary text and attachments. Remove an editable reference with Backspace or Delete, or use Remove reference in its hover card. Click a reference or the card's Go to source action to locate the passage in the same conversation. If the source is no longer loaded or cannot be matched, keep the saved excerpt and don't jump to another reply. Reopened messages keep their reference chips but cannot be edited. Reference-only messages are ordinary prompts; slash commands do not take references.
 
