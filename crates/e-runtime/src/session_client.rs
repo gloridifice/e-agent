@@ -526,6 +526,11 @@ impl SessionClient {
                 validate_page(entries, *before, self.cursor.before, None)?;
                 Advance::History(*before)
             }
+            ServerMessage::HistoryUnavailable { before, .. }
+                if self.older && Some(*before) == self.cursor.before =>
+            {
+                Advance::History(self.cursor.before)
+            }
             _ => {
                 request = self.requests.private(&mut message)?;
                 Advance::Private

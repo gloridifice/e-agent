@@ -103,7 +103,10 @@ async fn oversized_history_keeps_the_newest_suffix_and_pages_without_skips() -> 
 #[tokio::test]
 async fn filtered_history_resumes_per_peer_without_replaying_private_replies() -> anyhow::Result<()>
 {
-    use crate::{shared_session::Service, storage::RunOutcome};
+    use crate::{
+        shared_session::Service,
+        storage::{RunOutcome, PAGE_SIZE},
+    };
     use e_runtime::{
         local_ipc::Endpoint,
         session_client::{attach, Advertisement, Intent, SessionClient},
@@ -119,9 +122,10 @@ async fn filtered_history_resumes_per_peer_without_replaying_private_replies() -
     let root = tmp.path().join("state");
     let (store, id, lease, binding) = history(&tmp).await?;
     let mut marks = Vec::new();
-    for i in 0..9 {
+    let tail = PAGE_SIZE + 1;
+    for i in 0..tail + PAGE_SIZE {
         let content = match i {
-            1..=4 => RecordContent::RunOutcome {
+            1..=PAGE_SIZE => RecordContent::RunOutcome {
                 outcome: RunOutcome::Completed,
             },
             _ => RecordContent::User {
@@ -187,7 +191,7 @@ async fn filtered_history_resumes_per_peer_without_replaying_private_replies() -
             .iter()
             .map(|entry| entry.sequence)
             .collect::<Vec<_>>(),
-        marks[5..]
+        marks[tail..]
     );
     for client in [&mut owner, &mut peer] {
         assert!(matches!(
@@ -221,7 +225,7 @@ async fn filtered_history_resumes_per_peer_without_replaying_private_replies() -
             matches!(next(&mut peer).await?, ServerMessage::Update { sequence: actual, update: Update::Control(_) } if actual == sequence)
         );
     }
-    assert_eq!(peer.cursor().unwrap().before, Some(marks[5]));
+    assert_eq!(peer.cursor().unwrap().before, Some(marks[tail]));
     let (mut resumed, state) = resume
         .reconnect(endpoint.connect().await?, Advertisement::Standard)
         .await?;

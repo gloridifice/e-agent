@@ -81,6 +81,10 @@ pub(in crate::shared_session) fn project(message: Wire, receipts: Receipts<'_>) 
         M::SnapshotSubmissions { entries } => M::SnapshotSubmissions {
             entries: queue(entries, receipts),
         },
+        M::HistoryUnavailable { before, busy } => M::HistoryUnavailable {
+            before: *before,
+            busy: *busy,
+        },
         M::History { before, entries } => M::History {
             before: *before,
             entries: entries

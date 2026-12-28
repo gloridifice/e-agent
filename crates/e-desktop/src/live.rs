@@ -32,9 +32,12 @@ use e_runtime::{
         Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage, Update,
     },
 };
-use tokio::task::JoinSet;
 #[cfg(test)]
 use tokio::time::timeout;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
 
 use crate::port::{
     Command, Commands, Directory, Discovery, EndFence, Event, Events, Key, Queued, Session, Status,
@@ -239,6 +242,7 @@ async fn run(
     };
     let (models, updates) = bounded::<Models>(16);
     let mut peers: HashMap<Key, (Commands, tokio::task::AbortHandle)> = HashMap::new();
+    let restores = Arc::new(Semaphore::new(3));
     let mut workers = JoinSet::new();
     let mut lists = JoinSet::new();
     let (changes, catalog_updates) = bounded(1);
@@ -705,18 +709,25 @@ async fn run(
                     continue;
                 }
                 enum Target {
-                    Local(AttachTarget, bool),
+                    Local(AttachTarget, OpenOptions),
                     Remote(fleet::WorkspaceUpdates, Route, Option<String>),
                 }
                 let target = match command {
                     Command::Attach {
+                        restore,
                         bot,
                         cwd,
                         route,
                         existing,
                         ..
                     } => match catalog.target(cwd, route, existing) {
-                        Ok(target) => Target::Local(target, bot),
+                        Ok(target) => Target::Local(
+                            target,
+                            OpenOptions {
+                                bot,
+                                restore: restore.then(|| restores.clone()),
+                            },
+                        ),
                         Err(error) => {
                             out.send(Event::Disconnected(key, error.to_string()))
                                 .await?;
@@ -749,8 +760,8 @@ async fn run(
 
                 let task = workers.spawn(async move {
                     let result = match target {
-                        Target::Local(target, bot) => {
-                            subscribe(&host, target, key, &rx, &out, models, bot).await
+                        Target::Local(target, options) => {
+                            subscribe(&host, target, key, &rx, &out, models, options).await
                         }
                         Target::Remote(updates, route, existing) => {
                             remote::subscribe_remote(updates, route, existing, key, &rx, &out)
@@ -947,6 +958,7 @@ async fn delete_temporary(maintenance: &WorkspaceMaintenance, id: &str) -> Resul
 
 async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let event = match command {
+        Command::Older(_) => return,
         Command::Send(_, text, ..)
         | Command::RemoteSend(_, text, ..)
         | Command::Btw(_, text)
@@ -970,6 +982,12 @@ async fn reject(out: &Sender<Event>, key: Key, command: Command, reason: &str) {
     let _ = out.send(event).await;
 }
 
+#[derive(Default)]
+struct OpenOptions {
+    bot: bool,
+    restore: Option<Arc<Semaphore>>,
+}
+
 async fn subscribe(
     host: &LocalHost,
     target: AttachTarget,
@@ -977,13 +995,25 @@ async fn subscribe(
     rx: &Receiver<Command>,
     out: &Sender<Event>,
     models: Sender<Models>,
-    bot: bool,
+    options: OpenOptions,
 ) -> Result<()> {
+    let slot = match options.restore {
+        Some(limit) => Some(limit.acquire_owned().await?),
+        None => None,
+    };
     let opened = host
         .attach(target)
         .await
         .context(tr("打开会话失败", "Failed to open session"))?;
-    drive(Source::Local(host, models, bot), opened, key, rx, out).await
+    drive(
+        Source::Local(host, models, options.bot),
+        opened,
+        key,
+        rx,
+        out,
+        slot,
+    )
+    .await
 }
 
 async fn drive(
@@ -992,11 +1022,12 @@ async fn drive(
     key: Key,
     rx: &Receiver<Command>,
     out: &Sender<Event>,
+    mut restore: Option<OwnedSemaphorePermit>,
 ) -> Result<()> {
     let mut client = Client::attach(attachment, key, out.clone(), source.origin()?, None).await?;
     loop {
         let connected = std::time::Instant::now();
-        let result = client.listen(&mut subscription, rx).await;
+        let result = client.listen(&mut subscription, rx, restore.take()).await;
         if let Some(text) = client.uploading.take() {
             client.staging.shutdown().await;
             out.send(Event::Rejected(
@@ -1308,6 +1339,7 @@ impl Client {
         &mut self,
         subscription: &mut SessionClient,
         rx: &Receiver<Command>,
+        mut restore: Option<OwnedSemaphorePermit>,
     ) -> Result<()> {
         let (tx, mut media) = tokio::sync::mpsc::channel(16);
         let mut transfers = JoinSet::new();
@@ -1346,7 +1378,9 @@ impl Client {
                     .await?;
                 synchronized = true;
             }
-            if self.history_remaining > 0 && self.transcript.has_older && subscription.can_page() {
+            if self.history_remaining == 0 || !self.transcript.has_older {
+                restore.take();
+            } else if subscription.can_page() {
                 subscription.older().await?;
             }
             if batch >= 64 || since.elapsed() >= Duration::from_millis(2) {
@@ -2041,6 +2075,28 @@ impl Client {
             ServerMessage::History { before, entries } => {
                 self.history_remaining = self.history_remaining.saturating_sub(entries.len());
                 self.history(entries, before.is_some()).await;
+            }
+            ServerMessage::HistoryUnavailable { busy, .. } => {
+                self.history_remaining = 0;
+                let message = if busy {
+                    tr(
+                        "历史加载繁忙，请稍后向上滚动重试",
+                        "History is busy. Scroll up to retry later.",
+                    )
+                } else {
+                    tr(
+                        "无法加载更早的消息，向上滚动重试",
+                        "Could not load earlier messages. Scroll up to retry.",
+                    )
+                };
+                self.out
+                    .send(Event::failure(
+                        NoticeSource::Service,
+                        Kind::Transient,
+                        Some(self.key),
+                        message,
+                    ))
+                    .await?;
             }
             ServerMessage::Update { update, .. } => {
                 self.update(update).await?;

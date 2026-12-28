@@ -894,7 +894,7 @@ impl Desktop {
                         setup.error = Some(msg);
                     }
                 }
-                Command::Attach { .. } | Command::RemoteAttach { .. } => {} // The connection owner handles it.
+                Command::Attach { .. } | Command::RemoteAttach { .. } | Command::Older(_) => {}
                 Command::AnswerQuestions(key, nonce, _) | Command::CancelQuestions(key, nonce) => {
                     if let Some(panel) = self
                         .chats
@@ -1065,16 +1065,21 @@ impl Desktop {
         if self.demo && saved.is_none() {
             self.layout = Layout::new(defaults.into_iter().take(2).collect());
         }
-        let keys: Vec<_> = self
+        let mut keys: Vec<_> = self
             .layout
             .docks()
-            .iter()
-            .flat_map(|d| d.tabs.clone())
-            .filter(|k| *k != 0)
+            .into_iter()
+            .flat_map(|d| {
+                d.tabs
+                    .iter()
+                    .map(move |&k| (d.folded.is_some() || k != d.active, k))
+            })
+            .filter(|&(_, k)| k != 0)
             .collect();
-        for k in keys {
+        keys.sort_by_key(|&(background, _)| background);
+        for (_, k) in keys {
             if self.chats.contains_key(&k) && !self.bot_profile(k).is_some_and(|p| p.hidden) {
-                self.attach(k, w, cx);
+                self.attach(k, true, w, cx);
             } else {
                 self.layout.close(k);
             }
@@ -1086,7 +1091,7 @@ impl Desktop {
             .collect();
         for k in watches {
             if self.can_open(cx) {
-                self.attach(k, w, cx);
+                self.attach(k, true, w, cx);
             } else {
                 self.reveal(k);
             }
@@ -1333,7 +1338,7 @@ impl Desktop {
         }
         true
     }
-    fn attach(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
+    fn attach(&mut self, key: Key, restore: bool, w: &mut Window, cx: &mut Context<Self>) {
         let edit = cx.new(|cx| {
             crate::ui::composer::token_editor(w, cx)
                 .auto_grow(1, 7)
@@ -1455,13 +1460,16 @@ impl Desktop {
             })
             .detach();
         }
-        self.connect(key);
+        self.connect(key, restore);
     }
-    fn reconnect(&mut self, key: Key) {
-        self.chats.get_mut(&key).unwrap().session.connection_error = None;
-        self.connect(key);
+    pub(crate) fn reconnect(&mut self, key: Key) {
+        if let Some(chat) = self.chats.get_mut(&key)
+            && chat.session.connection_error.take().is_some()
+        {
+            self.connect(key, false);
+        }
     }
-    fn connect(&mut self, key: Key) {
+    fn connect(&mut self, key: Key, restore: bool) {
         let s = &self.chats[&key].session.info;
         let route = s.route.clone();
         let existing = (!s.id.is_empty()).then(|| s.id.clone());
@@ -1475,6 +1483,7 @@ impl Desktop {
         } else {
             Command::Attach {
                 key,
+                restore,
                 bot: self.bot_profile(key).is_some(),
                 cwd: s.cwd.clone(),
                 route,
@@ -1535,10 +1544,7 @@ impl Desktop {
             };
             let attach = c.composer.editor.is_none();
             let restore = c.session.settled.is_some();
-            let retry = !attach
-                && (c.remote.is_some() || !self.is_open_chat(key))
-                && !c.session.connected
-                && c.session.connection_error.is_some();
+            let retry = !attach && !c.session.connected && c.session.connection_error.is_some();
             let cwd = c.session.info.cwd.clone();
             let local = c.remote.is_none();
             if (local && self.project_busy(&cwd)) || (attach && !self.can_open(cx)) {
@@ -1557,7 +1563,7 @@ impl Desktop {
                 self.reveal(key);
             }
             if attach {
-                self.attach(key, w, cx);
+                self.attach(key, false, w, cx);
             } else if retry {
                 self.reconnect(key);
             }
@@ -1779,7 +1785,7 @@ impl Desktop {
                 if !self.can_open(cx) {
                     return;
                 }
-                self.attach(k, w, cx);
+                self.attach(k, false, w, cx);
             } else if !c.session.connected && c.session.connection_error.is_some() {
                 self.reconnect(k);
             }
@@ -2411,7 +2417,7 @@ impl Desktop {
                         message,
                     ));
                     if self.chats[&key].composer.editor.is_some() {
-                        self.connect(key);
+                        self.connect(key, false);
                     }
                 } else {
                     let chat = self.chats.remove(&key).unwrap();

@@ -1471,6 +1471,13 @@ impl Client {
             }
             ServerMessage::Error { message } => bail!("e-server: {message}"),
             ServerMessage::History { before, entries } => self.history(before, entries)?,
+            ServerMessage::HistoryUnavailable { .. } => {
+                self.state.lock().unwrap().session.history_loading = false;
+                self.notice(e_tui::i18n::tr(
+                    self.config.language,
+                    "transcript.history_unavailable",
+                ));
+            }
             ServerMessage::Mcp { event, .. } => self.apply_mcp(event),
             ServerMessage::BranchChoices { choices, .. } => {
                 self.pending = None;

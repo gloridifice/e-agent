@@ -221,7 +221,11 @@ impl Open {
                             self.emit(response).await?;
                         }
                     }
-                    chat.apply(delivery.message, delivery.replayed);
+                    if matches!(delivery.message, ServerMessage::HistoryUnavailable { .. }) {
+                        self.emit(Signal::Error("Could not load earlier history. Try again.")).await?;
+                    } else {
+                        chat.apply(delivery.message, delivery.replayed);
+                    }
                     session.commit(delivery.token)?;
                 }
                 Some(staged) = uploads.join_next() => {

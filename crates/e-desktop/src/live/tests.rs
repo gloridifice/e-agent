@@ -54,7 +54,7 @@ async fn session_trace_v1() -> Result<()> {
         &rx,
         &out,
         models,
-        false,
+        OpenOptions::default(),
     );
     let client = async {
         let send = |text: &str| {
@@ -246,7 +246,7 @@ async fn observer_reply(bot: bool) -> Result<()> {
             &rx,
             &out,
             models,
-            bot,
+            OpenOptions { bot, restore: None },
         )
         .await
     });
@@ -350,6 +350,7 @@ async fn gallery_fixture_reads_only_new_samples_after_reattach() -> Result<()> {
     };
     let attach = |key| Command::Attach {
         key,
+        restore: false,
         bot: false,
         cwd: Default::default(),
         route: route.clone(),
@@ -657,6 +658,7 @@ async fn temporary_session_delete_releases_subscription_and_preserves_a_failed_w
     commands
         .send(Command::Attach {
             key: 1,
+            restore: false,
             bot: false,
             cwd: info.cwd.clone(),
             route,
@@ -751,6 +753,7 @@ async fn workspace_bot_opens_by_saved_id_outside_the_ordinary_picker() -> Result
     commands
         .send(Command::Attach {
             key: 7,
+            restore: false,
             bot: true,
             cwd: profile.root.clone(),
             existing: Some(profile.id.clone()),
@@ -814,7 +817,8 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     conversation
         .activate(None, binding.clone(), RecordId::random()?)
         .await?;
-    for i in 0..60 {
+    let records = 2 * storage::PAGE_SIZE + 10;
+    for i in 0..records {
         conversation
             .append(Record {
                 id: RecordId::random()?,
@@ -933,7 +937,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
     let dialogue = timeout(Duration::from_secs(5), dialogue).await??;
     assert_eq!(
         dialogue.last().map(|message| message.text.as_str()),
-        Some("59")
+        Some((records - 1).to_string().as_str())
     );
     commands.send(Command::List).await?;
     let Event::Models(routes) = next(&events).await else {
@@ -985,6 +989,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
         commands
             .send(Command::Attach {
                 key,
+                restore: true,
                 bot: false,
                 existing: Some(rows[0].id.clone()),
                 cwd: PathBuf::new(),
@@ -1004,7 +1009,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     assert!(
                         matches!(items, [.., Item::User(text), Item::Btw(BtwExchange {
                         question, state: BtwState::Interrupted,
-                    })] if text == "59" && question == "display only")
+                    })] if text == &(records - 1).to_string() && question == "display only")
                     );
                     break;
                 }
@@ -1032,7 +1037,10 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
                     }
                 })
                 .collect();
-            assert_eq!(text, (0..60).map(|i| i.to_string()).collect::<Vec<_>>());
+            assert_eq!(
+                text,
+                (0..records).map(|i| i.to_string()).collect::<Vec<_>>()
+            );
             break;
         }
     }
@@ -1095,7 +1103,16 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&local_host(endpoint), target, 1, &rx, &out, models, false).await
+        subscribe(
+            &local_host(endpoint),
+            target,
+            1,
+            &rx,
+            &out,
+            models,
+            OpenOptions::default(),
+        )
+        .await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     let Some(ClientMessage::AttachWithPrompts {
@@ -1663,7 +1680,16 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             conversation: "test".into(),
             cursor: None,
         };
-        subscribe(&local_host(endpoint), target, 1, &rx, &out, models, false).await
+        subscribe(
+            &local_host(endpoint),
+            target,
+            1,
+            &rx,
+            &out,
+            models,
+            OpenOptions::default(),
+        )
+        .await
     });
     let mut ipc = listener.accept().await?.negotiate().await?;
     assert!(matches!(

@@ -256,7 +256,8 @@ impl Desktop {
         {
             body = body.child(approval_overlay(k, *nonce, message, c, rect, w, cx));
         }
-        if std::mem::take(&mut c.viewport.scrolling_up) && c.transcript.older {
+        if std::mem::take(&mut c.viewport.scrolling_up) && c.session.connected && c.transcript.older
+        {
             let near_top = if let Some(list) = &c.viewport.list {
                 let top = list.logical_scroll_top();
                 let height = list.viewport_bounds().size.height;
@@ -1195,10 +1196,21 @@ impl ChatFrame {
         }
         stack = stack
             .children(c.session.connection_error.as_ref().map(|msg| {
-                div()
+                row()
+                    .gap(px(8.))
                     .flex_shrink_0()
-                    .text_color(rgb(colors.error))
-                    .child(msg.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(colors.error))
+                            .child(msg.clone()),
+                    )
+                    .child(
+                        button(w, cx, format!("reconnect-{k}"))
+                            .child(tr("重新连接", "Reconnect"))
+                            .on_click(click(cx, move |s, _, _| s.reconnect(k))),
+                    )
             }))
             .children(c.composer.delivery_warning.as_ref().map(|msg| {
                 div()

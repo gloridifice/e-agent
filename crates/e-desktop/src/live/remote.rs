@@ -196,5 +196,5 @@ pub(super) async fn subscribe_remote(
         .clone()
         .context("workspace offline")?;
     let opened = mount.attach(existing, route).await?;
-    drive(Source::Visitor(changes), opened, key, rx, out).await
+    drive(Source::Visitor(changes), opened, key, rx, out, None).await
 }

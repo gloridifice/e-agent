@@ -236,6 +236,7 @@ pub enum Command {
     DeleteTemporary(Key, String),
     Attach {
         key: Key,
+        restore: bool,
         bot: bool,
         cwd: PathBuf,
         route: Route,

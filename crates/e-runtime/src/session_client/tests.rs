@@ -312,6 +312,17 @@ async fn history_and_live_progress_commit_independently() -> io::Result<()> {
         peer.recv().await?,
         Some(ClientMessage::Older { before: 9 })
     ));
+    let unavailable = |before| ServerMessage::HistoryUnavailable { before, busy: true };
+    peer.send(&unavailable(9)).await?;
+    let failed = client.next().await?;
+    assert!(!client.can_page());
+    client.commit(failed.token)?;
+    assert!(client.can_page());
+    client.older().await?;
+    assert!(matches!(
+        peer.recv().await?,
+        Some(ClientMessage::Older { before: 9 })
+    ));
     let update = |sequence| ServerMessage::Update {
         sequence,
         update: Update::Title("title".into()),
@@ -332,6 +343,8 @@ async fn history_and_live_progress_commit_independently() -> io::Result<()> {
     assert_eq!((saved.sequence, saved.before), (1, Some(6)));
     assert!(client.older().await.is_err());
     for (requested, page) in [
+        (false, unavailable(9)),
+        (true, unavailable(8)),
         (false, history(None, &[1])),
         (true, history(Some(9), &[])),
         (true, history(None, &[9])),

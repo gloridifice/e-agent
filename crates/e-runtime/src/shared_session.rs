@@ -577,6 +577,10 @@ pub enum ServerMessage {
         before: Option<u64>,
         entries: Vec<HistoryEntry>,
     },
+    HistoryUnavailable {
+        before: u64,
+        busy: bool,
+    },
     BranchChoices {
         id: u64,
         choices: Vec<BranchChoice>,

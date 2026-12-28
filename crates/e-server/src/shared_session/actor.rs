@@ -1500,8 +1500,12 @@ impl Actor {
                     }
                     Err(error) => self.direct(
                         client,
-                        Arc::new(ServerMessage::Error {
-                            message: error.to_string(),
+                        Arc::new(ServerMessage::HistoryUnavailable {
+                            before,
+                            busy: matches!(
+                                error.downcast_ref::<crate::storage::Error>(),
+                                Some(crate::storage::Error::Busy)
+                            ),
                         }),
                     ),
                 }
@@ -2929,14 +2933,14 @@ async fn page(
     let mut entries = Vec::new();
     if let Some(lease) = lease {
         let page = lease.recent_records(before).await?;
-        // Worst-case JSON escaping of four bounded text records fits a single frame.
-        let start = page.entries.len().saturating_sub(4);
-        next = if start > 0 {
-            Some(page.entries[start].0)
-        } else {
-            page.next_after
-        };
-        for (sequence, entry) in page.entries.into_iter().skip(start) {
+        next = page.next_after;
+        // Budget the largest cursor before selecting the newest suffix.
+        let mut bytes = measure(&ServerMessage::History {
+            before: Some(u64::MAX),
+            entries: Vec::new(),
+        })?;
+        let mut encoded = Vec::new();
+        for (sequence, entry) in page.entries.into_iter().rev() {
             let fact = match entry {
                 LocalRecord::CenteredNotice(text) => HistoryFact::Notice(text),
                 LocalRecord::Captured(record) => match record.content {
@@ -2991,29 +2995,28 @@ async fn page(
                     _ => continue,
                 },
             };
-            entries.push(HistoryEntry {
+            let entry = HistoryEntry {
                 sequence: sequence.sequence(),
                 fact,
-            });
+            };
+            encoded.clear();
+            serde_json::to_writer(&mut encoded, &entry)?;
+            bytes += encoded.len() + usize::from(!entries.is_empty());
+            if bytes > e_runtime::local_ipc::MAX_FRAME_BYTES {
+                let oldest: &HistoryEntry = entries
+                    .last()
+                    .context("History record exceeds local IPC frame limit")?;
+                next = Watermark::from_sequence(oldest.sequence);
+                break;
+            }
+            entries.push(entry);
         }
+        entries.reverse();
     }
-    let mut message = ServerMessage::History {
+    let message = ServerMessage::History {
         before: next.map(Watermark::sequence),
         entries,
     };
-    while serde_json::to_vec(&message)?.len() > e_runtime::local_ipc::MAX_FRAME_BYTES {
-        let ServerMessage::History { before, entries } = &mut message else {
-            unreachable!()
-        };
-        ensure!(
-            entries.len() > 1,
-            "History record exceeds local IPC frame limit"
-        );
-        entries.remove(0);
-        let first = entries[0].sequence;
-        *before = Some(first);
-        next = Some(Watermark::from_sequence(first).context("Invalid history record sequence")?);
-    }
     Ok((Arc::new(message), next))
 }
 

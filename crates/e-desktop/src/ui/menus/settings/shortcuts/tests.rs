@@ -944,6 +944,58 @@ fn session_recovery_force_end_confirms_explicitly_and_never_retargets(cx: &mut T
 }
 
 #[gpui::test]
+fn disconnected_tab_reopens_in_place_without_paging_or_replacing_its_draft(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let items = (1..=50)
+        .map(|n| Item::User(format!("message {n}")))
+        .collect();
+    app.tx
+        .try_send(snapshot(k, items, true, TranscriptOrigin::History))
+        .unwrap();
+    cx.run_until_parked();
+    let editor = cx.update(|cx| app.view.read(cx).chats[&k].composer.editor.clone().unwrap());
+    cx.update_window(app.handle, |_, w, cx| {
+        editor.update(cx, |e, cx| e.set_value("保留草稿", w, cx));
+    })
+    .unwrap();
+    app.tx
+        .try_send(Event::Disconnected(k, "offline".into()))
+        .unwrap();
+    cx.run_until_parked();
+    press(app.handle, cx, "secondary-home", false);
+    assert!(app.rx.is_empty());
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.open_sidebar_session(k, w, cx);
+            s.open_sidebar_session(k, w, cx);
+            let chat = &s.chats[&k];
+            assert_eq!(chat.transcript.items.len(), 50);
+            assert_eq!(
+                chat.viewport
+                    .list
+                    .as_ref()
+                    .unwrap()
+                    .logical_scroll_top()
+                    .item_ix,
+                0
+            );
+            assert_eq!(
+                chat.composer.editor.as_ref().unwrap().read(cx).value(),
+                "保留草稿"
+            );
+        })
+    })
+    .unwrap();
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Command::Attach { key, existing: Some(id), restore: false, .. }) if key == k && id == "test")
+    );
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
 fn failed_open_can_be_hidden_and_reopened_with_its_unsent_draft(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     cx.update_window(app.handle, |_, w, cx| {

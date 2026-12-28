@@ -38,16 +38,18 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
+    time::Duration,
 };
 
 use e_runtime::{agent::ModelProvider, BackendId};
 use rusqlite::{params, OptionalExtension};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 use crate::artifacts::{self, Artifact, ArtifactKind};
 use db::Database;
 
 const QUEUE_CAPACITY: usize = 8;
+const ADMISSION_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_HANDOFF_ITEMS: usize = 256;
 pub const MAX_INDEX_PARTS: usize = 64;
 pub const MAX_INDEX_ATTACHMENTS: usize = 64;
@@ -69,6 +71,7 @@ pub fn ensure_private_directory(path: &Path) -> Result<()> {
 pub struct Store {
     pub root: PathBuf,
     tx: mpsc::Sender<Job>,
+    pages: Arc<Semaphore>,
     pub tracking: tracking::Tracker,
 }
 
@@ -101,6 +104,7 @@ impl Store {
         Ok(Self {
             tx,
             root,
+            pages: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
             tracking: tracking::Tracker::new(counts),
         })
     }
@@ -110,14 +114,13 @@ impl Store {
         f: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .try_send(Box::new(move |db| {
-                let _ = tx.send(f(db));
-            }))
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => Error::Busy,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            })?;
+        let permit = tokio::time::timeout(ADMISSION_TIMEOUT, self.tx.reserve())
+            .await
+            .map_err(|_| Error::Busy)?
+            .map_err(|_| Error::Closed)?;
+        permit.send(Box::new(move |db| {
+            let _ = tx.send(f(db));
+        }));
         // A submitted job may commit even if the waiting caller is dropped.
         rx.await.map_err(|_| Error::Closed)?
     }
@@ -800,7 +803,14 @@ impl Conversation {
     }
 
     pub async fn recent_records(&self, before: Option<Watermark>) -> Result<LocalRecordPage> {
+        // Keep space for delivery and settlement even if a reader disconnects after enqueue.
+        let slot =
+            tokio::time::timeout(ADMISSION_TIMEOUT, self.store.pages.clone().acquire_owned())
+                .await
+                .map_err(|_| Error::Busy)?
+                .map_err(|_| Error::Closed)?;
         self.request(move |db, id| {
+            let _slot = slot;
             access::measure_read(|| {
                 let through = match before {
                     Some(Watermark(seq)) if seq > 0 => Watermark(seq - 1),

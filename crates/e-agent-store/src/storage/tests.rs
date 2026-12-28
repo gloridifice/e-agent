@@ -221,6 +221,51 @@ async fn session_delete_preserves_other_sessions_and_protected_drafts() -> Resul
 }
 
 #[tokio::test]
+async fn abandoned_page_reads_leave_room_for_a_write_and_timeout_only_before_admission(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let chat = store
+        .create(
+            ConversationId::random()?,
+            tmp.path().into(),
+            "original".into(),
+        )
+        .await?;
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocked = store.request(move |_| {
+        wait.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| Error::Closed)
+    });
+    tokio::pin!(blocked);
+    tokio::select! {
+        biased;
+        _ = &mut blocked => panic!("worker released early"),
+        _ = std::future::ready(()) => (),
+    }
+    for _ in 0..QUEUE_CAPACITY * 2 {
+        tokio::select! {
+            biased;
+            _ = chat.recent_records(None) => panic!("page finished before release"),
+            _ = std::future::ready(()) => (),
+        }
+    }
+    let save = chat.save_title("updated".into(), true);
+    tokio::pin!(save);
+    tokio::select! {
+        biased;
+        _ = &mut save => panic!("admitted write must wait for commit"),
+        page = chat.recent_records(None) => assert!(matches!(page, Err(Error::Busy))),
+    }
+    release.send(()).unwrap();
+    blocked.await?;
+    save.await?;
+    assert_eq!(store.recent().await?[0].title, "updated");
+    chat.recent_records(None).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn dropped_delivery_wait_does_not_authorize_project_deletion() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::open(Some(tmp.path().join("state"))).await?;
