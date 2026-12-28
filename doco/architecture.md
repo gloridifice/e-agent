@@ -99,6 +99,8 @@ The shared session transcript owner captures settled usage observations in the l
 
 ### Parent prompt ownership
 
+`e-server` owns the Rust catalog for application tools. A parent binding's catalog supplies its Pi companion declarations or managed MCP inventory, the short prompt directory and the argument reference served by `e_tool_help`. Pi retains native execution hooks; MCP retains its protocol and annotations. Discovery does not own permissions, live capacity or task admission.
+
 `e-runtime` defines the provider and ordered section registry. `e-server` owns [saved settings](specs/configuration-and-storage.md#prompt-injection), common providers and binding lifetime. Desktop and TUI evaluate their own providers and privately advertise bounded sections over session IPC. The service composes the [parent snapshot](specs/runtime-and-adapters.md#parent-prompt-registration) from the submitting frontend's scope and the target adapter's capabilities. A settings save does not interrupt native work.
 
 ## Static desktop demo

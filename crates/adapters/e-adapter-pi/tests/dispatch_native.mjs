@@ -11,7 +11,7 @@ const root = process.cwd();
 const profile = join(root, 'profile');
 for (const key of Object.keys(process.env)) {
   if (!['PATH', 'SYSTEMROOT', 'PATHEXT', 'COMSPEC', 'WINDIR', 'SYSTEMDRIVE', 'TEMP', 'TMP',
-    'EAGENT_APP_BRIDGE_URL', 'EAGENT_APP_BRIDGE_TOKEN', 'EAGENT_APP_BRIDGE_TARGETS', 'EAGENT_APP_BRIDGE_SCOPE'].includes(key.toUpperCase())) delete process.env[key];
+    'EAGENT_APP_BRIDGE_URL', 'EAGENT_APP_BRIDGE_TOKEN', 'EAGENT_APP_BRIDGE_TOOLS', 'EAGENT_APP_BRIDGE_SCOPE'].includes(key.toUpperCase())) delete process.env[key];
 }
 Object.assign(process.env, {
   PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1', GIT_CONFIG_NOSYSTEM: '1',

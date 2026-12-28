@@ -1,5 +1,6 @@
 //! Application-owned task coordination shared by the in-process and server hosts.
 mod bridge;
+mod catalog;
 mod child;
 pub(crate) mod command;
 mod delivery;
@@ -8,6 +9,7 @@ mod native_launch;
 
 pub(crate) use bridge::stdio as mcp_stdio;
 pub use bridge::{Action, BotRequest, Bridge, Caller, Request, Response};
+pub(crate) use catalog::Catalog;
 pub(crate) use child::confirm_launch;
 pub use child::{ChildOutcome, Launch};
 pub use command::command_log;
@@ -117,8 +119,9 @@ impl ChildTask {
     }
 }
 
+const LABEL_LIMIT: usize = 20;
+
 pub(crate) fn task_label(id: &TaskId, label: Option<String>) -> anyhow::Result<String> {
-    const LABEL_LIMIT: usize = 20;
     if let Some(label) = &label {
         ensure!(
             !label.is_empty()
@@ -703,6 +706,14 @@ pub fn status(task: &AppTask) -> Value {
     payload
 }
 
+const LIMITS: [(&str, e_runtime::ExecutionBoundary); 2] = [
+    ("read_only", e_runtime::ExecutionBoundary::ReadOnly),
+    (
+        "workspace_write",
+        e_runtime::ExecutionBoundary::WorkspaceWrite,
+    ),
+];
+
 #[derive(Clone, Copy)]
 pub(crate) struct Targets;
 
@@ -736,7 +747,7 @@ impl Targets {
     ) -> anyhow::Result<BackendId> {
         let backend = self.resolve(agent)?;
         if execution.enforcement(backend).is_none() {
-            let (name, _) = bridge::LIMITS
+            let (name, _) = LIMITS
                 .into_iter()
                 .find(|(_, limit)| *limit == execution)
                 .context("Unknown execution limit")?;
@@ -761,7 +772,7 @@ impl Targets {
                     Ok(false) => Some(missing_executable(backend).to_owned()),
                     Err(error) => Some(error.to_string()),
                 };
-                let limits: Vec<_> = bridge::LIMITS
+                let limits: Vec<_> = LIMITS
                     .into_iter()
                     .filter_map(|(key, limit)| limit.enforcement(backend).map(|_| key))
                     .collect();

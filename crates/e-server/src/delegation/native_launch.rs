@@ -13,7 +13,7 @@ pub struct NativeLaunch {
     pub(crate) delegated_child: bool,
     pub(crate) codex_policy: Option<crate::backends::codex::CodexPermissions>,
     executable: Option<PathBuf>,
-    pub(crate) prompts: Option<crate::prompts::Inputs>,
+    pub(crate) guidance: Option<crate::backends::Guidance>,
 }
 
 impl NativeLaunch {
@@ -24,7 +24,7 @@ impl NativeLaunch {
             execution: e_runtime::ExecutionBoundary::Native,
             delegated_child: false,
             codex_policy: None,
-            prompts: None,
+            guidance: None,
             executable: match backend {
                 BackendId::Codex => std::env::var_os("EAGENT_CODEX_EXECUTABLE").map(PathBuf::from),
                 BackendId::Antigravity => {
@@ -179,10 +179,7 @@ impl NativeLaunch {
                     None => AntigravityFactory::new(),
                 }
                 .with_permission_review()
-                .with_guidance(
-                    self.prompts
-                        .map(|inputs| inputs.for_backend(BackendId::Antigravity)),
-                );
+                .with_guidance(self.guidance);
                 if let Some(mcp) = &launch.host_mcp {
                     factory =
                         factory.with_managed_mcp_stdio(&mcp.name, super::mcp_stdio::helper(mcp)?);

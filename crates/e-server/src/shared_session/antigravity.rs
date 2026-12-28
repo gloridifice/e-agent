@@ -37,7 +37,7 @@ impl Plan {
         if executable.is_some() {
             launch = launch.with_executable(executable);
         }
-        launch.prompts = Some(prompts);
+        launch.guidance = Some(prompts.for_backend(BackendId::Antigravity));
         let worker = launch.open(
             binding,
             None,

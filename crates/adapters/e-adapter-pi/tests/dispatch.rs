@@ -35,11 +35,11 @@ impl Worker {
             .to_string()];
         launch.shared_extension_ui = shared;
         if markers.contains(&"simulate-callback-failure") {
-            launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+            launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::new(
                 "http://127.0.0.1:1/tasks".into(),
                 "a".repeat(64),
                 true,
-                vec!["pi"],
+                vec![],
             ));
         }
         launch.session_dir = Some(root.path().join("sessions"));
@@ -2212,11 +2212,16 @@ async fn dispatch_installed_pi_detached_bash_needs_a_binding_scoped_one_time_gra
     }
     let mut launch = installed_launch(root.path());
     launch.shared_extension_ui = true;
-    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::new(
         url,
         token,
         true,
-        vec!["pi"],
+        vec![e_adapter_pi::process::PiTool {
+            name: "e_command",
+            description: "Run a background command",
+            action: "command",
+            parameters: serde_json::json!({"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}},"required":["command"]}),
+        }],
     ));
     let mut worker = Worker::launch(67, root, launch).await;
     worker.prompt(1, "DETACHED_PARENT").await;
@@ -2361,11 +2366,11 @@ async fn dispatch_installed_pi_compacts_before_an_owned_callback_without_a_host_
             bridge_reply(&mut conn, value).await;
         }
     });
-    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::with_targets(
+    launch.app_bridge = Some(e_adapter_pi::process::PiAppBridge::new(
         url,
         token,
         true,
-        vec!["pi"],
+        vec![],
     ));
     let mut worker = Worker::launch(69, root, launch).await;
     give.send(()).unwrap();

@@ -181,7 +181,7 @@ impl Desktop {
                 cx,
             ));
             for text in [
-                g::delegation(true),
+                g::DELEGATION.to_owned(),
                 g::LIFECYCLE.into(),
                 g::COMMAND.into(),
                 g::SPAWN.into(),

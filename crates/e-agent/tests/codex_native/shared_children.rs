@@ -151,6 +151,22 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
         json!(["read_only", "workspace_write"])
     );
     assert!(properties.get("cwd").is_some() && properties.get("worktree").is_some());
+    assert!(properties["execution"].get("description").is_none());
+    let help = |args| tool(endpoint, 41, "e_tool_help", args);
+    let (ok, reference) = help(json!({"name":"e_delegate"}));
+    assert!(ok, "{reference}");
+    let fields = &reference["fields"];
+    assert_eq!(fields["agent"]["required"], true);
+    assert_eq!(fields["label"]["required"], false);
+    assert_eq!(fields["execution"]["enum"], properties["execution"]["enum"]);
+    assert!(fields["execution"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Omit"));
+    let (ok, nested) = help(json!({"name":"e_session_read"}));
+    assert!(ok && nested["fields"]["read"]["fields"]["id"]["required"] == true);
+    assert!(!help(json!({"name":"e_command"})).0);
+    assert!(!help(json!({"name":"e_delegate","operation":"launch"})).0);
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
     assert!(caps.get("commands").is_none());

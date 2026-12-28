@@ -2393,17 +2393,33 @@ impl TaskBridge {
     fn delegate(&self) -> (Value, JoinHandle<Value>) {
         let caps = self.ok(json!({"action":"capabilities"}));
         let targets = caps["targets"].as_array().unwrap();
-        let advertised: Vec<String> = serde_json::from_str(
-            &std::env::var("EAGENT_APP_BRIDGE_TARGETS").expect("missing Pi target schema"),
+        let tools: Vec<Value> = serde_json::from_str(
+            &std::env::var("EAGENT_APP_BRIDGE_TOOLS").expect("missing Pi tools"),
         )
         .unwrap();
+        let schema = &tools
+            .iter()
+            .find(|tool| tool["name"] == "e_delegate")
+            .unwrap()["parameters"];
         assert_eq!(
-            advertised,
-            targets
-                .iter()
-                .map(|t| t["agent"].as_str().unwrap())
-                .collect::<Vec<_>>()
+            schema["properties"]["agent"]["enum"],
+            json!(targets.iter().map(|t| &t["agent"]).collect::<Vec<_>>())
         );
+        assert_eq!(
+            schema["properties"]["execution"]["enum"],
+            json!(["read_only", "workspace_write"])
+        );
+        let help = tools
+            .iter()
+            .find(|tool| tool["name"] == "e_tool_help")
+            .unwrap();
+        let info = self.ok(json!({"action":help["action"], "name":"e_command"}));
+        assert_eq!(info["fields"]["command"]["required"], true);
+        assert_eq!(info["fields"]["timeout"]["required"], false);
+        assert!(info["fields"]["timeout"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("3600"));
         let (code, error) = self.post(json!({"action":"delegate", "call_id":"dsh-probe",
             "agent":"dsh", "prompt":"An unavailable target must not launch"}));
         assert_eq!(code, 409, "{error}");
