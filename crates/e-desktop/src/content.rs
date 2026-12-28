@@ -969,6 +969,22 @@ pub fn transcript(
                             window,
                             cx,
                         ))
+                        .when(!answer.unfinished && chat.input_editor().is_some(), |row| {
+                            let source = chat.transcript.index.source(i);
+                            let desktop = cx.weak_entity();
+                            row.child(controls::quote(
+                                || tr("引用整条回复", "Quote entire reply"),
+                                key,
+                                token,
+                                move |w, cx| {
+                                    desktop
+                                        .update(cx, |s, cx| s.quote_reply(key, source, w, cx))
+                                        .unwrap_or(false)
+                                },
+                                window,
+                                cx,
+                            ))
+                        })
                         .when_some(answer.completed.clone(), |row, time| {
                             row.child(
                                 div()

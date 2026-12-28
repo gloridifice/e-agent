@@ -31,10 +31,17 @@ fn local_view<T: Render>(
     })
 }
 
-struct CopyButton {
+type QuoteAction = dyn Fn(&mut Window, &mut App) -> bool;
+
+enum Action {
+    Copy(SharedString),
+    Quote(Box<QuoteAction>),
+}
+
+struct ActionButton {
     label: fn() -> &'static str,
     block: bool,
-    body: SharedString,
+    action: Action,
     hovered: bool,
     visible: bool,
     opacity: Transition<f32>,
@@ -51,8 +58,25 @@ pub fn copy(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let view = local_view(key, index, window, cx, || CopyButton::new(label, false));
-    CopyButton::bind(view, body, cx)
+    let view = local_view(key, index, window, cx, || ActionButton::new(label, false));
+    ActionButton::bind(view, body, cx)
+}
+
+pub fn quote(
+    label: fn() -> &'static str,
+    key: u64,
+    index: usize,
+    insert: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let view = window.with_element_namespace("quote", |window| {
+        local_view(key, index, window, cx, || ActionButton::new(label, false))
+    });
+    view.update(cx, |button, _| {
+        button.action = Action::Quote(Box::new(insert))
+    });
+    view
 }
 
 pub fn block_copy(
@@ -90,8 +114,8 @@ struct BlockCopy {
 impl RenderOnce for BlockCopy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view =
-            window.use_keyed_state("block-copy", cx, |_, _| CopyButton::new(self.label, true));
-        let copy = CopyButton::bind(view, self.body.clone(), cx);
+            window.use_keyed_state("block-copy", cx, |_, _| ActionButton::new(self.label, true));
+        let copy = ActionButton::bind(view, self.body.clone(), cx);
         div()
             .id("block")
             .on_mouse_up(MouseButton::Right, move |_, w, cx| {
@@ -121,12 +145,12 @@ impl RenderOnce for BlockCopy {
     }
 }
 
-impl CopyButton {
+impl ActionButton {
     fn new(label: fn() -> &'static str, block: bool) -> Self {
         Self {
             label,
             block,
-            body: SharedString::default(),
+            action: Action::Copy(SharedString::default()),
             hovered: false,
             visible: !block,
             opacity: Transition::new(f32::from(!block)),
@@ -136,17 +160,17 @@ impl CopyButton {
         }
     }
     fn bind(view: Entity<Self>, body: SharedString, cx: &mut App) -> Entity<Self> {
-        if view.read(cx).body != body {
+        if !matches!(&view.read(cx).action, Action::Copy(old) if old == &body) {
             view.update(cx, |state, _| {
                 state.reset = None;
-                state.body = body;
+                state.action = Action::Copy(body);
             });
         }
         view
     }
 }
 
-impl Render for CopyButton {
+impl Render for ActionButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
         let t = self.progress.sample(
@@ -167,7 +191,11 @@ impl Render for CopyButton {
         let opacity =
             self.opacity
                 .sample(f32::from(self.visible), 100., !cx.reduce_motion(), window);
-        base::Button::new("copy")
+        let (id, icon) = match self.action {
+            Action::Copy(_) => ("copy", Glyph::Copy),
+            Action::Quote(_) => ("quote", Glyph::Quote),
+        };
+        base::Button::new(id)
             .self_start()
             .opacity(opacity)
             .size(px(24.))
@@ -178,9 +206,16 @@ impl Render for CopyButton {
                 this.hovered = *hovered;
                 cx.notify();
             }))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                (cx.global::<CopyText>().0)(&this.body, cx);
+                match &this.action {
+                    Action::Copy(body) => (cx.global::<CopyText>().0)(body, cx),
+                    Action::Quote(insert) => {
+                        if !insert(window, cx) {
+                            return;
+                        }
+                    }
+                }
                 this.reset = Some(cx.spawn(async |view, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(950))
@@ -194,7 +229,7 @@ impl Render for CopyButton {
             }))
             .when(t < 1., |button| {
                 button.child(
-                    glyph(Glyph::Copy, 14.)
+                    glyph(icon, 14.)
                         .text_color(
                             rgb(color).blend(rgb(colors.message_secondary).opacity(highlight)),
                         )
