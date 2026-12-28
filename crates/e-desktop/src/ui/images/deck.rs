@@ -200,17 +200,26 @@ impl CardArt {
             }
             return Some(Self(ReadyArt::Photo(picture), tilt));
         }
-        Self::file(Sheet::for_path(&card.path), tilt, w, cx)
-    }
-
-    pub(in crate::ui) fn file(
-        sheet: Sheet,
-        tilt: i32,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> Option<Self> {
+        let sheet = Sheet::for_path(&card.path);
         let image = w.use_asset::<Sheet>(&(sheet, tilt), cx)?;
         Some(Self(ReadyArt::File(sheet, image), tilt))
+    }
+
+    pub(in crate::ui) fn delivered_file(
+        sheet: Sheet,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let image = w.use_asset::<Sheet>(&(sheet, 0), cx)?;
+        Some(match image {
+            Some(image) => img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .into_any_element(),
+            None => file_placeholder(sheet).into_any_element(),
+        })
     }
 
     pub(in crate::ui) fn delivered_photo(
@@ -272,6 +281,14 @@ impl CardArt {
     }
 }
 
+fn file_placeholder(sheet: Sheet) -> Div {
+    let color = match sheet {
+        Sheet::Paper => 0xdce5f4,
+        Sheet::Archive => 0xffd48c,
+    };
+    div().size_full().rounded_lg().bg(rgb(color))
+}
+
 impl RenderOnce for CardArt {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_photo = self.sheet().is_none();
@@ -287,17 +304,7 @@ impl RenderOnce for CardArt {
                 }
             },
             ReadyArt::File(_, Some(image)) => image,
-            ReadyArt::File(sheet, None) => {
-                let color = match sheet {
-                    Sheet::Paper => 0xdce5f4,
-                    Sheet::Archive => 0xffd48c,
-                };
-                return div()
-                    .size_full()
-                    .rounded_lg()
-                    .bg(rgb(color))
-                    .into_any_element();
-            }
+            ReadyArt::File(sheet, None) => return file_placeholder(sheet).into_any_element(),
         };
         if self.1 == 0 {
             return div()

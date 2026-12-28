@@ -50,7 +50,7 @@ impl Deck {
         let art = if file.image || matches!(sheet, Sheet::Archive) {
             let frame = art.top(-unit * 5.).w(unit * 54.).h(unit * 48.);
             if !file.image {
-                frame.children(CardArt::file(sheet, -8, w, cx))
+                frame.children(CardArt::delivered_file(sheet, w, cx))
             } else {
                 frame.child(CardArt::delivered_photo(
                     &document,
@@ -71,7 +71,7 @@ impl Deck {
             art.top(-unit * 11.)
                 .w(unit * 48.)
                 .h(unit * 57.)
-                .children(CardArt::file(sheet, -8, w, cx))
+                .children(CardArt::delivered_file(sheet, w, cx))
                 .child(
                     row()
                         .size_full()
