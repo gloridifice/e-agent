@@ -1,10 +1,12 @@
 import base64
+import io
 import json
 import os
 import re
 import shutil
 import tempfile
 import unittest
+from contextlib import chdir, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -223,26 +225,41 @@ class ReleaseContract(unittest.TestCase):
     def test_publication_requires_matching_event_and_ref(self):
         version = workspace_version()
         tag = 'preview-20261219.1'
-        with patch.dict(os.environ, GITHUB_ACTIONS='true', RELEASE_TAG=tag, GITHUB_EVENT_NAME='workflow_dispatch',
-                        GITHUB_REF='refs/heads/dev/main'):
+        stable = f'refs/tags/v{version}'
+        dev = 'refs/heads/dev/main'
+        for event, ref, protected, allowed in (
+            ('workflow_dispatch', dev, 'true', True),
+            ('push', stable, 'true', True),
+            ('push', dev, 'true', False),
+            ('workflow_dispatch', stable, 'true', False),
+            ('workflow_dispatch', 'refs/heads/master', 'true', False),
+            ('workflow_dispatch', 'refs/heads/Dev/Main', 'true', False),
+            ('workflow_dispatch', dev, 'false', False),
+            ('push', stable, 'false', False),
+            ('push', 'refs/tags/v99.0.0', 'true', False),
+            ('push', stable + '-rc.1', 'true', False),
+            ('push', f'refs/tags/{tag}', 'true', False),
+        ):
+            with (self.subTest(event=event, ref=ref, protected=protected),
+                  patch.dict(os.environ, GITHUB_ACTIONS='true', RELEASE_TAG=tag, GITHUB_EVENT_NAME=event,
+                             GITHUB_REF=ref, GITHUB_REF_PROTECTED=protected)):
+                if allowed:
+                    build = Build.select('preview')
+                    self.assertEqual((build.channel, build.variant, build.preview_tag), ('preview', 'preview', tag))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'protected.*workspace tag'):
+                        Build.select('preview')
+        with patch.dict(os.environ, GITHUB_ACTIONS='true', RELEASE_TAG='v' + version, GITHUB_EVENT_NAME='push',
+                        GITHUB_REF=stable, GITHUB_REF_PROTECTED='false'):
             self.assertEqual(Build.select('local', 'preview').channel, 'disabled')
-            self.assertEqual(Build.select('preview').preview_tag, tag)
-            with self.assertRaises(ValueError):
-                Build.select('stable')
-            os.environ['GITHUB_REF'] = 'refs/heads/other'
-            with self.assertRaises(ValueError):
-                Build.select('preview')
-            os.environ.update(GITHUB_EVENT_NAME='push', RELEASE_TAG='v' + version, GITHUB_REF='refs/tags/v' + version)
             self.assertEqual(Build.select('stable').channel, 'stable')
-            with self.assertRaises(ValueError):
-                Build.select('preview')
             with self.assertRaises(ValueError):
                 Build.select('stable', 'preview')
         self.assertLess(preview_number('preview-20261218.9999'), preview_number(tag))
 
     def test_notes_lead_with_desktop_links_for_each_release_tag(self):
         with (tempfile.TemporaryDirectory() as temp,
-              patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', GITHUB_SHA='abc', MACOS_SIGNING_MODE='adhoc')):
+              patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', MACOS_SIGNING_MODE='adhoc')):
             notes = Path(temp) / 'RELEASE_NOTES.md'
             for build, label in [(Build('1.2.3', 'release', 'stable', 'v1.2.3'), '1.2.3'),
                                  (Build('1.2.3', 'preview', 'preview', 'preview-20261219.2'), 'preview-20261219.2')]:
@@ -252,7 +269,7 @@ class ReleaseContract(unittest.TestCase):
                     changes = '### Features\n- Add a feature ([abc1234](https://example.com/commit/abc1234))'
                     if not build.preview_tag:
                         notes.write_text(f'{version_heading}\n\n{changes}\n', 'utf-8')
-                    publish.write_notes(notes, build)
+                    publish.write_notes(notes, build, 'abc')
                     body = notes.read_text('utf-8')
                     header = body.partition(version_heading)[0]
                     prefix = f'https://github.com/test/repository/releases/download/{build.tag}/e-desktop-{label}-'
@@ -269,7 +286,7 @@ class ReleaseContract(unittest.TestCase):
         key = Ed25519PrivateKey.generate()
         secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
         public = base64.b64encode(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
-        build = Build('1.2.3', 'preview', 'preview', 'preview-20261219.2')
+        build = Build('0.5.1', 'preview', 'preview', 'preview-20261219.2')
         with (tempfile.TemporaryDirectory() as temp,
               patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', UPDATE_PUBLIC_KEY=public,
                          UPDATE_PRIVATE_KEY=base64.b64encode(secret).decode(), PREVIEW_UPDATE_PUBLIC_KEY=public)):
@@ -282,7 +299,7 @@ class ReleaseContract(unittest.TestCase):
             for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt',
                          'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt', 'Inter-OFL.txt'):
                 (stage / 'licenses' / name).touch()
-            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
+            identity = {'version': build.version, 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
                         'channel': 'preview', 'previewTag': build.tag, 'updateTrust': 'preview',
                         'updateKeySha256': key_fingerprint(public)}
             with (patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
@@ -305,6 +322,80 @@ class ReleaseContract(unittest.TestCase):
             publish.distribution('sign', out, build)
             publish.distribution('verify', out, build)
             self.assertEqual(json.loads((out / 'preview.json').read_bytes())['components']['client']['revision'], 202612190002)
+            dmg_bytes = dmg.read_bytes()
             dmg.write_bytes(b'other')
             with self.assertRaisesRegex(ValueError, 'macOS metadata or digest mismatch'):
                 publish.distribution('verify', out, build)
+            dmg.write_bytes(dmg_bytes)
+
+            # Dry-run the verified draft transaction; only the GitHub boundary is replaced.
+            source, old = 'b' * 40, 'a' * 40
+            calls = []
+            baseline_version = build.version
+
+            def gh(*args):
+                if args[1:3] == ('release', 'download') and '--pattern' in args:
+                    tag = args[3]
+                    manifest = Path(args[args.index('--dir') + 1]) / 'preview.json'
+                    manifest.write_text(json.dumps(dict(schemaVersion=1, target='windows-x64', channel='preview',
+                                                        tag=tag, version=baseline_version)), 'utf-8')
+                    signing.sign([manifest], public)
+                    return
+                calls.append(args)
+                if args[1:3] == ('release', 'download'):
+                    for artifact in out.iterdir():
+                        shutil.copy(artifact, args[-1])
+
+            with (chdir(root), patch.object(publish, 'run', side_effect=gh),
+                  patch.object(publish, 'output', return_value=source),
+                  patch.object(publish, 'github') as api, redirect_stdout(io.StringIO()) as log,
+                  patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REF_PROTECTED='true',
+                             GITHUB_REF=f'refs/tags/v{build.version}', GITHUB_EVENT_NAME='push',
+                             GITHUB_SHA='not-the-checked-out-commit', MACOS_SIGNING_MODE='adhoc')):
+                newer = 'preview-20261219.3'
+                responses = {'releases?per_page=100': [{'tag_name': newer, 'draft': False, 'prerelease': True}],
+                             'git/matching-refs/tags/preview-': [],
+                             f'git/ref/tags/{newer}': {'object': {'type': 'commit', 'sha': old}},
+                             f'compare/{old}...{source}?per_page=1': {'status': 'ahead'}}
+                api.side_effect = lambda path, **_: responses[path]
+                with self.assertRaisesRegex(ValueError, 'rerun the entire workflow'):
+                    publish.distribution('publish', out, build)
+                responses[f'compare/{old}...{source}?per_page=1']['status'] = 'diverged'
+                publish.distribution('publish', out, build)
+                self.assertEqual(calls, [])
+                self.assertFalse((out / 'SHA256SUMS').exists())
+
+                responses['releases?per_page=100'][0]['tag_name'] = 'preview-20261219.1'
+                responses['git/ref/tags/preview-20261219.1'] = responses.pop(f'git/ref/tags/{newer}')
+                responses[f'compare/{old}...{source}?per_page=1']['status'] = 'ahead'
+                # A job retry may have a fresh tag number but an obsolete workspace version.
+                baseline_version = '0.6.0'
+                publish.distribution('publish', out, build)
+                self.assertIn('workspace version 0.5.1 is lower than preview-20261219.1 (0.6.0)', log.getvalue())
+                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/dev/main'):
+                    with self.assertRaisesRegex(ValueError, 'Refusing manual Preview downgrade'):
+                        publish.distribution('publish', out, build)
+                self.assertEqual(calls, [])
+                self.assertFalse((out / 'SHA256SUMS').exists())
+
+                baseline_version = build.version
+                publish.distribution('publish', out, build)
+                ref, create, download, edit = calls
+                self.assertEqual(ref[:5], ('gh', 'api', 'repos/test/repository/git/refs', '--method', 'POST'))
+                self.assertIn(f'ref=refs/tags/{build.tag}', ref)
+                self.assertIn(f'sha={source}', ref)
+                self.assertEqual(create[:4], ('gh', 'release', 'create', build.tag))
+                self.assertTrue({'--verify-tag', '--draft', '--prerelease', '--latest=false'}.issubset(create))
+                self.assertEqual(download[:4], ('gh', 'release', 'download', build.tag))
+                self.assertEqual(edit, ('gh', 'release', 'edit', build.tag, '--draft=false', '--prerelease', '--latest=false'))
+                self.assertIn(f'Source: `{source}`', Path('RELEASE_NOTES.md').read_text('utf-8'))
+
+                # A lost response after publishing must not cause a second release on a job retry.
+                (out / 'SHA256SUMS').unlink()
+                calls.clear()
+                responses['releases?per_page=100'][0]['tag_name'] = build.tag
+                responses[f'git/ref/tags/{build.tag}'] = {'object': {'type': 'commit', 'sha': source}}
+                publish.distribution('publish', out, build)
+                with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/dev/main'):
+                    publish.distribution('publish', out, build)
+                self.assertEqual(calls, [])

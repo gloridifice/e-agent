@@ -64,6 +64,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.release_tag && 'release-desktop-windows-x64' || 'test-desktop-windows-x64' }}
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: target/packages/windows-x64/ci-${{ env.MODE }}/dist/*
           if-no-files-found: error
           retention-days: 7

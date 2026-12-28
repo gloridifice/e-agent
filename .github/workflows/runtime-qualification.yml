@@ -2,6 +2,10 @@ name: Runtime qualification
 
 on:
   workflow_call:
+    inputs:
+      overwrite_artifacts:
+        type: boolean
+        default: false
   workflow_dispatch:
   pull_request:
     paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'tools/**', '.github/workflows/runtime-qualification.yml']
@@ -28,6 +32,7 @@ jobs:
         if: always()
         with:
           name: runtime-architecture
+          overwrite: ${{ inputs.overwrite_artifacts || false }}
           path: ${{ runner.temp }}/qualification
           retention-days: 7
 
@@ -58,5 +63,6 @@ jobs:
         if: always()
         with:
           name: runtime-offline
+          overwrite: ${{ inputs.overwrite_artifacts || false }}
           path: ${{ runner.temp }}/qualification
           retention-days: 7

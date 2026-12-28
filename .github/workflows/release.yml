@@ -6,27 +6,28 @@ on:
     branches: ['release/**']
   workflow_call:
     inputs:
-      preview:
-        type: boolean
-        required: true
+      preview_tag:
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.preview && 'preview-release' || (github.ref_type == 'tag' && 'stable-release' || github.ref) }}
+  group: ${{ inputs.preview_tag && format('preview-build-{0}', github.run_id) || (github.ref_type == 'tag' && 'stable-release' || github.ref) }}
   cancel-in-progress: false
 
 jobs:
   qualify-runtime:
     uses: ./.github/workflows/runtime-qualification.yml
+    with:
+      overwrite_artifacts: ${{ inputs.preview_tag != '' }}
 
   validate:
     needs: qualify-runtime
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.preview.outputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
-      mode: ${{ inputs.preview && 'preview' || (github.ref_type == 'tag' && 'stable' || 'manual') }}
+      tag: ${{ inputs.preview_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+      mode: ${{ inputs.preview_tag && 'preview' || (github.ref_type == 'tag' && 'stable' || 'manual') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,22 +37,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Select Preview tag
-        id: preview
-        if: inputs.preview
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -I tools/package.py preview-tag
       - name: Check tag, package versions and Cargo publication policy
-        if: ${{ !inputs.preview && github.ref_type == 'tag' }}
+        if: inputs.preview_tag || github.ref_type == 'tag'
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python -I tools/package.py check --mode stable
+          RELEASE_TAG: ${{ inputs.preview_tag || github.ref_name }}
+          MODE: ${{ inputs.preview_tag && 'preview' || 'stable' }}
+        run: python -I tools/package.py check --mode "$MODE"
 
   build:
     name: Build ${{ matrix.target }}
     needs: validate
-    if: ${{ !inputs.preview }}
+    if: ${{ !inputs.preview_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -107,7 +103,7 @@ jobs:
     name: Sign verified desktop manifests
     needs: [validate, desktop, macos]
     if: needs.validate.outputs.mode == 'stable' || needs.validate.outputs.mode == 'preview'
-    environment: ${{ inputs.preview && 'preview-signing' || 'release-signing' }}
+    environment: ${{ inputs.preview_tag && 'preview-signing' || 'release-signing' }}
     runs-on: ubuntu-24.04
     env:
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
@@ -132,11 +128,12 @@ jobs:
           path: dist
       - name: Check package contents and sign exact manifest bytes
         env:
-          UPDATE_PRIVATE_KEY: ${{ secrets[inputs.preview && 'PREVIEW_UPDATE_PRIVATE_KEY' || 'UPDATE_PRIVATE_KEY'] }}
+          UPDATE_PRIVATE_KEY: ${{ secrets[inputs.preview_tag && 'PREVIEW_UPDATE_PRIVATE_KEY' || 'UPDATE_PRIVATE_KEY'] }}
         run: python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-signatures
+          overwrite: ${{ inputs.preview_tag != '' }}
           path: |
             dist/*.json.sig
             dist/*-macos-arm64.json
@@ -147,7 +144,7 @@ jobs:
     needs: [validate, build, sign]
     if: >-
       ${{ !cancelled() && needs.sign.result == 'success' &&
-          (needs.build.result == 'success' || (inputs.preview && needs.build.result == 'skipped')) }}
+          (needs.build.result == 'success' || (inputs.preview_tag && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -163,7 +160,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Generate stable release notes
-        if: ${{ !inputs.preview }}
+        if: ${{ !inputs.preview_tag }}
         uses: orhun/git-cliff-action@v4
         with:
           version: v2.14.2

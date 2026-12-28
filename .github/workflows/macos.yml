@@ -78,6 +78,7 @@ jobs:
         if: env.MACOS_SIGNING_MODE == 'adhoc'
         with:
           name: ${{ inputs.release_tag && 'release-macos-arm64' || 'test-macos-arm64' }}
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: |
             target/packages/macos-arm64/${{ env.FOLDER }}/*.tar.gz
             target/packages/macos-arm64/${{ env.FOLDER }}/*.dmg
@@ -90,6 +91,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-helpers
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: helpers.tar
           if-no-files-found: error
           retention-days: 1
@@ -99,7 +101,7 @@ jobs:
     if: needs.helpers.outputs.artifact != ''
     runs-on: macos-15
     timeout-minutes: 20
-    environment: macos-signing
+    environment: ${{ inputs.mode == 'preview' && 'macos-preview-signing' || 'macos-signing' }}
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -113,6 +115,9 @@ jobs:
           artifact-ids: ${{ needs.helpers.outputs.artifact || 'invalid' }}
           merge-multiple: true
           path: ${{ runner.temp }}/artifacts/unsigned
+      - &source-check
+        name: Check release source before loading credentials
+        run: python3 -I tools/package.py check-source --mode "$MODE"
       - &keychain
         name: Import Developer ID into a temporary keychain
         env:
@@ -120,13 +125,6 @@ jobs:
           P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ "$MODE" == preview ]]; then
-            test "$GITHUB_EVENT_NAME" = workflow_dispatch
-            test "$GITHUB_REF" = refs/heads/dev/main
-          else
-            test "$GITHUB_EVENT_NAME" = push
-            test "$GITHUB_REF" = "refs/tags/${RELEASE_TAG:?}"
-          fi
           KEYCHAIN="$RUNNER_TEMP/macos-signing.keychain-db"
           umask 077
           dir=$(mktemp -d)
@@ -152,6 +150,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-signed-helpers
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: ${{ runner.temp }}/artifacts/signed-helpers.tar
           if-no-files-found: error
           retention-days: 1
@@ -183,6 +182,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-clients
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: ${{ runner.temp }}/artifacts/clients.tar
           if-no-files-found: error
           retention-days: 1
@@ -191,7 +191,7 @@ jobs:
     needs: [sign-helpers, clients]
     runs-on: macos-15
     timeout-minutes: 90
-    environment: macos-signing
+    environment: ${{ inputs.mode == 'preview' && 'macos-preview-signing' || 'macos-signing' }}
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -204,6 +204,7 @@ jobs:
           artifact-ids: ${{ needs.clients.outputs.artifact || 'invalid' }}
           merge-multiple: true
           path: ${{ runner.temp }}/artifacts/unsigned
+      - *source-check
       - *keychain
       - name: Prepare notarization profile
         env:
@@ -228,6 +229,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-macos-arm64
+          overwrite: ${{ inputs.mode == 'preview' }}
           path: |
             ${{ runner.temp }}/artifacts/*.tar.gz
             ${{ runner.temp }}/artifacts/*.dmg

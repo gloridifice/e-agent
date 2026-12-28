@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', nargs='?', default='package', choices=[
         'package', 'helpers', 'sign-helpers', 'build-clients', 'sign-package', 'smoke',
-        'preview-tag', 'check', 'sign', 'verify', 'publish', 'cli'])
+        'preview-tag', 'check-source', 'check', 'sign', 'verify', 'publish', 'cli'])
     parser.add_argument('--target', help='Stable standalone CLI target')
     parser.add_argument('--mode', choices=['local', 'manual', 'stable', 'preview'], default='local')
     parser.add_argument('--variant', choices=['release', 'preview', 'debug'], help='Local only (default release)')
@@ -41,7 +41,9 @@ def main():
         preview_tag()
         return
     build = Build.select(args.mode, args.variant)
-    if args.phase == 'check':
+    if args.phase == 'check-source':
+        require(build.tag, 'Published release source required')
+    elif args.phase == 'check':
         from distribution.build import target_directory
         target_directory(build)
     elif args.phase == 'cli':
