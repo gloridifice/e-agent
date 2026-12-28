@@ -451,7 +451,7 @@ impl Desktop {
                 Glyph::Maximize
             }),
         );
-        if tab == PanelTab::Preview {
+        if matches!(tab, PanelTab::Preview | PanelTab::Status) {
             rows.push(Entry::command(
                 tr("收起会话面板", "Collapse conversation panels"),
                 Op::Preview(chat),

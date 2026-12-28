@@ -97,6 +97,7 @@ export const fixtures: Record<Language, Fixture[]> = {
 }
 const reply = ['received', 'demoReply', 'streaming', 'notifications'] as const
 type Turn = { input: string; chunks: number; completed?: string }
+export const defaultPreviewFraction = 0.4
 interface SessionState extends Omit<Fixture, 'title' | 'items' | 'children'> {
   turns: Turn[]
   tasks?: string[]
@@ -105,7 +106,7 @@ interface SessionState extends Omit<Fixture, 'title' | 'items' | 'children'> {
   settled: boolean
   preview?: number
   hidden: boolean
-  fraction: number
+  fraction?: number
   started: number
   pending?: boolean
   effort?: string
@@ -215,7 +216,6 @@ export function session(row: Omit<Fixture, 'title'>, now: number): SessionState 
     samplePreview: row.samplePreview,
     preview: row.samplePreview,
     hidden: false,
-    fraction: 0.4,
   }
 }
 export function initial({ language, showDiff, initialTabs, samples }: {

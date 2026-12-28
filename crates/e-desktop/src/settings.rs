@@ -6,9 +6,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusWidth {
+    #[default]
+    Auto,
+    Fraction(f32),
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Preview {
     pub fraction: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_width: Option<StatusWidth>,
     pub hidden: bool,
     #[serde(serialize_with = "legacy_selection")]
     pub selected: Option<usize>,
@@ -26,6 +36,7 @@ impl Default for Preview {
     fn default() -> Self {
         Self {
             fraction: 0.4,
+            status_width: None,
             hidden: false,
             selected: None,
             selected_history: None,
@@ -200,9 +211,14 @@ impl Saved {
         saved
             .settled
             .retain(|id, _| !id.is_empty() && !ids.contains(id));
-        saved
-            .preview
-            .retain(|_, p| (0.05..=0.95).contains(&p.fraction));
+        saved.preview.retain(|_, p| {
+            if let Some(StatusWidth::Fraction(f)) = p.status_width
+                && !(0.05..=0.95).contains(&f)
+            {
+                p.status_width = Some(StatusWidth::Auto);
+            }
+            (0.05..=0.95).contains(&p.fraction)
+        });
         Some(saved)
     }
     pub fn stage(&self, path: &Path) -> anyhow::Result<tempfile::TempPath> {

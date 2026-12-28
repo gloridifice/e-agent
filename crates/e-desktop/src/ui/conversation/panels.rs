@@ -29,7 +29,7 @@ pub(super) fn strip(
             s.panel_context(chat, active, w, cx);
         }),
     );
-    if area.instances.is_empty() {
+    if area.instances.is_empty() && area.status.is_none() {
         bar = bar.child(
             div()
                 .flex_1()
@@ -42,6 +42,7 @@ pub(super) fn strip(
     } else if compact {
         let label = match area.active {
             PanelTab::Preview => preview_title(),
+            PanelTab::Status => status_title(),
             PanelTab::Instance(key) => panels[&key].title(),
         };
         bar = bar.child(
@@ -99,15 +100,19 @@ pub(super) fn strip(
                 }
             }));
         for (tab, id, label) in
-            std::iter::once((PanelTab::Preview, ("panel-preview", chat), preview_title())).chain(
-                area.instances.iter().map(|key| {
+            std::iter::once((PanelTab::Preview, ("panel-preview", chat), preview_title()))
+                .chain(
+                    area.status
+                        .as_ref()
+                        .map(|_| (PanelTab::Status, ("panel-status", chat), status_title())),
+                )
+                .chain(area.instances.iter().map(|key| {
                     (
                         PanelTab::Instance(*key),
                         ("panel-terminal", *key),
                         panels[key].title(),
                     )
-                }),
-            )
+                }))
         {
             let selected = area.active == tab;
             tabs = tabs.child(
@@ -148,6 +153,20 @@ pub(super) fn strip(
                 s.popup(Menu::SessionPanels(chat), w, cx)
             })),
         );
+    }
+    if area.active == PanelTab::Status {
+        bar = bar
+            .children((!compact).then(|| size_control(chat, full, w, cx)))
+            .child(
+                tool(
+                    w,
+                    cx,
+                    ("collapse-status", chat),
+                    Glyph::PanelRight,
+                    tr("收起会话面板", "Collapse conversation panels"),
+                )
+                .on_click(click(cx, move |s, w, cx| s.toggle_panel_area(chat, w, cx))),
+            );
     }
     if let PanelTab::Instance(key) = area.active {
         bar = bar

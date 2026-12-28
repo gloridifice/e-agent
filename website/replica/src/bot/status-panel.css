@@ -1,0 +1,69 @@
+.e-replica {
+  & .bot-panel { padding:9px 0 0;gap:0;container-type:inline-size;min-height:0 }
+  & .bot-preview-empty {margin:auto;color:var(--text_secondary)}
+  & .panel-tabs,& .group-title,& .target-row,& .file-row { display:flex;align-items:center;gap:9px }
+  & .panel-tabs {position:relative;flex:0 0 36px;gap:2px;padding:0 6px}
+  & .panel-tabs button {height:25px;padding:0 8px;border-radius:var(--sm);color:var(--text_secondary);font-size:12px;white-space:nowrap}
+  & .panel-tabs :is(button[aria-pressed=true],.compact-picker) {background:var(--active);color:var(--accent)}
+  & .panel-tabs button.icon {width:24px;padding:0}
+  & .panel-tabs svg {width:14px;height:14px}
+  & .panel-tabs .compact-picker {width:100%;min-width:0;justify-content:space-between}
+  & .panel-list {position:absolute;bottom:34px;right:8px;width:136px;padding:5px;border-radius:var(--lg);background:var(--surface);box-shadow:var(--stroke),0 4px 18px #0003}
+  & .panel-list button {width:100%;justify-content:flex-start}
+  & .status-scroll { flex:1;min-height:0;overflow:auto;padding:0 10px 12px 15px;scrollbar-gutter:stable }
+  & .status-scroll * {overscroll-behavior-y:auto}
+  & .status-scroll:hover { scrollbar-color:var(--activity) transparent }
+  & .status-scroll section+section { margin-top:16px }
+  & .group-title {
+    justify-content:flex-start;
+    width:100%;
+    padding:7px 6px;
+    margin-bottom:4px;
+    gap:8px;
+    color:var(--text);
+    border-radius:var(--md);
+  }
+  & .group-title svg {width:14px;height:14px;color:var(--text_secondary);transition:transform .15s}
+  & .group-title[aria-expanded=false] svg {transform:rotate(-90deg)}
+  & .status-scroll small {font-size:11px;line-height:16px;color:var(--text_secondary)}
+  & .status-scroll :is(.target-row,.file-row) {
+    width:100%;
+    text-align:left;
+    padding:0 9px;
+    border-radius:var(--md);
+    gap:10px;
+    color:color-mix(in srgb,var(--text_secondary) 62%,var(--text));
+  }
+  & .status-scroll :is(.group-title,.target-row,.file-row):is(:hover,:focus-visible) {
+    background:var(--soft-hover);
+    color:var(--text);
+  }
+  & .target-row {min-height:54px}
+  & .target-row .agent {opacity:.72}
+  & .target-row .item-text {display:grid}
+  & .target-row .model-name {color:color-mix(in srgb,var(--text_muted) 60%,var(--text_secondary))}
+  & .target-row:not(:hover,:focus-visible) .spin {opacity:.85}
+  & .item-text {flex:1;min-width:0}
+  & .item-text > *,& .file-row .item-text {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & .file-row {min-height:32px}
+  & .file-row small {flex:none;opacity:0;transition:opacity .15s}
+  & .sheet-icon {
+    flex:none;
+    width:16px;
+    height:20px;
+    opacity:.54;
+    background:center / contain no-repeat url('./status-icons/paper.svg');
+    filter:sepia(.36);
+  }
+  &[data-theme='light'] .sheet-icon {filter:brightness(.72)}
+  & .target-row:is(:hover,:focus-visible) .agent,
+  & .file-row:is(:hover,:focus-visible) :is(.sheet-icon,small) {opacity:1}
+  & .reveal-error {padding:6px 9px;color:var(--error);overflow-wrap:anywhere}
+  @container (width < 325px) {
+    & .status-scroll :is(.target-row,.file-row) {gap:6px;padding-inline:7px}
+    & .panel-tabs button:not(.icon) {padding-inline:6px}
+  }
+  @container (width < 245px) {
+    & .status-scroll {padding-inline:4px}
+  }
+}

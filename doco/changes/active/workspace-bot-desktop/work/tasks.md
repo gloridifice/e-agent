@@ -24,7 +24,7 @@
   - Dependencies: 3.1
   - Acceptance: Check e-desktop, isolated fixtures and hidden UI flows for menu, persistence, worktree, profiles, switching, status, tasks and motion in light/dark; verify ordinary sessions. Update interaction-and-sessions. Integration owner coordinates native end-to-end checks.
 
-- [ ] 5.1 Independently accept inline session links and guarded controls
+- [ ] 5.1 Independently accept Status session links and guarded controls
   - Design: [implementation](implement.md)
   - Dependencies: 2.1
   - Acceptance: Check repeated and queued references among replies, live and historical navigation, latest status and route after switches, disabled and controlled stops, scroll anchoring and legacy profile links across restart. Check that a draft holds off a Bot continuation, clearing it allows idle reuse with the tab open, and local control remains intact. Review both themes and narrow panes.
@@ -67,6 +67,11 @@
 - [x] 10.1 Rotate the sidebar Bot badge through its active assignment count
   - Acceptance: Check the [sidebar badge cycle](../../../../specs/presentation.md#native-desktop-workspace), zero and positive counts, live changes, workspace isolation, fixed placement and existing row actions.
   - Verification: A private Windows hidden fixture showed two Bots with distinct counts and a third with coordinator and manual work but no assignments. Captured both fades over repeated cycles; the row title and zero-count badge stayed pixel-identical. Stopping the assigned sessions lowered the count to one and then restored the usual badge at zero. Opened the context menu and conversation from the count slot and opened avatar appearance. Reduced motion kept the spinner still and preserved the cycle. No provider or live service was used.
+
+- [x] 11.1 Open native Workspace Bots on Status
+  - Design: [implementation](implement.md)
+  - Acceptance: Verify default visibility, grouped session and attachment lists, navigation, panel switching, resizing and collapse. Keep dispatches out of chat in every panel state and preserve chat documents. Check that a Status attachment requests file-manager selection without opening a preview.
+  - Verification: Hidden Windows fixtures at 2× covered Chinese Ferra and English Light, including a legacy hidden layout, five targets with repeated and foreign dispatches, and ten distinct files across a long conversation. Followed a session and returned, switched Tool Preview and Status, folded both groups, hovered and clicked a document, scrolled the list, resized, maximized, collapsed and restored across restart. Chat retained document cards without assignment rows. The hidden platform suppresses Explorer. Checked the guarded reveal path in code and tested missing files separately. No provider or live assignment was used. The 22 scoped Desktop tests, workspace formatting, Clippy with existing warnings and diff checks passed.
 
 ## Verification
 

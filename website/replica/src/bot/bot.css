@@ -188,34 +188,6 @@ html, body, #root {
   & .bot-files a svg:first-child { width: 21px; height: 21px; color: var(--accent); }
   & .bot-files a svg:last-child { color: var(--text_secondary); margin-left: 8px; }
   & .bot-files img { width: 46px; height: 34px; border-radius: var(--sm); object-fit: cover; }
-  & .bot-reference {
-    display: flex;
-    align-items: center;
-    margin-top: 12px;
-    padding: 3px 8px 3px 3px;
-    max-width: 440px;
-    user-select: none;
-  }
-  & .bot-reference > button:first-child {
-    flex: 1;
-    min-width: 0;
-    gap: 12px;
-    margin-right: 3px;
-    padding: 6px 10px;
-    font-size: 13px;
-    text-align: left;
-    border-radius: var(--md);
-  }
-  & .bot-reference .agent { height: 21px; width: 21px; }
-  & .bot-reference .icon:hover { color: var(--accent); }
-  & .ref-info { flex: 1; min-width: 0; }
-  & .ref-info :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; }
-  & .ref-info strong { font-weight: 500; color: var(--text); }
-  & .ref-info svg.lucide { width: 13px; height: 13px; vertical-align: -2px; margin-left: 5px; }
-  & .ref-info small, & .ref-working { font-size: 11.5px; color: var(--text_secondary); }
-  & .ref-info small svg.lucide { margin-inline: 9px 4px; }
-  & .ref-working { display: flex; align-items: center; gap: 5px; }
-  & .ref-working svg.lucide { width: 13px; }
   & .bot-foot {
     flex: none;
     width: min(100%, 920px);
@@ -330,7 +302,6 @@ html, body, #root {
   }
 }
 @container chat (max-width: 550px) {
-  .e-replica .ref-working { display: none; }
   .e-replica .bot-head .bot-face { font-size: 42px; }
   .e-replica .bot-chat .markdown table { font-size: 13px; line-height: 1.6; }
   .e-replica .bot-chat .markdown :is(th, td) { padding: 6px; }

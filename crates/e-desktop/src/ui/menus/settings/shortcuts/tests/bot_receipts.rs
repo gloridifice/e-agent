@@ -70,6 +70,47 @@ fn open_bot(cx: &mut TestAppContext) -> (OpenDesktop, Transcript) {
 }
 
 #[gpui::test]
+fn workspace_bot_keeps_dispatches_out_of_chat_even_with_status_closed(cx: &mut TestAppContext) {
+    let (app, mut transcript) = open_bot(cx);
+    let k = app.k;
+    let link = cx.update(|cx| {
+        let chat = &app.view.read(cx).chats[&k];
+        assert_eq!(chat.panels.active, crate::desktop::PanelTab::Status);
+        assert!(!chat.preview.prefs.hidden);
+        let status = chat.panels.status.as_ref().unwrap();
+        assert!(!status.attachments_open && !status.sessions_folded);
+        e_runtime::bot::SessionLink {
+            owner: "test".into(),
+            target: "peer".into(),
+            title: "Review".into(),
+            cwd: app._dir.path().to_owned(),
+            route: chat.session.info.route.clone(),
+        }
+    });
+    for (sequence, hidden) in [(1, false), (2, true)] {
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.chats.get_mut(&k).unwrap().preview.prefs.hidden = hidden;
+            })
+        });
+        transcript.bot_dispatch(sequence, link.clone());
+        app.tx
+            .try_send(Event::Transcript(k, transcript.publish(false)))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let chat = &app.view.read(cx).chats[&k];
+            assert_eq!(chat.preview.prefs.hidden, hidden);
+            assert_eq!(
+                chat.panels.status.as_ref().unwrap().dispatches.len(),
+                sequence as usize
+            );
+            assert!(chat.transcript.rows.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn workspace_bot_unread_clears_only_in_a_visible_active_transcript(cx: &mut TestAppContext) {
     let (app, _) = open_bot(cx);
     let k = app.k;

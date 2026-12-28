@@ -13,6 +13,7 @@ use yummy_gpui::kit::{
 
 mod document;
 mod peek;
+pub(super) use document::status_file;
 pub(crate) use peek::AttachmentPeek;
 
 pub(super) fn reference(token: &InlineToken) -> Option<u64> {

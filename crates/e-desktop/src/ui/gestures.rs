@@ -300,11 +300,15 @@ impl Desktop {
                     c.preview.prefs.hidden = width < PREVIEW_MIN;
                     c.panels.auto_hidden = false;
                     c.panels.show_empty = true;
-                    c.preview.prefs.fraction = if c.preview.prefs.hidden {
-                        original.fraction
+                    if c.preview.prefs.hidden {
+                        c.preview.prefs = *original;
+                        c.preview.prefs.hidden = true;
+                    } else if c.panels.active == crate::desktop::PanelTab::Status {
+                        c.preview.prefs.status_width =
+                            Some(crate::settings::StatusWidth::Fraction(width / rect.w));
                     } else {
-                        width / rect.w
-                    };
+                        c.preview.prefs.fraction = width / rect.w;
+                    }
                 }
             }
         }

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { Activities, groups, Label } from './Activity'
 import { AgentIcon, Clock, CopyButton, Divider, useText, useWidth, type Popup } from './controls'
-import { activity, protectedDetail, stopChild, type Activity, type Session } from './simulation'
+import { activity, defaultPreviewFraction, protectedDetail, stopChild, type Activity, type Session } from './simulation'
 import { Answer, Source } from './RichText'
 import { Failure } from './Failure'
 import './conversation.css'
@@ -205,7 +205,7 @@ export function Conversation(props: ConversationProps) {
         ? width
         : narrow
           ? 0
-          : Math.max(160, Math.min(width - 360, s.fraction * width))
+          : Math.max(160, Math.min(width - 360, (s.fraction ?? defaultPreviewFraction) * width))
   const toggle = () => {
     setFull(narrow && !previewWidth)
     change({ hidden: !!previewWidth })

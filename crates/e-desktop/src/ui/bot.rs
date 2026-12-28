@@ -6,6 +6,7 @@ use e_runtime::bot::{Profile, TaskState};
 use std::{collections::HashMap, path::PathBuf};
 
 mod profile;
+mod status;
 mod tasks;
 pub(crate) use tasks::BotFrame;
 

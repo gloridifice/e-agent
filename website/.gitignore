@@ -1,2 +1,3 @@
 node_modules/
 dist/
+!replica/fixtures/bot/font-fallback.log

@@ -38,6 +38,10 @@ fn read(path: &Path) -> Option<Branch> {
 }
 
 impl Branches {
+    pub(super) fn local_name(&self, path: &Path) -> Option<&str> {
+        self.values.get(path).map(|branch| branch.name.as_str())
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.refresh = None;
         self.remote.clear();

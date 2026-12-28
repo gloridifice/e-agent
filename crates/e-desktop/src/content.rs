@@ -574,16 +574,7 @@ pub fn transcript(
         }
         let item = &items[i];
         match item {
-            Item::BotDispatch(link) => {
-                let Some(bot) = deck
-                    .bot
-                    .as_ref()
-                    .filter(|_| chat.remote.is_none() && link.owner == chat.session.info.id)
-                else {
-                    continue;
-                };
-                stack = stack.child(bot.card(key, token, link, deck.width, window, cx));
-            }
+            Item::BotDispatch(_) => continue,
             Item::Btw(BtwExchange {
                 question: message, ..
             })

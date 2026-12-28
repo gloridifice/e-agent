@@ -7,7 +7,7 @@ use std::{rc::Rc, sync::Arc};
 pub(crate) struct BotFrame {
     pub(super) profile: Profile,
     pub(super) activity: Activity,
-    snapshot: Rc<Snapshot>,
+    pub(super) snapshot: Rc<Snapshot>,
     index: Rc<e_agent_store::offline::BotIndex>,
     sessions: HashMap<String, Session>,
     targets: e_client::activity::View,
@@ -23,7 +23,7 @@ struct Session {
 }
 
 impl Desktop {
-    // A card follows later manual work too; the Bot indicators follow only its current dispatch.
+    // Status follows later manual work too. The Bot indicators count only current assignments.
     pub(super) fn assignment_states<'a>(
         &'a self,
         profile: &'a Profile,
@@ -74,38 +74,49 @@ impl Desktop {
 
     pub(in crate::ui) fn bot_frame(&self, k: Key, cx: &App) -> Option<BotFrame> {
         let profile = self.bot_profile(k)?.clone();
-        let sessions = self
-            .chats
-            .values()
-            .filter(|chat| {
-                chat.remote.is_none()
-                    && (chat.session.connected
-                        || self.demo
-                        || chat.session.connection_error.is_some()
-                        || self.activity.get(None, &chat.session.info.id).is_some())
-            })
-            .map(|chat| {
-                let peer = &chat.session;
-                let (status, elapsed) = self.row_status(chat);
-                let directory = if chat.can_interrupt() && !peer.stopping && peer.waiting.is_empty()
-                {
-                    peer.directory.clone()
-                } else {
-                    None
-                };
-                (
-                    peer.info.id.clone(),
-                    Session {
-                        status,
-                        elapsed,
-                        draft: drafted(chat, cx),
-                        directory,
-                        route: peer.info.route.clone(),
-                        cwd: peer.info.cwd.clone(),
-                    },
-                )
-            })
-            .collect();
+        let chat = &self.chats[&k];
+        let show_sessions = chat.panels.active == crate::desktop::PanelTab::Status
+            && !chat.panels_collapsed()
+            && chat
+                .panels
+                .status
+                .as_ref()
+                .is_some_and(|status| !status.sessions_folded);
+        let sessions = if show_sessions {
+            self.chats
+                .values()
+                .filter(|chat| {
+                    chat.remote.is_none()
+                        && (chat.session.connected
+                            || self.demo
+                            || chat.session.connection_error.is_some()
+                            || self.activity.get(None, &chat.session.info.id).is_some())
+                })
+                .map(|chat| {
+                    let peer = &chat.session;
+                    let (status, elapsed) = self.row_status(chat);
+                    let directory =
+                        if chat.can_interrupt() && !peer.stopping && peer.waiting.is_empty() {
+                            peer.directory.clone()
+                        } else {
+                            None
+                        };
+                    (
+                        peer.info.id.clone(),
+                        Session {
+                            status,
+                            elapsed,
+                            draft: drafted(chat, cx),
+                            directory,
+                            route: peer.info.route.clone(),
+                            cwd: peer.info.cwd.clone(),
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Some(BotFrame {
             profile,
             activity: Activity::new(&self.chats[&k]),
@@ -168,7 +179,7 @@ impl Desktop {
     }
 }
 
-fn card_model(dispatch: &Route, current: &Route) -> String {
+fn session_model(dispatch: &Route, current: &Route) -> String {
     let default = tr("模型默认", "Model default");
     let now = tr("当前", "Now");
     if let (Some(from), Some(to)) = (&dispatch.model, &current.model)
@@ -209,15 +220,15 @@ impl BotFrame {
         self.activity.busy.then(|| self.activity.badge(key, w, cx))
     }
 
-    pub(crate) fn card(
+    pub(super) fn session_row(
         &self,
         owner: Key,
-        token: usize,
         link: &SessionLink,
         available_width: f32,
+        branches: &Branches,
         w: &mut Window,
         cx: &mut Cx,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let c = crate::theme::colors(cx);
         let compact = available_width <= 288.;
         let narrow = available_width <= 320.;
@@ -250,68 +261,65 @@ impl BotFrame {
             .or_else(|| self.index.routes.get(&link.target))
             .unwrap_or(&link.route);
         let cwd = peer.map_or(&link.cwd, |p| &p.cwd);
-        let model = card_model(&link.route, route);
+        let model = session_model(&link.route, route);
         let target = link.target.clone();
-        let folder = cwd
-            .file_name()
-            .unwrap_or(cwd.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        let folder = cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy();
+        let location = branches.local_name(cwd).unwrap_or(&folder);
+        let details = format!("{model} / {location}");
+        let hint = format!(
+            "{} · {}\n{details}\n{}",
+            tr("打开会话", "Open session"),
+            link.title,
+            cwd.display()
+        );
+        let name = link
+            .route
+            .model
+            .as_ref()
+            .or(route.model.as_ref())
+            .map_or(route.backend.display_name(), |m| m.model.as_str());
+        let muted = model.find(name).map(|start| {
+            (
+                start..start + name.len(),
+                HighlightStyle {
+                    color: Some(mix(c.text_muted, c.text_secondary, 0.4).into()),
+                    ..Default::default()
+                },
+            )
+        });
         let body = row()
             .w_full()
             .min_w_0()
             .child(
                 agent_mark(route.backend)
                     .text_color(rgb(c.text_secondary))
-                    .size(px(18.))
-                    .mr(px(9.6)), // 12 physical pixels at the reference's 125% scale.
+                    .opacity(0.72)
+                    .size(px(16.))
+                    .mr(px(9.)),
             )
             .child(
                 column()
-                    .id(("bot-session-label", token))
-                    .tooltip(tooltip(format!(
-                        "{} · {model}\n{folder}",
-                        tr("打开会话", "Open session")
-                    )))
+                    .id(format!("bot-session-label-{target}"))
+                    .tooltip(tooltip(hint))
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .child(
                         div()
                             .w_full()
                             .truncate()
-                            .text_size(type_size(14.))
+                            .text_size(type_size(13.))
                             .line_height(type_size(20.))
-                            .font_weight(FontWeight::MEDIUM)
                             .child(link.title.clone()),
                     )
                     .child(
-                        row()
+                        div()
                             .w_full()
-                            .min_w_0()
-                            .justify_between()
-                            .gap(px(6.4))
+                            .truncate()
                             .text_color(rgb(c.text_secondary))
-                            .text_size(type_size(if compact { 11. } else { 12. }))
-                            .line_height(type_size(17.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .when(compact, |model| {
-                                        model.max_w(relative(0.60)).flex_shrink_0()
-                                    })
-                                    .truncate()
-                                    .child(model),
-                            )
-                            .child(
-                                row()
-                                    .when(!compact, |workspace| workspace.flex_none())
-                                    .min_w_0()
-                                    .max_w(relative(0.45))
-                                    .gap(px(5.))
-                                    .child(glyph(Glyph::Folder, 13.).flex_none())
-                                    .child(div().min_w_0().truncate().child(folder)),
-                            ),
+                            .text_size(type_size(11.))
+                            .line_height(type_size(16.))
+                            .child(StyledText::new(details).with_highlights(muted)),
                     ),
             );
         let time = elapsed.map(|seconds| {
@@ -324,7 +332,7 @@ impl BotFrame {
                 .child(elapsed_label(seconds))
         });
         let mut controls = row().flex_none().gap(px(6.4)).child(status(
-            ("bot-target", token),
+            "bot-target",
             state,
             peer.is_some_and(|p| p.draft),
             w,
@@ -353,7 +361,7 @@ impl BotFrame {
                     .flex_none()
                     .opacity(if fence.is_some() { 1. } else { 0.5 })
                     .child(
-                        tool(w, cx, ("bot-stop", token), Glyph::Square, label).on_click(click(
+                        tool(w, cx, "bot-stop", Glyph::Square, label).on_click(click(
                             cx,
                             move |s, _, _| {
                                 if let Some((stop, dir)) = &fence {
@@ -364,11 +372,6 @@ impl BotFrame {
                     ),
             );
         }
-        let controls = controls.child(
-            glyph(Glyph::ChevronRight, 14.)
-                .flex_none()
-                .text_color(rgb(c.text_secondary)),
-        );
         let actions_gap = px(if compact {
             5.6
         } else if narrow {
@@ -386,16 +389,20 @@ impl BotFrame {
             (Some(time), false) => row().flex_none().gap(px(6.4)).child(time).child(controls),
             (None, _) => controls,
         };
-        bot_art::card(cx)
-            .id(("bot-card", token))
+        row()
+            .id(format!("bot-session-{target}"))
             .flex_none()
-            .w(px(440.))
-            .max_w_full()
+            .w_full()
             .overflow_hidden()
-            .px(px(if narrow { 12. } else { 17. }))
-            .py(px(13.))
+            .rounded(px(crate::theme::radius(cx).md.into()))
+            .px(px(if narrow { 6. } else { 9. }))
+            .py(px(8.))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(c.hover)))
+            .text_color(mix(c.text_secondary, c.text, 0.42))
+            .hover(move |s| {
+                s.bg(rgb(c.hover).opacity(NAV_HOVER))
+                    .text_color(rgb(c.text))
+            })
             .aria_label(format!(
                 "{}: {}",
                 tr("打开会话", "Open session"),

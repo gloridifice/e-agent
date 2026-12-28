@@ -16,16 +16,6 @@
     gap: 26px 14px;
     margin-top: 26px;
   }
-  & :is(.bot-document, .bot-reference) {
-    border-radius: var(--lg);
-    background: var(--surface);
-    box-shadow: var(--stroke);
-    transition: background-color .15s;
-
-    &:has(> button:first-child:is(:hover, :focus-visible)) { background: var(--hover); }
-  }
-  & .bot-document-open:hover,
-  & .bot-reference > button:first-child:hover:not(:active) { background: transparent; }
   & .bot-document {
     position: relative;
     display: flex;
@@ -33,7 +23,14 @@
     width: min(308px, 100%);
     padding-right: 8px;
     color: var(--text);
+    border-radius: var(--lg);
+    background: var(--surface);
+    box-shadow: var(--stroke);
+    transition: background-color .15s;
+
+    &:has(> button:first-child:is(:hover, :focus-visible)) { background: var(--hover); }
   }
+  & .bot-document-open:hover { background: transparent; }
   & .bot-document:is(:hover, :has(> button:focus-visible)) { z-index: 2; }
   & .bot-document > button { cursor: pointer; scroll-margin-block: 100px 24px; }
   & .bot-document-open {
