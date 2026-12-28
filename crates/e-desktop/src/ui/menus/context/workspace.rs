@@ -79,7 +79,7 @@ impl Desktop {
             )
         } else {
             (
-                tr("添加 Bot", "Add Bot"),
+                tr("添加 Bot（实验性）", "Add Bot (Experimental)"),
                 e_runtime::bot::Request::Create { cwd: path.clone() },
             )
         };
