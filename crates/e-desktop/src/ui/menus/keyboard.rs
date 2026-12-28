@@ -42,7 +42,7 @@ impl Desktop {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(in crate::ui) fn composing(&self, w: &mut Window, cx: &mut Cx) -> bool {
         use component::{WindowExt as _, input::AnyInputState};
         match w.focused_input(cx) {
@@ -103,7 +103,7 @@ impl Desktop {
     }
 
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.composing(w, cx) {
             return;
         }

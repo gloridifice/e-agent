@@ -1,5 +1,5 @@
 use super::{
-    Offer, Plan, RESTART_ARG, RestartMode, WORKER_ARG, files,
+    Offer, Plan, PrepareError, Progress, RESTART_ARG, RestartMode, WORKER_ARG, files,
     manifest::{CRT, DESKTOP, METADATA_LIMIT, Manifest, Signed, Trust, UpdateKind, UpgradePlan},
     registry, running_tag, service,
     transaction::{self, BACKUP, NEXT, Transaction},
@@ -29,11 +29,6 @@ pub(super) const SKIP_OPEN_TABS: &str = "skip-open-tabs";
 pub(super) const OUTCOME: &str = "outcome.txt";
 const SUCCESS: &str = "Desktop started after update";
 
-pub(super) enum Progress {
-    Transfer(u8),
-    Verify,
-}
-
 pub(super) struct Prepared {
     dir: tempfile::TempDir,
     pub(super) tag: String,
@@ -45,17 +40,6 @@ struct StagedPlan {
     #[serde(flatten)]
     upgrade: UpgradePlan,
     state_dir: PathBuf,
-}
-
-pub(super) enum PrepareError {
-    Transfer(anyhow::Error),
-    Unavailable(anyhow::Error),
-}
-
-impl From<anyhow::Error> for PrepareError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Unavailable(error)
-    }
 }
 
 impl Prepared {

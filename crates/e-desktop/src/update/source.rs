@@ -1,18 +1,18 @@
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 use super::files;
 use super::manifest::{Channel, METADATA_LIMIT, ReleaseId, Signed, Trust};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 use std::path::{Path, PathBuf};
 use std::{io::Read, time::Duration};
 use url::Url;
 
-const REPO: &str = "gloridifice/e-agent";
+pub(super) const REPO: &str = "gloridifice/e-agent";
 
 #[derive(Clone)]
 pub(super) enum Source {
-    #[cfg(feature = "preview")]
+    #[cfg(all(windows, feature = "preview"))]
     Local(PathBuf),
     Remote,
 }
@@ -20,7 +20,7 @@ pub(super) enum Source {
 impl Source {
     pub(super) fn local(&self) -> bool {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(_) => true,
             Self::Remote => false,
         }
@@ -28,7 +28,7 @@ impl Source {
 
     pub(super) fn latest(&self, trust: &Trust) -> Result<Option<Signed>> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => local_signed(dir, trust.channel).map(Some),
             Self::Remote => {
                 let (base, tag) = match trust.channel {
@@ -57,7 +57,7 @@ impl Source {
 
     pub(super) fn baseline(&self, trust: &Trust, running: &str) -> Result<Signed> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => local_signed(&dir.join("releases").join(running), trust.channel),
             Self::Remote => remote_signed(&release_url(running), trust.channel),
         }
@@ -65,7 +65,7 @@ impl Source {
 
     pub(super) fn archive(&self, tag: &str, name: &str) -> Result<Box<dyn Read>> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => {
                 files::fixed_directory(dir)?;
                 Ok(Box::new(files::open_regular(&dir.join(name))?))
@@ -78,7 +78,7 @@ impl Source {
     }
 }
 
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 fn local_signed(dir: &Path, channel: Channel) -> Result<Signed> {
     files::fixed_directory(dir)?;
     let name = channel.manifest();
@@ -112,7 +112,11 @@ fn latest_preview() -> Result<Option<String>> {
         &format!("https://api.github.com/repos/{REPO}/releases?per_page=20"),
         4 * METADATA_LIMIT,
     )?;
-    let releases: Vec<GithubRelease> = serde_json::from_slice(&raw)?;
+    select_preview(&raw)
+}
+
+fn select_preview(raw: &[u8]) -> Result<Option<String>> {
+    let releases: Vec<GithubRelease> = serde_json::from_slice(raw)?;
     Ok(releases
         .into_iter()
         .filter(|r| r.prerelease && !r.draft)
@@ -189,4 +193,20 @@ fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>> {
         }
     }
     anyhow::bail!("Too many update redirects")
+}
+
+#[cfg(test)]
+#[test]
+fn preview_discovery_ignores_drafts_stable_and_invalid_dates() {
+    let list = br#"[
+        {"tag_name":"preview-20260131.9","draft":false,"prerelease":true},
+        {"tag_name":"preview-20260201.1","draft":true,"prerelease":true},
+        {"tag_name":"preview-20260131.10","draft":false,"prerelease":true},
+        {"tag_name":"preview-20260229.1","draft":false,"prerelease":true},
+        {"tag_name":"preview-20260301.1","draft":false,"prerelease":false}
+    ]"#;
+    assert_eq!(
+        select_preview(list).unwrap().as_deref(),
+        Some("preview-20260131.10")
+    );
 }

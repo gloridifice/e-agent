@@ -177,14 +177,13 @@ async fn run(rx: Receiver<Work>, fixture: Option<Fixture>) {
             }
             Work::Save(key, reply) => {
                 if fixture.is_none() && !reply.is_closed() {
-                    let result = credentials::validate(&key)
-                        .and_then(|key| credentials::save(key.as_bytes()));
+                    let result = credentials::save(&key).await;
                     let _ = reply.try_send(result);
                 }
             }
             Work::Remove(reply) => {
                 if fixture.is_none() && !reply.is_closed() {
-                    let _ = reply.try_send(credentials::remove());
+                    let _ = reply.try_send(credentials::remove().await);
                 }
             }
         }
@@ -236,7 +235,7 @@ async fn correct(
     if request.utterance.is_empty() || request.utterance.len() > UTTERANCE_BYTES {
         return Err(Error::InvalidUtterance);
     }
-    let key = credentials::load()?;
+    let key = credentials::load().await?;
     // A native vault call can block. Yield before networking so cancellation can win.
     tokio::task::yield_now().await;
     if Instant::now() >= deadline {

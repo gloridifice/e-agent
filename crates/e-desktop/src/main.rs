@@ -34,7 +34,7 @@ mod shortcuts;
 mod statistics;
 mod theme;
 mod ui;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod update;
 mod voice;
 
@@ -76,9 +76,9 @@ fn build_info() -> anyhow::Result<()> {
     )) {
         capabilities.push("update-rehearsal");
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let (preview_tag, (update_trust, update_key)) = (update::preview_tag(), update::trust_info()?);
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     let (preview_tag, update_trust, update_key) = (
         option_env!("E_DESKTOP_PREVIEW_TAG"),
         None::<&str>,
@@ -107,8 +107,18 @@ fn main() -> anyhow::Result<()> {
     if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--build-info") {
         return build_info();
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if args.len() == 1
+        && args
+            .peek()
+            .is_some_and(|arg| arg == "--verify-previous-appimage")
+        && update::configured()
+    {
+        return update::verify_previous();
+    }
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let (argv, restart, update_dir) = {
+        #[cfg(windows)]
         if args.peek().is_some_and(|arg| arg == update::WORKER_ARG) {
             args.next();
             return update::worker(args);
@@ -122,7 +132,7 @@ fn main() -> anyhow::Result<()> {
         let argv: Vec<_> = args.collect();
         (argv, restart, None::<PathBuf>)
     };
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let mut args = argv.iter().cloned().peekable();
     #[cfg(all(windows, target_arch = "x86_64", feature = "preview"))]
     let mut update_dir = update_dir;
@@ -196,6 +206,12 @@ fn main() -> anyhow::Result<()> {
                 println!(
                     "e-desktop [--cwd DIR] [--state-dir DIR] [--mock | --fixture FILE] [--hidden]\ne-desktop --build-info  Print build identity as JSON and exit.\nDefault: local e-server. --mock and --fixture never connect to the server.\n--hidden: Windows fixture testing over stdin/stdout (JSONL). Requires --mock or --fixture."
                 );
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                if update::recovery_available() {
+                    println!(
+                        "--verify-previous-appimage  Verify this AppImage's previous version offline and exit."
+                    );
+                }
                 #[cfg(all(windows, target_arch = "x86_64", feature = "preview"))]
                 println!(
                     "--update-dir DIR: use a local signed Windows update feed instead of GitHub."
@@ -229,7 +245,7 @@ fn main() -> anyhow::Result<()> {
         state = Some(dir.path().to_owned());
     }
     e_agent_store::offline::initialize_environment()?;
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let mut updates = {
         let state_dir = (restart.is_some()
             || update::configured() && !demo && (!hidden || rehearsal))
@@ -237,7 +253,7 @@ fn main() -> anyhow::Result<()> {
             .transpose()?;
         update::Launch::new(update_dir, state_dir, argv, restart)?
     };
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let (update_ui, update_receipt) = updates.take_ui();
     crash::install(state.clone());
     let path = Saved::path(demo, state.as_deref())?;
@@ -252,7 +268,7 @@ fn main() -> anyhow::Result<()> {
         (tx, rx, Default::default())
     };
     let initial = Saved::load(&path);
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     let initial = initial.map(|mut saved| {
         if updates.skip_open_tabs() {
             saved.layout = crate::layout::Layout::new(Vec::new());
@@ -298,16 +314,37 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        let mut options = if cfg!(any(target_os = "windows", target_os = "macos")) {
+        let mut options = if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
             TitleBar::window_options()
         } else {
             WindowOptions::default()
         };
         #[cfg(target_os = "macos")]
         macos::configure(&mut options);
+        #[cfg(target_os = "linux")]
+        {
+            cx.set_app_identity("e-desktop", "e Desktop");
+            options.app_id = Some("e-desktop".into());
+            options.window_decorations = Some(WindowDecorations::Client);
+            options.icon = Some(
+                image::load_from_memory_with_format(
+                    include_bytes!("../assets/e.ico"),
+                    image::ImageFormat::Ico,
+                )?
+                .into_rgba8()
+                .into(),
+            );
+        }
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        #[cfg(target_os = "macos")]
-        let bounds = cx.active_display().map_or(bounds, |display| {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let display = cx.active_display();
+        #[cfg(target_os = "linux")]
+        // Wayland has no primary output or focused window at startup.
+        let display = display
+            .or_else(|| cx.primary_display())
+            .or_else(|| cx.displays().into_iter().next());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let bounds = display.map_or(bounds, |display| {
             let visible = display.visible_bounds();
             let limit = size(visible.size.width * 0.9, visible.size.height * 0.9);
             Bounds::centered_at(visible.center(), bounds.size.min(&limit))
@@ -329,7 +366,7 @@ fn main() -> anyhow::Result<()> {
             }
             cx.new(|cx| {
                 let mut desktop = Desktop::new(start, fonts, w, cx);
-                #[cfg(all(windows, target_arch = "x86_64"))]
+                #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
                 {
                     desktop.update = update_ui;
                     desktop.start_update_checks(cx);
@@ -373,6 +410,12 @@ fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         macos::install(_window, &_desktop, cx);
         cx.activate(true);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(socket) = update_receipt {
+            update::acknowledge(socket);
+        }
     });
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    updates.finish()?;
     Ok(())
 }

@@ -43,20 +43,37 @@ pub(super) fn ordinary(path: &Path) -> Result<PathBuf> {
     }
     let canonical = path.canonicalize()?;
     ensure!(local(&canonical), DENIED);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::fd::AsRawFd;
         let dir = fs::File::open(&canonical)?;
         let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
         // SAFETY: the directory stays open and fstatfs initializes info on success.
-        let flags = unsafe {
+        let info = unsafe {
             ensure!(
                 libc::fstatfs(dir.as_raw_fd(), info.as_mut_ptr()) == 0,
                 DENIED
             );
-            info.assume_init().f_flags
+            info.assume_init()
         };
-        ensure!(flags & libc::MNT_LOCAL as u32 != 0, DENIED);
+        #[cfg(target_os = "macos")]
+        ensure!(info.f_flags & libc::MNT_LOCAL as u32 != 0, DENIED);
+        // Linux has no MNT_LOCAL. Unknown, stacked and FUSE mounts can hide remote storage.
+        #[cfg(target_os = "linux")]
+        ensure!(
+            matches!(
+                info.f_type,
+                libc::EXT4_SUPER_MAGIC
+                    | libc::BTRFS_SUPER_MAGIC
+                    | libc::F2FS_SUPER_MAGIC
+                    | libc::TMPFS_MAGIC
+                    | libc::MSDOS_SUPER_MAGIC
+                    | 0x58465342 // XFS
+                    | 0x2fc12fc1 // ZFS
+                    | 0x2011bab0 // exFAT
+            ),
+            DENIED
+        );
     }
     Ok(canonical)
 }

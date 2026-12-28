@@ -537,8 +537,7 @@ impl Desktop {
             .pb(hint_height)
             .justify_center()
             .child(
-                form::dialog_backdrop(t)
-                    .bottom(hint_height)
+                dialog_backdrop(t, hint_height, w, cx)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

@@ -16,6 +16,7 @@ on:
       - '.github/workflows/runtime-qualification.yml'
       - '.github/workflows/windows-desktop.yml'
       - '.github/workflows/macos.yml'
+      - '.github/workflows/linux-desktop.yml'
 
 permissions:
   contents: read

@@ -5,7 +5,7 @@ use e_client::{
 };
 use e_runtime::host_catalog::{Conversation, ConversationPage, Models, Workspace, WorkspaceId};
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[gpui::test]
 fn live_projects_device_entry_starts_discovery_only_in_enabled_builds(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));

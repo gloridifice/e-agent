@@ -1,8 +1,8 @@
 use super::{
-    Discovery, LOCAL_RECHECK, Offer, Plan, REMOTE_RECHECK, RestartMode,
+    Discovery, LOCAL_RECHECK, Offer, Plan, PrepareError, Progress, REMOTE_RECHECK, RestartMode,
     manifest::UpdateKind,
     service::{self, Inspection},
-    worker::{PrepareError, Prepared, Progress},
+    worker::Prepared,
 };
 use crate::{
     desktop::Desktop,
@@ -14,6 +14,10 @@ use e_native_ui::components::{action::ghost_button, tooltip};
 use std::{f32::consts::TAU, time::Duration};
 use yummy_gpui::kit::*;
 
+#[cfg(test)]
+#[path = "tests/linux_ui.rs"]
+mod tests;
+
 #[derive(Default)]
 enum State {
     #[default]
@@ -23,6 +27,11 @@ enum State {
     Transfer(u8),
     Verify,
     Ready(Prepared),
+    #[cfg(any(target_os = "linux", test))]
+    SavedPackage {
+        tag: String,
+        path: String,
+    },
     RetryTransfer(Box<Offer>, String),
     Unavailable(String),
     Restarting,
@@ -53,6 +62,7 @@ impl UpdateUi {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn label(&self) -> Option<&str> {
         self.plan
             .as_ref()
@@ -66,11 +76,16 @@ pub(crate) struct Confirmation<'a> {
     pub choices: &'static [RestartMode],
     pub summary: &'static str,
     pub notice: Option<&'a str>,
+    pub saved_path: Option<&'a str>,
 }
 
 impl RestartMode {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::RevealPackage => tr("保存并显示安装包", "Save and show package"),
+            #[cfg(any(target_os = "linux", test))]
+            Self::CopyPackagePath => tr("复制安装包路径", "Copy package path"),
             Self::Update => tr("重启并更新", "Restart and update"),
             Self::RestoreTabs => tr("重启并自动恢复会话", "Restart and reopen conversations"),
             Self::SkipTabs => tr(
@@ -218,7 +233,36 @@ impl Desktop {
         ));
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    fn finish_package_save(
+        &mut self,
+        result: anyhow::Result<(String, String)>,
+    ) -> Option<&std::path::Path> {
+        self.update.state = match result {
+            Ok((tag, path)) => {
+                self.report(Notification::new(
+                    Source::Local,
+                    Kind::Transient,
+                    Level::Success,
+                    None,
+                    format!("{}: {path}", tr("安装包已保存", "Package saved")),
+                ));
+                State::SavedPackage { tag, path }
+            }
+            Err(error) => State::Unavailable(format!("{error:#}")),
+        };
+        match &self.update.state {
+            State::SavedPackage { path, .. } => Some(std::path::Path::new(path)),
+            _ => None,
+        }
+    }
+
     fn click_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "linux", test))]
+        if matches!(self.update.state, State::SavedPackage { .. }) {
+            self.popup(Menu::DesktopUpdate, w, cx);
+            return;
+        }
         let Some(plan) = self.update.plan.clone() else {
             return;
         };
@@ -294,15 +338,24 @@ impl Desktop {
             State::Available(offer) => (
                 colors.text_muted,
                 None,
-                format!(
-                    "{} · {}",
-                    if local {
+                {
+                    let action = if local {
                         tr("复制更新", "Copy update")
                     } else {
                         tr("下载更新", "Download update")
-                    },
-                    offer.candidate.tag
-                ),
+                    };
+                    #[cfg(target_os = "linux")]
+                    let action = match self.update.plan.as_ref()?.installation.package() {
+                        super::manifest::Package::Deb => {
+                            tr("下载 DEB 安装包", "Download DEB package")
+                        }
+                        super::manifest::Package::Rpm => {
+                            tr("下载 RPM 安装包", "Download RPM package")
+                        }
+                        _ => action,
+                    };
+                    format!("{action} · {}", offer.candidate.tag)
+                },
                 true,
             ),
             State::Transfer(n) => (
@@ -329,8 +382,28 @@ impl Desktop {
                 None,
                 format!(
                     "{} · {}",
-                    tr("已验证，准备重启", "Verified and ready to restart"),
+                    if ready.kind == UpdateKind::FullBundle || cfg!(windows) {
+                        tr("已验证，准备重启", "Verified and ready to restart")
+                    } else {
+                        tr(
+                            "已验证，查看安装说明",
+                            "Verified; see installation instructions",
+                        )
+                    },
                     ready.tag
+                ),
+                true,
+            ),
+            #[cfg(any(target_os = "linux", test))]
+            State::SavedPackage { path, .. } => (
+                colors.success,
+                None,
+                format!(
+                    "{}: {path}",
+                    tr(
+                        "安装包已保存，点击查看路径",
+                        "Package saved; click for the path"
+                    )
                 ),
                 true,
             ),
@@ -379,9 +452,42 @@ impl Desktop {
 
     pub(crate) fn update_confirmation(&self, cx: &App) -> Option<Confirmation<'_>> {
         use RestartMode::*;
+        #[cfg(any(target_os = "linux", test))]
+        if let State::SavedPackage { tag, path } = &self.update.state {
+            return Some(Confirmation {
+                tag,
+                choices: &[CopyPackagePath],
+                summary: tr(
+                    "关闭客户端后用系统包管理器安装。",
+                    "Close Desktop and install with your package manager.",
+                ),
+                saved_path: Some(path),
+                notice: None,
+            });
+        }
         let State::Ready(ready) = &self.update.state else {
             return None;
         };
+        #[cfg(target_os = "linux")]
+        if let UpdateKind::Managed(package) = ready.kind {
+            return Some(Confirmation {
+                tag: &ready.tag,
+                choices: &[RevealPackage],
+                saved_path: None,
+                summary: if package == super::manifest::Package::Deb {
+                    tr(
+                        "关闭客户端后用系统包管理器安装 DEB。",
+                        "Close Desktop and install the DEB with your package manager.",
+                    )
+                } else {
+                    tr(
+                        "关闭客户端后用系统包管理器安装 RPM。",
+                        "Close Desktop and install the RPM with your package manager.",
+                    )
+                },
+                notice: None,
+            });
+        }
         let full = ready.kind == UpdateKind::FullBundle;
         let service_blocker = if full {
             match &self.update.service {
@@ -421,6 +527,7 @@ impl Desktop {
             tag: &ready.tag,
             choices,
             notice,
+            saved_path: None,
             summary: if full {
                 tr(
                     "更新将重启本地服务。",
@@ -442,6 +549,47 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if !self.can_restart_for_update(mode, cx) {
+            return;
+        }
+        #[cfg(any(target_os = "linux", test))]
+        if mode == RestartMode::CopyPackagePath {
+            if let State::SavedPackage { path, .. } = &self.update.state {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                self.report(Notification::new(
+                    Source::Local,
+                    Kind::Transient,
+                    Level::Success,
+                    None,
+                    tr("已复制安装包路径", "Package path copied"),
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if mode == RestartMode::RevealPackage {
+            let Some(plan) = self.update.plan.clone() else {
+                return;
+            };
+            let State::Ready(ready) = std::mem::replace(&mut self.update.state, State::Verify)
+            else {
+                return;
+            };
+            self.menu = None;
+            let save = cx
+                .background_executor()
+                .spawn(async move { ready.save_package(&plan) });
+            cx.spawn(async move |view, cx| {
+                let result = save.await;
+                let _ = view.update(cx, |s, cx| {
+                    if let Some(path) = s.finish_package_save(result) {
+                        cx.reveal_path(path);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
         if matches!(&self.update.state, State::Ready(ready) if ready.kind == UpdateKind::FullBundle)
@@ -516,6 +664,35 @@ impl Desktop {
     }
 
     fn start_update_restart(&mut self, mode: RestartMode, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self.update.plan.as_ref() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        let reservation = match plan.reserve_image() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                eprintln!("Desktop update reservation: {error:#}");
+                self.update.service = ServiceCheck::Blocked(
+                    if matches!(
+                        error.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) {
+                        tr(
+                            "此 AppImage 正在使用。请先关闭其他窗口或等待更新完成。",
+                            "AppImage in use. Close other windows or wait for the update.",
+                        )
+                    } else {
+                        tr(
+                            "无法锁定此 AppImage，尚未重启。",
+                            "Could not lock this AppImage. Desktop has not restarted.",
+                        )
+                    }
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+        };
         if let Err(error) = self.checkpoint_update_restart(cx) {
             self.update_report(format!(
                 "{}: {error:#}",
@@ -526,14 +703,16 @@ impl Desktop {
             ));
             return;
         }
-        let Some(plan) = self.update.plan.as_ref() else {
-            return;
-        };
         let State::Ready(ready) = std::mem::replace(&mut self.update.state, State::Restarting)
         else {
             return;
         };
-        match ready.start(plan, mode) {
+        match ready.start(
+            plan,
+            mode,
+            #[cfg(target_os = "linux")]
+            reservation,
+        ) {
             Ok(()) => w.remove_window(),
             Err(err) => {
                 self.update.state = State::Unavailable(format!("{err:#}"));

@@ -618,7 +618,7 @@ async fn run(
     }
     phases.mark("frontend configuration and state");
     let reporter = herdr::Reporter::from_env();
-    let result = workspace::run(
+    let session = workspace::run(
         client,
         &endpoint,
         &mut phases,
@@ -626,8 +626,10 @@ async fn run(
         &mut drafts,
         &mut private_inputs,
         reporter.as_ref(),
-    )
-    .await;
+    );
+    #[cfg(target_os = "linux")]
+    let session = crate::effects::CLIPBOARD_OWNER.scope(Default::default(), session);
+    let result = session.await;
     if let Some(reporter) = reporter {
         reporter.shutdown().await;
     }

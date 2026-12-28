@@ -1,4 +1,4 @@
-"""Build identity and locked native builds shared by both desktop packagers."""
+"""Build identity and locked native builds shared by desktop packagers."""
 import base64
 import hashlib
 import json
@@ -28,8 +28,8 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
-def output(*args):
-    return subprocess.check_output(args, encoding='utf-8').strip()
+def output(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, encoding='utf-8').strip()
 
 
 def digest(path):
@@ -123,7 +123,7 @@ class Build:
             require(windows and rehearsal_key, 'Rehearsal requires a Windows build and an explicit test anchor')
             capabilities.append('update-rehearsal')
             trust, fingerprint = 'rehearsal', key_fingerprint(rehearsal_key)
-        elif windows and self.channel != 'disabled':
+        elif (windows or sys.platform == 'linux') and self.channel != 'disabled':
             trust, fingerprint = self.channel, key_fingerprint(publication_key(self.channel))
         expected = {'version': version, 'variant': self.variant, 'channel': self.channel,
                     'capabilities': capabilities, 'previewTag': self.preview_tag,
@@ -135,7 +135,7 @@ class Build:
 def publication_key(channel):
     name = 'UPDATE_PUBLIC_KEY' if channel == 'stable' else 'PREVIEW_UPDATE_PUBLIC_KEY'
     key = os.getenv(name)
-    require(key, f'Missing {name} for the published Windows client')
+    require(key, f'Missing {name} for the published Desktop client')
     return key
 
 
@@ -161,7 +161,7 @@ def build_clients(binaries, pins, build, cargo_target):
     env = dict(os.environ, **pins, E_DESKTOP_UPDATE_CHANNEL=build.channel)
     for key in ('E_DESKTOP_PREVIEW_TAG', 'E_DESKTOP_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_PUBLIC_KEY', 'E_DESKTOP_REHEARSAL_TAG'):
         env.pop(key, None)
-    if sys.platform == 'win32' and build.channel != 'disabled':
+    if sys.platform in ('win32', 'linux') and build.channel != 'disabled':
         env['E_DESKTOP_PUBLIC_KEY'] = publication_key(build.channel)
         key_fingerprint(env['E_DESKTOP_PUBLIC_KEY'])
     if build.preview_tag:

@@ -1,10 +1,10 @@
-"""Preserve the standalone stable CLI archives for Windows and Linux."""
+"""Standalone Windows and Linux CLI archives."""
 import tarfile
 import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .build import require, run
+from .build import digest, require, run
 
 TARGETS = {'x86_64-pc-windows-msvc': 'windows-x64', 'x86_64-unknown-linux-gnu': 'linux-x64'}
 
@@ -20,11 +20,14 @@ def package(build, target):
     windows = 'windows' in target
     run('cargo', 'build', '--release', '--locked', '--target', target, '-p', 'e-agent', '--bins')
     profile = Path('target') / target / 'release'
+    archive_pair(profile, Path('dist') / archive_name(build, TARGETS[target]), windows=windows)
+
+
+def archive_pair(profile, package_path, *, windows=False):
     files = [profile / (name + ('.exe' if windows else '')) for name in ('e', 'e-server')]
     files.extend(map(Path, ['crates/e-agent/README.md', 'LICENSE-MIT', 'LICENSE-APACHE',
                             'crates/e-tui/assets/licenses/KaTeX-OFL.txt', 'crates/e-tui/assets/licenses/gpu-lexer-MIT.txt']))
-    Path('dist').mkdir(exist_ok=True)
-    package_path = Path('dist') / archive_name(build, TARGETS[target])
+    package_path.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         if windows:
             with ZipFile(package_path, 'w', compression=ZIP_DEFLATED) as archive:
@@ -38,5 +41,7 @@ def package(build, target):
                     archive.add(path, path.name)
             with tarfile.open(package_path, 'r:gz') as archive:
                 archive.extractall(temp, filter='data')
+        for path in files:
+            require(digest(path) == digest(Path(temp) / path.name), f'CLI archive mismatch: {path.name}')
         for path in files[:2]:
             run(Path(temp) / path.name, '--help', timeout=15)

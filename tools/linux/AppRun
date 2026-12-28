@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "${1-}" in
+    --cli) shift; bin=e ;;
+    --server) shift; bin=e-server ;;
+    *) bin=e-desktop ;;
+esac
+exec "${0%/*}/usr/lib/e-desktop/$bin" "$@"

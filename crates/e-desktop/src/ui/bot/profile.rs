@@ -4,7 +4,7 @@ mod prompts;
 use super::*;
 use e_native_ui::components::{
     action::{Variant, button_with},
-    form::{Toggle, description, dialog, dialog_backdrop, dialog_stroke},
+    form::{Toggle, description, dialog, dialog_stroke},
     input::{InputSurface, form_textarea},
 };
 use e_runtime::{
@@ -323,7 +323,7 @@ impl Desktop {
             Page::PickRoute => sheet.picker.heading(),
         };
         let compact = matches!(page, Page::Profile | Page::Appearance);
-        let size = w.viewport_size();
+        let size = crate::ui::client_bounds(w).size;
         let width = px(if compact {
             396.
         } else if page == Page::Prompts {
@@ -490,8 +490,7 @@ impl Desktop {
             .pb(self.key_hint_height(w))
             .justify_center()
             .child(
-                dialog_backdrop(1.)
-                    .bottom(self.key_hint_height(w))
+                dialog_backdrop(1., self.key_hint_height(w), w, cx)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

@@ -3,8 +3,8 @@ use crate::{i18n::Language, theme};
 use e_native_ui::components::{
     action::{Variant, button_with},
     form::{
-        Segments, Toggle, choice_button, choice_buttons, description, dialog, dialog_backdrop,
-        dialog_stroke, field, secondary_label, section, setting_row,
+        Segments, Toggle, choice_button, choice_buttons, description, dialog, dialog_stroke, field,
+        secondary_label, section, setting_row,
     },
     input::{form_textarea, input},
 };
@@ -49,7 +49,7 @@ impl Desktop {
             .inset_0()
             .pb(self.key_hint_height(w))
             .justify_center()
-            .child(dialog_backdrop(t).bottom(self.key_hint_height(w)))
+            .child(dialog_backdrop(t, self.key_hint_height(w), w, cx))
             .child(
                 dialog(width, height, t, cx)
                     .bg(rgb(body_bg))
@@ -752,8 +752,7 @@ impl Desktop {
             .pb(self.key_hint_height(w))
             .justify_center()
             .child(
-                dialog_backdrop(progress)
-                    .bottom(self.key_hint_height(w))
+                dialog_backdrop(progress, self.key_hint_height(w), w, cx)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

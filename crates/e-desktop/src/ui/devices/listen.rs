@@ -77,7 +77,16 @@ fn lan(interface: &Interface) -> bool {
         && u32::from(row.InterfaceAndOperStatusFlags._bitfield) & NIIF_HARDWARE_INTERFACE != 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn lan(interface: &Interface) -> bool {
+    // Virtual bridges, veth and tunnels have no backing hardware device.
+    std::path::Path::new("/sys/class/net")
+        .join(&interface.name)
+        .join("device")
+        .exists()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn lan(interface: &Interface) -> bool {
     !cfg!(target_os = "macos") || interface.name.starts_with("en")
 }

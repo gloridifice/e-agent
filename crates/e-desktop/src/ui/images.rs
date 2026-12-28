@@ -498,7 +498,12 @@ impl Desktop {
             return None;
         }
         let picture = viewer.picture.read(cx);
+        let corners = super::frame_corners(w, cx);
+        // Keep the rectangular pan viewport clear of the curved bottom edge.
+        let bottom = corners.bottom_left.max(corners.bottom_right);
         let mut bar = row()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
             .h(px(BAR_HEIGHT))
             .flex_shrink_0()
             .px(px(10.))
@@ -515,6 +520,7 @@ impl Desktop {
             );
         let body = div()
             .id("image-viewport")
+            .mb(bottom)
             .relative()
             .min_h_0()
             .flex_1()
@@ -529,12 +535,12 @@ impl Desktop {
                 }))
             });
         let body = if let Picture::Ready(image) = picture {
-            let viewport = w.viewport_size();
+            let viewport = crate::ui::client_bounds(w).size;
             let view = ImageViewport::new(
                 image.size(0).map(|d| px(d.0 as f32 / w.scale_factor())),
                 size(
                     viewport.width,
-                    (viewport.height - px(BAR_HEIGHT)).max(px(1.)),
+                    (viewport.height - px(BAR_HEIGHT) - bottom).max(px(1.)),
                 ),
             );
             let zoom = viewer.zoom.unwrap_or(view.fit);
@@ -703,6 +709,10 @@ impl Desktop {
                     .size_full()
                     .opacity(if active { 0.45 + 0.55 * t } else { t })
                     .when(active, |el| el.occlude())
+                    .rounded_tl(corners.top_left)
+                    .rounded_tr(corners.top_right)
+                    .rounded_bl(corners.bottom_left)
+                    .rounded_br(corners.bottom_right)
                     .bg(rgb(0).opacity(0.65))
                     .child(bar)
                     .child(body),

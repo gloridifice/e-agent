@@ -26,7 +26,7 @@ pub(crate) enum Takeover {
 
 pub struct SessionState {
     pub info: Session,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) recoverable: bool,
     pub status: Status,
     pub(super) synchronized: Option<String>,
@@ -142,7 +142,7 @@ impl Chat {
             reminder_before_attach: false,
             media: None,
             session: SessionState {
-                #[cfg(all(windows, target_arch = "x86_64"))]
+                #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
                 recoverable: !info.id.is_empty(),
                 info,
                 status,
@@ -228,7 +228,7 @@ impl Chat {
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
         next.remote = self.remote;
         next.reminder_before_attach = self.reminder_before_attach;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         {
             next.session.recoverable = self.session.recoverable;
         }

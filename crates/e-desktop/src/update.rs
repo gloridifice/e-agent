@@ -1,20 +1,36 @@
-//! Signed Windows x64 bundle updates.
+//! Signed Desktop updates. Trust, discovery, confirmation and service fencing are shared.
+#[cfg(windows)]
 mod files;
+#[cfg(any(target_os = "linux", test))]
+#[path = "update/linux/guard.rs"]
+mod guard;
+#[cfg(target_os = "linux")]
+mod linux;
 mod manifest;
+#[cfg(windows)]
 mod registry;
 mod service;
 mod source;
+#[cfg(windows)]
 mod transaction;
 mod ui;
+#[cfg(windows)]
 mod worker;
+#[cfg(target_os = "linux")]
+use linux::worker;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{Launch, recovery_available, verify_previous};
 
 use anyhow::{Context as _, Result, ensure};
 use manifest::{Channel, Manifest, ReleaseId, Signed, Trust};
 use source::Source;
-use std::{ffi::OsString, fs::File, path::PathBuf, time::Duration};
+#[cfg(windows)]
+use std::fs::File;
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 pub(crate) use ui::UpdateUi;
 pub(crate) use worker::acknowledge;
 
+#[cfg(windows)]
 pub(crate) const WORKER_ARG: &str = "--desktop-update-worker";
 pub(crate) const RESTART_ARG: &str = "--desktop-update-restart";
 
@@ -23,14 +39,34 @@ pub(crate) enum RestartMode {
     Update,
     RestoreTabs,
     SkipTabs,
+    #[cfg(target_os = "linux")]
+    RevealPackage,
+    #[cfg(any(target_os = "linux", test))]
+    CopyPackagePath,
+}
+
+enum Progress {
+    Transfer(u8),
+    Verify,
+}
+
+enum PrepareError {
+    Transfer(anyhow::Error),
+    Unavailable(anyhow::Error),
+}
+
+impl From<anyhow::Error> for PrepareError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unavailable(error)
+    }
 }
 
 pub(crate) fn preview_tag() -> Option<&'static str> {
-    #[cfg(feature = "update-rehearsal")]
+    #[cfg(all(windows, feature = "update-rehearsal"))]
     {
         option_env!("E_DESKTOP_REHEARSAL_TAG")
     }
-    #[cfg(not(feature = "update-rehearsal"))]
+    #[cfg(not(all(windows, feature = "update-rehearsal")))]
     {
         option_env!("E_DESKTOP_PREVIEW_TAG")
     }
@@ -41,11 +77,11 @@ pub(crate) fn channel() -> &'static str {
 }
 
 pub(crate) fn configured() -> bool {
-    cfg!(feature = "update-rehearsal") || matches!(channel(), "stable" | "preview")
+    cfg!(all(windows, feature = "update-rehearsal")) || matches!(channel(), "stable" | "preview")
 }
 
 fn trust() -> Result<Option<Trust>> {
-    #[cfg(feature = "update-rehearsal")]
+    #[cfg(all(windows, feature = "update-rehearsal"))]
     {
         ensure!(
             channel() == "disabled",
@@ -58,7 +94,7 @@ fn trust() -> Result<Option<Trust>> {
                 .context("No rehearsal signing key configured at build time")?,
         )?))
     }
-    #[cfg(not(feature = "update-rehearsal"))]
+    #[cfg(not(all(windows, feature = "update-rehearsal")))]
     {
         let (channel, label) = match channel() {
             "stable" => {
@@ -77,6 +113,18 @@ fn trust() -> Result<Option<Trust>> {
             }
             _ => return Ok(None),
         };
+        #[cfg(target_os = "linux")]
+        {
+            ensure!(
+                !cfg!(feature = "update-rehearsal"),
+                "Windows-only update rehearsal"
+            );
+            ensure!(
+                (channel == Channel::Preview) == preview_tag().is_some(),
+                "Mismatched Linux build tag"
+            );
+            running_tag(channel)?;
+        }
         Ok(Some(Trust::new(
             channel,
             label,
@@ -107,12 +155,17 @@ struct Plan {
     state_dir: PathBuf,
     tag: String,
     args: Vec<OsString>,
+    #[cfg(target_os = "linux")]
+    installation: linux::Installation,
+    #[cfg(target_os = "linux")]
+    handoff: Option<linux::ImageHandoff>,
 }
 
 #[derive(Clone)]
 struct Offer {
     old: Signed,
     new: Signed,
+    #[cfg(windows)]
     baseline_tag: String,
     candidate: Manifest,
 }
@@ -132,6 +185,13 @@ impl Plan {
         if candidate.id()? <= ReleaseId::parse(self.trust.channel, &self.tag)? {
             return Ok(Discovery::Current);
         }
+        #[cfg(target_os = "linux")]
+        let (old, baseline, baseline_tag) = {
+            let signed = self.source.baseline(&self.trust, &self.tag)?;
+            let manifest = self.trust.verify(&signed)?;
+            (signed, manifest, self.tag.clone())
+        };
+        #[cfg(windows)]
         let (old, baseline, baseline_tag) =
             match worker::installed_baseline(&self.install, &self.trust, &self.tag)? {
                 Some((signed, manifest)) => {
@@ -147,18 +207,24 @@ impl Plan {
                     (signed, manifest, self.tag.clone())
                 }
             };
+        #[cfg(target_os = "linux")]
+        if let Err(error) = self.installation.verify_baseline(&baseline) {
+            return Ok(Discovery::Blocked(format!("{error:#}")));
+        }
         if let Err(error) = candidate.plan_upgrade(&baseline, &baseline_tag) {
             return Ok(Discovery::Blocked(format!("{error:#}")));
         }
         Ok(Discovery::Offered(Box::new(Offer {
             old,
             new,
+            #[cfg(windows)]
             baseline_tag,
             candidate,
         })))
     }
 }
 
+#[cfg(windows)]
 pub(crate) struct Launch {
     _guard: Option<File>,
     ui: UpdateUi,
@@ -166,6 +232,7 @@ pub(crate) struct Launch {
     skip_open_tabs: bool,
 }
 
+#[cfg(windows)]
 impl Launch {
     pub(crate) fn new(
         local: Option<PathBuf>,
@@ -285,6 +352,7 @@ impl Launch {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn worker(args: impl Iterator<Item = OsString>) -> Result<()> {
     worker::run(args.collect())
 }

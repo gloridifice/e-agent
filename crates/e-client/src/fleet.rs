@@ -30,7 +30,7 @@ mod management;
 #[cfg(feature = "lan")]
 pub use management::Fleet;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests;
 
 /// The sender survives only authenticated continuation. Forgetting or removing

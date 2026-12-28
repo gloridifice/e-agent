@@ -473,12 +473,12 @@ fn digest(path: &Path) -> Result<String> {
 pub(super) fn verified_binary(m: &Model) -> Result<PathBuf> {
     ensure!(
         cfg!(any(
-            all(windows, target_arch = "x86_64"),
+            all(any(windows, target_os = "linux"), target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
         )),
         tr(
-            "本地语音引擎仅支持 Windows x64 或 Apple 芯片 Mac。",
-            "Local speech engines require Windows x64 or an Apple Silicon Mac."
+            "本地语音引擎仅支持 Windows x64、Linux x64 或 Apple 芯片 Mac。",
+            "Local speech engines require Windows x64, Linux x64 or an Apple Silicon Mac."
         )
     );
     let expected = if m.id == "sensevoice" {
@@ -503,7 +503,7 @@ fn verify_helper(exe: &Path, expected: &str) -> Result<()> {
         "内置语音引擎缺失或校验失败，请重新安装应用。",
         "The bundled speech engine is missing or damaged. Reinstall the app.",
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = exe.symlink_metadata().context(invalid)?;

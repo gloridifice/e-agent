@@ -10,14 +10,18 @@ pub(super) fn validate(key: &str) -> Result<&str> {
     Ok(key)
 }
 
-pub(super) fn load() -> Result<String> {
-    match native::read()? {
+pub(super) async fn load() -> Result<String> {
+    match native::read().await? {
         Some(blob) => String::from_utf8(blob).map_err(|_| Error::InvalidKey),
         None => std::env::var(ENV).map_err(|_| Error::MissingKey),
     }
 }
 
-pub(super) use native::{remove, save};
+pub(super) async fn save(key: &str) -> Result<()> {
+    native::save(validate(key)?.as_bytes()).await
+}
+
+pub(super) use native::remove;
 
 #[cfg(windows)]
 mod native {
@@ -35,7 +39,7 @@ mod native {
         io::Error::last_os_error().raw_os_error() == Some(ERROR_NOT_FOUND as i32)
     }
 
-    pub(in crate::correction) fn read() -> Result<Option<Vec<u8>>> {
+    pub(super) async fn read() -> Result<Option<Vec<u8>>> {
         read_at(TARGET)
     }
 
@@ -63,7 +67,7 @@ mod native {
         }
     }
 
-    pub(in crate::correction) fn save(key: &[u8]) -> Result<()> {
+    pub(super) async fn save(key: &[u8]) -> Result<()> {
         save_at(TARGET, key)
     }
 
@@ -85,7 +89,7 @@ mod native {
         }
     }
 
-    pub(in crate::correction) fn remove() -> Result<()> {
+    pub(in crate::correction) async fn remove() -> Result<()> {
         remove_at(TARGET)
     }
 
@@ -133,7 +137,7 @@ mod native {
     const ACCOUNT: &str = "DeepSeek Dictation";
     const ITEM_NOT_FOUND: i32 = -25300;
 
-    pub(in crate::correction) fn read() -> Result<Option<Vec<u8>>> {
+    pub(super) async fn read() -> Result<Option<Vec<u8>>> {
         match get_generic_password(SERVICE, ACCOUNT) {
             Ok(key) => Ok(Some(key)),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
@@ -141,11 +145,11 @@ mod native {
         }
     }
 
-    pub(in crate::correction) fn save(key: &[u8]) -> Result<()> {
+    pub(super) async fn save(key: &[u8]) -> Result<()> {
         set_generic_password(SERVICE, ACCOUNT, key).map_err(|_| Error::KeyStore)
     }
 
-    pub(in crate::correction) fn remove() -> Result<()> {
+    pub(in crate::correction) async fn remove() -> Result<()> {
         match delete_generic_password(SERVICE, ACCOUNT) {
             Ok(()) => Ok(()),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
@@ -154,17 +158,77 @@ mod native {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod native {
+    use super::{Error, Result};
+    use oo7::dbus::{Item, Service};
+
+    const ATTRIBUTES: [(&str, &str); 2] = [
+        ("application", "e-desktop"),
+        ("account", "deepseek-dictation"),
+    ];
+
+    impl From<oo7::dbus::Error> for Error {
+        fn from(_: oo7::dbus::Error) -> Self {
+            Self::KeyStore
+        }
+    }
+
+    async fn existing() -> Result<Vec<Item>> {
+        let service = Service::new().await?;
+        let Some(collection) = service.with_alias(Service::DEFAULT_COLLECTION).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(collection.search_items(&ATTRIBUTES).await?)
+    }
+
+    pub(super) async fn read() -> Result<Option<Vec<u8>>> {
+        let items = existing().await?;
+        match items.as_slice() {
+            [] => Ok(None),
+            [item] => {
+                item.unlock(None).await?;
+                Ok(Some(item.secret().await?.to_vec()))
+            }
+            _ => Err(Error::KeyStore),
+        }
+    }
+
+    pub(super) async fn save(key: &[u8]) -> Result<()> {
+        let collection = Service::new().await?.default_collection().await?;
+        collection.unlock(None).await?;
+        collection
+            .create_item(
+                "e Desktop: DeepSeek Dictation",
+                &ATTRIBUTES,
+                key,
+                true,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(in crate::correction) async fn remove() -> Result<()> {
+        for item in existing().await? {
+            item.unlock(None).await?;
+            item.delete(None).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod native {
     use super::{Error, Result};
 
-    pub(in crate::correction) fn read() -> Result<Option<Vec<u8>>> {
+    pub(super) async fn read() -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
-    pub(in crate::correction) fn save(_: &[u8]) -> Result<()> {
+    pub(super) async fn save(_: &[u8]) -> Result<()> {
         Err(Error::KeyStore)
     }
-    pub(in crate::correction) fn remove() -> Result<()> {
+    pub(in crate::correction) async fn remove() -> Result<()> {
         Err(Error::KeyStore)
     }
 }

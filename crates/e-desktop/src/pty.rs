@@ -13,6 +13,8 @@ use std::{
 
 #[cfg(windows)]
 mod job;
+#[cfg(target_os = "linux")]
+mod linux;
 
 enum Input {
     Write(Vec<u8>),
@@ -25,6 +27,8 @@ pub struct Pty {
     job: job::Job,
     #[cfg(unix)]
     session: Arc<Mutex<Session>>,
+    #[cfg(target_os = "linux")]
+    _wake_on_close: std::os::unix::net::UnixStream,
 }
 
 #[cfg(unix)]
@@ -96,8 +100,11 @@ impl Pty {
             cwd.display()
         );
         let pair = native_pty_system().openpty(size(cols, rows))?;
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
+        #[cfg(target_os = "linux")]
+        let (mut reader, mut writer, wake_on_close) = linux::streams(&*pair.master)?;
+        #[cfg(not(target_os = "linux"))]
+        let (mut reader, mut writer) =
+            (pair.master.try_clone_reader()?, pair.master.take_writer()?);
         // cmd.exe parses a forward slash in its own path as a command switch.
         #[cfg(windows)]
         let program = std::path::Path::new(&program)
@@ -110,9 +117,12 @@ impl Pty {
         cmd.env("PATH", e_runtime::platform::search_path());
         #[cfg(unix)]
         cmd.env("SHELL", &program);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if std::env::var_os("LANG").is_none_or(|value| value.is_empty()) {
+            #[cfg(target_os = "macos")]
             cmd.env("LANG", "en_US.UTF-8");
+            #[cfg(target_os = "linux")]
+            cmd.env("LANG", "C.UTF-8");
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -147,6 +157,8 @@ impl Pty {
             job,
             #[cfg(unix)]
             session: session.clone(),
+            #[cfg(target_os = "linux")]
+            _wake_on_close: wake_on_close,
         };
         let (output, receiver) = async_channel::bounded(32);
         thread::Builder::new()

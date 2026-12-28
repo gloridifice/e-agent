@@ -6,15 +6,17 @@ use e_runtime::{
     prompt::Frontend,
     shared_session::{ClientMessage, ServiceStatus, ShutdownReply},
 };
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
 use std::{
     fs::{self, File},
     io,
-    os::windows::process::CommandExt as _,
     path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
 use tokio::time::{Instant, sleep, timeout};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const RETRY: Duration = Duration::from_millis(50);
@@ -88,6 +90,11 @@ pub(super) fn acquire_maintenance_and_stop(state_dir: &Path, install: &Path) -> 
             .context("Cannot start service maintenance")?;
         if let Some(status) = inspect_running(&endpoint).await? {
             verify_installation(install, &status)?;
+            #[cfg(target_os = "linux")]
+            ensure!(
+                status.active_work == 0 && status.other_clients == 0,
+                "Local service is busy"
+            );
             timeout(REQUEST_TIMEOUT, async {
                 shutdown(endpoint.connect().await?).await
             })
@@ -148,11 +155,13 @@ pub(super) fn probe(install: &Path, stage: &Path) -> Result<()> {
         !state.try_exists()?,
         "Candidate service probe state already exists"
     );
-    let mut child = Command::new(install.join(SERVICE))
+    let mut command = Command::new(install.join(SERVICE));
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command
         .arg("--state-dir")
         .arg(&state)
         .arg("--update-probe")
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

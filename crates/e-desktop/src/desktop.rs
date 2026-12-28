@@ -74,7 +74,7 @@ pub struct Desktop {
     pub selection_owner: Option<base::TextSelectionScopeId>,
     pub selecting_text: bool,
     pub demo: bool,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
     pub(crate) activity: e_client::activity::View,
@@ -182,7 +182,7 @@ pub struct Startup {
 }
 
 impl Desktop {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn update_restart_blocker(&self, cx: &App) -> Option<&'static str> {
         if !self.loaded
             || self.setup.is_some()
@@ -237,7 +237,7 @@ impl Desktop {
         None
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn checkpoint_update_restart(&self, cx: &App) -> anyhow::Result<()> {
         if let Some(drafts) = &self.drafts {
             for (&key, chat) in &self.chats {
@@ -457,7 +457,7 @@ impl Desktop {
             reminders: Default::default(),
             devices: Default::default(),
             demo,
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             update: Default::default(),
             commands,
             activity: Default::default(),
@@ -969,7 +969,7 @@ impl Desktop {
         for info in rows {
             if let Some(key) = known.get(&info.id) {
                 if let Some(chat) = self.chats.get_mut(key) {
-                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
                     {
                         chat.session.recoverable = true;
                     }

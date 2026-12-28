@@ -24,8 +24,24 @@ pub fn configured(config_dir: Option<&Path>) -> Themes {
     config_dir.map_or_else(builtins, |dir| load(&dir.join("desktop-theme.toml")))
 }
 
+#[cfg(target_os = "linux")]
+fn window_style(cx: &mut App) {
+    use yummy_gpui::kit::{component::Theme, px};
+    Theme::update(cx, |theme| {
+        theme.window_radius = theme.radius_lg.min(px(12.));
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub fn apply(preset: Preset, cx: &mut App) {
+    e_native_ui::theme::apply(preset, cx);
+    window_style(cx);
+}
+
 pub fn install(preset: Preset, themes: Themes, cx: &mut App) {
     themes.install(preset, cx);
+    #[cfg(target_os = "linux")]
+    window_style(cx);
     crate::content::install(cx);
 }
 

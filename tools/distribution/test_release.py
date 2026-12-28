@@ -3,6 +3,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,13 +20,28 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from . import publish, release, signing
+from . import linux, publish, release, signing
 from .build import Build, key_fingerprint, preview_number, workspace_version
 
 
 def test_anchor():
     return base64.b64encode(Ed25519PrivateKey.generate().public_key().public_bytes(
         Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode('ascii')
+
+
+def reported_size(file, size):
+    # Exercise the real manifest and digest paths without allocating large test archives.
+    original = Path.stat
+
+    def read_stat(path, **kwargs):
+        info = original(path, **kwargs)
+        if path != file:
+            return info
+        fields = list(info)
+        fields[stat.ST_SIZE] = size
+        return os.stat_result(fields)
+
+    return patch.object(Path, 'stat', read_stat)
 
 
 class ReleaseContract(unittest.TestCase):
@@ -230,7 +247,8 @@ class ReleaseContract(unittest.TestCase):
                     body = notes.read_text('utf-8')
                     header = body.partition(version_heading)[0]
                     prefix = f'https://github.com/test/repository/releases/download/{build.tag}/e-desktop-{label}-'
-                    suffixes = ('windows-x64-setup.exe', 'windows-x64-portable.zip', 'macos-arm64.dmg')
+                    suffixes = ('windows-x64-setup.exe', 'windows-x64-portable.zip', 'macos-arm64.dmg',
+                                'linux-x64.AppImage', 'linux-x64.deb', 'linux-x64.rpm')
                     self.assertCountEqual(re.findall(r'\]\(([^)]+)\)', header), [prefix + s for s in suffixes])
                     if build.preview_tag:
                         self.assertNotIn('<details', body)
@@ -239,11 +257,90 @@ class ReleaseContract(unittest.TestCase):
                             f'{version_heading}\n\n<details>\n<summary>View full changelog</summary>\n\n'
                             f'{changes}\n\n</details>\n\nSource: `abc`\n'))
 
-    def test_preview_verifies_both_platforms_and_rejects_channel_mixups(self):
+    def test_linux_package_identity_includes_application_version_and_separates_channels(self):
+        for build, expected in [
+            (Build('0.5.0', 'preview', 'local'), ('e-desktop-preview', '0.5.0~preview', 'e-desktop')),
+            (Build('0.5.0', 'preview', 'preview', 'preview-20261219.10'),
+             ('e-desktop-preview', '20261219.10+0.5.0', 'e-desktop')),
+            (Build('0.5.0', 'release', 'stable', 'v0.5.0'), ('e-desktop', '0.5.0', 'e-desktop-preview')),
+        ]:
+            with self.subTest(build=build):
+                self.assertEqual(linux.identity(build), expected)
+
+    @staticmethod
+    def linux_upgrade_pairs():
+        def preview(version, tag=''):
+            return linux.identity(Build(version, 'preview', 'preview' if tag else 'local', tag))[1]
+
+        versions = ['0.0', preview('0.5.0'), preview('0.5.9'), preview('0.5.10'), '20261219.8',
+                    preview('0.5.10', 'preview-20261219.9'), preview('0.5.10', 'preview-20261219.10'),
+                    preview('0.5.0', 'preview-20261220.1')]
+        yield from zip(versions, versions[1:])
+        yield preview('0.5.0'), '0.5.0'
+
+    @unittest.skipUnless(shutil.which('dpkg'), 'requires dpkg')
+    def test_linux_deb_upgrade_order(self):
+        for old, new in self.linux_upgrade_pairs():
+            with self.subTest(old=old, new=new):
+                subprocess.run(['dpkg', '--compare-versions', old + '-1', 'lt', new + '-1'], check=True)
+
+    @unittest.skipUnless(shutil.which('rpm'), 'requires rpm')
+    def test_linux_rpm_upgrade_order(self):
+        for old, new in self.linux_upgrade_pairs():
+            with self.subTest(old=old, new=new):
+                expr = f'%{{lua:print(rpm.vercmp("{old}", "{new}"))}}'
+                self.assertEqual(subprocess.check_output(['rpm', '--eval', expr], text=True).strip(), '-1')
+
+    def test_linux_manifest_bounds_each_download(self):
+        build = Build('0.10.0', 'release', 'stable', 'v0.10.0')
+        limit = 512 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GITHUB_REPOSITORY='test/repository'):
+            root = Path(temp)
+            files = [root / name for name in linux.names(build).values()]
+            for file in files:
+                file.write_bytes(b'x')
+            for file in files:
+                for size in (1, limit - 1, limit):
+                    with self.subTest(file=file.name, size=size), reported_size(file, size):
+                        path = linux.manifest(root, build, create=True)
+                        self.assertEqual(json.loads(path.read_bytes())['assets'][file.name]['size'], size)
+                        linux.manifest(root, build)
+                for size in (0, limit + 1):
+                    with self.subTest(file=file.name, size=size), reported_size(file, size):
+                        reason = rf'{re.escape(file.name)}.*{size} bytes.*{limit}'
+                        with self.assertRaisesRegex(ValueError, reason):
+                            linux.manifest(root, build, create=True)
+                        with self.assertRaisesRegex(ValueError, reason):
+                            linux.manifest(root, build)
+
+    def test_linux_published_client_cannot_omit_or_swap_its_anchor(self):
+        stable, preview = test_anchor(), test_anchor()
+        with (patch('sys.platform', 'linux'),
+              patch.dict(os.environ, UPDATE_PUBLIC_KEY=stable, PREVIEW_UPDATE_PUBLIC_KEY=preview),
+              patch('subprocess.check_output') as inspect):
+            for build, key, other in [(Build('1.2.3', 'release', 'stable', 'v1.2.3'), stable, preview),
+                                      (Build('1.2.3', 'preview', 'preview', 'preview-20261219.2'), preview, stable)]:
+                identity = {'version': build.version, 'variant': build.variant, 'channel': build.channel,
+                            'previewTag': build.preview_tag, 'capabilities': ['device-entry'] if build.preview_tag else []}
+                for anchor in (None, other):
+                    inspect.return_value = json.dumps(dict(identity, updateTrust=build.channel if anchor else None,
+                                                           updateKeySha256=key_fingerprint(anchor) if anchor else None))
+                    with self.assertRaisesRegex(ValueError, 'Expected Desktop'):
+                        build.check(Path('e-desktop'))
+                inspect.return_value = json.dumps(dict(identity, updateTrust=build.channel,
+                                                       updateKeySha256=key_fingerprint(key)))
+                build.check(Path('e-desktop'))
+
+    def test_release_verifies_all_platforms_and_rejects_channel_mixups(self):
+        for build in (Build('1.2.3', 'release', 'stable', 'v1.2.3'),
+                      Build('1.2.3', 'preview', 'preview', 'preview-20261219.2')):
+            with self.subTest(channel=build.channel):
+                self.verify_distribution(build)
+
+    def verify_distribution(self, build):
         key = Ed25519PrivateKey.generate()
         secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
         public = base64.b64encode(key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
-        build = Build('1.2.3', 'preview', 'preview', 'preview-20261219.2')
         with (tempfile.TemporaryDirectory() as temp,
               patch.dict(os.environ, GITHUB_REPOSITORY='test/repository', UPDATE_PUBLIC_KEY=public,
                          UPDATE_PRIVATE_KEY=base64.b64encode(secret).decode(), PREVIEW_UPDATE_PUBLIC_KEY=public)):
@@ -256,13 +353,15 @@ class ReleaseContract(unittest.TestCase):
             for name in ('LICENSE-MIT', 'LICENSE-APACHE', 'KaTeX-OFL.txt', 'gpu-lexer-MIT.txt',
                          'JetBrainsMono-OFL.txt', 'LobeHub-MIT.txt', 'Inter-OFL.txt'):
                 (stage / 'licenses' / name).touch()
-            identity = {'version': '1.2.3', 'variant': 'preview', 'capabilities': ['device-entry', 'local-update'],
-                        'channel': 'preview', 'previewTag': build.tag, 'updateTrust': 'preview',
+            identity = {'version': '1.2.3', 'variant': build.variant,
+                        'capabilities': ['device-entry', 'local-update'] if build.preview_tag else [],
+                        'channel': build.channel, 'previewTag': build.preview_tag, 'updateTrust': build.channel,
                         'updateKeySha256': key_fingerprint(public)}
-            with (patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
+            with (patch.object(release, 'baseline', return_value=None),
+                  patch.object(release, 'inputs', return_value={'client': 'one', 'server': 'two'}),
                   patch.object(release.subprocess, 'check_output', return_value=json.dumps(identity))):
                 release.prepare(stage, out, build)
-            stem = 'e-desktop-preview-20261219.2-windows-x64-'
+            stem = f'e-desktop-{build.label}-windows-x64-'
             (out / (stem + 'setup.exe')).write_bytes(b'setup')
             with ZipFile(out / (stem + 'portable.zip'), 'w') as archive:
                 for file in stage.rglob('*'):
@@ -270,15 +369,39 @@ class ReleaseContract(unittest.TestCase):
                         archive.write(file, file.relative_to(stage))
                 archive.writestr('portable.bundle', '')
             release.validate(out, build, finalize=True)
-            dmg = out / 'e-desktop-preview-20261219.2-macos-arm64.dmg'
+            dmg = out / f'e-desktop-{build.label}-macos-arm64.dmg'
             dmg.write_bytes(b'disk image')
-            (out / 'TUIONLY_e-tui-preview-20261219.2-macos-arm64.tar.gz').write_bytes(b'cli')
-            with self.assertRaisesRegex(ValueError, 'distinct'):
+            (out / f'TUIONLY_e-tui-{build.label}-macos-arm64.tar.gz').write_bytes(b'cli')
+            if build.preview_tag:
+                with self.assertRaisesRegex(ValueError, 'distinct'):
+                    publish.distribution('sign', out, build)
+                os.environ['UPDATE_PUBLIC_KEY'] = test_anchor()
+            else:
+                (out / 'TUIONLY_e-tui-1.2.3-windows-x64.zip').write_bytes(b'cli')
+            for name in linux.names(build).values():
+                (out / name).write_bytes(name.encode())
+            linux.manifest(out, build, create=True)
+            with reported_size(out / linux.names(build)['cli'], 536870913):
+                with self.assertRaisesRegex(ValueError, 'TUIONLY_.*536870913 bytes'):
+                    publish.distribution('sign', out, build)
+                self.assertFalse(list(out.glob('*.sig')))
+            image = out / f'e-desktop-{build.label}-linux-x64.AppImage'
+            image.write_bytes(b'swapped before signing')
+            with self.assertRaisesRegex(ValueError, 'Linux metadata or digest mismatch'):
                 publish.distribution('sign', out, build)
-            os.environ['UPDATE_PUBLIC_KEY'] = 'stable'
+            image.write_bytes(image.name.encode())
             publish.distribution('sign', out, build)
             publish.distribution('verify', out, build)
-            self.assertEqual(json.loads((out / 'preview.json').read_bytes())['components']['client']['revision'], 202612190002)
+            prefix = 'preview' if build.preview_tag else 'latest'
+            if build.preview_tag:
+                parts = json.loads((out / 'preview.json').read_bytes())['components']
+                self.assertEqual(parts['client']['revision'], 202612190002)
+            signature = out / f'{prefix}-linux-x64.json.sig'
+            original = signature.read_bytes()
+            signature.write_bytes((out / f'{prefix}.json.sig').read_bytes())
+            with self.assertRaises(InvalidSignature):
+                publish.distribution('verify', out, build)
+            signature.write_bytes(original)
             dmg.write_bytes(b'other')
             with self.assertRaisesRegex(ValueError, 'macOS metadata or digest mismatch'):
                 publish.distribution('verify', out, build)

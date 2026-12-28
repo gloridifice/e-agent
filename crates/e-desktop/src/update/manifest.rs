@@ -1,31 +1,50 @@
+#[cfg(windows)]
 use super::files;
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(all(target_os = "linux", test))]
+pub(super) use linux::tests as fixtures;
+#[cfg(target_os = "linux")]
+pub(super) use linux::{Manifest, Package};
 
-#[cfg(test)]
+#[cfg(all(windows, test))]
 #[path = "tests/manifest.rs"]
 pub(super) mod tests;
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::NaiveDate;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(windows)]
+use serde::Serialize;
 use sha2::{Digest as _, Sha256};
+use std::io::{Read, Write};
+#[cfg(windows)]
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Seek, Write},
+    io::{self, Seek},
     path::Path,
 };
 
+#[cfg(windows)]
 pub(super) const DESKTOP: &str = "e-desktop.exe";
+#[cfg(windows)]
 const CLIENT: &[&str] = &[
     DESKTOP,
     "e.exe",
     "e-voice-whisper.exe",
     "e-voice-sensevoice.exe",
 ];
+#[cfg(target_os = "linux")]
+pub(super) const SERVICE: &str = "e-server";
+#[cfg(windows)]
 pub(super) const SERVICE: &str = "e-server.exe";
+#[cfg(windows)]
 pub(super) const CRT: &str = "vcruntime140.dll";
+#[cfg(windows)]
 const SERVER: &[&str] = &[SERVICE, CRT];
+#[cfg(windows)]
 const LICENSES: &[&str] = &[
     "licenses/LICENSE-MIT",
     "licenses/LICENSE-APACHE",
@@ -37,6 +56,7 @@ const LICENSES: &[&str] = &[
 ];
 pub(super) const METADATA_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 512 * 1024 * 1024;
+#[cfg(windows)]
 const TARGET: &str = "windows-x64";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -48,6 +68,12 @@ pub(super) enum Channel {
 
 impl Channel {
     pub(super) fn manifest(self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        match self {
+            Self::Stable => "latest-linux-x64.json",
+            Self::Preview => "preview-linux-x64.json",
+        }
+        #[cfg(windows)]
         match self {
             Self::Stable => "latest.json",
             Self::Preview => "preview.json",
@@ -127,7 +153,7 @@ impl Trust {
         hex(&Sha256::digest(self.key))
     }
 
-    pub(super) fn verify(&self, signed: &Signed) -> Result<Manifest> {
+    fn authenticate(&self, signed: &Signed) -> Result<()> {
         ensure!(
             signed.json.len() as u64 <= METADATA_LIMIT && signed.sig.len() == 64,
             "Invalid signed manifest size"
@@ -139,6 +165,17 @@ impl Trust {
                     "Update manifest signature does not match this build's trust anchor"
                 )
             })?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify(&self, signed: &Signed) -> Result<Manifest> {
+        Manifest::verify(self, signed)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn verify(&self, signed: &Signed) -> Result<Manifest> {
+        self.authenticate(signed)?;
         let manifest: Manifest = serde_json::from_slice(&signed.json)?;
         manifest.validate(self.channel)?;
         Ok(manifest)
@@ -151,6 +188,7 @@ pub(super) struct Signed {
     pub(super) sig: Vec<u8>,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Component {
     revision: u64,
@@ -161,9 +199,10 @@ struct Component {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(target_os = "linux", serde(deny_unknown_fields))]
 pub(super) struct Artifact {
     pub(super) size: u64,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 impl Artifact {
@@ -199,6 +238,7 @@ impl Artifact {
         Ok(())
     }
 
+    #[cfg(windows)]
     pub(super) fn check(&self, path: &Path) -> Result<()> {
         let file = files::open_regular(path)?;
         self.transfer(file, std::io::sink(), |_| {})
@@ -217,12 +257,14 @@ fn is_digest(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize)]
 struct Components {
     client: Component,
     server: Component,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Manifest {
@@ -236,6 +278,7 @@ pub(super) struct Manifest {
     assets: BTreeMap<String, Artifact>,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum UpdateKind {
@@ -243,12 +286,21 @@ pub(super) enum UpdateKind {
     FullBundle,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
+pub(super) enum UpdateKind {
+    FullBundle,
+    Managed(Package),
+}
+
+#[cfg(windows)]
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct UpgradePlan {
     pub(super) kind: UpdateKind,
     pub(super) files: Vec<String>,
 }
 
+#[cfg(windows)]
 impl Manifest {
     pub(super) fn id(&self) -> Result<ReleaseId> {
         ReleaseId::parse(self.channel, &self.tag)
