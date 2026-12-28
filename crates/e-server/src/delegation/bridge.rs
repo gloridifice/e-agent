@@ -3,10 +3,10 @@ pub(crate) mod stdio;
 
 use std::{io, time::Duration};
 
-use super::Targets;
+use super::{Catalog, Targets, LIMITS};
 
 use crate::{
-    backends::pi::process::PiAppBridge,
+    backends::pi::process::{PiAppBridge, PiTool},
     storage::{RunId, TaskId},
 };
 use serde::Deserialize;
@@ -24,14 +24,6 @@ const HEADER_LIMIT: usize = 4096;
 const BODY_LIMIT: usize = 100 * 1024;
 const IO_LIMIT: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 8 + 2 * crate::storage::COMMAND_LIMIT as usize;
-
-pub(super) const LIMITS: [(&str, e_runtime::ExecutionBoundary); 2] = [
-    ("read_only", e_runtime::ExecutionBoundary::ReadOnly),
-    (
-        "workspace_write",
-        e_runtime::ExecutionBoundary::WorkspaceWrite,
-    ),
-];
 
 fn limit<'de, D: serde::Deserializer<'de>>(
     de: D,
@@ -54,6 +46,11 @@ pub(super) struct Call {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Capabilities,
+    ToolHelp {
+        name: String,
+        #[serde(default, deserialize_with = "supplied")]
+        operation: Option<String>,
+    },
     Bot {
         call_id: String,
         request: BotRequest,
@@ -291,6 +288,14 @@ enum Scope {
 }
 
 impl Scope {
+    fn catalog(self, pi_runner: bool) -> &'static Catalog {
+        match self {
+            Self::DefaultRunner => Catalog::runner(pi_runner),
+            Self::SharedMcp(backend, bot) => Catalog::parent(backend, bot),
+            Self::SharedPi(bot) => Catalog::parent(e_runtime::BackendId::Pi, bot),
+        }
+    }
+
     fn bot(self) -> bool {
         matches!(self, Self::SharedMcp(_, true) | Self::SharedPi(true))
     }
@@ -338,7 +343,7 @@ impl Bridge {
                 tokio::select! {
                     result = listener.accept(), if sockets.len() < CONNECTIONS => {
                         let Ok((socket, _)) = result else { break };
-                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope, targets, observed.clone()));
+                        sockets.spawn(serve(socket, send.clone(), auth.clone(), scope, observed.clone()));
                     }
                     _ = sockets.join_next(), if !sockets.is_empty() => {}
                 }
@@ -362,9 +367,14 @@ impl Bridge {
     }
 
     pub(crate) fn tool_names(&self) -> impl Iterator<Item = String> {
-        mcp::tools(self.targets, self.scope)
-            .into_iter()
-            .map(|tool| tool["name"].as_str().expect("MCP tool name").to_owned())
+        self.catalog()
+            .tools()
+            .iter()
+            .map(|tool| tool.name.to_owned())
+    }
+
+    pub(crate) fn catalog(&self) -> &'static Catalog {
+        self.scope.catalog(false)
     }
 
     pub(crate) fn task_epoch(&self) -> u64 {
@@ -380,13 +390,24 @@ impl Bridge {
     }
 
     pub fn pi_launch(&self) -> PiAppBridge {
-        PiAppBridge::with_targets(
+        let tools = self
+            .scope
+            .catalog(true)
+            .tools()
+            .iter()
+            .map(|tool| PiTool {
+                name: tool.name,
+                description: tool.summary,
+                parameters: tool.input_schema(),
+                action: tool.action(),
+            })
+            .collect();
+        PiAppBridge::new(
             self.url.clone(),
             self.token.clone(),
             matches!(self.scope, Scope::SharedPi(_)),
-            self.targets.names(),
+            tools,
         )
-        .with_bot_tool(self.scope.bot().then(|| mcp::bot_tool().to_string()))
     }
 
     pub async fn recv(&mut self) -> Request {
@@ -437,7 +458,6 @@ async fn serve(
     send: mpsc::Sender<Request>,
     auth: String,
     scope: Scope,
-    targets: Targets,
     inventory: std::sync::Arc<mcp::Inventory>,
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
@@ -457,7 +477,8 @@ async fn serve(
             }) => Response::error(403, "Use the native companion alias lookup"),
             Ok(Call {
                 action:
-                    Action::HistorySearch(_)
+                    Action::ToolHelp { .. }
+                    | Action::HistorySearch(_)
                     | Action::HistoryRead(_)
                     | Action::SessionList(_)
                     | Action::SessionStatus { .. }
@@ -468,7 +489,7 @@ async fn serve(
                     | Action::SessionRead { .. },
                 ..
             }) if !matches!(scope, Scope::SharedPi(_)) => {
-                Response::error(403, "History tools require a shared conversation binding")
+                Response::error(403, "This tool requires a shared conversation binding")
             }
             Ok(Call { session_id, action }) => {
                 match dispatch(&mut socket, &send, Caller::Pi { session_id }, action).await {
@@ -489,7 +510,7 @@ async fn serve(
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {
-            match mcp::request(&mut socket, &send, &body, targets, scope, &inventory).await {
+            match mcp::request(&mut socket, &send, &body, scope.catalog(false), &inventory).await {
                 Some(response) => response,
                 None => return,
             }

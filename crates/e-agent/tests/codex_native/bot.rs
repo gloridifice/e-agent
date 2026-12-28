@@ -115,7 +115,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         } else {
             let guidance = p["additionalContext"].to_string().to_ascii_lowercase();
             assert!(guidance.contains("e_bot") && !guidance.contains("e_delegate"));
-            assert!(guidance.contains("user_confirmed") && guidance.contains("explicit consent"));
+            assert!(guidance.contains("explicit consent") && !guidance.contains("user_confirmed"));
             assert!(guidance.contains("lead with the conclusion"));
             assert!(
                 guidance.contains("delegate first")
@@ -123,6 +123,38 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                     && guidance.contains("independent verification")
             );
             assert!(!guidance.contains("never delegate"));
+            assert!(guidance.contains("e_tool_help"));
+            let (ok, help) = tool(
+                bridge,
+                301,
+                "e_tool_help",
+                json!({"name":"e_bot","operation":"follow_up"}),
+            );
+            assert!(ok, "{help}");
+            assert_eq!(help["operations"].as_object().unwrap().len(), 1);
+            let fields = &help["operations"]["follow_up"]["fields"];
+            assert_eq!(fields["prompt"]["required"], true);
+            assert_eq!(fields["management_id"]["required"], false);
+            assert!(fields.get("work").is_none());
+            let (ok, help) = tool(
+                bridge,
+                303,
+                "e_tool_help",
+                json!({"name":"e_bot","operation":"takeover"}),
+            );
+            assert!(ok, "{help}");
+            let consent = &help["operations"]["takeover"]["fields"]["user_confirmed"];
+            assert_eq!(consent["required"], true);
+            assert_eq!(consent["type"], "boolean");
+            assert!(
+                !tool(
+                    bridge,
+                    302,
+                    "e_tool_help",
+                    json!({"name":"e_bot","operation":"invalid"})
+                )
+                .0
+            );
             if !managing {
                 assert!(text.contains("first-note") && text.ends_with("coordinate"));
                 gate = Some("release-owner".into());
@@ -143,7 +175,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
     } else {
         let guidance = p["additionalContext"].to_string().to_ascii_lowercase();
         assert!(
-            !guidance.contains("user_confirmed")
+            !guidance.contains("e_bot:")
                 && !guidance.contains("lead with the conclusion")
                 && !guidance.contains("delegate first")
         );
@@ -611,6 +643,11 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             finish('Pi review pending');
         } else if (role !== 'peer') {
             for (const forbidden of ['e_spawn_session','e_delegate','e_command']) assert(!tools.has(forbidden));
+            const describe = args => tools.get('e_tool_help').execute('help', args, undefined, null, ctx);
+            await assert.rejects(describe({name:'e_delegate'}), /not registered/);
+            const details = JSON.parse((await describe({name:'e_bot',operation:'remember'})).content[0].text);
+            assert.equal(details.operations.remember.fields.text.required, true);
+            assert.equal(details.operations.remember.fields.pinned.required, false);
             if (role === 'watch' || role === 'watch-return') {
                 const call = async (name, args) => JSON.parse((await tools.get(name).execute(name,args,undefined,null,ctx)).content[0].text);
                 if (role === 'watch') {

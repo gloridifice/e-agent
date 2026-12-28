@@ -17,11 +17,6 @@ test('shared Pi observation tools forward exact targets and nested history curso
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'c'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_SCOPE = 'shared-parent';
-  process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi"]';
-  const { registerManagedDelegation } = await companion(t, 'observation');
-  const tools = new Map(), hooks = {};
-  registerManagedDelegation({ registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {}, on(name, handler) { hooks[name] = handler; } });
-  t.after(() => hooks.session_shutdown());
   const conversation_id = 'a'.repeat(32), record = 'b'.repeat(32), grant = 'd'.repeat(32);
   const calls = [
     ['e_session_list', { latest: true, limit: 1 }],
@@ -33,6 +28,12 @@ test('shared Pi observation tools forward exact targets and nested history curso
     ['e_session_search', { conversation_id, search: { tool: 'Read', through: 4, after: 2 } }],
     ['e_session_read', { conversation_id, read: { id: record, field: 'result', grant, offset: 4 } }],
   ];
+  const names = new Set(calls.map(([name]) => name));
+  process.env.EAGENT_APP_BRIDGE_TOOLS = JSON.stringify([...names].map(name => ({ name, action: name.slice(2) })));
+  const { registerManagedDelegation } = await companion(t, 'observation');
+  const tools = new Map(), hooks = {};
+  registerManagedDelegation({ registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {}, on(name, handler) { hooks[name] = handler; } });
+  t.after(() => hooks.session_shutdown());
   const ctx = { sessionManager: { getSessionFile: () => 'native-parent' } };
   for (const [name, args] of calls) {
     const result = await tools.get(name).execute('tool-call', args, undefined, undefined, ctx);
@@ -47,7 +48,7 @@ test('ordinary Pi runners do not register cross-session observation', async t =>
   process.env.EAGENT_APP_BRIDGE_URL = 'http://127.0.0.1:12345/tasks';
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'e'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_SCOPE = 'runner';
-  process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi"]';
+  process.env.EAGENT_APP_BRIDGE_TOOLS = JSON.stringify([{ name: 'e_capabilities', action: 'capabilities' }]);
   const { registerManagedDelegation } = await companion(t, 'ordinary-observation');
   const tools = [], hooks = {};
   registerManagedDelegation({ registerTool(tool) { tools.push(tool.name); }, registerCommand() {}, on(name, handler) { hooks[name] = handler; } });

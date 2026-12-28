@@ -12,39 +12,34 @@ pub enum ProjectTrust {
 
 const APP_BRIDGE_URL: &str = "EAGENT_APP_BRIDGE_URL";
 const APP_BRIDGE_TOKEN: &str = "EAGENT_APP_BRIDGE_TOKEN";
-const APP_BRIDGE_BOT: &str = "EAGENT_APP_BRIDGE_BOT";
 const APP_BRIDGE_SCOPE: &str = "EAGENT_APP_BRIDGE_SCOPE";
-const APP_BRIDGE_TARGETS: &str = "EAGENT_APP_BRIDGE_TARGETS";
+const APP_BRIDGE_TOOLS: &str = "EAGENT_APP_BRIDGE_TOOLS";
 const MODEL_ALIASES_FILE: &str = "EAGENT_MODEL_ALIASES_FILE";
+
+#[derive(Clone, serde::Serialize)]
+pub struct PiTool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: serde_json::Value,
+    pub action: &'static str,
+}
 
 #[derive(Clone)]
 pub struct PiAppBridge {
     url: String,
     token: String,
     shared_parent: bool,
-    bot_tool: Option<String>,
-    targets: Vec<&'static str>,
+    tools: Vec<PiTool>,
 }
 
 impl PiAppBridge {
-    pub fn with_targets(
-        url: String,
-        token: String,
-        shared_parent: bool,
-        targets: Vec<&'static str>,
-    ) -> Self {
+    pub fn new(url: String, token: String, shared_parent: bool, tools: Vec<PiTool>) -> Self {
         Self {
             url,
             token,
             shared_parent,
-            bot_tool: None,
-            targets,
+            tools,
         }
-    }
-
-    pub fn with_bot_tool(mut self, tool: Option<String>) -> Self {
-        self.bot_tool = tool;
-        self
     }
 }
 
@@ -236,8 +231,7 @@ pub(crate) async fn launch_command(
         .env_remove(APP_BRIDGE_URL)
         .env_remove(APP_BRIDGE_TOKEN)
         .env_remove(APP_BRIDGE_SCOPE)
-        .env_remove(APP_BRIDGE_BOT)
-        .env_remove(APP_BRIDGE_TARGETS)
+        .env_remove(APP_BRIDGE_TOOLS)
         .env_remove(MODEL_ALIASES_FILE)
         // Stale parent environments must not pass retired bridge credentials to tools.
         .env_remove("PIE_APP_BRIDGE_URL")
@@ -247,12 +241,9 @@ pub(crate) async fn launch_command(
         command
             .env(APP_BRIDGE_URL, &bridge.url)
             .env(APP_BRIDGE_TOKEN, &bridge.token)
-            .env(APP_BRIDGE_TARGETS, serde_json::to_string(&bridge.targets)?);
+            .env(APP_BRIDGE_TOOLS, serde_json::to_string(&bridge.tools)?);
         if bridge.shared_parent {
             command.env(APP_BRIDGE_SCOPE, "shared-parent");
-            if let Some(tool) = &bridge.bot_tool {
-                command.env(APP_BRIDGE_BOT, tool);
-            }
         }
     }
     if let Some(path) = &options.model_aliases_file {

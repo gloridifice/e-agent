@@ -736,7 +736,8 @@ pub(super) fn native_pi(args: &[String]) {
         match command {
             "get_state"
                 if bot_fixture
-                    && std::env::var_os("EAGENT_APP_BRIDGE_BOT").is_none()
+                    && !std::env::var("EAGENT_APP_BRIDGE_TOOLS")
+                        .is_ok_and(|tools| tools.contains("\"e_bot\""))
                     && fs::remove_file("fail-first-start").is_ok() =>
             {
                 return

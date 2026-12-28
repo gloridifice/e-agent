@@ -4,15 +4,6 @@ mod tests;
 mod watches;
 use super::work::Outcome;
 
-const OBSERVATION_TOOLS: &[&str] = &[
-    "e_session_list",
-    "e_session_status",
-    "e_session_search",
-    "e_session_read",
-    "e_session_watch",
-    "e_session_unwatch",
-    "e_session_watches",
-];
 use crate::{
     delegation::command,
     storage::{Record, RecordContent, RecordId, RunId, Watermark},
@@ -856,7 +847,10 @@ impl Actor {
             && log.ordinary_admitted();
         let allowed = match &action {
             Action::Bot { .. } => self.bot_turn(),
-            Action::Capabilities | Action::Receipt { .. } | Action::RefreshAliases => true,
+            Action::Capabilities
+            | Action::ToolHelp { .. }
+            | Action::Receipt { .. }
+            | Action::RefreshAliases => true,
             Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
                 ordinary_run || self.tasks.active_callback().is_some()
             }
@@ -1044,6 +1038,9 @@ impl Actor {
     ) -> anyhow::Result<Value> {
         let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
+            Action::ToolHelp { name, operation } => {
+                bridge.catalog().help(&name, operation.as_deref())
+            }
             Action::SessionList(list) => Ok(crate::storage::Inspection::new(Some(
                 self.store.root.clone(),
             ))
@@ -1115,7 +1112,7 @@ impl Actor {
                     || (self.last_assignment.is_some() && self.assignment.is_none()) =>
             {
                 Ok(
-                    json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some(), "observation":OBSERVATION_TOOLS, "watch_limit":crate::storage::WATCH_LIMIT}),
+                    json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some(), "observation":bridge.catalog().names_with_prefix("e_session_"), "watch_limit":crate::storage::WATCH_LIMIT}),
                 )
             }
             Action::Capabilities => {
@@ -1135,7 +1132,7 @@ impl Actor {
                     },
                 );
                 result["model_alias"] = json!("resolve_model_alias");
-                result["history"] = json!(["e_history_search", "e_history_read"]);
+                result["history"] = json!(bridge.catalog().names_with_prefix("e_history_"));
                 if self.assignment.is_some() {
                     return self.assignment_capabilities(result).await;
                 }
@@ -1143,10 +1140,8 @@ impl Actor {
                     result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
                 }
                 result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
-                result["history"] = json!(["e_history_search", "e_history_read"]);
-                result["observation"] = json!(OBSERVATION_TOOLS);
+                result["observation"] = json!(bridge.catalog().names_with_prefix("e_session_"));
                 result["watch_limit"] = json!(crate::storage::WATCH_LIMIT);
-                result["model_alias"] = json!("resolve_model_alias");
                 Ok(result)
             }
             Action::Command {

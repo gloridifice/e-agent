@@ -28,7 +28,7 @@ async function deliver(t, delivery) {
   t.after(() => { server.close(); server.closeAllConnections(); });
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'c'.repeat(64);
-  process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi"]';
+  process.env.EAGENT_APP_BRIDGE_TOOLS = '[]';
   const { registerManagedDelegation } = await companion(t, delivery.task_id);
   const hooks = {};
   const ctx = { sessionManager: { getSessionFile: () => 'session' } };

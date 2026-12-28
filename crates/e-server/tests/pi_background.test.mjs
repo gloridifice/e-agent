@@ -28,7 +28,7 @@ test('Pi returns before native Bash finishes and forwards cancellation and outpu
   process.env.EAGENT_APP_BRIDGE_URL = `http://127.0.0.1:${server.address().port}/tasks`;
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'b'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_SCOPE = 'shared-parent';
-  process.env.EAGENT_APP_BRIDGE_TARGETS = '["pi","codex"]';
+  process.env.EAGENT_APP_BRIDGE_TOOLS = JSON.stringify([{name:'e_command', action:'command'}]);
   const { registerManagedDelegation } = await companion(t);
   const tools = new Map();
   registerManagedDelegation({ registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {}, on() {} });

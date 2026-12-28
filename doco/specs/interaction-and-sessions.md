@@ -272,7 +272,7 @@ Ordinary sends can contain just attachments. The submitted text includes the ref
 
 ## Prompt injection
 
-Desktop Settings → Prompt injection edits the common and Desktop texts and the master, delegation, background and chart switches. Changes remain drafts until Save. Disabling injection retains subordinate values. Clearing an editor and saving removes that contribution. A failed save keeps the draft; dismissing unsaved edits requires confirmation.
+Desktop Settings → Prompt injection edits the common and Desktop texts and the master, delegation, background and chart switches. Changes remain drafts until Save. Disabling injection retains subordinate values and does not hide the [registered e tool directory](runtime-and-adapters.md#parent-prompt-registration). Clearing an editor and saving removes that contribution. A failed save keeps the draft; dismissing unsaved edits requires confirmation.
 
 In an application conversation, `/customprompt <text>` replaces the common text and `/customprompt --tui <text>` replaces only the terminal text. Use `--` before a body beginning with `--`. Only the option prefix is parsed; internal spaces and subsequent lines are literal. Missing or blank bodies, invalid options and attachments do not update settings or send a prompt. A successful edit persists even with injection disabled. Neither editor needs a running worker.
 
