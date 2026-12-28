@@ -296,7 +296,7 @@ export function DesktopWindow({
               setSidebar(undefined)
               setSideWidth(undefined)
               setFull(false)
-              if (current) change({ hidden: false, fraction: 0.4 })
+              if (current) change({ hidden: false, fraction: undefined })
             })}
           </>
         )

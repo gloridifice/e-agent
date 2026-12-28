@@ -226,6 +226,8 @@ impl Chat {
             _ => Status::Idle,
         };
         let mut next = Self::new(self.session.info, status, self.preview.prefs);
+        next.panels
+            .set_bot(self.panels.status.is_some(), &mut next.preview.prefs);
         next.remote = self.remote;
         next.reminder_before_attach = self.reminder_before_attach;
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -699,7 +701,12 @@ impl Chat {
     ) {
         let items = &self.transcript.items;
         let mut rows = if bot {
-            crate::content::bot_rows(items, &self.session.info.id)
+            let (rows, dispatches) = crate::content::bot_rows(items);
+            if let Some(status) = &mut self.panels.status {
+                status.dispatches = dispatches;
+                status.files.invalidate();
+            }
+            rows
         } else {
             self.transcript.grouped_rows(compact)
         };
@@ -892,11 +899,14 @@ impl Chat {
     pub fn toggle(&mut self) {
         if self.panels.full {
             self.panels.full = false;
-            return;
+            if self.panels.active != PanelTab::Status {
+                return;
+            }
         }
         self.preview.prefs.hidden = !self.panels_collapsed();
         self.panels.show_empty = true;
-        if self.preview.selected.is_none()
+        if self.panels.active == PanelTab::Preview
+            && self.preview.selected.is_none()
             && let Some(i) = self
                 .transcript
                 .items

@@ -8,8 +8,10 @@ use base::{MarkdownNode, MarkdownParseContext, MarkdownPlugin};
 use markdown::mdast::{Link, Node};
 use std::{collections::HashMap, path::Component};
 
+mod status;
 #[cfg(test)]
 mod tests;
+pub(crate) use status::StatusFiles;
 
 const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -147,15 +149,26 @@ struct Delivery {
 }
 
 fn resolve_files(body: &str, root: &Path) -> Delivery {
+    let mut files = Files::new();
+    let display = visit_files(body, root, |source, file| {
+        files.insert(source.to_owned(), file);
+    });
+    Delivery { files, display }
+}
+
+fn visit_files(
+    body: &str,
+    root: &Path,
+    mut deliver: impl FnMut(&str, Document),
+) -> Option<SharedString> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
     options.constructs.html_flow = false;
     options.constructs.html_text = false;
     let Ok(Node::Root(doc)) = markdown::to_mdast(body, &options) else {
-        return Delivery::default();
+        return None;
     };
-    let mut files = Files::new();
     let mut display = String::new();
     let mut cursor = 0;
     let mut previous = None;
@@ -181,14 +194,13 @@ fn resolve_files(body: &str, root: &Path) -> Delivery {
             display.push(' ');
             cursor = start;
         }
-        files.insert(body[start..end].to_owned(), file);
+        deliver(&body[start..end], file);
         previous = Some(end);
     }
-    let display = (cursor != 0).then(|| {
+    (cursor != 0).then(|| {
         display.push_str(&body[cursor..]);
         display.into()
-    });
-    Delivery { files, display }
+    })
 }
 
 struct Row {

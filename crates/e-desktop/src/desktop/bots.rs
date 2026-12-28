@@ -235,6 +235,7 @@ impl Desktop {
             for chat in self.chats.values_mut().filter(|chat| chat.remote.is_none()) {
                 let id = &chat.session.info.id;
                 let bot = self.bots.profiles.iter().any(|p| p.id == *id);
+                chat.panels.set_bot(bot, &mut chat.preview.prefs);
                 if bot != previous.profiles.iter().any(|p| p.id == *id)
                     && !chat.transcript.items.is_empty()
                 {

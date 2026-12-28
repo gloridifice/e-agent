@@ -1110,6 +1110,12 @@ impl Desktop {
                         conversation::preview_title(),
                         Op::SelectPanel(k, PanelTab::Preview),
                     );
+                    if c.panels.status.is_some() {
+                        add(
+                            conversation::status_title(),
+                            Op::SelectPanel(k, PanelTab::Status),
+                        );
+                    }
                     for key in &c.panels.instances {
                         add(
                             self.panels[key].title(),

@@ -1,14 +1,16 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
+import type { BotDocument } from 'desktop:bot-files'
 import {
-  ArrowUpRight, Check, ChevronDown, ChevronRight, Download, Ellipsis, FileText, GitBranch, LoaderCircle,
-  MessageSquarePlus, Plus, Square, Workflow, X,
+  ArrowUpRight, Check, ChevronDown, ChevronRight, Download, Ellipsis, FileText, LoaderCircle,
+  Plus, Workflow, X,
 } from 'lucide-react'
 import { Composer, UserMessage, type ConversationProps } from '../Conversation'
-import { AgentIcon, CopyButton, Menu, Status } from '../controls'
+import { CopyButton, Menu, Status, useWidth } from '../controls'
 import { Answer } from '../RichText'
 import type { Session } from '../simulation'
-import type { Attachment, Bot, BotDocument, DemoAction, Job } from './demo'
+import type { Attachment, Bot, DemoAction, Job } from './demo'
 import './output.css'
+import { BotStatus } from './BotStatus'
 
 function Files({ files, zoom, remove }: {
   files: Attachment[]
@@ -52,7 +54,7 @@ const DocumentCard = memo(function DocumentCard({ file, expanded, setMenu, feedb
         <span className="bot-paper" aria-hidden="true">{file.name.split('.').at(-1)?.toUpperCase()}</span>
         <span className="bot-document-info">
           <strong>{file.name}</strong>
-          <small>{new Blob([file.text]).size} B</small>
+          <small>{file.size} B</small>
         </span>
         <ArrowUpRight />
       </button>
@@ -89,6 +91,8 @@ interface Props extends ConversationProps {
 
 export function BotChat(props: Props) {
   const { row, bot, peers, dispatch, jobs, avatar, progress, open, zoom, scrolls } = props
+  const body = useRef<HTMLDivElement>(null)
+  const width = useWidth(body)
   const input = useRef<HTMLInputElement>(null)
   const pane = useRef<HTMLDivElement>(null)
   const log = useRef<HTMLDivElement>(null)
@@ -125,32 +129,9 @@ export function BotChat(props: Props) {
   useLayoutEffect(() => {
     if (bot.replyAt) log.current!.scrollTop = 0
   }, [bot.replyAt])
-  function reference(peer: Session) {
-    const job = jobs[peer.id]
-    return (
-      <div className="bot-reference">
-        <button title={`打开会话：${peer.title}`} onClick={() => open(peer.id)}>
-          <AgentIcon agent={peer.agent} />
-          <span className="ref-info">
-            <strong>{peer.title}<ArrowUpRight /></strong>
-            <small>{peer.model ?? peer.agent} {job && <><GitBranch />{job.branch}</>}</small>
-          </span>
-          {job?.finishAt && <span className="ref-working"><LoaderCircle className="spin" />运行中</span>}
-        </button>
-        <button className="icon" title="追加指令" disabled={!!bot.replyAt} onClick={() => select(peer.id)}>
-          <MessageSquarePlus />
-        </button>
-        {job?.finishAt && (
-          <button className="icon" title="停止任务" onClick={() => dispatch({ type: 'stop', id: peer.id })}>
-            <Square />
-          </button>
-        )}
-      </div>
-    )
-  }
   return (
-    <div className="body">
-      <div ref={pane} className="pane bot-chat">
+    <div className="body" ref={body}>
+      <div ref={pane} className="pane bot-chat" style={props.full && !row.hidden ? { display: 'none' } : undefined}>
         <div className="bot-head">
           {avatar}
           <button className="bot-name" title="编辑 Bot 资料" onClick={props.profile}>
@@ -168,7 +149,6 @@ export function BotChat(props: Props) {
               <div className="bot-greeting">我是 {row.title}。我可以帮你整理工作区进展，或安排独立会话处理任务。</div>
             )}
             {bot.messages.map((m, i) => {
-              const peer = m.session && peers.find((s) => s.id === m.session)
               const files = m.files && <Files files={m.files} zoom={zoom} />
               return m.user ? (
                 <UserMessage key={i}>{m.text}{files}</UserMessage>
@@ -190,7 +170,6 @@ export function BotChat(props: Props) {
                       ))}
                     </div>
                   )}
-                  {peer && reference(peer)}
                   <div className="meta"><CopyButton text={m.text} /><time>{m.time}</time></div>
                 </div>
               )
@@ -244,6 +223,7 @@ export function BotChat(props: Props) {
           </Menu>
         )}
       </div>
+      <BotStatus {...props} width={width} peers={peers} jobs={jobs} open={open} />
     </div>
   )
 }

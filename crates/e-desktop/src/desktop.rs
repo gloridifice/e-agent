@@ -932,7 +932,10 @@ impl Desktop {
             self.projects.push(info.cwd.clone());
         }
         let status = self.statuses.get(&info.id).copied().unwrap_or_default();
-        self.chats.insert(key, Chat::new(info, status, prefs));
+        let bot = self.bots.profiles.iter().any(|p| p.id == info.id);
+        let mut chat = Chat::new(info, status, prefs);
+        chat.panels.set_bot(bot, &mut chat.preview.prefs);
+        self.chats.insert(key, chat);
     }
     fn list(&mut self, mut rows: Vec<Session>, w: &mut Window, cx: &mut Context<Self>) {
         self.include_bots(&mut rows);
@@ -1002,10 +1005,7 @@ impl Desktop {
                 .as_ref()
                 .and_then(|s| s.preview.get(&info.id))
                 .copied()
-                .unwrap_or_else(|| Preview {
-                    hidden: bot,
-                    ..Preview::default()
-                });
+                .unwrap_or_default();
             let mut settlement = saved
                 .as_ref()
                 .and_then(|s| s.settled.get(&info.id))

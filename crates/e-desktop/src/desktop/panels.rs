@@ -1,9 +1,11 @@
 use super::*;
+use crate::settings::StatusWidth;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PanelTab {
     #[default]
     Preview,
+    Status,
     Instance(Key),
 }
 
@@ -56,6 +58,7 @@ impl MovablePanel {
 }
 
 pub(crate) struct PanelArea {
+    pub(crate) status: Option<Box<BotStatus>>,
     pub(crate) instances: Vec<Key>,
     pub(crate) active: PanelTab,
     recent: Vec<PanelTab>,
@@ -66,9 +69,19 @@ pub(crate) struct PanelArea {
     pub(crate) full: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct BotStatus {
+    pub(crate) sessions_folded: bool,
+    pub(crate) attachments_open: bool,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) files: crate::content::links::documents::StatusFiles,
+    pub(crate) dispatches: Vec<usize>,
+}
+
 impl Default for PanelArea {
     fn default() -> Self {
         Self {
+            status: None,
             instances: Vec::new(),
             active: PanelTab::Preview,
             recent: Vec::new(),
@@ -82,14 +95,50 @@ impl Default for PanelArea {
 }
 
 impl PanelArea {
+    pub(super) fn set_bot(&mut self, bot: bool, prefs: &mut Preview) {
+        if bot == self.status.is_some() {
+            return;
+        }
+        self.last_width = 0.;
+        if bot {
+            self.status = Some(Box::default());
+            // Old layouts saved every Bot with its empty tool preview hidden.
+            if prefs.status_width.is_none() {
+                prefs.hidden = false;
+                prefs.status_width = Some(StatusWidth::Auto);
+            }
+            if self.active == PanelTab::Preview {
+                self.select(PanelTab::Status);
+            }
+        } else {
+            self.status = None;
+            self.recent.retain(|tab| *tab != PanelTab::Status);
+            if self.active == PanelTab::Status {
+                self.select(PanelTab::Preview);
+            }
+        }
+    }
+
+    pub(crate) fn preferred_width(&self, prefs: Preview, dock: f32) -> f32 {
+        if self.active != PanelTab::Status {
+            return dock * prefs.fraction;
+        }
+        match prefs.status_width.unwrap_or_default() {
+            StatusWidth::Auto => (dock * 0.3).clamp(260., 352.),
+            StatusWidth::Fraction(f) => dock * f,
+        }
+    }
+
     pub(crate) fn select(&mut self, tab: PanelTab) -> bool {
         let index = match tab {
             PanelTab::Preview => 0,
+            PanelTab::Status if self.status.is_some() => 1,
+            PanelTab::Status => return false,
             PanelTab::Instance(key) => {
                 let Some(i) = self.instances.iter().position(|k| *k == key) else {
                     return false;
                 };
-                i + 1
+                i + 1 + usize::from(self.status.is_some())
             }
         };
         self.active = tab;
@@ -117,13 +166,16 @@ impl PanelArea {
         } else if let PanelTab::Instance(active) = self.active
             && let Some(i) = self.instances.iter().position(|k| *k == active)
         {
-            self.tabs.scroll_to_item(i + 1);
+            self.tabs
+                .scroll_to_item(i + 1 + usize::from(self.status.is_some()));
         }
     }
 
     pub(crate) fn resize(&mut self, width: f32) {
         if self.last_width != width {
-            if width >= 900. {
+            if self.status.is_some() {
+                self.auto_hidden = width < crate::ui::CHAT_MIN + crate::ui::PREVIEW_MIN;
+            } else if width >= 900. {
                 self.auto_hidden = false;
             } else if width <= 800. {
                 self.auto_hidden = true;
@@ -388,7 +440,7 @@ impl Desktop {
             c.reveal_panels();
             self.preview_focus = (tab == PanelTab::Preview).then_some(chat);
             match tab {
-                PanelTab::Preview => w.focus(&self.focus, cx),
+                PanelTab::Preview | PanelTab::Status => w.focus(&self.focus, cx),
                 PanelTab::Instance(key) => w.focus(&self.panels[&key].focus(cx), cx),
             }
         }
@@ -480,5 +532,47 @@ impl Desktop {
         } else {
             w.focus(&self.focus, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanelArea, PanelTab, Preview, StatusWidth};
+
+    #[test]
+    fn workspace_bot_migrates_hidden_preview_once_and_restores_status_after_terminal() {
+        let mut prefs = Preview {
+            hidden: true,
+            ..Default::default()
+        };
+        let mut area = PanelArea::default();
+        assert!(!area.select(PanelTab::Status));
+        area.set_bot(true, &mut prefs);
+        area.resize(740.);
+        assert!(!prefs.hidden && !area.auto_hidden);
+        assert_eq!(area.active, PanelTab::Status);
+        assert_eq!(area.preferred_width(prefs, 740.), 260.);
+        assert_eq!(area.preferred_width(prefs, 1800.), 352.);
+        assert_eq!(prefs.fraction, 0.4);
+        area.insert(3);
+        area.remove(3);
+        assert_eq!(area.active, PanelTab::Status);
+        area.select(PanelTab::Preview);
+        area.set_bot(true, &mut prefs);
+        assert_eq!(area.active, PanelTab::Preview);
+
+        prefs.hidden = true;
+        prefs.status_width = Some(StatusWidth::Fraction(0.36));
+        let mut restored = PanelArea::default();
+        restored.set_bot(true, &mut prefs);
+        assert!(prefs.hidden);
+        assert_eq!(restored.preferred_width(prefs, 1000.), 360.);
+        restored.resize(490.);
+        assert!(restored.auto_hidden);
+        restored.resize(740.);
+        assert!(!restored.auto_hidden);
+        restored.set_bot(false, &mut prefs);
+        assert_eq!(restored.active, PanelTab::Preview);
+        assert!(!restored.select(PanelTab::Status));
     }
 }

@@ -75,6 +75,10 @@ pub(super) fn preview_title() -> &'static str {
     tr("工具预览", "Tool Preview")
 }
 
+pub(super) fn status_title() -> &'static str {
+    tr("状态", "Status")
+}
+
 impl Desktop {
     fn focus_preview(&mut self, k: Key, w: &mut Window, cx: &mut Cx) {
         self.preview_focus = Some(k);
@@ -110,7 +114,9 @@ impl Desktop {
         } else if collapsed {
             0.
         } else {
-            (rect.w * c.preview.prefs.fraction).clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
+            c.panels
+                .preferred_width(c.preview.prefs, rect.w)
+                .clamp(PREVIEW_MIN, rect.w - CHAT_MIN)
         };
         let animate_width = c.panels.active == PanelTab::Preview
             && !c.motion.history_pending
@@ -127,6 +133,24 @@ impl Desktop {
             c.motion.callbacks.cancel();
         }
         let mut body = div().flex().flex_1().min_h_0().relative().overflow_hidden();
+        let status_panel = if c.panels.active == PanelTab::Status
+            && width > 1.
+            && let Some(bot) = bot.as_ref()
+            && let Some(status) = &mut c.panels.status
+        {
+            status.files.refresh(
+                k,
+                &c.session.info.cwd,
+                &c.transcript.items,
+                &c.transcript.index,
+                cx,
+            );
+            Some(w.with_element_namespace(("bot-status", k), |w| {
+                bot.status_panel(k, c, width, &self.branches, w, cx)
+            }))
+        } else {
+            None
+        };
         if rect.w - width > 1. {
             // GPUI consumes this request once, against the new layout's scroll range.
             if c.viewport.at_end() {
@@ -193,6 +217,7 @@ impl Desktop {
         }
         if width > 1. {
             let contents = match c.panels.active {
+                PanelTab::Status => status_panel.unwrap_or_else(div).into_any_element(),
                 PanelTab::Preview => {
                     let preview = detail(k, c, full, self.mask_sensitive_previews, w, cx)
                         .key_context("Preview")
@@ -436,13 +461,19 @@ fn chat(
         .filter(|_| c.session.decision.is_none() && pane.height >= 400.)
         .map(|bot| bot::head(k, bot, pane.width, w, cx))
         .unzip();
+    // Beside an open panel even short bubbles can run under the centered controls.
+    let clearance = if c.panels_collapsed() {
+        px(0.)
+    } else {
+        head_inset.unwrap_or_default()
+    };
     let frame = ChatFrame {
         composer,
         k,
         width: pane.width,
         height: pane.height,
         offset: pane.offset,
-        head_inset,
+        head_inset: head_inset.map(|inset| inset - clearance),
         deck,
         transcript,
         visible_heights: Default::default(),
@@ -609,6 +640,7 @@ fn chat(
         .child(match head {
             Some(head) => column()
                 .relative()
+                .pt(clearance)
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -1080,7 +1112,6 @@ impl ChatFrame {
             .when(row_index.is_none(), |s| s.min_h_full())
             .flex_shrink_0()
             .px(px(inset))
-            // Keep the clearance in the first scrollable row, not above the viewport.
             .when(first, |s| s.pt(self.head_inset.unwrap_or(px(9.))))
             .when(footer, |s| {
                 s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))

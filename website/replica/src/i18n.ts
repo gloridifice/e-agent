@@ -18,6 +18,8 @@ const messages = {
   expandProjects: ['展开所有项目', 'Expand projects'],
   collapseProjects: ['折叠所有项目', 'Collapse projects'],
   projects: ['项目', 'Projects'],
+  sessions: ['会话', 'Sessions'],
+  attachments: ['附件', 'Attachments'],
   preview: ['预览', 'Preview'],
   resetLayout: ['恢复默认布局', 'Reset layout'],
   demoData: ['模拟数据', 'Demo data'],

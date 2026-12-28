@@ -1,5 +1,66 @@
 use super::*;
 use crate::content::links::documents::Document;
+use e_native_ui::components::tooltip;
+
+pub(in crate::ui) fn status_file(
+    i: usize,
+    document: &Document,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> impl IntoElement + use<> {
+    let file = &document.file;
+    let c = crate::theme::colors(cx);
+    let label = name(file);
+    let action = tr("打开文件所在位置", "Show in file manager");
+    let (over, change) = effects::hover_state(&("bot-file-hover", i).into(), w);
+    let open = document.clone();
+    row()
+        .id(("bot-file", i))
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .py(px(6.))
+        .px(px(9.))
+        .gap(px(9.))
+        .rounded(px(crate::theme::radius(cx).md.into()))
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(format!("{action}: {label}"))
+        .tooltip(tooltip(format!("{action}\n{}", file.path.display())))
+        .text_color(mix(c.text_secondary, c.text, 0.42))
+        .hover(move |s| {
+            s.bg(rgb(c.hover).opacity(NAV_HOVER))
+                .text_color(rgb(c.text))
+        })
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(16.))
+                .h(px(20.))
+                .opacity(if over { 1. } else { 0.58 })
+                .child(CardArt::delivered_file(Sheet::for_path(&file.path))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(type_size(13.))
+                .child(label),
+        )
+        .when(over, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(c.text_secondary))
+                    .text_size(type_size(11.))
+                    .child(file_summary(file)),
+            )
+        })
+        .on_hover(change)
+        .on_click(click(cx, move |_, _, cx| reveal(open.clone(), cx)))
+}
 
 pub(super) fn reveal(document: Document, cx: &mut Cx) {
     cx.spawn(async move |view, cx| {

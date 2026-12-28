@@ -47,8 +47,8 @@ impl MessageKind {
             Item::Thinking(thought) if thought.text.trim().is_empty() => return None,
             Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
             Item::Progress(_) => Self::Activity(Activity::Progress),
+            Item::BotDispatch(_) => return None,
             Item::Status(_)
-            | Item::BotDispatch(_)
             | Item::Notice(_)
             | Item::CallbackSilent
             | Item::Failure { .. }
@@ -122,17 +122,21 @@ impl Row {
     }
 }
 
-pub(crate) fn bot_rows(items: &[Item], owner: &str) -> Vec<Row> {
-    items
+pub(crate) fn bot_rows(items: &[Item]) -> (Vec<Row>, Vec<usize>) {
+    let mut dispatches = Vec::new();
+    let rows = items
         .iter()
         .enumerate()
         .filter_map(|(i, item)| {
+            if matches!(item, Item::BotDispatch(_)) {
+                dispatches.push(i);
+                return None;
+            }
             let kind = MessageKind::classify(item, items[..i].last())?;
             if matches!(
                 kind,
                 MessageKind::Activity(_) | MessageKind::Callback { .. }
             ) || matches!(item, Item::CallbackSilent)
-                || matches!(item, Item::BotDispatch(link) if link.owner != owner)
             {
                 return None;
             }
@@ -142,7 +146,8 @@ pub(crate) fn bot_rows(items: &[Item], owner: &str) -> Vec<Row> {
                 kind,
             })
         })
-        .collect()
+        .collect();
+    (rows, dispatches)
 }
 
 // Standard mode folds only the middle of a closed activity block.

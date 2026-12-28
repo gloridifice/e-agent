@@ -1,3 +1,4 @@
+import { documents, statusFiles, type BotDocument, type BotFile } from 'desktop:bot-files'
 import train from '../../../../crates/e-desktop/assets/gallery/train.jpg'
 import {
   initial, localizedRows, session, update,
@@ -16,7 +17,6 @@ const routes: Route[] = [
 ]
 export const agentNames = { pi: 'Pi', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' }
 export type Attachment = { name: string; url: string; image: boolean }
-export type BotDocument = { name: string; text: string }
 export type Message = {
   user?: boolean
   text: string
@@ -33,6 +33,7 @@ export type Bot = {
   messages: Message[]
   memory: string[]
   files: Attachment[]
+  statusFiles?: BotFile[]
   target?: string
   replyAt?: number
 }
@@ -47,16 +48,6 @@ export type DemoAction = Action
   | { type: 'configure'; routes: Route[] }
   | { type: 'bot'; id: string; patch: Partial<Bot> }
   | { type: 'createBot'; cwd: string }
-
-const report = `### 桌面端测试进展
-
-会话搜索和图片预览已经通过验证，**流式渲染**还差一轮回归测试。
-
-| 功能 | 本次改动 | 验证结果 |
-| :--- | :--- | :--- |
-| 会话搜索 | 支持按标题和路径组合搜索 | 8 项通过 |
-| 图片预览 | 支持多图排版和原图缩放 | 6 张样图正常 |
-| 流式渲染 | 只重排发生变化的段落 | 待回归 |`
 
 function botSession(cwd: string, now: number) {
   return session({ id: `bot:${cwd}`, cwd, route: { backend: 'pi', model: { model: 'gpt-5.4', reasoning_effort: 'high' } } }, now)
@@ -73,29 +64,39 @@ export function start(): Demo {
   const e = botSession(sample('render').cwd, now)
   const doco = botSession(sample('docs').cwd, now)
   const run = { ...sample('render'), model: 'gpt-5.5', effort: 'high', worktree_count: 1 }
-  const chat = { ...emptyBot(), memory: ['测试报告用中文，先列结论，再列验证明细。', '流式渲染在独立工作树 ui/streaming 上验证。'] }
+  const chat = { ...emptyBot(), name: '花火 Bot', memory: ['测试报告用中文，先列结论，再列验证明细。', '流式渲染在独立工作树 ui/streaming 上验证。'] }
+  const statusSamples = [
+    ['layout', '窄窗口布局回归', 'codex', 'GPT-5.5', 'Working', '检查 1024 和 1280 两档窗口的布局。'],
+    ['export', '导出耗时分析', 'pi', 'DeepSeek V4', 'Working', '复测批量导出，对比 100 份与 500 份报告。'],
+    ['sign', 'Windows 安装包签名', 'pi', 'Opus 4.7', 'Blocked', '安装包和校验清单已就绪，等待审批。'],
+    ['linux', 'Linux 字体回退', 'pi', 'Gemini 3.1 Pro', 'Idle', '三种缩放比例下的字体回退检查正常。'],
+  ] as const
+  const statusRows = statusSamples.map(([id, , agent, model, status]) => session({
+    id: `status-${id}`, cwd: e.cwd, status,
+    route: { backend: agent, model: { model, reasoning_effort: 'high' } },
+  }, now))
+  const statusJobs: Record<string, Job> = Object.fromEntries(statusSamples.map(([id, title, , , , text]) => [
+    `status-${id}`, { owner: e.id, title, branch: 'main', items: [{ User: title }, { Answer: text }] },
+  ]))
   chat.messages = [
     { user: true, text: '桌面端进展如何？发我测试报告和样图。' },
     {
       text: '### 桌面端测试进展\n\n会话搜索和图片预览已通过，**流式渲染**待回归。\n\n![列车样图](train.jpg)',
       time: '14:32',
       images: new Map([['train.jpg', train]]),
-      documents: [
-        { name: '桌面端测试报告.md', text: report },
-        { name: '流式渲染回归清单.md', text: '### 流式渲染回归清单\n\n- 连续追加消息\n- 调整窗口宽度\n- 检查长段落换行' },
-      ],
+      documents,
     },
     { user: true, text: '给流式渲染单开一个会话跑回归，结束后告诉我。' },
     { text: '已交给 **Codex**。它会在 `ui/streaming` 工作树里跑测试，不影响你当前的分支。', time: '14:33', session: run.id },
   ]
   return {
     desk: {
-      rows: [e, run, sample('search'), sample('demo-gallery'), sample('scroll'), sample('demo-tools'),
+      rows: [e, run, ...statusRows, sample('search'), sample('demo-gallery'), sample('scroll'), sample('demo-tools'),
         doco, sample('docs'), sample('link'), sample('theme')],
       tabs: [e.id, run.id, 'search'], active: e.id,
     },
     bots: {
-      [e.id]: chat,
+      [e.id]: { ...chat, statusFiles },
       [doco.id]: {
         ...emptyBot(), appearance: { shape: '四叶', color: colors.成功 },
         messages: [
@@ -105,6 +106,7 @@ export function start(): Demo {
       },
     },
     jobs: {
+      ...statusJobs,
       [run.id]: {
         owner: e.id, title: '流式渲染回归测试', branch: 'ui/streaming', finishAt: now + 90000,
         items: [

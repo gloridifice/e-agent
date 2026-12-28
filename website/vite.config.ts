@@ -5,6 +5,7 @@ import { parse } from 'smol-toml'
 import { defineConfig } from 'vite'
 import { renderMermaidSVG } from 'beautiful-mermaid'
 import type { Fixture } from './replica/src/simulation'
+import { botFiles } from './replica/bot-files'
 
 const desktop = resolve(import.meta.dirname, '../crates/e-desktop')
 const assets = resolve(import.meta.dirname, '../crates/e-native-ui/assets')
@@ -48,6 +49,7 @@ export default defineConfig({
   server: { fs: { allow: [import.meta.dirname, assets, gallery, ...fixtures, logo] } },
   plugins: [
     react(),
+    botFiles,
     {
       name: 'desktop-resources',
       resolveId(id) {
