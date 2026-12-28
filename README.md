@@ -43,19 +43,27 @@ The desktop app uses GPUI instead of an embedded browser to stay responsive and 
 
 ## Quick Start
 
-> Package manager support is in development.
-
 ### Desktop
 
 ![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
 
 Download the installer or portable ZIP for **Windows x64**, or the DMG for **macOS (Apple Silicon)**, from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Open e, add a project folder, and select an agent.
 
+On Apple Silicon (macOS 14+), you can also use `brew install --cask gloridifice/tap/e-agent`. The [WinGet submission](https://github.com/microsoft/winget-pkgs/pull/519371) is under review.
+
 ### TUI
 
-The desktop app includes the TUI and local service. No separate installation is needed.
+The desktop app includes the TUI and local service. For terminal commands on `PATH`, choose one installation method:
 
-For a terminal-only installation, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
+| Manager | Install |
+|---|---|
+| Scoop (Windows x64) | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` then `scoop install gloridifice/e-agent-tui` |
+| Homebrew (Apple Silicon macOS 14+, Linux x64) | `brew install gloridifice/tap/e-agent-tui` |
+| mise (all three platforms) | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+
+To match a specific Desktop release with mise, append the version inside the quotes, for example `…]@0.5.0`.
+
+To install manually, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
 
 Run `e` in your project directory. Use `e --help` for launch options or `/help` in the TUI for keyboard shortcuts.
 
@@ -79,6 +87,8 @@ If you’d like us to support another agent, feel free to open an issue.
 A local cutoff limits the context sent on the next turn without deleting history. See [Agent compatibility](doco/specs/agent-admission.md) for qualification criteria.
 
 ### Update
+
+If you used a package manager, close both clients, stop `e-server` and upgrade through that manager. Keep separate Desktop and TUI installations on the same release.
 
 For a manual update, download the latest version from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Close both clients and stop `e-server`. Rerun the installer or replace the entire app or portable package. For a terminal-only installation, replace `e` and `e-server` together from the same archive.
 

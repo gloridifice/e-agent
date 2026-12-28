@@ -43,19 +43,27 @@ Windows Release 版 · 2400 × 1600 px · 200% 缩放
 
 ## 快速开始
 
-> 包管理器支持正在开发中
-
 ### 桌面端
 
 ![桌面端会话展示公式、Rust 代码和 Mermaid 流程图，右侧工具预览显示文件改动](desktop.webp)
 
 从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载 **Windows x64** 安装程序或便携版 ZIP，或下载 **macOS（Apple Silicon）** 的 DMG。打开 e，添加项目目录，选择智能体。
 
+在 Apple Silicon（macOS 14 及以上）上，也可以运行 `brew install --cask gloridifice/tap/e-agent`。[WinGet 收录申请](https://github.com/microsoft/winget-pkgs/pull/519371)正在审核中。
+
 ### 终端界面（TUI）
 
-桌面端自带 TUI 和本地服务，无需另行安装。
+桌面端自带 TUI 和本地服务。如需在 `PATH` 中使用终端命令，请选择一种安装方式：
 
-如果只需要终端版，请从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载适用于 Windows x64、Linux x64 或 macOS（Apple Silicon）的 `TUIONLY_` 压缩包。对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
+| 包管理器 | 安装命令 |
+|---|---|
+| Scoop（Windows x64） | 先运行 `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket`，再运行 `scoop install gloridifice/e-agent-tui` |
+| Homebrew（Apple Silicon macOS 14 及以上、Linux x64） | `brew install gloridifice/tap/e-agent-tui` |
+| mise（以上三个平台） | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+
+如果要让 mise 安装与桌面端相同的版本，请在引号内的 `]` 后追加版本号，例如 `@0.5.0`。
+
+如需手动安装，请从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载适用于 Windows x64、Linux x64 或 macOS（Apple Silicon）的 `TUIONLY_` 压缩包。对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
 
 在项目目录中运行 `e`。使用 `e --help` 查看启动选项，或在 TUI 中输入 `/help` 查看快捷键。
 
@@ -79,6 +87,8 @@ Windows Release 版 · 2400 × 1600 px · 200% 缩放
 本地截断限制下一轮发送的上下文，不删除聊天记录。验证标准见[智能体兼容性](../doco/specs/agent-admission.md)。
 
 ### 更新
+
+通过包管理器安装的用户，请先关闭两个客户端并停止 `e-server`，再用原包管理器更新。如果分别安装了桌面端和终端版，请保持版本一致。
 
 手动更新时，请从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载最新版。关闭两个客户端并停止 `e-server`，然后重新运行安装程序，或整体替换应用或便携包。如果只安装了终端版，请用同一压缩包中的 `e` 和 `e-server` 同时替换旧版。
 

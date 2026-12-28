@@ -43,19 +43,27 @@ Windows リリースビルド · 2400 × 1600 px · 表示倍率 200%
 
 ## クイックスタート
 
-> パッケージマネージャーへの対応は現在開発中です。
-
 ### デスクトップ版
 
 ![数式、Rust コード、Mermaid フローチャートを含む会話と、右側のツールプレビューに表示されたファイルの差分](desktop.webp)
 
 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) から、**Windows x64** 用のインストーラーまたはポータブル版 ZIP、あるいは **macOS（Apple Silicon）** 用の DMG をダウンロードします。e を開き、プロジェクトフォルダーを追加してエージェントを選択します。
 
+Apple Silicon（macOS 14 以降）では `brew install --cask gloridifice/tap/e-agent` でもインストールできます。[WinGet への登録申請](https://github.com/microsoft/winget-pkgs/pull/519371)は審査中です。
+
 ### TUI
 
-デスクトップ版には TUI とローカルサービスが付属しているため、別途インストールする必要はありません。
+デスクトップ版には TUI とローカルサービスが付属しています。端末から `PATH` 経由でコマンドを使うには、次のいずれかの方法を選びます。
 
-ターミナル版のみを使う場合は、[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows x64、Linux x64、macOS（Apple Silicon）用の `TUIONLY_` アーカイブをダウンロードします。`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
+| パッケージマネージャー | インストール方法 |
+|---|---|
+| Scoop（Windows x64） | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` の後に `scoop install gloridifice/e-agent-tui` |
+| Homebrew（Apple Silicon の macOS 14 以降、Linux x64） | `brew install gloridifice/tap/e-agent-tui` |
+| mise（上記の 3 環境） | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+
+mise でデスクトップ版と同じバージョンを指定するには、引用符内の `]` の直後に `@0.5.0` のようにバージョン番号を追加します。
+
+手動でインストールするには、[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows x64、Linux x64、macOS（Apple Silicon）用の `TUIONLY_` アーカイブをダウンロードします。`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
 
 プロジェクトディレクトリで `e` を実行します。起動オプションは `e --help`、キーボードショートカットは TUI 内の `/help` で確認できます。
 
@@ -79,6 +87,8 @@ Windows リリースビルド · 2400 × 1600 px · 表示倍率 200%
 ローカルでの切り詰めは次のターンに送るコンテキストを制限します。会話履歴は削除しません。検証基準は[エージェントの互換性](../doco/specs/agent-admission.md)を参照してください。
 
 ### 更新
+
+パッケージマネージャーでインストールした場合は、両クライアントを閉じて `e-server` を停止し、同じマネージャーで更新します。デスクトップ版とターミナル版を別々にインストールした場合は、バージョンを揃えてください。
 
 手動で更新するには、[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から最新版をダウンロードします。両クライアントを閉じて `e-server` を停止し、インストーラーを再実行するか、アプリまたはポータブル版を丸ごと入れ替えます。ターミナル版のみの場合は、同じアーカイブ内の `e` と `e-server` をセットで入れ替えます。
 

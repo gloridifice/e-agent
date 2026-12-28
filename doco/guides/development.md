@@ -286,9 +286,27 @@ git push origin v0.1.0
 
 Use the actual workspace version and a new tag; do not move an existing release tag. Downloaded executables still require the appropriate native runtime and setup described above.
 
+### Stable package channels
+
+The package managers use the same [stable downloads](https://github.com/gloridifice/e-agent/releases/latest) as manual installations. No additional build or server package is needed. Use one terminal package manager per machine; close both clients and stop the service before upgrading. Keep separately installed clients on the same release.
+
+| Channel | Installation | Contents |
+| --- | --- | --- |
+| [Scoop bucket](https://github.com/gloridifice/scoop-bucket) | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` then `scoop install gloridifice/e-agent-tui` | Windows x64 terminal pair |
+| [Homebrew tap](https://github.com/gloridifice/homebrew-tap) | `brew tap gloridifice/tap` then `brew install gloridifice/tap/e-agent-tui` | Apple Silicon macOS 14+ or Linux x86-64 (glibc) terminal pair |
+| Homebrew Cask | `brew install --cask gloridifice/tap/e-agent` | Apple Silicon macOS 14+ app including both commands, without linking them onto `PATH` |
+| [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html) | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]@0.5.0'` | Terminal pair on the three supported targets. Substitute the desired stable version without `v`; automatic version discovery can lag. |
+| [WinGet submission](https://github.com/microsoft/winget-pkgs/pull/519371) | After acceptance and indexing: `winget install --id Gloridifice.EAgent -e` | Windows x64 per-user Setup with the existing updater and optional `PATH` integration |
+
+The bucket and tap each run **Refresh stable packages** every six hours using only their own repository token. Verify the new versions before announcing availability. To retry or refresh immediately, run `gh workflow run refresh.yml -R gloridifice/scoop-bucket` or `gh workflow run refresh.yml -R gloridifice/homebrew-tap`. Check that schedules remain enabled after long periods of repository inactivity. The job checks GitHub asset digests against `SHA256SUMS`, refuses downgrades and changed digests at the same version, and commits only changed manifests. Run `install.yml` in either repository to exercise a clean installation and removal.
+
+The [channel scripts](../../tools/distribution/channels/) are deployed as reviewed snapshots, not fetched and executed at refresh time. When changing them, copy `stable.py` to `.github/stable.py`, `scoop.py` or `homebrew.py` to `.github/update.py`, and `refresh.yml` to `.github/workflows/refresh.yml` in the corresponding checkout. Run `python -B .github/update.py` from its root, review the diff and push it to `main`.
+
+[Package channels](../../.github/workflows/package-channels.yml) runs independently after a successful stable release or manually for the current Latest tag. It tests mise and uploads validated WinGet manifests. To submit automatically, configure `WINGET_TOKEN` for the publisher fork and upstream PR creation only. Without it, run `python tools/distribution/channels/winget.py --tag v0.5.0` on Windows with WinGet and `gh` signed in, substituting the current tag. Inspect `target/winget/` and check for other submissions, then repeat with `--submit` to open a PR from `gloridifice/winget-pkgs`. Only the contributor can accept a requested CLA. Upstream validation and indexing are separate from GitHub publication.
+
 ### Development changelog
 
-GitHub Actions only runs the tag-triggered release workflow. Generate development changelogs locally with [`cliff.toml`](../../cliff.toml), the same configuration used for release notes. Changes are grouped by Conventional Commit type, with scopes, commit links, and breaking-change markers. Non-conventional messages are retained under `Other`; ordinary merge commits and release-version commits are omitted. Generation uses local Git history and release tags reachable from the checked-out commit, without remote API enrichment or external command execution.
+Generate development changelogs locally with [`cliff.toml`](../../cliff.toml), the same configuration used for release notes. Changes are grouped by Conventional Commit type, with scopes, commit links, and breaking-change markers. Non-conventional messages are retained under `Other`; ordinary merge commits and release-version commits are omitted. Generation uses local Git history and release tags reachable from the checked-out commit, without remote API enrichment or external command execution.
 
 Install the git-cliff version pinned in the release workflow and run from a checkout with complete history and tags:
 

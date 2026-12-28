@@ -43,19 +43,27 @@ L’application de bureau utilise GPUI plutôt qu’un navigateur intégré pour
 
 ## Démarrage rapide
 
-> La prise en charge des gestionnaires de paquets est en cours de développement.
-
 ### Application de bureau
 
 ![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
 
 Depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases), téléchargez le programme d’installation ou le ZIP portable pour **Windows x64**, ou le DMG pour **macOS (Apple Silicon)**. Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
 
+Sur Apple Silicon (macOS 14 ou version ultérieure), vous pouvez aussi utiliser `brew install --cask gloridifice/tap/e-agent`. La [demande d’ajout à WinGet](https://github.com/microsoft/winget-pkgs/pull/519371) est en cours d’examen.
+
 ### TUI
 
-L’application de bureau inclut la TUI et le service local. Vous n’avez pas à les installer séparément.
+L’application de bureau inclut la TUI et le service local. Pour ajouter les commandes au `PATH`, choisissez une seule méthode d’installation :
 
-Pour installer uniquement la version terminal, téléchargez l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
+| Gestionnaire | Installation |
+|---|---|
+| Scoop (Windows x64) | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` puis `scoop install gloridifice/e-agent-tui` |
+| Homebrew (macOS 14 ou ultérieur sur Apple Silicon, Linux x64) | `brew install gloridifice/tap/e-agent-tui` |
+| mise (les trois plateformes) | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+
+Pour installer la même version que l’application de bureau avec mise, ajoutez le numéro de version après `]`, avant le guillemet final, par exemple `@0.5.0`.
+
+Pour une installation manuelle, téléchargez l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
 
 Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de lancement ou `/help` dans la TUI pour les raccourcis clavier.
 
@@ -79,6 +87,8 @@ Si vous souhaitez qu’un autre agent soit pris en charge, n’hésitez pas à o
 La troncature locale limite le contexte envoyé au tour suivant sans effacer l’historique. Voir les [critères de compatibilité des agents](../doco/specs/agent-admission.md).
 
 ### Mise à jour
+
+Si vous avez utilisé un gestionnaire de paquets, fermez les deux clients et arrêtez `e-server` avant de mettre à jour les paquets avec ce même gestionnaire. Si vous avez installé séparément les versions de bureau et de terminal, gardez-les à la même version.
 
 Pour une mise à jour manuelle, téléchargez la dernière version depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation ou remplacez l’application ou le paquet portable en entier. Si vous utilisez uniquement la version terminal, remplacez `e` et `e-server` ensemble à partir de la même archive.
 
