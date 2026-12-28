@@ -22,6 +22,7 @@ impl Mobile {
     }
 
     pub(super) fn device_list(&self, sidebar: bool, cx: &mut Context<Self>) -> Div {
+        let c = theme::colors(cx);
         let actions = row()
             .w_full()
             .max_w(px(560.))
@@ -72,10 +73,15 @@ impl Mobile {
                     .w_full()
                     .items_center()
                     .overflow_y_scroll()
+                    .track_scroll(&self.device_scroll)
                     .min_h_0()
                     .pt(px(8.))
                     .pb(px(if sidebar { 20. } else { 10. }))
                     .child(hosts),
+            )
+            .child(
+                ScrollEdge::new(if sidebar { c.panel } else { c.background })
+                    .tracked(&self.device_scroll),
             )
             .children(footer)
     }

@@ -467,13 +467,14 @@ fn chat(
     } else {
         head_inset.unwrap_or_default()
     };
+    let first_padding = head_inset.map_or(px(9.), |inset| inset - clearance);
     let frame = ChatFrame {
         composer,
         k,
         width: pane.width,
         height: pane.height,
         offset: pane.offset,
-        head_inset: head_inset.map(|inset| inset - clearance),
+        first_padding,
         deck,
         transcript,
         visible_heights: Default::default(),
@@ -624,7 +625,12 @@ fn chat(
             .track_scroll(&c.viewport.scroll)
             .child(w.with_element_namespace(("chat-row", k), |w| frame.render(c, None, w, cx)))
     };
-    column()
+    let edge = ScrollEdge::dock(cx).leading_space(first_padding);
+    let edge = match &c.viewport.list {
+        Some(list) => edge.virtual_list(list),
+        None => edge.tracked(&c.viewport.scroll),
+    };
+    let conversation = column()
         .id(("conversation", k))
         .relative()
         .size_full()
@@ -636,9 +642,10 @@ fn chat(
                 s.import_paths(k, paths.paths().to_vec(), w, cx);
             }
         }))
-        .children(workspace_trust(k, c, w, cx).map(|bar| bar.relative().left(pane.offset)))
-        .child(match head {
-            Some(head) => column()
+        .children(workspace_trust(k, c, w, cx).map(|bar| bar.relative().left(pane.offset)));
+    match head {
+        Some(head) => conversation.child(
+            column()
                 .relative()
                 .pt(clearance)
                 .flex_1()
@@ -647,6 +654,7 @@ fn chat(
                 .items_center()
                 .overflow_hidden()
                 .child(viewport)
+                .child(edge)
                 .child(
                     column()
                         .absolute()
@@ -655,11 +663,11 @@ fn chat(
                         .w_full()
                         .items_center()
                         .child(head),
-                )
-                .into_any_element(),
-            None => viewport.into_any_element(),
-        })
-        .children(button)
+                ),
+        ),
+        None => conversation.child(viewport).child(edge),
+    }
+    .children(button)
 }
 
 fn approval_overlay(
@@ -1002,7 +1010,7 @@ struct ChatFrame {
     width: f32,
     height: f32,
     offset: Pixels,
-    head_inset: Option<Pixels>,
+    first_padding: Pixels,
     deck: Deck,
     visible_heights: std::cell::RefCell<Vec<(usize, f32)>>,
     top: Option<Pixels>,
@@ -1098,7 +1106,7 @@ impl ChatFrame {
             .when(row_index.is_none(), |s| s.min_h_full())
             .flex_shrink_0()
             .px(px(inset))
-            .when(first, |s| s.pt(self.head_inset.unwrap_or(px(9.))))
+            .when(first, |s| s.pt(self.first_padding))
             .when(footer, |s| {
                 s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
             })

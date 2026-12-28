@@ -197,7 +197,11 @@ impl Mobile {
                 )
             })
             .children(self.transcript(chat, w, cx));
-        let page = column().flex_1().min_h_0().child(list);
+        let page = column()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(ScrollEdge::new(c.panel).tracked(&r.scroll));
         let mut dock = column()
             .id("chat-dock")
             .flex_none()

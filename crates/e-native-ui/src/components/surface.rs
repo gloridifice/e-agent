@@ -82,9 +82,11 @@ pub fn collapsible_panel(
     panel_surface(CollapsiblePanel::new(id).title(title), cx)
 }
 
+pub(super) const INSET_STROKE: Pixels = px(2.);
+
 pub(super) fn inset(ink: Rgba) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), ink.into())
-        .spread_radius(px(2.))
+        .spread_radius(INSET_STROKE)
         .inset()
 }
 
