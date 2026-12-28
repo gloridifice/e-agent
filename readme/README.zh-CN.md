@@ -43,6 +43,8 @@ Windows Release 版 · 2400 × 1600 px · 200% 缩放
 
 ## 快速开始
 
+> 包管理器支持正在开发中
+
 ### 桌面端
 
 ![桌面端会话展示公式、Rust 代码和 Mermaid 流程图，右侧工具预览显示文件改动](desktop.webp)
@@ -53,13 +55,7 @@ Windows Release 版 · 2400 × 1600 px · 200% 缩放
 
 桌面端自带 TUI 和本地服务，无需另行安装。
 
-如果只需要终端版，可以通过 [Cargo](https://crates.io/crates/e-agent) 安装：
-
-```bash
-cargo install e-agent --locked
-```
-
-也可以从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载适用于 Windows x64、Linux x64 或 macOS（Apple Silicon）的 `TUIONLY_` 压缩包。对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
+如果只需要终端版，请从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载适用于 Windows x64、Linux x64 或 macOS（Apple Silicon）的 `TUIONLY_` 压缩包。对照 `SHA256SUMS` 校验后，将 `e` 和 `e-server` 解压到 `PATH` 中的同一目录。
 
 在项目目录中运行 `e`。使用 `e --help` 查看启动选项，或在 TUI 中输入 `/help` 查看快捷键。
 
@@ -84,7 +80,7 @@ cargo install e-agent --locked
 
 ### 更新
 
-关闭两个客户端并停止 `e-server`。根据安装方式，重新运行安装程序、替换整个便携包、同时替换同一版本的两个命令行程序，或重新运行 Cargo 安装命令。如果 Cargo 将 `e-server` 列为独立安装的包，请先卸载该包。
+手动更新时，请从 [GitHub Releases](https://github.com/gloridifice/e-agent/releases) 下载最新版。关闭两个客户端并停止 `e-server`，然后重新运行安装程序，或整体替换应用或便携包。如果只安装了终端版，请用同一压缩包中的 `e` 和 `e-server` 同时替换旧版。
 
 ## 功能
 

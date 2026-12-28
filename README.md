@@ -43,6 +43,8 @@ The desktop app uses GPUI instead of an embedded browser to stay responsive and 
 
 ## Quick Start
 
+> Package manager support is in development.
+
 ### Desktop
 
 ![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
@@ -53,13 +55,7 @@ Download the installer or portable ZIP for **Windows x64**, or the DMG for **mac
 
 The desktop app includes the TUI and local service. No separate installation is needed.
 
-For a terminal-only installation, use [Cargo](https://crates.io/crates/e-agent):
-
-```bash
-cargo install e-agent --locked
-```
-
-Alternatively, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
+For a terminal-only installation, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
 
 Run `e` in your project directory. Use `e --help` for launch options or `/help` in the TUI for keyboard shortcuts.
 
@@ -84,7 +80,7 @@ A local cutoff limits the context sent on the next turn without deleting history
 
 ### Update
 
-Close both clients and stop `e-server`. Rerun the installer, replace the portable package or both CLI binaries from the same release, or repeat the Cargo install command. If Cargo lists `e-server` as a separate package, uninstall that package first.
+For a manual update, download the latest version from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Close both clients and stop `e-server`. Rerun the installer or replace the entire app or portable package. For a terminal-only installation, replace `e` and `e-server` together from the same archive.
 
 ## Features
 

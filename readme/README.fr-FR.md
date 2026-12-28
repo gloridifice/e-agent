@@ -43,6 +43,8 @@ L’application de bureau utilise GPUI plutôt qu’un navigateur intégré pour
 
 ## Démarrage rapide
 
+> La prise en charge des gestionnaires de paquets est en cours de développement.
+
 ### Application de bureau
 
 ![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
@@ -53,13 +55,7 @@ Depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases), tél�
 
 L’application de bureau inclut la TUI et le service local. Vous n’avez pas à les installer séparément.
 
-Pour installer uniquement la version terminal, utilisez [Cargo](https://crates.io/crates/e-agent) :
-
-```bash
-cargo install e-agent --locked
-```
-
-Vous pouvez aussi télécharger l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
+Pour installer uniquement la version terminal, téléchargez l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
 
 Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de lancement ou `/help` dans la TUI pour les raccourcis clavier.
 
@@ -84,7 +80,7 @@ La troncature locale limite le contexte envoyé au tour suivant sans effacer l�
 
 ### Mise à jour
 
-Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation, remplacez le paquet portable ou les deux exécutables CLI d’une même version, ou répétez la commande Cargo. Si Cargo répertorie `e-server` comme paquet distinct, désinstallez d’abord ce paquet.
+Pour une mise à jour manuelle, téléchargez la dernière version depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation ou remplacez l’application ou le paquet portable en entier. Si vous utilisez uniquement la version terminal, remplacez `e` et `e-server` ensemble à partir de la même archive.
 
 ## Fonctionnalités
 

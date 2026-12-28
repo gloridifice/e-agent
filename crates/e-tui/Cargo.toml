@@ -8,10 +8,6 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Kernel-neutral terminal frontend for interactive agent sessions"
-readme = "README.md"
-keywords = ["terminal", "tui", "agent", "ratatui"]
-categories = ["command-line-interface", "development-tools"]
-include = ["src/**", "assets/**", "locales/**", "README.md", "LICENSE.md"]
 
 [features]
 default = ["gpu-syntax"]

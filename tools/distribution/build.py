@@ -148,8 +148,10 @@ def key_fingerprint(encoded):
 
 def target_directory(build):
     meta = json.loads(output('cargo', 'metadata', '--locked', '--format-version', '1', '--no-deps'))
-    versions = {pkg['version'] for pkg in meta['packages'] if pkg['id'] in meta['workspace_members']}
-    require(versions == {build.version}, 'Expected one workspace version')
+    members = [pkg for pkg in meta['packages'] if pkg['id'] in meta['workspace_members']]
+    require({pkg['version'] for pkg in members} == {build.version}, 'Expected one workspace version')
+    for pkg in members:
+        require(pkg['publish'] == [], f"{pkg['name']} must disable Cargo publishing (publish = false)")
     return Path(meta['target_directory']) / 'packages'
 
 

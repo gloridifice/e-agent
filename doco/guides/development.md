@@ -23,9 +23,9 @@ Initialize the pinned desktop dependency before resolving workspace packages, in
 git submodule update --init --recursive
 ```
 
-## Install with Cargo
+## Install from source
 
-To install or upgrade `e` and `e-server` together, run `cargo dev` from the repository root. It is an alias for `cargo install --path crates/e-agent --locked`. Registry installs select older published versions, not the current workspace.
+Run `cargo dev` from the repository root to install or upgrade `e` and `e-server` together from the current checkout. It is an alias for `cargo install --path crates/e-agent --locked`.
 
 Before upgrading, let active work finish, close `e` and Desktop, and stop any running `e-server`. If `cargo install --list` shows `e-server` as a separately installed package, run `cargo uninstall e-server` first to avoid a binary name conflict.
 
@@ -247,7 +247,7 @@ Commit the root workspace `Cargo.lock`. The legacy vendoring script (`tools/vend
 
 ## Release
 
-Release binaries from a clean checkout. Workspace packages share a version and are not published to crates.io. Keep new internal crates non-publishable and use workspace path dependencies. This policy does not change the source of third-party dependencies. Verify [installation and release assets](testing.md#release-assets-and-package-archives) before tagging.
+Release binaries from a clean checkout. The release check requires all workspace packages to share a version and disable Cargo publishing. Set `publish.workspace = true` in new packages to inherit `publish = false` from the workspace, and use path dependencies for internal crates. Verify [installation and release assets](testing.md#release-assets-and-package-archives) before tagging.
 
 ### GitHub binary releases
 
@@ -284,7 +284,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Use the actual workspace version and a new tag; do not move an existing release tag. The GitHub workflow does not publish crates to crates.io. Downloaded executables still require the appropriate native runtime and setup described above.
+Use the actual workspace version and a new tag; do not move an existing release tag. Downloaded executables still require the appropriate native runtime and setup described above.
 
 ### Development changelog
 

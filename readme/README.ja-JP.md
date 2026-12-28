@@ -43,6 +43,8 @@ Windows リリースビルド · 2400 × 1600 px · 表示倍率 200%
 
 ## クイックスタート
 
+> パッケージマネージャーへの対応は現在開発中です。
+
 ### デスクトップ版
 
 ![数式、Rust コード、Mermaid フローチャートを含む会話と、右側のツールプレビューに表示されたファイルの差分](desktop.webp)
@@ -53,13 +55,7 @@ Windows リリースビルド · 2400 × 1600 px · 表示倍率 200%
 
 デスクトップ版には TUI とローカルサービスが付属しているため、別途インストールする必要はありません。
 
-ターミナル版のみを使う場合は、[Cargo](https://crates.io/crates/e-agent) でインストールできます。
-
-```bash
-cargo install e-agent --locked
-```
-
-または [GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows x64、Linux x64、macOS（Apple Silicon）用の `TUIONLY_` アーカイブを選びます。`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
+ターミナル版のみを使う場合は、[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から Windows x64、Linux x64、macOS（Apple Silicon）用の `TUIONLY_` アーカイブをダウンロードします。`SHA256SUMS` で検証してから、`e` と `e-server` を `PATH` の通った同じディレクトリに展開します。
 
 プロジェクトディレクトリで `e` を実行します。起動オプションは `e --help`、キーボードショートカットは TUI 内の `/help` で確認できます。
 
@@ -84,7 +80,7 @@ cargo install e-agent --locked
 
 ### 更新
 
-両クライアントを閉じて `e-server` を停止します。インストーラーの再実行、ポータブル版の入れ替え、同じリリースの CLI バイナリ 2 本の入れ替え、または Cargo インストールコマンドの再実行で更新できます。Cargo で `e-server` を別パッケージとしてインストールしている場合は先に削除してください。
+手動で更新するには、[GitHub Releases](https://github.com/gloridifice/e-agent/releases) から最新版をダウンロードします。両クライアントを閉じて `e-server` を停止し、インストーラーを再実行するか、アプリまたはポータブル版を丸ごと入れ替えます。ターミナル版のみの場合は、同じアーカイブ内の `e` と `e-server` をセットで入れ替えます。
 
 ## 機能
 

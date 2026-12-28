@@ -56,15 +56,3 @@ e-tui = { path = "crates/e-tui", default-features = false }
 e-native-ui = { path = "crates/e-native-ui" }
 yummy-gpui = { path = "vendor/yummy-gpui" }
 tracy-client = { version = "0.18", default-features = false, features = ["enable", "manual-lifetime", "ondemand"] }
-
-[workspace.metadata.release]
-allow-branch = ["master"]
-shared-version = true
-dependent-version = "upgrade"
-consolidate-commits = true
-pre-release-commit-message = "chore(release): v{{version}}"
-tag = true
-tag-name = "v{{version}}"
-tag-message = "Release v{{version}}"
-publish = false
-push = true

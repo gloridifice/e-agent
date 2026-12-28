@@ -42,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -I tools/package.py preview-tag
-      - name: Check tag and package versions
+      - name: Check tag, package versions and Cargo publication policy
         if: ${{ !inputs.preview && github.ref_type == 'tag' }}
         env:
           RELEASE_TAG: ${{ github.ref_name }}
