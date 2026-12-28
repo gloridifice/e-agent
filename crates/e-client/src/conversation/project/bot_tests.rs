@@ -19,6 +19,80 @@ fn record(fact: TimelineFact) -> TimelineRecord {
     }
 }
 
+#[tokio::test]
+async fn workspace_bot_unread_only_yields_new_saved_final_replies() {
+    use TimelineFact::*;
+    let mut t = Transcript::new(OWNER, "actor", None);
+    t.enable_inline_steering();
+    t.history(
+        vec![HistoryEntry {
+            sequence: 1,
+            fact: HistoryFact::Assistant {
+                text: "Old history".into(),
+                completed_unix_ms: None,
+                interrupted: false,
+            },
+        }],
+        true,
+    );
+    let reply = |sequence, text: &str| AssistantMessage {
+        saved_sequence: sequence,
+        text: text.into(),
+        reasoning: String::new(),
+        turn: None,
+        step: None,
+        content: vec![],
+        usage: None,
+    };
+    let chunk = || AssistantChunk {
+        text: "Streamed ".into(),
+        reasoning: String::new(),
+        turn: None,
+        step: None,
+        usage: None,
+    };
+    for (facts, end_reason, expected) in [
+        (vec![], "stop", None),
+        (vec![chunk()], "stop", None),
+        (vec![reply(None, "No saved record")], "stop", None),
+        (vec![reply(Some(2), "  ")], "stop", None),
+        (vec![reply(Some(3), "I’ll use a tool")], "toolUse", None),
+        (vec![reply(Some(4), "Partial output")], "interrupted", None),
+        (vec![reply(Some(5), "Failed output")], "failed", None),
+        (
+            vec![chunk(), reply(Some(6), "Streamed reply")],
+            "stop",
+            Some(6),
+        ),
+        (vec![reply(Some(7), "Second reply")], "end_turn", Some(7)),
+    ] {
+        t.append_local(record(TurnStart)).await;
+        for fact in facts {
+            assert_eq!(t.append_local(record(fact)).await, None);
+        }
+        assert_eq!(t.append_local(record(end(end_reason))).await, expected);
+        assert_eq!(t.append_local(record(end(end_reason))).await, None);
+    }
+    t.callback_silence(None, Some(8));
+    assert_eq!(t.append_local(record(end("completed"))).await, None);
+    for (restoring, replaying, sequence) in [(true, false, 9), (false, true, 10)] {
+        t.restoring = restoring;
+        t.replaying = replaying;
+        t.append_local(record(TurnStart)).await;
+        assert_eq!(
+            t.append_local(record(reply(Some(sequence), "Restored reply")))
+                .await,
+            None
+        );
+        t.restoring = false;
+        t.replaying = false;
+        assert_eq!(t.append_local(record(end("completed"))).await, None);
+    }
+    t.append_local(record(TurnStart)).await;
+    t.append_local(record(reply(Some(11), "New reply"))).await;
+    assert_eq!(t.append_local(record(end("completed"))).await, Some(11));
+}
+
 async fn tool(t: &mut Transcript, root: &Path, n: u32, args: Value, result: Result<Value, &str>) {
     let id = n.to_string();
     let call = format!("{:032x}", n * 2);

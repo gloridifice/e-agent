@@ -98,8 +98,9 @@ impl Transcript {
     }
 
     /// Local Desktop delivery, including replay. Only inspect a successful result
-    /// when it can resolve a prior rejection. Never load Preview on the UI thread.
-    pub async fn append_local(&mut self, record: TimelineRecord) {
+    /// when it can resolve a prior rejection. Returns the saved sequence of a
+    /// live final Bot reply at successful turn end, independent of activity.
+    pub async fn append_local(&mut self, record: TimelineRecord) -> Option<u64> {
         let evidence = if self.inline.is_some()
             && let TimelineFact::ToolSnapshot { fact, snapshot } = &record.fact
             && let TimelineFact::ToolResult {
@@ -124,10 +125,11 @@ impl Transcript {
         if let Some(evidence) = evidence {
             let mut failures = std::mem::take(&mut self.failures);
             failures.observe(evidence);
-            self.append(record);
+            let completed = self.append_projected(record);
             self.failures = failures;
+            completed
         } else {
-            self.append(record);
+            self.append_projected(record)
         }
     }
 }

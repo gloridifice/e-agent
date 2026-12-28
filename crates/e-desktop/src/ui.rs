@@ -1963,17 +1963,18 @@ impl Render for Desktop {
             {
                 chat.panels.resize(rect.w);
                 // Clear before painting any sidebar or tab, even when it precedes the chat.
-                if chat.session.status == Status::Unread
-                    && w.is_window_active()
-                    && chat.remote.is_none()
-                    && !chat.panels_full()
-                    && self
-                        .bots
-                        .profiles
-                        .iter()
-                        .any(|p| p.id == chat.session.info.id)
-                {
-                    chat.session.status = Status::Idle;
+                if w.is_window_active() && chat.remote.is_none() && !chat.panels_full() {
+                    let id = &chat.session.info.id;
+                    if chat.transcript.index.view != 0
+                        && let Some(unread) = self.bot_unread.get_mut(id)
+                    {
+                        unread.count = 0;
+                    }
+                    if chat.session.status == Status::Unread
+                        && self.bots.profiles.iter().any(|p| &p.id == id)
+                    {
+                        chat.session.status = Status::Idle;
+                    }
                 }
                 if let Some(feedback) = &chat.composer.feedback {
                     if !feedback.active(Instant::now()) {

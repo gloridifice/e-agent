@@ -76,6 +76,11 @@ enum Cancellation {
     Turn(u64),
 }
 
+enum PendingAnswer {
+    Projected,
+    LiveBot(u64),
+}
+
 struct Row {
     key: RowKey,
     revision: u64,
@@ -120,7 +125,7 @@ pub struct Transcript {
     clipped: bool,
     turn: bool,
     cancellation: Option<Cancellation>,
-    pending_answer: bool,
+    pending_answer: Option<PendingAnswer>,
     thinking: Option<RowKey>,
     failures: Failures,
     pub result: crate::conversation::Status,
@@ -664,10 +669,11 @@ impl Transcript {
         }
     }
 
-    fn finish_step(&mut self, interrupted_at: Option<u64>) {
+    fn finish_step(&mut self, interrupted_at: Option<u64>) -> Option<u64> {
         self.finish_thought(Instant::now());
         let mut changed = self.response.available();
-        if std::mem::take(&mut self.pending_answer)
+        let mut completed = None;
+        if let Some(pending) = self.pending_answer.take()
             && !self.replaying
             && let Some(row) = self.rows.iter().rev().find(|row| {
                 !matches!(
@@ -681,10 +687,15 @@ impl Transcript {
                 )
             })
             && matches!(row.correlation, Id::Fixed)
-            && matches!(row.item, Item::Answer(_))
+            && let Item::Answer(answer) = &row.item
         {
             self.result = crate::conversation::Status::Unread;
             changed = true;
+            if let PendingAnswer::LiveBot(sequence) = pending
+                && answer.saved_sequence == Some(sequence)
+            {
+                completed = Some(sequence);
+            }
         }
         self.turn = false;
         for row in &mut self.rows {
@@ -716,6 +727,7 @@ impl Transcript {
         if changed {
             self.dirty();
         }
+        completed
     }
 
     pub fn rebind(&mut self, binding: Option<Binding>) {
@@ -1119,7 +1131,16 @@ impl Transcript {
         }
         if !thinking {
             let answered = done && !text.trim().is_empty();
-            self.pending_answer = answered && !self.restoring;
+            self.pending_answer = (answered && !self.restoring).then(|| {
+                if let Some(sequence) = saved_sequence
+                    && self.inline.is_some()
+                    && !self.replaying
+                {
+                    PendingAnswer::LiveBot(sequence)
+                } else {
+                    PendingAnswer::Projected
+                }
+            });
             if answered && (!self.restoring || self.inline.is_some()) {
                 self.failures = Failures::default();
             }
@@ -1320,6 +1341,10 @@ impl Transcript {
     }
 
     pub fn append(&mut self, record: TimelineRecord) {
+        self.append_projected(record);
+    }
+
+    fn append_projected(&mut self, record: TimelineRecord) -> Option<u64> {
         // Only a pure extension of an already published stream can skip materialization.
         let append = match &record.fact {
             TimelineFact::AssistantChunk {
@@ -1362,7 +1387,7 @@ impl Transcript {
             }
             _ => None,
         };
-        self.project(record.fact, record.sequence, record.time_ms);
+        let completed = self.project(record.fact, record.sequence, record.time_ms);
         if let Some(activity) = activity
             && let Some(index) = self.locate(&Id::Activity(activity.clone()))
             && let Item::Tool { detail, .. } = &mut self.rows[index].item
@@ -1373,6 +1398,7 @@ impl Transcript {
             });
         }
         self.pending_append = append;
+        completed
     }
 
     fn take_append(&mut self) -> Option<(usize, String)> {
@@ -1395,8 +1421,14 @@ impl Transcript {
         self.project(fact, None, None);
     }
 
-    fn project(&mut self, fact: TimelineFact, sequence: Option<u64>, time_ms: Option<u64>) {
+    fn project(
+        &mut self,
+        fact: TimelineFact,
+        sequence: Option<u64>,
+        time_ms: Option<u64>,
+    ) -> Option<u64> {
         use TimelineFact::*;
+        let mut completed = None;
         let tr = self.presentation.translate;
         match &fact {
             RunStarted | UserMessage { .. } => {
@@ -1500,7 +1532,7 @@ impl Transcript {
                 self.cancellation = None;
                 self.turn = true;
                 self.result = crate::conversation::Status::Idle;
-                self.pending_answer = false;
+                self.pending_answer = None;
             }
             TurnEnd {
                 reason,
@@ -1510,13 +1542,11 @@ impl Transcript {
                 use e_runtime::agent::TurnStop;
                 let stop = reason.as_deref().and_then(TurnStop::from_reason);
                 let interrupted = matches!(stop, Some(TurnStop::Cancelled | TurnStop::Interrupted));
-                self.finish_step(time_ms.filter(|_| interrupted));
+                let reply = self.finish_step(time_ms.filter(|_| interrupted));
+                let clean = error_message.is_none() && error_code.is_none();
                 // Pi ends a tool step before the model can answer in the next step.
-                if matches!(reason.as_deref(), Some("toolUse" | "tool-use"))
-                    && error_message.is_none()
-                    && error_code.is_none()
-                {
-                    return;
+                if matches!(reason.as_deref(), Some("toolUse" | "tool-use")) && clean {
+                    return None;
                 }
                 let failure = std::mem::take(&mut self.failures).outcome(tr);
                 let canceled = interrupted
@@ -1561,7 +1591,7 @@ impl Transcript {
                         crate::conversation::Status::Failed
                     };
                     if canceled && matches!(self.cancellation.take(), Some(Cancellation::Retry)) {
-                        return;
+                        return None;
                     }
                     if canceled {
                         self.cancellation = sequence.map(Cancellation::Turn);
@@ -1573,6 +1603,10 @@ impl Transcript {
                     };
                     self.push(sequence.map_or(Id::Fixed, Id::TurnEnd), item, false);
                     self.dirty();
+                } else if clean
+                    && matches!(reason.as_deref(), Some("stop" | "completed" | "end_turn"))
+                {
+                    completed = reply;
                 }
             }
             ToolPreparation {
@@ -1840,6 +1874,7 @@ impl Transcript {
         {
             self.finish_thought(Instant::now());
         }
+        completed
     }
 }
 

@@ -86,6 +86,21 @@ pub struct LanSharing {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub(crate) struct BotUnread {
+    through: u64,
+    pub count: u64,
+}
+
+impl BotUnread {
+    pub fn receive(&mut self, sequence: u64) {
+        if sequence > self.through {
+            self.through = sequence;
+            self.count = self.count.saturating_add(1);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub layout: Layout,
@@ -108,6 +123,8 @@ pub struct Saved {
     pub remote_visibility: Visibility,
     #[serde(default, skip_serializing_if = "Reminders::is_empty")]
     pub reminders: Reminders,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) bot_unread: HashMap<String, BotUnread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_sharing: Option<LanSharing>,
     pub projects: Vec<PathBuf>,

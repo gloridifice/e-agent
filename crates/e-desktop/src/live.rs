@@ -2377,7 +2377,10 @@ impl Client {
                     | TimelineFact::AutoCompactionFinished { error: None, .. } => self.usage = None,
                     _ => {}
                 }
-                self.transcript.append_local(record).await;
+                if let Some(sequence) = self.transcript.append_local(record).await {
+                    self.flush().await?;
+                    self.out.send(Event::BotReply(self.key, sequence)).await?;
+                }
             }
             AgentEvent::Catalog(CatalogEvent::Commands(commands)) => {
                 Arc::make_mut(&mut self.directory).commands = commands;

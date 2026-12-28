@@ -70,6 +70,98 @@ fn open_bot(cx: &mut TestAppContext) -> (OpenDesktop, Transcript) {
 }
 
 #[gpui::test]
+fn workspace_bot_unread_clears_only_in_a_visible_active_transcript(cx: &mut TestAppContext) {
+    let (app, _) = open_bot(cx);
+    let k = app.k;
+    let first = cx.update(|cx| app.view.read(cx).bot_profile(k).unwrap().clone());
+    let other = Profile {
+        id: "second-bot".into(),
+        root: first.root.join("other-workspace"),
+        name: "Scout".into(),
+        ..first.clone()
+    };
+    app.tx
+        .try_send(Event::Bots(
+            Request::List,
+            Ok(Snapshot {
+                profiles: vec![first, other.clone()],
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    let second = cx.update(|cx| app.view.read(cx).local_session(&other.id).unwrap());
+    let counts = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            ["test", "second-bot"].map(|id| s.bot_unread.get(id).map_or(0, |view| view.count))
+        })
+    };
+    assert!(
+        !cx.update_window(app.handle, |_, w, _| w.is_window_active())
+            .unwrap()
+    );
+    for event in [
+        Event::BotReply(k, 10),
+        Event::BotReply(k, 10),
+        Event::BotReply(k, 11),
+        Event::State(k, Status::Working),
+        Event::BotReply(second, 20),
+    ] {
+        app.tx.try_send(event).unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(counts(cx), [2, 1]);
+
+    // Activating the window reads only the displayed Bot, independently of its activity.
+    cx.update_window(app.handle, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(counts(cx), [0, 1]);
+    let full = |cx: &mut TestAppContext, value| {
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.chats.get_mut(&k).unwrap().panels.full = value;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    full(cx, true);
+    app.tx.try_send(Event::BotReply(k, 11)).unwrap();
+    app.tx.try_send(Event::BotReply(k, 12)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(counts(cx), [1, 1], "full Preview conceals the transcript");
+    full(cx, false);
+    assert_eq!(counts(cx), [0, 1]);
+    app.tx.try_send(Event::BotReply(k, 13)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(counts(cx), [0, 1]);
+
+    cx.update_window(app.handle, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.activate(second, None, w, cx);
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        counts(cx),
+        [0, 1],
+        "selecting a loading tab does not read it"
+    );
+    let mut history = Transcript::new(&other.id, "actor-two", None);
+    history.append(reply(1, "Loaded transcript"));
+    app.tx
+        .try_send(Event::Transcript(second, history.publish(true)))
+        .unwrap();
+    app.tx.try_send(Event::BotReply(k, 14)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(counts(cx), [1, 0]);
+}
+
+#[gpui::test]
 fn workspace_bot_steering_waits_for_its_own_echo(cx: &mut TestAppContext) {
     let (app, mut t) = open_bot(cx);
     let k = app.k;

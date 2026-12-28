@@ -433,6 +433,7 @@ pub enum Event {
     ModelProgress(Key, Option<e_runtime::agent::progress::Progress>),
     Route(Key, Route),
     State(Key, Status),
+    BotReply(Key, u64),
     Recovery(
         Key,
         e_runtime::shared_session::RecoveryState,

@@ -119,6 +119,35 @@ fn dots(key: Key, w: &mut Window, cx: &App) -> Div {
     }))
 }
 
+fn unread_badge(count: u64, cx: &App) -> Option<Div> {
+    if count == 0 {
+        return None;
+    }
+    let colors = e_native_ui::theme::palette(e_native_ui::theme::Preset::Ferra, cx);
+    let label = if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    };
+    Some(
+        row()
+            .absolute()
+            .top(px(-6.))
+            .right(px(2.))
+            .h(px(14.))
+            .min_w(px(14.))
+            .px(px(3.))
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(colors.link_hover))
+            .text_color(rgb(colors.panel))
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label),
+    )
+}
+
 struct AssignmentActivity {
     working: usize,
     alert: Option<Status>,
@@ -257,6 +286,10 @@ impl Desktop {
         let assignments = self.assignment_activity(profile);
         let activity = self.bot_activity(key, &assignments);
         let icon = avatar(profile, activity.mood, 20., w, cx);
+        let unread = self
+            .bot_unread
+            .get(&profile.id)
+            .map_or(0, |view| view.count);
         let label = activity.label.clone();
         let badge = self
             .bot_badge(key, activity, assignments.working, w, cx)
@@ -265,16 +298,23 @@ impl Desktop {
         let line = row_view
             .pl(px(7.))
             .pr(px(10.))
-            .gap(px(7.))
             .cursor_pointer()
             .bg(bg)
             .rounded(px(crate::theme::radius(cx).md.into()))
             .text_color(rgb(c.text))
             .child(
-                div()
+                row()
                     .id(("bot-avatar", key))
                     .flex_none()
-                    .child(icon)
+                    .w(px(27.))
+                    .h_full()
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(icon)
+                            .children(unread_badge(unread, cx)),
+                    )
                     .tooltip(tooltip(tr("更换头像", "Change avatar")))
                     .on_click(click(cx, move |s, w, cx| {
                         s.open_bot_profile(key, true, w, cx)
@@ -283,6 +323,7 @@ impl Desktop {
             .child(
                 div()
                     .flex_1()
+                    .mr(px(7.))
                     .truncate()
                     .min_w_0()
                     .child(profile.name.clone()),

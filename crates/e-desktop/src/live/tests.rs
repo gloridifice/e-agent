@@ -220,6 +220,15 @@ async fn next(events: &Events) -> Event {
 
 #[tokio::test]
 async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<()> {
+    observer_reply(false).await
+}
+
+#[tokio::test]
+async fn workspace_bot_replies_emit_saved_sequences_only_after_live_completion() -> Result<()> {
+    observer_reply(true).await
+}
+
+async fn observer_reply(bot: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let endpoint = Endpoint::new(tmp.path().join("observer"))?;
     let mut listener = endpoint.listen()?;
@@ -237,7 +246,7 @@ async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<
             &rx,
             &out,
             models,
-            false,
+            bot,
         )
         .await
     });
@@ -283,7 +292,7 @@ async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<
         for fact in [
             TimelineFact::TurnStart,
             TimelineFact::AssistantMessage {
-                saved_sequence: None,
+                saved_sequence: Some(turn),
                 text: text.into(),
                 reasoning: String::new(),
                 content: vec![],
@@ -292,7 +301,7 @@ async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<
                 usage: None,
             },
             TimelineFact::TurnEnd {
-                reason: None,
+                reason: bot.then(|| "stop".into()),
                 error_message: None,
                 error_code: None,
             },
@@ -312,16 +321,20 @@ async fn observer_marks_live_reply_unread_without_sending_a_request() -> Result<
             .await?;
         }
         let mut worked = false;
+        let mut replies = Vec::new();
         loop {
-            if let Event::State(1, status) = next(&events).await {
-                if status == Status::Working {
-                    worked = true;
-                } else if worked {
+            match next(&events).await {
+                Event::BotReply(1, reply) => replies.push(reply),
+                Event::State(1, Status::Working) => worked = true,
+                Event::State(1, status) if worked => {
                     assert_eq!(status, expected, "{text}");
                     break;
                 }
+                _ => (),
             }
         }
+        let expected = (bot && turn == 2).then_some(turn);
+        assert_eq!(replies, expected.as_slice(), "{text}");
     }
 
     peer.abort();

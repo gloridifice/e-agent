@@ -67,6 +67,7 @@ pub struct Desktop {
     pub(crate) remote: HashMap<e_client::directory::WorkspaceKey, remote::RemoteProject>,
     remote_visibility: crate::settings::Visibility,
     reminders: Reminders,
+    pub(crate) bot_unread: HashMap<String, crate::settings::BotUnread>,
     pub(crate) devices: crate::ui::DeviceState,
     pub drafts: Option<crate::drafts::Drafts>,
     pub voice: crate::ui::Dictation,
@@ -457,6 +458,7 @@ impl Desktop {
             remote: Default::default(),
             remote_visibility: Default::default(),
             reminders: Default::default(),
+            bot_unread: Default::default(),
             devices: Default::default(),
             demo,
             install_source: crate::installation::Source::detect(),
@@ -710,6 +712,7 @@ impl Desktop {
             hidden_at_ms,
             remote_visibility: self.remote_visibility.clone(),
             reminders: self.reminders.clone(),
+            bot_unread: self.bot_unread.clone(),
             lan_sharing: self.devices.sharing.clone(),
             preview,
             projects: self.projects.clone(),
@@ -949,6 +952,7 @@ impl Desktop {
                 .collect();
             self.remote_visibility = s.remote_visibility.clone();
             self.reminders = s.reminders.clone();
+            self.bot_unread = s.bot_unread.clone();
             if !self.demo {
                 self.devices.sharing = s.lan_sharing.clone();
             }
@@ -2497,6 +2501,11 @@ impl Desktop {
                     {
                         self.projects.push(c.session.info.cwd.clone());
                     }
+                }
+            }
+            BotReply(key, sequence) => {
+                if let Some(id) = self.bot_profile(key).map(|profile| profile.id.clone()) {
+                    self.bot_unread.entry(id).or_default().receive(sequence);
                 }
             }
             other => {
