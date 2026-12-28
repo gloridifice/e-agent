@@ -132,7 +132,7 @@ fn bundled_helper_rejects_missing_or_replaced_executable() -> Result<()> {
     let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     assert!(verify_helper(&exe, expected).is_err());
     fs::write(&exe, b"abc")?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
         assert!(verify_helper(&exe, expected).is_err());

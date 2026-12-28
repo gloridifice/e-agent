@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .build import ENGINES as SPEECH
 from .build import output as run
-from .build import key_fingerprint, preview_number, publication_key, require, semver
+from .build import ROOT, key_fingerprint, preview_number, publication_key, require, semver
 from .signing import verify
 
 TARGET = 'windows-x64'
@@ -128,7 +128,7 @@ def manifest_path(out, build):
 
 def ipc_version():
     return int(re.search(r'pub const PROTOCOL_VERSION: u32 = (\d+);',
-                         Path('crates/e-runtime/src/local_ipc.rs').read_text('utf-8'))[1])
+                         (ROOT / 'crates/e-runtime/src/local_ipc.rs').read_text('utf-8'))[1])
 
 
 def prepare(stage, out, build):

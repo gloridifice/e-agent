@@ -65,6 +65,9 @@ percent-encoding = "2.3"
 toml = "1.1"
 url = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -75,7 +78,7 @@ winapi = { version = "0.3", features = ["winbase", "wincon", "winuser", "process
 [build-dependencies]
 embed-resource = "3"
 
-[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dev-dependencies]
 e-server = { workspace = true, features = ["lan"] }
 
 [dev-dependencies]

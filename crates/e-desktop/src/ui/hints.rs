@@ -48,7 +48,7 @@ impl Desktop {
             hints.local,
             hints.global,
             height,
-            w.viewport_size().width,
+            crate::ui::client_bounds(w).size.width,
             w,
             cx,
         )

@@ -66,9 +66,9 @@ fn guidance(source: Source, managed: bool) -> &'static str {
 
 impl Desktop {
     pub(super) fn update_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         let action = self.update.settings_action();
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
         let action: Option<(&str, String, bool)> = None;
         let managed = action.is_some();
         let (label, status, enabled) = action.unwrap_or_else(|| {
@@ -153,7 +153,7 @@ impl Desktop {
     }
 
     pub(in crate::ui::menus) fn settings_update_click(&mut self, _w: &mut Window, cx: &mut Cx) {
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if self.update.managed() {
             self.click_update(_w, cx);
             return;

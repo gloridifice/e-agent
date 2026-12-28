@@ -11,6 +11,8 @@ pub(crate) const METADATA_LIMIT: u64 = 1024 * 1024;
 pub(crate) const STABLE_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub(crate) const STABLE_MANIFEST: &str = if cfg!(target_os = "macos") {
     "latest-macos-arm64.json"
+} else if cfg!(target_os = "linux") {
+    "latest-linux-x64.json"
 } else {
     "latest.json"
 };

@@ -54,6 +54,76 @@ Use `e history list` to find application history IDs, `e history read <id>` to r
 
 In the TUI, use `/resume` to search recent e conversations in the current workspace and its Git worktrees, and subscribe to the selected conversation. From the shell, use `e resume` to list recent conversations and `e resume <e-id>` (also `--resume` or `-r`) to reopen one in its saved workspace. This restores only application data; a native session ID or file is not accepted. New and reopened panes do not start a backend until an eligible send. Use `e --help` for launch options and application maintenance commands.
 
+## Linux x64 development
+
+The native GNU/Linux port is under qualification, not a published distribution. Build on a local Linux filesystem from a checkout with Unix line endings and the pinned submodule. Use a current stable Rust toolchain, C/C++ build tools, CMake, pkg-config and development headers for ALSA, Fontconfig/FreeType, Wayland, X11/XCB and xkbcommon (including xkbcommon-x11). For native testing provide a Vulkan driver, an interactive desktop with a session bus and a working file chooser portal, a CJK font and input method. Correction key storage uses the session's Secret Service. Use Python 3 for isolated Pi peers.
+
+```sh
+cargo build --locked -p e-agent -p e-desktop --bins --features e-agent/lan
+sandbox=$(mktemp -d)
+export EAGENT_CONFIG_DIR="$sandbox/config"
+mkdir -m 700 "$EAGENT_CONFIG_DIR" "$sandbox/project"
+target/debug/e-desktop --build-info
+target/debug/e-desktop --mock --state-dir "$sandbox/demo"
+```
+
+For live development, use `target/debug/e-desktop --state-dir "$sandbox/state" --cwd "$sandbox/project"` and `target/debug/e --state-dir "$sandbox/state"` from the same build. The [Linux defaults](../specs/configuration-and-storage.md#linux-environment-selection) are **not** isolated by Cargo. A state override does not isolate agent accounts, microphone, system keyring or clipboard. See [Linux checks](testing.md#linux-x64-checks).
+
+For optimized local builds, use `cargo build --locked --release -p e-agent -p e-desktop --bins` (no LAN gateway), or add `--features e-agent/lan,e-desktop/preview` for Preview. Keep `e`, `e-server` and `e-desktop` together. The window app ID is `e-desktop`. Cargo does not build or pin speech engines automatically. Build the independent `tools/voice` workspace once per feature (`whisper`, `sensevoice`), stage the resulting `e-voice` binaries as `e-voice-whisper` and `e-voice-sensevoice` beside Desktop and set `E_WHISPER_SHA256` and `E_SENSEVOICE_SHA256` to the respective final file digests **when building Desktop**. Without these pins local engines cannot run. Raw Cargo builds have no update channel.
+
+### Linux x64 packages
+
+Use a native x86_64 GNU/Linux checkout. The [Linux workflow](../../.github/workflows/linux-desktop.yml) lists the Ubuntu 22.04 build packages. In addition to the headers above, provide Python 3.12+, libclang, curl, desktop-file-utils, ImageMagick (`convert`), squashfs-tools, dpkg-dev, RPM build tools, rpm2cpio and cpio. Run as an ordinary user. The first build downloads the pinned AppImage runtime and Sherpa static archive over HTTPS and verifies their SHA-256 hashes. Speech models are not part of the package.
+
+```sh
+python3 tools/package.py
+python3 tools/package.py --variant preview
+```
+
+Look in `target/packages/linux-x64/{release,preview}/dist/` for the AppImage, DEB, RPM and `TUIONLY_` tarball. All four use the same native build. Local packages and **Actions → Linux desktop packages** dispatches have updates disabled, including Preview. See [package checks](testing.md#linux-package-checks) before installation. For published builds verify the [signed Linux metadata](../specs/configuration-and-storage.md#linux-distribution-and-update-metadata) and download hash first. Both local and published RPMs lack embedded OpenPGP signatures. `rpm -K` may report valid digests but missing signatures, or fail under a signature-required policy. The release job signs the Linux JSON with the channel's Ed25519 key, not the RPM. `SHA256SUMS` alone is not publisher authentication. Respect the system's package signing policy; the signed manifest does not satisfy a native RPM signature requirement.
+
+**AppImage (preferred).** Keep the file on an executable local filesystem. Use a desktop with FUSE access and `fusermount` or `fusermount3`. The image uses the host glibc and C++ runtime, ALSA, Fontconfig/FreeType, Wayland/X11, XCB, xkbcommon and Vulkan stack; it does not ship GPU drivers, agents, a session bus or the desktop portal. On an Ubuntu 22.04 desktop check `libasound2`, `libfontconfig1`, `libfreetype6`, `libwayland-client0`, `libxcb1`, `libxkbcommon-x11-0`, `libvulkan1`, `xdg-utils` and `xdg-desktop-portal`. Use one image at a time:
+
+```sh
+chmod +x ./e-desktop-*-linux-x64.AppImage
+./e-desktop-*-linux-x64.AppImage --build-info
+./e-desktop-*-linux-x64.AppImage --cli --help
+./e-desktop-*-linux-x64.AppImage --server --help
+./e-desktop-*-linux-x64.AppImage
+```
+
+The image includes `e-desktop.desktop` and its icon for an AppImage integrator. Without integration, run it directly. If FUSE is unavailable, use `--appimage-extract` in an empty private directory and launch `./squashfs-root/AppRun`; retain the whole tree for the sibling service. To remove, close both clients and the service, undo any launcher integration and delete the image or extracted tree.
+
+**System packages.** Choose one format and channel. From the directory containing a single candidate run `sudo apt install ./e-desktop-*-linux-x64.deb` or `sudo dnf install ./e-desktop-*-linux-x64.rpm`. Launch **e Desktop** from the application menu or run `e-desktop`, `e` or `e-server` from `/usr/bin`. Check for older executables earlier on `PATH`. Close both clients and stop the idle service before upgrading with the same manager. Remove with `sudo apt remove e-desktop` or `sudo dnf remove e-desktop`; substitute `e-desktop-preview` for Preview. These packages conflict because they own the same paths. For application 0.5.0 the [package versions](../specs/configuration-and-storage.md#linux-distribution-and-update-metadata) are `0.5.0-1` (Release), `0.5.0~preview-1` (local Preview) and, for example, `20261219.10+0.5.0-1` (tagged Preview). An old `0.0-1` local Preview upgrades normally. Rebuilding the same local version does not increment its revision; use the manager's reinstall action for that case. Removing or switching packages does not delete or isolate XDG settings, models, history or external credentials.
+
+#### Recover a Linux AppImage
+
+If the updated window is black, use a terminal. A normal in-app update keeps the original executable next to the current image in `e-desktop-previous-<current file inode>/previous.AppImage`. The next confirmed upgrade can rotate that backup. Do not move, edit or run the retained file in place. No display, network, service or administrator access is needed to verify it. Use the original absolute path to the **current** AppImage you trust, not an extracted tree or a file found by searching for backups.
+
+Finish work and close clients normally. Do not force a busy service to exit. With the machine offline, run the following in a fresh shell (GNU coreutils and Python 3). The verifier checks the installation binding, both signed manifests and both image hashes. The script copies the verified version into a new private directory and checks the copy before making it executable. It never replaces the current image.
+
+```sh
+set -eu
+umask 077
+image='/absolute/path/to/current.AppImage'
+info=$("$image" --verify-previous-appimage)
+printf '%s\n' "$info"
+previous=$(printf '%s' "$info" | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+expected=$(printf '%s' "$info" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])')
+rescue=$(mktemp -d "$HOME/e-recovery.XXXXXXXX")
+restored="$rescue/Desktop.AppImage"
+cat -- "$previous" > "$restored"
+test "$(sha256sum < "$restored" | cut -d' ' -f1)" = "$expected" || exit 1
+chmod 700 "$restored"
+"$restored" --build-info
+mkdir "$rescue/config" "$rescue/state"
+EAGENT_CONFIG_DIR="$rescue/config" "$restored" --state-dir "$rescue/state" --mock
+```
+
+Check the version and the demo window. To use the recovered executable, keep that copy and repeat the last command without `--mock`. This starts with separate settings and state. **Restoring an application is not a data rollback.** Do not point an older service at a newer data store without confirming compatibility and making a separate backup. Config and state overrides do not isolate external provider accounts.
+
+If the current image cannot run even the verifier, verification fails, or an update was interrupted, stop. Keep the current file, [recovery directories and signed evidence](../specs/configuration-and-storage.md#linux-distribution-and-update-metadata), including hidden `.e-update-*` directories and any `outcome.txt`. An unfinished exchange can leave the candidate rather than the original under a staging name. Do not guess which file to launch. Use an independently trusted distribution of the required version if the local copy cannot be authenticated.
+
 ## Apple Silicon macOS
 
 Use macOS 14 or later on arm64 with Xcode (including `metal` and `metallib`), Rust, CMake and Python 3.12 or later. Run from the repository root:
@@ -259,7 +329,7 @@ Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/work
 
 [Warm release caches](../../.github/workflows/warm-release-cache.yml) runs the non-publishing release matrix on `master` after dependency or workflow changes. Run it manually on `master` before tagging if caches have expired or the toolchain has changed. Only `master` saves these caches; release tags, Preview and pull requests can restore compatible entries. A cache miss does not skip any build or qualification step.
 
-Stable and Preview release notes start with direct links to the three `e-desktop-` downloads: Windows x64 Setup (recommended), Windows x64 portable ZIP and the Apple Silicon DMG. Use `TUIONLY_` archives for terminal-only installations. `UPDATER_` archives are not manual installers.
+Stable and Preview release notes start with direct links to Windows Setup and portable ZIP, the Apple Silicon DMG and [Linux x64 AppImage, DEB and RPM](#linux-x64-packages). Use `TUIONLY_` archives for terminal-only installations. `UPDATER_` archives are not manual installers.
 
 Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The builder extracts the finished archive and runs both executables with `--help`. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the speech helpers, the service and app-local Visual C++ runtime. A client update ZIP includes the speech helpers but excludes the service and shared runtime; the full update ZIP includes all of them. The Windows x64 client checks its compiled channel against signed manifests by default (Stable via GitHub Latest, Preview via recent GitHub prereleases). It can replace Desktop in place only when every companion and service file is unchanged and IPC matches. Otherwise install the full package manually after a clean shutdown. The updater does not modify Setup registration, PATH, licenses or user data. macOS does not use the Windows updater.
 
@@ -271,7 +341,7 @@ Automatic Preview publishes only when there is no published Preview yet or the f
 
 Both sources must match or advance the workspace version in the current Preview's signed Windows `preview.json`. A higher Preview number alone is not enough for Windows clients to upgrade. Automatic Preview skips a known downgrade with a reason; a manual downgrade fails. An unavailable or unverifiable baseline stops either source rather than being treated as a first release.
 
-Both sources share one Preview queue and build Windows x64 and Apple Silicon from the triggering commit. They use their own UTC `preview-YYYYMMDD.N` tags and publish GitHub prereleases without moving Latest, refreshing stable package channels or changing Cargo versions. The signed manifests are `preview.json` and `preview-macos-arm64.json`; Stable uses `latest.json` and `latest-macos-arm64.json`. Each has a detached `.sig`. The metadata authenticates downloads; it is not an operating-system publisher certificate. macOS update checks still direct users to download a package; there is no automatic installation.
+Both sources share one Preview queue and build Windows x64, Apple Silicon and Linux x64 from the triggering commit. They use their own UTC `preview-YYYYMMDD.N` tags and publish GitHub prereleases without moving Latest, refreshing stable package channels or changing Cargo versions. The signed manifests are `preview.json`, `preview-macos-arm64.json` and `preview-linux-x64.json`; Stable uses `latest.json`, `latest-macos-arm64.json` and `latest-linux-x64.json`. Each has a detached `.sig`. The metadata authenticates downloads; it is not an operating-system publisher certificate. macOS update checks still direct users to download a package; there is no automatic installation.
 
 Before enabling Preview:
 
@@ -287,9 +357,9 @@ Run `python -m pip install -r tools/distribution/requirements.txt` and `python -
 
 Before the first stable desktop tag:
 
-1. Protect stable tags and the `release-signing` GitHub environment with reviewer approval. Generate an Ed25519 key pair offline. Set repository variable `UPDATE_PUBLIC_KEY` to base64 SPKI DER and environment secret `UPDATE_PRIVATE_KEY` to base64 PKCS#8 DER (single lines, not PEM). Keep the private key out of source, logs and build jobs. The signing step checks the key pair. The Windows build pins that channel's public key and the packager checks its fingerprint. A key change needs a separately coordinated migration for existing clients.
+1. Protect stable tags and the `release-signing` GitHub environment with reviewer approval. Generate an Ed25519 key pair offline. Set repository variable `UPDATE_PUBLIC_KEY` to base64 SPKI DER and environment secret `UPDATE_PRIVATE_KEY` to base64 PKCS#8 DER (single lines, not PEM). Keep the private key out of source, logs and build jobs. The signing step checks the key pair. Windows and Linux publication require Desktop to report the selected channel's pinned public key fingerprint. A Linux client without application-side trust support blocks publication; local packages do not exercise that gate. A key change needs a separately coordinated migration for existing clients.
 2. Set repository variable `UPDATE_BOOTSTRAP_TAG` to the exact first stable desktop tag, for example `v2.2.0`, only when the previous stable release predates signed manifests. Remove it after publication. Missing or invalid prior metadata otherwise stops the release. Publish one stable tag at a time.
-3. Review the signed release inputs before approving the signing environment. The stable job compares each component's build inputs against the last stable signed `latest.json`. It preserves the revision and verified prior bytes of unchanged components. The client includes both `e` and `e-desktop`; both link the server library, so shared library edits can advance both revisions. The shared runtime DLL belongs to the service for replacement purposes. The package version identifies the release; `builtVersion` identifies the original component build.
+3. Review the signed release inputs before approving the signing environment. The Windows stable job compares each component's build inputs against the last stable signed `latest.json`. It preserves the revision and verified prior bytes of unchanged components. The client includes both `e` and `e-desktop`; both link the server library, so shared library edits can advance both revisions. The shared runtime DLL belongs to the service for replacement purposes. The package version identifies the release; `builtVersion` identifies the original component build.
 
 The publish job alone uses repository write permission. It verifies the signature and package digests, generates release notes and `SHA256SUMS`, uploads a draft, downloads and checks its contents, then publishes. On failure inspect the draft; do not make an unverified draft public. For Stable, rerun the publication job with the same signed artifacts after removing a failed draft. Preview checks the workspace version, ancestry (for tag pushes) and the allocated number again, then claims a new tag at the built commit before creating the draft. A failed draft or upload may leave that tag reserved. Rerun all jobs to allocate a fresh number when one is already reserved or superseded; do not move the old tag. If a legacy untagged draft is visible only to the writer and blocks allocation, inspect and remove that unpublished draft before rerunning.
 

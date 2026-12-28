@@ -68,7 +68,7 @@ pub(super) async fn publish(
             .await?
         }
         fleet::Event::Failed => {
-            let message = if cfg!(target_os = "macos") {
+            let message = if cfg!(any(target_os = "macos", target_os = "linux")) {
                 tr(
                     "设备操作失败，请检查设备身份存储、地址与主机状态",
                     "Device operation failed. Check identity storage, address and host status.",

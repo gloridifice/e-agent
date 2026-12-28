@@ -3,7 +3,7 @@ use crate::{desktop::Startup, layout::Layout, port::Event, settings::Saved};
 use gpui::{AppContext, TestAppContext};
 use yummy_gpui::kit;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[gpui::test]
 fn lan_sharing_survives_restart_and_stop_preserves_fields(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@ mod activity;
 mod branch;
 use super::content::Streams;
 use crate::shared_session::activity::ReaderSlots;
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests;
 use super::{RemoteHold, Scope, Service};
 use crate::{host_catalog::HostCatalog, storage::ConversationId};

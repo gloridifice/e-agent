@@ -27,6 +27,9 @@ use yummy_gpui::{
         *,
     },
 };
+#[cfg(target_os = "linux")]
+mod linux_chrome;
+
 pub(crate) const TITLE_HEIGHT: f32 = 36.;
 
 macro_rules! primary_key {
@@ -284,9 +287,43 @@ fn status_icon(state: Status, cx: &App) -> Div {
         cx,
     )
 }
+// GPUI clips children to rectangles. Edge-to-edge fills must follow the frame themselves.
+fn frame_corners(w: &Window, cx: &App) -> Corners<Pixels> {
+    if cfg!(target_os = "linux") && !w.is_maximized() && !w.is_fullscreen() {
+        component::window_corner_radii(w, cx)
+    } else {
+        Corners::default()
+    }
+}
+
+fn dialog_backdrop(progress: f32, bottom: Pixels, w: &Window, cx: &App) -> Div {
+    let corners = frame_corners(w, cx);
+    e_native_ui::components::form::dialog_backdrop(progress)
+        .bottom(bottom)
+        .rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .when(bottom == px(0.), |layer| {
+            layer
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
+        })
+}
+
+fn client_bounds(w: &Window) -> Bounds<Pixels> {
+    let bounds = Bounds::new(Point::default(), w.viewport_size());
+    #[cfg(target_os = "linux")]
+    {
+        // GPUI's client frame adds a one-pixel border inside each untiled shadow.
+        let inset = |&pad: &Pixels| if pad > px(0.) { -pad - px(1.) } else { pad };
+        bounds.extend(component::window_paddings(w).map(inset))
+    }
+    #[cfg(not(target_os = "linux"))]
+    bounds
+}
+
 impl Desktop {
     fn sidebar_dialog_size(&self, w: &Window) -> (Pixels, Pixels, Pixels, bool) {
-        let view = w.viewport_size();
+        let view = client_bounds(w).size;
         let width = px(900.).min(view.width - px(24.)).max(px(0.));
         let height = px(700.)
             .min(view.height - self.key_hint_height(w) - px(24.))
@@ -316,7 +353,7 @@ impl Desktop {
             w,
         )
     }
-    fn titlebar(&self, w: &mut Window, cx: &Cx) -> Div {
+    fn titlebar(&self, w: &mut Window, cx: &mut Cx) -> Div {
         let colors = crate::theme::colors(cx);
         let mut bar = row()
             .h(px(TITLE_HEIGHT))
@@ -363,7 +400,7 @@ impl Desktop {
                 .child(text);
             bar = bar.child(self.title_button(menu, trigger, i + 1, w, cx));
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         {
             bar = bar.children(self.update_button(w, cx));
         }
@@ -399,6 +436,8 @@ impl Desktop {
                 .child(label)
         });
         let drag = chrome::title_drag_space().when(stamp.is_some(), |drag| drag.min_w_0());
+        #[cfg(target_os = "linux")]
+        let drag = linux_chrome::drag_space(drag, "menu-drag", w, cx);
         #[cfg(target_os = "macos")]
         let drag = drag.child(
             component::TitleBar::new()
@@ -1677,7 +1716,10 @@ impl Desktop {
                 })),
             );
         }
-        bar = bar.child(div().flex_1());
+        let space = div().flex_1();
+        #[cfg(target_os = "linux")]
+        let space = linux_chrome::drag_space(space.h_full(), ("tab-drag", id), w, cx);
+        bar = bar.child(space);
         if let Some(label) = read_only {
             bar = bar.child(
                 row()
@@ -1787,12 +1829,15 @@ impl Render for Desktop {
         let colors = crate::theme::colors(cx);
         zone!("Desktop.Render");
         self.tick_paging(w, cx);
-        let size = w.viewport_size();
+        #[cfg(target_os = "linux")]
+        linux_chrome::sync_background(w);
+        let client = client_bounds(w);
+        let size = client.size;
         let hint_height = self.key_hint_height(w);
         let top = TITLE_HEIGHT;
         let area = Rect {
-            x: WORKSPACE_INSET,
-            y: top,
+            x: f32::from(client.origin.x) + WORKSPACE_INSET,
+            y: f32::from(client.origin.y) + top,
             w: (f32::from(size.width) - WORKSPACE_INSET * 2.).max(1.),
             h: (f32::from(size.height - hint_height) - top - WORKSPACE_INSET).max(1.),
         };
@@ -1871,7 +1916,7 @@ impl Render for Desktop {
                 s.zoom_wheel(e, w, cx);
             }
         });
-        let mut root = div()
+        let root = div()
             .id("desktop")
             .track_focus(&self.focus)
             // Let child controls take focus, but don't let the root undo picker dismissal.
@@ -1887,7 +1932,10 @@ impl Render for Desktop {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(colors.background))
+            // On Linux GPUI's decorated root already paints the themed, rounded surface.
+            .when(!cfg!(target_os = "linux"), |root| {
+                root.bg(rgb(colors.background))
+            })
             .text_color(rgb(colors.text))
             .font(typography::regular_font(cx))
             .text_size(type_size(13.))
@@ -1915,7 +1963,7 @@ impl Render for Desktop {
                 }
             }))
             .capture_key_down(cx.listener(|s, e, w, cx| {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if s.composing(w, cx) {
                     return;
                 }
@@ -1966,6 +2014,19 @@ impl Render for Desktop {
             )
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release));
+        // Dock geometry and pointer events share window coordinates, not frame coordinates.
+        #[cfg(target_os = "linux")]
+        let (frame, root) = (
+            root,
+            div()
+                .id("workspace")
+                .absolute()
+                .left(-client.origin.x)
+                .top(-client.origin.y)
+                .w(w.viewport_size().width)
+                .h(w.viewport_size().height),
+        );
+        let mut root = root;
         let geo = self.layout.geometry(area);
         let mut feedback_deadline = None;
         for (id, rect) in &geo.docks {
@@ -2035,6 +2096,8 @@ impl Render for Desktop {
         let align_left =
             self.align_chat_with_sidebar && self.layout.single_column_beside_projects();
         let mut corners = Vec::with_capacity(geo.docks.len());
+        #[cfg(target_os = "linux")]
+        let caption = linux_chrome::caption_dock(&geo.docks, &self.layout, w);
         for (id, goal) in geo.docks {
             let d = self.layout.dock(id).unwrap().clone();
             let rect = self
@@ -2048,6 +2111,14 @@ impl Render for Desktop {
             }
             corners.push((id, rect));
             let key = d.active;
+            #[cfg(target_os = "linux")]
+            let head = if caption == Some(id) {
+                let (controls, width) = linux_chrome::controls(w, cx);
+                self.header(&d, rect.w - width, w, cx).child(controls)
+            } else {
+                self.header(&d, rect.w, w, cx)
+            };
+            #[cfg(not(target_os = "linux"))]
             let head = self.header(&d, rect.w, w, cx);
             let sidebar_hover =
                 (key == 0).then(|| effects::hover_state(&("sidebar-actions", id).into(), w));
@@ -2107,10 +2178,15 @@ impl Render for Desktop {
         {
             root = self.native_menu_actions(root, w, cx);
         }
+        #[cfg(target_os = "linux")]
+        let mut root = frame.child(self.paint_drag(root, w, !cx.reduce_motion(), cx));
         if self.show_key_hints {
             root = root.child(self.key_hints(hint_height, w, cx));
         }
-        root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
+        #[cfg(not(target_os = "linux"))]
+        {
+            root = self.paint_drag(root, w, !cx.reduce_motion(), cx);
+        }
         let settings = matches!(self.menu, Some((Menu::Settings, _)));
         let page = self.menu_index;
         let mut progress = 0.;

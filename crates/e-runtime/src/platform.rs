@@ -22,13 +22,14 @@ pub fn search_path() -> OsString {
     for dir in env::split_paths(&inherited) {
         add(dir);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         for dir in [
             "/usr/bin",
             "/bin",
             "/usr/sbin",
             "/sbin",
+            #[cfg(target_os = "macos")]
             "/opt/homebrew/bin",
             "/usr/local/bin",
         ] {
@@ -43,7 +44,12 @@ pub fn search_path() -> OsString {
                 ".pi/agent/bin",
                 ".cargo/bin",
                 ".npm-global/bin",
+                #[cfg(target_os = "macos")]
                 "Library/pnpm",
+                #[cfg(target_os = "linux")]
+                ".local/share/pnpm",
+                #[cfg(target_os = "linux")]
+                ".bun/bin",
                 ".volta/bin",
             ] {
                 add(home.join(bin));
@@ -144,7 +150,7 @@ fn launcher_and_shebang_use_only_absolute_search_directories() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut dirs = vec![Path::new(""), Path::new("."), &first, &tools];
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
         dirs.push(&bin);
     }
     let result = Command::new(env::current_exe().unwrap())

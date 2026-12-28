@@ -17,7 +17,7 @@ use e_runtime::{
 use std::time::Duration;
 use tokio::time::timeout;
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod native;
 
 async fn wait(manager: &mut Connection, ready: impl Fn(&HostStatus) -> bool) -> Result<HostStatus> {
@@ -57,14 +57,14 @@ async fn take_control(client: &mut session_client::SessionClient) -> Result<()> 
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "direct"))]
+#[cfg(all(unix, feature = "direct"))]
 #[tokio::test]
 #[ignore = "expires a live queue write across the real continuation window"]
 async fn direct_expired_queue_write() -> Result<()> {
     timeout(Duration::from_secs(75), session(Adapter::Direct, true)).await?
 }
 
-#[cfg(all(target_os = "macos", feature = "lan"))]
+#[cfg(all(unix, feature = "lan"))]
 #[tokio::test]
 #[ignore = "expires a live queue write across the real continuation window"]
 async fn proxy_expired_queue_write() -> Result<()> {
@@ -72,7 +72,7 @@ async fn proxy_expired_queue_write() -> Result<()> {
 }
 
 async fn session(adapter: Adapter, expire: bool) -> Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if native::run_isolated()? {
         return Ok(());
     }
@@ -80,7 +80,7 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     let project = root.path().join("project");
     std::fs::create_dir(&project)?;
     let endpoint = Endpoint::new(root.path().join("host"))?;
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let saved = native::seed_host(&endpoint, &project).await?;
     let host = visitor_service::start(endpoint.state_dir()).await?;
     let mut manager = endpoint.connect().await?;
@@ -101,9 +101,9 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     })
     .await?;
     let address = started.listening.unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let gate = super::recovery::ReplyGate::open(address).await?;
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let address = gate.address;
     let guest = root.path().join("guest");
     let (mut visitors, service) = adapter.open(&guest).await?;
@@ -167,7 +167,7 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     .await
     .context("initial activity snapshot")??;
     let page = workspace.conversations(None).await?;
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
         let cursor = page.next.context("missing catalog continuation")?;
         let tail = workspace.conversations(Some(cursor)).await?;
@@ -178,14 +178,14 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
             saved
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(unix))]
     assert!(page.conversations.is_empty());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(unix))]
     let route = e_runtime::shared_session::Route {
         backend: BackendId::Pi,
         model: None,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let route = workspace
         .models()
         .await?
@@ -232,7 +232,7 @@ async fn session(adapter: Adapter, expire: bool) -> Result<()> {
     ));
     take_control(&mut observer).await?;
     drop(creator);
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let (workspace, observer) = {
         native::start_turn(&workspace, &mut observer, route.clone()).await?;
         native::recover(

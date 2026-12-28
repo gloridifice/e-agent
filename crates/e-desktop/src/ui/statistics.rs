@@ -1,7 +1,7 @@
 use super::*;
 use crate::statistics::{Bucket, Data, Filter, Metric, Model, Overview, Range, project_name};
 use e_native_ui::components::{
-    form::{Segments, description, dialog, dialog_backdrop, dialog_stroke, section},
+    form::{Segments, description, dialog, dialog_stroke, section},
     input::search_field,
     navigation::navigation,
     popup::{MenuMark, menu_option, options_popup},
@@ -513,7 +513,7 @@ impl Desktop {
         };
         let c = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
-        let size = w.viewport_size();
+        let size = crate::ui::client_bounds(w).size;
         let width = px(990.).min(size.width - px(24.)).max(px(1.));
         let height = px(740.)
             .min(size.height - self.key_hint_height(w) - px(24.))
@@ -618,8 +618,7 @@ impl Desktop {
             .pb(self.key_hint_height(w))
             .justify_center()
             .child(
-                dialog_backdrop(1.)
-                    .bottom(self.key_hint_height(w))
+                dialog_backdrop(1., self.key_hint_height(w), w, cx)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

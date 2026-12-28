@@ -1,0 +1,76 @@
+name: Linux desktop packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Local package variant (updates disabled)
+        type: choice
+        options: [release, preview]
+        default: release
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || '' }}
+      MODE: ${{ inputs.mode || 'local' }}
+      VARIANT: ${{ inputs.variant || 'release' }}
+      DIST: target/packages/linux-x64/${{ inputs.mode && format('ci-{0}', inputs.mode) || inputs.variant }}/dist
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native build and distribution tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang libclang-dev pkg-config \
+            libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 desktop-file-utils imagemagick \
+            curl squashfs-tools dpkg-dev rpm rpm2cpio cpio
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-desktop-x64
+          workspaces: |
+            . -> target/packages/cargo
+            tools/voice -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: python -m pip install -r tools/distribution/requirements.txt
+      - run: python -m unittest discover -s tools/distribution -t tools
+      - name: Build once and verify AppImage, DEB, RPM and standalone CLI
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [[ "$MODE" == local ]]; then
+            python -I tools/package.py --variant "$VARIANT"
+          else
+            python -I tools/package.py --mode "$MODE"
+          fi
+      - name: Install and remove system packages on clean Ubuntu and Fedora
+        run: sh tools/linux/check-install.sh "$DIST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.release_tag && 'release-desktop-linux-x64' || 'test-desktop-linux-x64' }}
+          overwrite: ${{ inputs.mode == 'preview' }}
+          path: ${{ env.DIST }}/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

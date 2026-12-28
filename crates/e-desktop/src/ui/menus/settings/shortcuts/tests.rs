@@ -14,7 +14,7 @@ use yummy_gpui::kit;
 mod bot_receipts;
 mod completion;
 mod images;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod lan_delivery;
 mod remote;
 

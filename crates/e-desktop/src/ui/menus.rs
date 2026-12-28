@@ -48,7 +48,7 @@ pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
 pub enum Menu {
     Bot,
     Settings,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     DesktopUpdate,
     UsageStatistics,
     Setup,
@@ -91,7 +91,7 @@ impl Menu {
 #[derive(Clone)]
 enum Op {
     Add,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     RestartUpdate(crate::update::RestartMode),
     UsageStatistics,
     New,
@@ -395,7 +395,7 @@ impl Desktop {
             cx,
         );
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn open_update_menu(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         if self.active_menu() == Some(Menu::Settings)
             && (self.prompts.saving || self.prompts.dirty(cx))
@@ -407,7 +407,7 @@ impl Desktop {
         true
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn update_menu_open(&self) -> bool {
         matches!(self.menu, Some((Menu::DesktopUpdate, _)))
     }
@@ -640,7 +640,7 @@ impl Desktop {
     }
 
     fn execute(&mut self, op: Op, w: &mut Window, cx: &mut Cx) {
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if let Op::RestartUpdate(mode) = op {
             self.restart_for_update(mode, w, cx);
             return;
@@ -814,7 +814,7 @@ impl Desktop {
                     c.composer.selection = Some(route);
                 }
             }
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             Op::RestartUpdate(_) => unreachable!(),
             Op::Apply => unreachable!(),
         }
@@ -1056,7 +1056,7 @@ impl Desktop {
                 add(tr("恢复默认布局", "Reset layout"), Op::Reset);
             }
             Menu::Help => {}
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             Menu::DesktopUpdate => {
                 if let Some(confirmation) = self.update_confirmation(_cx) {
                     for &choice in confirmation.choices {
@@ -1260,7 +1260,7 @@ impl Desktop {
         rows
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     fn update_menu(&self, p: Point<Pixels>, w: &mut Window, cx: &Cx) -> AnyElement {
         use yummy_gpui::kit::component::ActiveTheme;
 
@@ -1272,7 +1272,9 @@ impl Desktop {
         let opened = self.opened_menu;
         let rem = w.rem_size();
         let intro_height = rem
-            * if confirmation.notice.is_some() {
+            * if confirmation.saved_path.is_some() {
+                10.
+            } else if confirmation.notice.is_some() {
                 7.
             } else {
                 5.
@@ -1291,7 +1293,11 @@ impl Desktop {
                     .gap(px(5.))
                     .child(div().child(format!(
                         "{} · {}",
-                        tr("更新已验证", "Update verified"),
+                        if confirmation.saved_path.is_some() {
+                            tr("安装包已保存", "Package saved")
+                        } else {
+                            tr("更新已验证", "Update verified")
+                        },
                         confirmation.tag,
                     )))
                     .child(
@@ -1299,6 +1305,15 @@ impl Desktop {
                             .text_color(rgb(colors.text_secondary))
                             .child(confirmation.summary),
                     )
+                    .children(confirmation.saved_path.map(|path| {
+                        div()
+                            .id("saved-update-path")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .whitespace_normal()
+                            .child(path.to_owned())
+                    }))
                     .children(confirmation.notice.map(|notice| {
                         div()
                             .text_color(rgb(colors.warning))
@@ -1324,7 +1339,14 @@ impl Desktop {
                                 .px(px(10.))
                                 .gap(px(10.))
                                 .cursor_pointer()
-                                .child(glyph(Glyph::RefreshCw, 15.))
+                                .child(glyph(
+                                    if confirmation.saved_path.is_some() {
+                                        Glyph::Copy
+                                    } else {
+                                        Glyph::RefreshCw
+                                    },
+                                    15.,
+                                ))
                                 .child(div().truncate().child(choice.label()))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
@@ -1371,7 +1393,7 @@ impl Desktop {
             }
             Menu::Models(k) => return self.model_popup(k, p, w, cx).into_any_element(),
             Menu::Effort(k) => return self.effort_popup(k, p, w, cx),
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             Menu::DesktopUpdate => return self.update_menu(p, w, cx),
             _ => {}
         }

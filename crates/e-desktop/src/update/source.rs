@@ -1,15 +1,15 @@
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 use super::files;
 use super::manifest::{Channel, METADATA_LIMIT, Signed, Trust};
 use crate::releases::{REPO, latest_preview, remote, small_remote, stable_download};
 use anyhow::{Result, ensure};
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 use std::path::{Path, PathBuf};
 use std::{io::Read, time::Duration};
 
 #[derive(Clone)]
 pub(super) enum Source {
-    #[cfg(feature = "preview")]
+    #[cfg(all(windows, feature = "preview"))]
     Local(PathBuf),
     Remote,
 }
@@ -17,7 +17,7 @@ pub(super) enum Source {
 impl Source {
     pub(super) fn local(&self) -> bool {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(_) => true,
             Self::Remote => false,
         }
@@ -25,7 +25,7 @@ impl Source {
 
     pub(super) fn latest(&self, trust: &Trust) -> Result<Option<Signed>> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => local_signed(dir, trust.channel).map(Some),
             Self::Remote => {
                 let (base, tag) = match trust.channel {
@@ -51,7 +51,7 @@ impl Source {
 
     pub(super) fn baseline(&self, trust: &Trust, running: &str) -> Result<Signed> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => local_signed(&dir.join("releases").join(running), trust.channel),
             Self::Remote => remote_signed(&release_url(running), trust.channel),
         }
@@ -59,7 +59,7 @@ impl Source {
 
     pub(super) fn archive(&self, tag: &str, name: &str) -> Result<Box<dyn Read>> {
         match self {
-            #[cfg(feature = "preview")]
+            #[cfg(all(windows, feature = "preview"))]
             Self::Local(dir) => {
                 files::fixed_directory(dir)?;
                 Ok(Box::new(files::open_regular(&dir.join(name))?))
@@ -72,7 +72,7 @@ impl Source {
     }
 }
 
-#[cfg(feature = "preview")]
+#[cfg(all(windows, feature = "preview"))]
 fn local_signed(dir: &Path, channel: Channel) -> Result<Signed> {
     files::fixed_directory(dir)?;
     let name = channel.manifest();

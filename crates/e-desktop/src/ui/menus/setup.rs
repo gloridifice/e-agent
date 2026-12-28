@@ -2,7 +2,7 @@ use super::*;
 use crate::{desktop::Setup, i18n::Language, theme};
 use e_native_ui::components::{
     action::{Variant, button_with, disabled_button},
-    form::{Toggle, description, dialog, dialog_backdrop, dialog_stroke, section},
+    form::{Toggle, description, dialog, dialog_stroke, section},
 };
 
 const AGENTS: [(BackendId, &str, &str); 6] = [
@@ -518,7 +518,7 @@ impl Desktop {
     pub(super) fn setup_modal(&self, w: &mut Window, cx: &Cx) -> Div {
         let setup = self.setup.as_ref().unwrap();
         let c = theme::colors(cx);
-        let size = w.viewport_size();
+        let size = crate::ui::client_bounds(w).size;
         let width = px(640.).min(size.width - px(24.));
         let height = px(560.).min(size.height - px(24.));
         let narrow = width < w.rem_size() * 34.;
@@ -553,7 +553,7 @@ impl Desktop {
             .absolute()
             .inset_0()
             .justify_center()
-            .child(dialog_backdrop(1.).occlude())
+            .child(dialog_backdrop(1., px(0.), w, cx).occlude())
             .child(
                 dialog(width, height, 1., cx)
                     .occlude()

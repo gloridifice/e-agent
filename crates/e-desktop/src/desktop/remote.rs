@@ -311,7 +311,7 @@ impl Desktop {
             let key = if let Some(&key) = known.get(&row.id) {
                 let session = &mut self.chats.get_mut(&key).unwrap().session;
                 session.info.title = row.title;
-                #[cfg(all(windows, target_arch = "x86_64"))]
+                #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
                 {
                     session.recoverable = true;
                 }

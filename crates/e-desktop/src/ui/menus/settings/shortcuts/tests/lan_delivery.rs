@@ -163,7 +163,8 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
         assert_eq!(env::var_os("EAGENT_CONFIG_DIR"), Some(root.clone().into()));
         root
     } else {
-        let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+        let tmp =
+            tempfile::tempdir_in(e_runtime::platform::paths::storage_path("/tmp".into())).unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let peer = root.join("pi");
         fs::write(

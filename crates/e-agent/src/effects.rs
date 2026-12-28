@@ -97,10 +97,22 @@ fn encode_clipboard_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<
     Ok(encoded)
 }
 
+#[cfg(target_os = "linux")]
+tokio::task_local! {
+    // X11 serves the selection from its owner, even after the copy action returns.
+    pub(crate) static CLIPBOARD_OWNER: std::cell::Cell<Option<arboard::Clipboard>>;
+}
+
 pub fn write_clipboard(text: String) -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(text))
-        .map_err(|error| error.to_string())
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+    clipboard
+        .set_text(text)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    CLIPBOARD_OWNER
+        .try_with(|owner| owner.set(Some(clipboard)))
+        .map_err(|_| "clipboard owner unavailable".to_owned())?;
+    Ok(())
 }
 
 pub async fn resolve_preview(request: PreviewRequest) -> Result<PreviewContent, String> {

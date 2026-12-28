@@ -45,7 +45,42 @@ node tools/acceptance/client-composition.mjs mobile --package e-mobile --graph-o
 
 Check the visitor library and app separately. Use the [iOS packaging tool](mobile-ios.md) for the application identifier and [loopback acceptance](ios-acceptance.md) for pairing, platform identity storage and session recovery. A passing graph does not verify runtime behavior.
 
-## Loopback visitor recovery on macOS
+## Linux x64 checks
+
+Use the [development build](development.md#linux-x64-development) in a disposable desktop account. Run each native session separately: on Wayland check `WAYLAND_DISPLAY` and launch with `DISPLAY` unset; in an X11 session check `DISPLAY` and unset `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`. XWayland alone does not qualify an X11 desktop. A Cargo graph or cross-check does not test linking, presentation, input or the driver.
+
+Run service fixtures in a private shell with `umask 077`. Ubuntu user services can inherit `0002`, which makes some temporary parents group-writable. IPC correctly refuses those roots; do not relax the ancestor checks.
+
+```sh
+node tools/acceptance/client-composition.mjs desktop --target x86_64-unknown-linux-gnu --features preview --graph-only
+cargo test --locked -p e-runtime --lib launcher_and_shebang_use_only_absolute_search_directories
+cargo test --locked -p e-runtime --features lan --lib lan::unix::tests
+cargo test --locked -p e-client --features local-catalog --lib bot_edits_refresh_the_catalog_without_a_worker
+cargo test --locked -p e-agent --features lan --test lan_service
+cargo test --locked -p e-desktop --bin e-desktop bundled_helper_rejects_missing_or_replaced_executable
+cargo test --locked -p e-desktop --bin e-desktop pty::
+```
+
+The [loopback checks](#loopback-visitor-recovery-on-macos-and-linux) need an executable local temporary filesystem and `/usr/bin/python3`. Separately check a real session with a consenting second device. Check that Release has no device entry and its service does not accept LAN operations.
+
+On each display server, test move, double-click, edges, scale, minimize, restore and close. Use a Chinese IME in the composer, search field and terminal. Commit, cancel and choose candidates with Space, Enter and Escape; verify no premature submit, interruption or microphone start. Paste mixed-language text, PNGs and long text, drop files with spaces and Chinese names, pick files via the portal, inspect Preview and verify terminal cwd, interrupt and exit. Copy from the CLI and paste into another application while the CLI is still open, including X11 without a clipboard manager. Exercise the existing agent, Bot and dictation workflows separately from fixtures; never use personal credentials, a live clipboard or microphone without consent.
+
+### Linux package checks
+
+Build both [local variants](development.md#linux-x64-packages) on x86_64 GNU/Linux. The packager checks the extracted AppImage, DEB, RPM and standalone CLI without installing them. It reads back the DEB and RPM name, version-release and architecture and rejects changed payload bytes, modes or links, missing runtime libraries, stale speech pins and failed launches. Run the distribution tests with both `dpkg` and `rpm` available to exercise their native version comparators. For the next build compare `dpkg-deb -f FILE.deb Package Version` and `rpm -qp --queryformat '%{NAME} %{VERSION}-%{RELEASE}' FILE.rpm` to the [package identity](../specs/configuration-and-storage.md#linux-distribution-and-update-metadata) derived from `e-desktop --build-info`, not just to the download filenames. With Docker available, run the same dependency, command, removal and data-preservation checks as CI in disposable Ubuntu and Fedora containers:
+
+```sh
+python3 -m unittest discover -s tools/distribution -t tools
+for variant in release preview; do
+    sh tools/linux/check-install.sh "target/packages/linux-x64/$variant/dist"
+done
+```
+
+Use a separate desktop account for mounted AppImage and installed-package acceptance. Check the real launcher name, icon and grouping on both display systems. In a path containing spaces launch Desktop, use the matching CLI with the same disposable state root, close the initiating client and check service continuity, sibling access, dictation with both helpers and orderly shutdown. Compare executable hashes across the three installed trees. Test reinstall/upgrade, conflicting channel ownership, removal of the entry, icon and commands, and retention of private data. Repeat with the FUSE-free extracted tree. Container checks do not cover these desktop and mount lifetimes.
+
+For publication tests use only disposable channel keys and a local artifact directory. Require the matching `--build-info` fingerprint, exact Linux manifest tag and signature, and rejection of a modified download or mixed signature. Never run `publish` for a rehearsal. A local disabled-channel build is not evidence of application update acceptance.
+
+## Loopback visitor recovery on macOS and Linux
 
 Use the isolated deterministic Pi peer, not a configured account. The ignored tests include the real continuation timeout. Run from the repository root:
 

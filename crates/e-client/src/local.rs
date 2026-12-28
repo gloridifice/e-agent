@@ -110,7 +110,19 @@ impl LocalHost {
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "macos"))]
+    fn private_root() -> io::Result<tempfile::TempDir> {
+        let temp = &mut tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        temp.tempdir_in(e_runtime::platform::paths::storage_path(
+            std::env::temp_dir(),
+        ))
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn bot_edits_refresh_the_catalog_without_a_worker(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -124,9 +136,7 @@ mod tests {
             time::{timeout, Duration},
         };
 
-        let root = tempfile::tempdir_in(e_runtime::platform::paths::storage_path(
-            std::env::temp_dir(),
-        ))?;
+        let root = private_root()?;
         let cwd = root.path().join("project");
         std::fs::create_dir(&cwd)?;
         let endpoint = Endpoint::new(root.path().join("state"))?;
@@ -215,9 +225,11 @@ mod tests {
                     }
                 }
             }
-            // Windows can report a dropped watch as a broken pipe rather than EOF.
+            // Dropping the clients with unread updates can reset a Unix socket.
             while let Some(done) = connections.join_next().await {
-                if let Err(error) = done? && error.kind() != io::ErrorKind::BrokenPipe {
+                if let Err(error) = done?
+                    && !matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
+                {
                     return Err(error);
                 }
             }
@@ -229,7 +241,7 @@ mod tests {
 
     #[tokio::test]
     async fn inspect_service_does_not_launch_for_an_offline_state_root() {
-        let root = tempfile::tempdir().unwrap();
+        let root = private_root().unwrap();
         let endpoint = Endpoint::new(root.path().join("state")).unwrap();
         let client = LocalHost::new(endpoint, Frontend::Desktop, |_| Ok(Vec::new()));
         assert!(client.inspect_service().await.unwrap().is_none());

@@ -1,4 +1,4 @@
-"""Package e Desktop on the native Windows x64 or macOS arm64 host."""
+"""Package e Desktop on the native Windows x64, GNU/Linux x64 or macOS arm64 host."""
 import argparse
 import os
 import platform
@@ -61,8 +61,13 @@ def main():
                 'Unsupported Windows signing or phase')
         from distribution import windows as native
         native.package(args, build)
+    elif sys.platform == 'linux' and platform.machine() == 'x86_64':
+        require(args.phase == 'package' and not any((args.keychain, args.identity, args.notary_profile)),
+                'Unsupported Linux signing or phase')
+        from distribution import linux
+        linux.package(build)
     else:
-        parser.error('Use Windows x64 or Apple Silicon macOS for desktop builds')
+        parser.error('Use Windows x64, GNU/Linux x64 or Apple Silicon macOS for desktop builds')
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import cli, macos, release, signing
+from . import cli, linux, macos, release, signing
 from .build import (
     digest, output, preview_linked, preview_number, publication_key, require, run, semver, workspace_version,
 )
@@ -130,13 +130,14 @@ def manifest_paths(folder, build, prepare):
         mac.write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
     else:
         require(json.loads(mac.read_bytes()) == manifest, 'macOS metadata or digest mismatch')
-    return [windows, mac]
+    return [windows, mac, linux.manifest(folder, build)]
 
 
 def write_notes(notes, build, source):
     changelog = '' if build.preview_tag else notes.read_text('utf-8')
     base = f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/download/{build.tag}'
     windows = release.names(build.label)
+    packages = linux.names(build)
     warning = 'Windows binaries are unsigned. Windows SmartScreen may warn or block installation.'
     if os.environ['MACOS_SIGNING_MODE'] == 'adhoc':
         warning += ' macOS builds are ad hoc signed, not notarized. Gatekeeper may block first launch.'
@@ -144,7 +145,11 @@ def write_notes(notes, build, source):
         stream.write('## Download e Desktop\n\n'
                      f'- **Windows x64:** [Installer (recommended)]({base}/{windows["setup"]}) · '
                      f'[Portable ZIP]({base}/{windows["portable"]})\n'
-                     f'- **macOS (Apple Silicon):** [Download DMG]({base}/{macos.dmg_name(build)})\n\n'
+                     f'- **macOS (Apple Silicon):** [Download DMG]({base}/{macos.dmg_name(build)})\n'
+                     f'- **Linux x64:** [AppImage (recommended)]({base}/{packages["appimage"]}) · '
+                     f'[DEB]({base}/{packages["deb"]}) · [RPM]({base}/{packages["rpm"]})\n\n'
+                     'Linux: make the AppImage executable (`chmod +x`) or install one native package. '
+                     'Use `--cli` to open the terminal client from the AppImage.\n\n'
                      'In Assets, `TUIONLY_` packages are for the terminal only. '
                      'Do not install `UPDATER_` packages manually.\n\n'
                      f'**Installation:** {warning} Verify downloads against `SHA256SUMS`.\n')
@@ -177,7 +182,7 @@ def distribution(phase, folder, build):
         expected.update(json.loads(path.read_bytes())['assets'])
         expected.update((path.name, path.name + '.sig'))
     if not build.preview_tag:
-        expected.update(cli.archive_name(build, platform) for platform in cli.TARGETS.values())
+        expected.add(cli.archive_name(build, 'windows-x64'))
     actual = {file.name for file in folder.iterdir()}
     require(actual == expected and all(p.is_file() and p.stat().st_size for p in folder.iterdir()),
             f'Unexpected release files: {actual ^ expected}')

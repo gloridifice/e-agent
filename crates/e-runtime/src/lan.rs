@@ -24,18 +24,18 @@ pub mod admission;
 pub mod discovery;
 #[cfg(target_os = "ios")]
 mod ios;
-#[cfg(target_os = "macos")]
-mod macos;
 mod proof;
 #[cfg(windows)]
 mod storage;
 pub mod streams;
 #[cfg(all(test, feature = "local"))]
 mod tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix;
 pub mod visit;
 
 pub use quinn;
-pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 const ALPN: &[u8] = b"e-remote/12";
 
@@ -90,23 +90,29 @@ impl Identity {
         {
             storage::load_or_create(private_root)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            macos::load_or_create(private_root)
+            unix::load_or_create(private_root)
         }
         #[cfg(target_os = "ios")]
         {
             let _ = private_root;
             ios::load_or_create()
         }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "ios")))]
         {
             let _ = private_root;
             anyhow::bail!("protected LAN identity storage is unavailable on this platform")
         }
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "ios",
+        test
+    ))]
     fn generate() -> Result<aws_lc_rs::pkcs8::Document> {
         use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_65_SIGNING};
         PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
@@ -114,7 +120,13 @@ impl Identity {
             .map_err(|_| anyhow::anyhow!("ML-DSA-65 key generation failed"))
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "ios",
+        test
+    ))]
     fn from_der(der: &[u8]) -> Result<Self> {
         use rustls::pki_types::PrivatePkcs8KeyDer;
         let signer = aws::sign::any_supported_type(&PrivatePkcs8KeyDer::from(der).into())?;

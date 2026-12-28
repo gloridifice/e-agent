@@ -20,7 +20,7 @@ pub(super) fn run_isolated() -> Result<bool> {
         assert_eq!(env::var_os("EAGENT_CONFIG_DIR"), Some(root));
         return Ok(false);
     }
-    let root = tempfile::tempdir_in("/private/tmp")?;
+    let root = tempfile::tempdir_in(e_runtime::platform::paths::storage_path("/tmp".into()))?;
     let peer = root.path().join("pi");
     fs::write(&peer, include_bytes!("../../../../tests/fixtures/pi.py"))?;
     fs::write(
