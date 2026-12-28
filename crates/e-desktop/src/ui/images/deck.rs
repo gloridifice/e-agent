@@ -86,6 +86,23 @@ impl Sheet {
             _ => Sheet::Paper,
         }
     }
+
+    fn render(self, pixmap: &mut Pixmap, transform: Transform) -> Option<()> {
+        let svg = match self {
+            Sheet::Paper => include_str!("../../../assets/attachments/paper.svg"),
+            Sheet::Archive => include_str!("../../../assets/attachments/archive.svg"),
+        };
+        let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        Some(())
+    }
+
+    fn placeholder_color(self) -> Rgba {
+        rgb(match self {
+            Sheet::Paper => 0xdce5f4,
+            Sheet::Archive => 0xffd48c,
+        })
+    }
 }
 
 fn surface(tilt: i32) -> Option<(Pixmap, Transform)> {
@@ -117,17 +134,43 @@ impl Asset for Sheet {
         (sheet, tilt): Self::Source,
         _: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
-        let svg = match sheet {
-            Sheet::Paper => include_str!("../../../assets/attachments/paper.svg"),
-            Sheet::Archive => include_str!("../../../assets/attachments/archive.svg"),
-        };
         async move {
-            let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
             let (mut pixels, transform) = surface(tilt)?;
-            resvg::render(
-                &tree,
-                transform.pre_scale(SCALE as f32, SCALE as f32),
-                &mut pixels.as_mut(),
+            sheet.render(&mut pixels, transform.pre_scale(SCALE as f32, SCALE as f32))?;
+            Some(texture(pixels))
+        }
+    }
+}
+
+struct DeliveredSheet;
+
+impl Asset for DeliveredSheet {
+    type Source = (Sheet, u32, u32);
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load(
+        (sheet, width, height): Self::Source,
+        _: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move {
+            let mut pixels = Pixmap::new(width, height)?;
+            let mut samples = Pixmap::new(width.checked_mul(2)?, height.checked_mul(2)?)?;
+            let transform = Transform::from_scale(
+                samples.width() as f32 / WIDTH,
+                samples.height() as f32 / HEIGHT,
+            );
+            sheet.render(&mut samples, transform)?;
+            // An aligned half-scale averages 2×2 premultiplied samples per device pixel.
+            pixels.draw_pixmap(
+                0,
+                0,
+                samples.as_ref(),
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                Transform::from_scale(0.5, 0.5),
+                None,
             );
             Some(texture(pixels))
         }
@@ -205,21 +248,34 @@ impl CardArt {
         Some(Self(ReadyArt::File(sheet, image), tilt))
     }
 
-    pub(in crate::ui) fn delivered_file(
-        sheet: Sheet,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let image = w.use_asset::<Sheet>(&(sheet, 0), cx)?;
-        Some(match image {
-            Some(image) => img(image)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Fill)
-                .into_any_element(),
-            None => file_placeholder(sheet).into_any_element(),
-        })
+    pub(in crate::ui) fn delivered_file(sheet: Sheet) -> impl IntoElement {
+        canvas(
+            move |bounds, w, cx| {
+                if !bounds.intersects(&w.content_mask().bounds) {
+                    return None;
+                }
+                // GPUI snaps each edge when painting, so rounding just the size can be off by a pixel.
+                let start = w.pixel_snap_point(bounds.origin);
+                let end = w.pixel_snap_point(bounds.bottom_right());
+                let scale = w.scale_factor();
+                let width = (f32::from(end.x - start.x) * scale).round() as u32;
+                let height = (f32::from(end.y - start.y) * scale).round() as u32;
+                w.use_asset::<DeliveredSheet>(&(sheet, width, height), cx)
+            },
+            move |bounds, image, w, _| match image {
+                Some(Some(image)) => {
+                    let _ = w.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                }
+                Some(None) => w.paint_quad(
+                    fill(bounds, sheet.placeholder_color())
+                        .corner_radii(Corners::all(w.rem_size() / 2.)),
+                ),
+                None => {}
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     pub(in crate::ui) fn delivered_photo(
@@ -282,11 +338,7 @@ impl CardArt {
 }
 
 fn file_placeholder(sheet: Sheet) -> Div {
-    let color = match sheet {
-        Sheet::Paper => 0xdce5f4,
-        Sheet::Archive => 0xffd48c,
-    };
-    div().size_full().rounded_lg().bg(rgb(color))
+    div().size_full().rounded_lg().bg(sheet.placeholder_color())
 }
 
 impl RenderOnce for CardArt {
