@@ -177,17 +177,20 @@ impl Deck {
         let colors = crate::theme::colors(cx);
         let unit = w.rem_size() / 16.;
         let sheet = Sheet::for_path(&file.path);
+        let rise = if file.image {
+            0.
+        } else if matches!(sheet, Sheet::Archive) {
+            5.
+        } else {
+            11.
+        };
         let art = div().absolute();
-        let art = if file.image || matches!(sheet, Sheet::Archive) {
-            let frame = art
-                .left(unit * 7.)
+        let art = if file.image {
+            art.left(unit * 7.)
                 .top(unit * 10.)
                 .w(unit * 40.)
-                .h(unit * 36.);
-            if !file.image {
-                frame.children(CardArt::delivered_file(sheet, w, cx))
-            } else {
-                frame.child(CardArt::delivered_photo(
+                .h(unit * 36.)
+                .child(CardArt::delivered_photo(
                     &document,
                     offset,
                     thumbnails && previewable,
@@ -195,7 +198,12 @@ impl Deck {
                     w,
                     cx,
                 ))
-            }
+        } else if matches!(sheet, Sheet::Archive) {
+            art.left(unit * 9.)
+                .top(-unit * rise)
+                .w(unit * 54.)
+                .h(unit * 48.)
+                .children(CardArt::delivered_file(sheet, w, cx))
         } else {
             let ext = file
                 .path
@@ -203,22 +211,55 @@ impl Deck {
                 .and_then(|s| s.to_str())
                 .unwrap_or("FILE")
                 .to_ascii_uppercase();
-            art.left(unit * 10.)
-                .top(unit * 8.)
-                .w(unit * 34.)
-                .h(unit * 40.)
+            art.left(unit * 9.)
+                .top(-unit * rise)
+                .w(unit * 48.)
+                .h(unit * 57.)
                 .children(CardArt::delivered_file(sheet, w, cx))
                 .child(
                     row()
                         .size_full()
                         .justify_center()
-                        .pt(unit * 6.)
-                        .text_size(type_size(10.))
+                        .pt(unit * 8.)
+                        .text_size(type_size(13.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(0x354968))
-                        .child(div().max_w(unit * 32.).truncate().child(ext)),
+                        .child(div().max_w(unit * 44.).truncate().child(ext)),
                 )
         };
+        let delivery = document.clone();
+        let locate_file = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            if event.click_count() == 1 {
+                let _ = folder.update(cx, |s, cx| {
+                    if s.attachment_peek.dismiss() {
+                        cx.notify();
+                    }
+                    reveal(delivery.clone(), cx);
+                });
+            }
+        };
+        let open_menu = move |_: &MouseDownEvent, w: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            let _ = context.update(cx, |s, cx| s.attachment_context(&target_menu, w, cx));
+        };
+        // The raised edge lies outside the body hitbox. Keep the surrounding gap inert.
+        let art = art.when(rise > 0., |art| {
+            art.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(unit * rise)
+                    .id(("document-edge", offset))
+                    .cursor_pointer()
+                    .tooltip(tooltip(format!("{}\n{show_in_folder}", name(file))))
+                    .on_click(locate_file.clone())
+                    .on_mouse_down(MouseButton::Right, open_menu.clone())
+                    .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+            )
+        });
         let open = row()
             .relative()
             .id(("document-open", offset))
@@ -226,7 +267,7 @@ impl Deck {
             .min_w_0()
             .items_start()
             .min_h(unit * 56.)
-            .pl(unit * 54.)
+            .pl(unit * if file.image { 54. } else { 70. })
             .pr(unit * 6.)
             .py(unit * 9.)
             .gap(unit * 8.)
@@ -284,17 +325,6 @@ impl Deck {
                             .child(file_summary(file)),
                     ),
             );
-        let locate_file = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
-            if event.click_count() == 1 {
-                let _ = folder.update(cx, |s, cx| {
-                    if s.attachment_peek.dismiss() {
-                        cx.notify();
-                    }
-                    reveal(document.clone(), cx);
-                });
-            }
-        };
         let locate = tool(
             w,
             cx,
@@ -319,7 +349,8 @@ impl Deck {
             .max_w_full()
             .min_w_0()
             .flex_none()
-            .pt(unit * 7.)
+            .justify_end()
+            .pt(unit * (7. + rise))
             .pb(unit * 6.)
             .child(
                 bot_art::card(cx)
@@ -329,20 +360,20 @@ impl Deck {
                     })
                     .flex()
                     .items_start()
-                    .flex_grow(1.)
+                    .flex_none()
                     .w_full()
                     .pr(unit * 8.)
                     .hover(move |style| style.bg(rgb(colors.hover)))
-                    .on_prepaint(move |bounds, w, _| anchor.measure_document(bounds, w))
+                    .on_prepaint(move |mut bounds, w, _| {
+                        bounds.origin.y -= unit * rise;
+                        bounds.size.height += unit * rise;
+                        anchor.measure_document(bounds, w);
+                    })
                     .on_hover(move |over, w, cx| {
                         let _ =
                             pointer.update(cx, |s, cx| s.hover_attachment(&hover, *over, w, cx));
                     })
-                    .on_mouse_down(MouseButton::Right, move |_, w, cx| {
-                        cx.stop_propagation();
-                        let _ =
-                            context.update(cx, |s, cx| s.attachment_context(&target_menu, w, cx));
-                    })
+                    .on_mouse_down(MouseButton::Right, open_menu)
                     .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(open)
                     .child(

@@ -24,7 +24,7 @@
   - Dependencies: 2.1
   - Acceptance: Files above 16 MiB retain their card and revalidated location, without thumbnail, hover or viewer reads. Files at the limit remain eligible for preview.
 
-- [x] 6.1 Keep delivered artwork inside the card and fit filenames on one line
+- [x] 6.1 Fit delivered filenames on one line
   - Design: [implementation](implement.md)
   - Dependencies: 5.1
   - Acceptance: Bot and ordinary replies preserve full file identity, hover access and independent actions while fitting long names and retaining short names at different widths and zoom levels.
@@ -34,7 +34,13 @@
   - Dependencies: 6.1
   - Acceptance: Reuse the validated folder action once, keep menu actions independent, and preserve hover previews and image viewing.
 
+- [x] 6.3 Raise delivered file icons above the card without raising image thumbnails
+  - Design: [implementation](implement.md)
+  - Dependencies: 6.2
+  - Acceptance: Match the single-line raised layout in Bot and ordinary replies. Keep the raised edge interactive and clear of neighboring rows, without stretching the card body or changing photo actions.
+
 ## Verification
+- 6.3: Compared the browser reference with 2× hidden Windows captures: 308 × 56 logical body, 48 × 57 sheet raised 11, text inset 70. Checked Ferra and Light, 100–200% zoom, mixed rows and narrow wrapping. Temporary hidden-platform tracing confirmed one reveal for the raised edge (including double click) and none for adjacent whitespace, menu or image viewer. Removed tracing, rebuilt, repeated hidden captures and passed all 16 `content::links::` tests.
 - 6.2: Hidden Windows fixtures at 2400 × 1600, 2×. A temporary trace at the reveal call confirmed one original path per icon, name, size, whitespace, folder or double click, including Bot and text deliveries. Menu, viewer and missing-file actions produced no reveal. Removed tracing, rebuilt and checked the tooltip, menu, canceled text preview and image viewer. The hidden platform suppresses Explorer. All 16 `content::links::` tests passed.
 - 6.1: `cargo test --locked -p e-desktop --bin e-desktop -- content::links:: --test-threads=1` passed 16 tests. Hidden Windows fixtures at 2× showed the same 308 × 56 logical card in Bot and ordinary replies. Checked Ferra and Light, 100–200% conversation zoom, narrow reflow, Unicode, a 41.4 MB placeholder, full-name hover, private clipboard name/path copy and text preview. Checked the folder tooltip without opening Explorer.
 - 5.1 follow-up: Replayed the 43,120,697-byte Windows installer from build 536f4b55 in a hidden Bot fixture. Before, both it and a 16 MiB + 1 byte TXT appeared as links while a small EXE had a card. After, all three had cards in Bot and ordinary chats. Verified the EXE menu, TXT and PNG hover, image viewer and rejection after resizing the TXT. The added small binary read guard failed before the fix and passed with all 15 link tests. No installer was launched.
