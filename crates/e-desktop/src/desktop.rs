@@ -2300,7 +2300,7 @@ impl Desktop {
                     && chat.session.controller
                     && chat.session.connected
                 {
-                    chat.session.assignment_input = Some(signal);
+                    chat.session.assignment_input = Some((signal, None));
                 }
             }
             TakeoverFailed(k, reason) => {

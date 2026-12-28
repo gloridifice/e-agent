@@ -162,6 +162,7 @@ struct ResourceAccess {
 enum Command {
     SessionCreated(String),
     BotControl(Box<actor::BotControl>),
+    BotManage(Box<actor::BotManage>),
     Start {
         assignment: Option<Box<e_runtime::bot::Task>>,
         prompt: String,

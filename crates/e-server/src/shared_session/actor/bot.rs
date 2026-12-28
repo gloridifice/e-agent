@@ -10,8 +10,11 @@ use tokio::sync::oneshot;
 
 mod assignment;
 mod authority;
+mod management;
 pub(super) use assignment::{finish, Assignment};
 use authority::Authority;
+pub(in crate::shared_session) use management::BotManage;
+use management::{Managed, Permit};
 
 #[derive(Default)]
 pub(super) struct Coordinator {
@@ -22,6 +25,7 @@ pub(super) struct Coordinator {
     pub(super) blocked: Option<e_runtime::CommandSender>,
     wake: Option<OperationId>,
     failed_followups: HashSet<String>,
+    managed: Vec<Managed>,
 }
 
 struct Turn {
@@ -39,20 +43,22 @@ pub(in crate::shared_session) struct BotControl {
     route: Route,
     dispatch: Option<String>,
     issued: Instant,
-    grant: watch::Receiver<()>,
+    permit: Permit,
+    managed: Option<Managed>,
     reply: oneshot::Sender<anyhow::Result<Value>>,
 }
 
 impl BotControl {
     fn new(
         scope: BotScope,
-        task: Task,
+        target: (Task, Option<Managed>),
         key: TaskId,
         request: BotRequest,
         issued: Instant,
-        grant: watch::Receiver<()>,
+        permit: Permit,
         reply: oneshot::Sender<anyhow::Result<Value>>,
     ) -> anyhow::Result<Self> {
+        let (task, managed) = target;
         let (prompt, dispatch, route) = match request {
             BotRequest::FollowUp {
                 prompt,
@@ -85,7 +91,8 @@ impl BotControl {
             route,
             dispatch,
             issued,
-            grant,
+            permit,
+            managed,
             reply,
         })
     }
@@ -122,7 +129,7 @@ impl Coordinator {
         match task.state {
             TaskState::Failed if self.failed_followups.contains(&task.target) => Some("This session failed again. Report the obstacle and wait for new user direction. Do not retry or replace it."),
             TaskState::Failed => Some("Check the latest task for this conversation. One follow_up with a new brief is possible if safe; never replay old input or bypass a hold by launching another session."),
-            TaskState::Uncertain => Some("Execution is uncertain. Do not retry or reassign; request user review."),
+            TaskState::Uncertain => Some("Outcome unknown. Never retry or reassign. With explicit user consent use recover for this exact conversation and latest task_id; recovery sends nothing."),
             TaskState::Stopped if task.user_cancelled => Some("The user cancelled this assignment. Do not resume, repeat, reassign or work around it through another agent unless the user explicitly asks to resume. This does not cancel independent work."),
             _ => None,
         }
@@ -226,6 +233,7 @@ impl Actor {
         }
         if let Some(bot) = &mut self.bot {
             bot.turn = None;
+            bot.managed.clear();
             bot.blocked = None;
             bot.dirty = true;
         }
@@ -402,11 +410,31 @@ impl Actor {
             let Authority::Live(grant) = &turn.authority else {
                 anyhow::bail!("Bot controller unavailable");
             };
-            let grant = grant.subscribe();
-            if let BotRequest::FollowUp { task_id, .. } | BotRequest::Stop { task_id, .. } = &request {
-                let task = self.owned_assignment(task_id).await?;
+            let permit = Permit {
+                turn: grant.subscribe(),
+                controller: self.subscriptions.local_controller_channel().context("Local Bot controller retired")?,
+            };
+            if matches!(request, BotRequest::Takeover { .. } | BotRequest::Recover { .. }) {
+                return self.request_management(request, issued, permit, &mut reply).await;
+            }
+            let target = match &request {
+                BotRequest::FollowUp { task_id: Some(task_id), management_id: None, .. }
+                | BotRequest::Stop { task_id, .. } => Some((self.owned_assignment(task_id).await?, None)),
+                BotRequest::FollowUp { task_id: None, management_id: Some(id), dispatch_id: None, .. } => {
+                    self.require_user_turn()?;
+                    let managed = self.bot.as_ref().and_then(|bot| bot.managed.iter()
+                        .find(|m| m.id.as_str() == id && m.valid())).context("Management expired or changed; inspect the session")?.clone();
+                    Some((managed.first_task(&key), Some(managed)))
+                }
+                BotRequest::FollowUp { .. } => anyhow::bail!("Select task_id or management_id; omit dispatch_id with management_id"),
+                _ => None,
+            };
+            if let Some(target) = target {
                 let (send, accepted) = oneshot::channel();
-                let control = BotControl::new(self.bot_scope()?, task, key, request, issued, grant, send)?;
+                let control = BotControl::new(self.bot_scope()?, target, key, request, issued, permit, send)?;
+                if control.prompt.is_some() && control.task.user_cancelled {
+                    self.require_user_turn()?;
+                }
                 let recovery = control.prompt.is_some() && control.task.state == TaskState::Failed;
                 if recovery {
                     let bot = self.bot.as_ref().context("Bot turn retired")?;
@@ -448,13 +476,15 @@ impl Actor {
     ) -> anyhow::Result<Option<e_runtime::bot::SessionLink>> {
         let task = &control.task;
         let target = ConversationId::parse(&task.target)?;
-        let latest = self.managed_target(target.clone()).await?;
-        ensure!(
-            task.id == latest.id
-                && task.state == latest.state
-                && task.state != TaskState::Uncertain,
-            "Stale or uncertain assignment; inspect status, do not replay"
-        );
+        if control.managed.is_none() {
+            let latest = self.managed_target(target.clone()).await?;
+            ensure!(
+                task.id == latest.id
+                    && task.state == latest.state
+                    && task.state != TaskState::Uncertain,
+                "Stale or uncertain assignment; inspect status, do not replay"
+            );
+        }
         let link = if control.prompt.is_some() {
             self.require_enabled_route(&control.route).await?;
             Some(e_runtime::bot::SessionLink {
@@ -598,6 +628,20 @@ impl Actor {
                         .await;
                 }
                 if let Some(session) = conversation {
+                    if let Some(managed) = self.bot.as_ref().and_then(|bot| {
+                        bot.managed
+                            .iter()
+                            .find(|m| m.link.target == session && m.valid())
+                    }) {
+                        let mut status = managed.status();
+                        let target = ConversationId::parse(&session)?;
+                        self.store
+                            .bot_management_target(self.id.clone(), target.clone())
+                            .await?;
+                        status["live"] = self.observe_session(target).await?["live"].clone();
+                        ensure!(managed.valid(), "Management expired or changed");
+                        return Ok(status);
+                    }
                     return self
                         .assignment_status(
                             self.managed_target(ConversationId::parse(&session)?)
@@ -606,6 +650,7 @@ impl Actor {
                         .await;
                 }
                 let choices = self.assignment_grants().await?;
+                let list_managed = work.is_none();
                 let rows = if let Some(work) = work {
                     self.store.bot_work(self.id.clone(), work, role).await?
                 } else {
@@ -613,9 +658,13 @@ impl Actor {
                 };
                 let bot = self.bot.as_ref().context("Bot turn retired")?;
                 let tasks: Vec<_> = rows.iter().map(|task| bot.task_row(task)).collect();
-                return Ok(
-                    json!({"enabled_routes":routes(&choices, 64*1024, false),"tasks":tasks}),
-                );
+                let mut result =
+                    json!({"enabled_routes":routes(&choices, 64*1024, false),"tasks":tasks});
+                if list_managed {
+                    result["managed"] = Value::Array(bot.managed.iter().filter(|m| m.valid())
+                        .map(|m| json!({"conversation":m.link.target,"management_id":m.id.as_str()})).collect());
+                }
+                return Ok(result);
             }
             Launch {
                 agent,
@@ -740,7 +789,7 @@ impl Actor {
                 },
             },
             Forget { fact_id } => Request::Forget { id, fact_id },
-            FollowUp { .. } | Stop { .. } => unreachable!(),
+            Takeover { .. } | Recover { .. } | FollowUp { .. } | Stop { .. } => unreachable!(),
         };
         let reading = matches!(edit, Request::Recall { .. });
         ensure!(self.bot_turn(), "Bot controller retired");

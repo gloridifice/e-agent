@@ -218,7 +218,7 @@ impl Actor {
         if job.generation != self.subscriptions.generation()
             || job.intervened
             || job.stopping.is_some()
-            || self.assignment_input
+            || self.assignment_input == Some(true)
             || self.seed_draft.is_some()
             || self.subscriptions.reserved()
             // Only a previous automatic grant can leave passively, not a pre-existing controller.
@@ -337,7 +337,7 @@ impl Actor {
         self.check_assignment_route(&job.task).await
     }
 
-    async fn require_no_assignment_draft(&self) -> anyhow::Result<()> {
+    pub(super) async fn require_no_assignment_draft(&self) -> anyhow::Result<()> {
         let lease = self.lease.as_ref().context("Missing target lease")?;
         ensure!(
             self.seed_draft.is_none() && !lease.has_private_checkpoint().await?,
@@ -471,17 +471,80 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) fn check_assignment_barriers(&self, stopping: bool) -> anyhow::Result<()> {
+        ensure!(
+            self.assignment_input != Some(true),
+            "Assignment has pending local input"
+        );
+        ensure!(
+            self.subscriptions.frontend() != Some(e_runtime::prompt::Frontend::Desktop)
+                || self.assignment_input == Some(false),
+            "Wait for the local composer to synchronize"
+        );
+        ensure!(
+            self.stop_attempt.is_none()
+                && self.scheduler.interrupt_operation().is_none()
+                && !self
+                    .assignment
+                    .as_ref()
+                    .is_some_and(|job| job.stopping.is_some()),
+            "Assignment stop pending"
+        );
+        ensure!(
+            self.facts()
+                .check(if stopping {
+                    Operation::SteerAfterCallback
+                } else {
+                    Operation::Dispatch
+                })
+                .is_ok()
+                && !self.operations.busy()
+                && self.tasks.decisions.is_empty()
+                && !self.native_children_unverified
+                && !self.scheduler.awaiting_confirmation(),
+            "Wait for assignment work or decisions to settle"
+        );
+        Ok(())
+    }
+
+    pub(super) fn check_running_transfer(
+        &self,
+        latest: Option<&Task>,
+        dispatch: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let job = self.assignment.as_ref().context("Missing assignment")?;
+        ensure!(
+            latest == Some(&job.task)
+                && dispatch == Some(job.dispatch.as_str())
+                && job.queued.is_none()
+                && !job.intervened
+                && job.stopping.is_none(),
+            "Running assignment or dispatch changed"
+        );
+        ensure!(
+            self.assignment_stoppable(job),
+            "No current admitted assignment"
+        );
+        Ok(())
+    }
+
+    pub(super) fn transfer_running_assignment(&mut self) {
+        if let Some(job) = &mut self.assignment {
+            job.generation = self.subscriptions.generation();
+            job.initial_generation = job.generation;
+        }
+    }
+
     async fn apply_control(&mut self, control: &BotControl) -> anyhow::Result<Value> {
         let task = &control.task;
         ensure!(
             self.bot.is_none()
-                && self.assigned_target
+                && (self.assigned_target || control.managed.is_some())
                 && !self.temporary
                 && task.target == self.id.as_str()
                 && task.cwd == self.cwd,
             "Assignment identity changed"
         );
-        ensure!(!self.assignment_input, "Assignment has pending local input");
         ensure!(
             !self.subscriptions.reserved(),
             "Assignment control reserved"
@@ -511,15 +574,7 @@ impl Actor {
             }
             RecoveryState::NeedsEnd | RecoveryState::CleanupUnconfirmed => false,
         };
-        ensure!(
-            self.stop_attempt.is_none()
-                && self.scheduler.interrupt_operation().is_none()
-                && !self
-                    .assignment
-                    .as_ref()
-                    .is_some_and(|job| job.stopping.is_some()),
-            "Assignment stop pending"
-        );
+        self.check_assignment_barriers(control.prompt.is_none())?;
         let queued = self.assignment.as_ref().and_then(|job| job.queued.as_ref());
         let stopping_queued = control.prompt.is_none()
             && queued.is_some_and(|(id, _)| {
@@ -530,19 +585,7 @@ impl Actor {
             "Assignment follow-up already queued"
         );
         ensure!(
-            self.facts()
-                .check(if control.prompt.is_none() {
-                    Operation::SteerAfterCallback
-                } else {
-                    Operation::Dispatch
-                })
-                .is_ok()
-                && (self.scheduler.is_empty() || stopping_queued)
-                && !self.operations.busy()
-                && self.tasks.decisions.is_empty()
-                && !self.native_children_unverified
-                && !self.scheduler.awaiting_confirmation()
-                && recovery,
+            (self.scheduler.is_empty() || stopping_queued) && recovery,
             "Wait for assignment work or decisions to settle"
         );
         let owner = ConversationId::parse(&task.owner)?;
@@ -550,27 +593,36 @@ impl Actor {
             self.store.bot_same_project(owner, self.cwd.clone()).await?,
             "Project checkout changed"
         );
-        let latest = self
-            .store
-            .bot_task_for(self.id.clone())
-            .await?
-            .context("Missing assignment")?;
-        ensure!(
-            latest.id == task.id
-                && latest.owner == task.owner
-                && latest.route == task.route
-                && latest.cwd == self.cwd
-                && latest.state == task.state
-                && latest.state != Uncertain,
-            "Stale or uncertain assignment"
-        );
+        let latest = self.store.bot_task_for(self.id.clone()).await?;
+        if let Some(managed) = &control.managed {
+            ensure!(
+                managed.issued_by(self)
+                    && managed.link.owner == task.owner
+                    && managed.previous == latest
+                    && self.assignment.is_none()
+                    && self.subscriptions.owner().is_none()
+                    && control.prompt.is_some(),
+                "Management expired or changed"
+            );
+        } else {
+            let latest = latest.as_ref().context("Missing assignment")?;
+            ensure!(
+                latest.id == task.id
+                    && latest.owner == task.owner
+                    && latest.route == task.route
+                    && latest.cwd == self.cwd
+                    && latest.state == task.state
+                    && latest.state != Uncertain,
+                "Stale or uncertain assignment"
+            );
+        }
         if let Some(job) = &self.assignment {
             ensure!(
                 control.route == task.route,
                 "Wait for safe idle before changing the assignment route"
             );
             ensure!(
-                latest.state == Running
+                task.state == Running
                     && self
                         .last_assignment
                         .as_ref()
@@ -595,7 +647,7 @@ impl Actor {
             }
         } else {
             ensure!(
-                latest.state != Running
+                latest.as_ref().is_none_or(|t| t.state != Running)
                     && control.prompt.is_some()
                     && control.dispatch.is_none()
                     && self.shutdown_idle()
@@ -611,7 +663,7 @@ impl Actor {
                 "Unsettled work requires controller review"
             );
         }
-        let live = || control.grant.has_changed().is_ok() && !control.reply.is_closed();
+        let live = || control.permit.live() && !control.reply.is_closed();
         let Some(prompt) = &control.prompt else {
             ensure!(
                 live() && self.assignment.is_some(),
@@ -642,16 +694,30 @@ impl Actor {
             next.state = Running;
             next.delivered = false;
             next.user_cancelled = false;
-            ensure!(
+            let reserved = if let Some(managed) = &control.managed {
+                let previous = managed
+                    .previous
+                    .as_ref()
+                    .map(|t| TaskId::parse(&t.id))
+                    .transpose()?;
+                let reserved = self
+                    .lease
+                    .as_ref()
+                    .context("Missing target lease")?
+                    .assign_managed_target(next.clone(), previous, control.scope.clone())
+                    .await?;
+                self.management = None;
+                reserved
+            } else {
                 self.store
                     .continue_bot_task(
                         next.clone(),
                         TaskId::parse(&task.id)?,
-                        control.scope.clone()
+                        control.scope.clone(),
                     )
-                    .await?,
-                "Duplicate follow-up"
-            );
+                    .await?
+            };
+            ensure!(reserved, "Duplicate follow-up");
             if let Some(registry) = self.registry.upgrade() {
                 registry.catalog_changed.send_replace(());
             }
@@ -757,7 +823,7 @@ impl Actor {
         };
         if job.intervened
             || job.stopping.is_some()
-            || self.assignment_input
+            || self.assignment_input == Some(true)
             || self.subscriptions.generation() != job.generation
         {
             if let Some((id, _)) = job.queued.take() {

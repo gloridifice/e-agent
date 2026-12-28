@@ -9,7 +9,25 @@ const INDEPENDENT: &str = "EXISTS (SELECT 1 FROM conversations c WHERE c.id=t.ta
 const FIELDS: &str =
     "id, owner, target, title, cwd, route, json_quote(state), delivered, user_cancelled, work, role";
 
+enum Reservation {
+    New,
+    Continue(TaskId),
+    Managed(Conversation, Option<TaskId>),
+}
+
 impl Conversation {
+    /// A first brief after explicit takeover, never an implicit launch or a retry.
+    pub async fn assign_managed_target(
+        &self,
+        task: Task,
+        previous: Option<TaskId>,
+        scope: BotScope,
+    ) -> Result<bool> {
+        self.store
+            .reserve_assignment(task, Reservation::Managed(self.clone(), previous), scope)
+            .await
+    }
+
     pub async fn has_private_checkpoint(&self) -> Result<bool> {
         self.request(|db, id| {
             let file = format!("{}.json", id.as_str());
@@ -57,7 +75,34 @@ impl Conversation {
     }
 }
 
+fn ordinary_target(sql: &Connection, id: &ConversationId) -> Result<Option<PathBuf>> {
+    Ok(sql.query_row(
+        "SELECT workspace FROM conversations c WHERE c.id=? AND c.saved=1 AND c.deleted=0
+         AND c.delegated_task IS NULL AND NOT EXISTS (SELECT 1 FROM workspace_bots WHERE conversation=c.id)
+         AND NOT EXISTS (SELECT 1 FROM temporary_sessions WHERE conversation=c.id)",
+        [id], |row| row.get::<_, String>(0).map(PathBuf::from),
+    ).optional()?)
+}
+
 impl Store {
+    /// Validate membership before even acquiring the target lease or reconciling its tasks.
+    pub async fn bot_management_target(
+        &self,
+        owner: ConversationId,
+        target: ConversationId,
+    ) -> Result<PathBuf> {
+        let unavailable = || Error::Conflict("Not an ordinary project session");
+        let cwd = self
+            .request(move |db| ordinary_target(&db.sql, &target))
+            .await
+            .map_err(redact)?
+            .ok_or_else(unavailable)?;
+        if !self.bot_same_project(owner, cwd.clone()).await? {
+            return Err(unavailable());
+        }
+        Ok(cwd)
+    }
+
     pub async fn bot_routes(&self) -> Result<Vec<Grant>> {
         self.request(|db| {
             let tx = db.sql.unchecked_transaction()?;
@@ -155,7 +200,7 @@ impl Store {
     }
 
     pub async fn reserve_bot_task(&self, task: Task, scope: BotScope) -> Result<bool> {
-        self.reserve_assignment(task, None, scope).await
+        self.reserve_assignment(task, Reservation::New, scope).await
     }
 
     pub async fn continue_bot_task(
@@ -164,13 +209,14 @@ impl Store {
         previous: TaskId,
         scope: BotScope,
     ) -> Result<bool> {
-        self.reserve_assignment(task, Some(previous), scope).await
+        self.reserve_assignment(task, Reservation::Continue(previous), scope)
+            .await
     }
 
     async fn reserve_assignment(
         &self,
         task: Task,
-        previous: Option<TaskId>,
+        reservation: Reservation,
         scope: BotScope,
     ) -> Result<bool> {
         let id = TaskId::parse(&task.id)?;
@@ -205,7 +251,7 @@ impl Store {
             if !grants(&tx)?.iter().any(|grant| grant.permits(&task.route)) {
                 return Err(Error::Conflict("Bot route not enabled"));
             }
-            check_target(&tx, &target, &task, previous.as_ref())?;
+            check_target(&tx, &target, &task, &reservation)?;
             let running: i64 = tx.query_row(
                 "SELECT count(*) FROM bot_tasks WHERE state='running'", [], |r| r.get(0),
             )?;
@@ -290,34 +336,61 @@ fn check_target(
     sql: &Connection,
     target: &ConversationId,
     task: &Task,
-    expected: Option<&TaskId>,
+    reservation: &Reservation,
 ) -> Result<()> {
     let previous = latest(sql, target)?;
+    let expected = match reservation {
+        Reservation::New => None,
+        Reservation::Continue(id) => Some(id),
+        Reservation::Managed(lease, expected) => {
+            if lease.id() != target
+                || ordinary_target(sql, target)?.as_ref() != Some(&task.cwd)
+                || previous
+                    .as_ref()
+                    .is_some_and(|t| t.state != TaskState::Uncertain)
+                || sql.query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM unresolved_deliveries WHERE conversation=?1)
+                        OR EXISTS(SELECT 1 FROM app_tasks WHERE conversation=?1 AND {})",
+                        crate::storage::db::BLOCKING_TASK
+                    ),
+                    [target],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(Error::Conflict(
+                    "Management target changed or requires recovery",
+                ));
+            }
+            expected.as_ref()
+        }
+    };
     if previous.as_ref().map(|t| t.id.as_str()) != expected.map(|id| id.as_str())
         || previous.as_ref().is_some_and(|prior| {
             prior.owner != task.owner
                 || prior.cwd != task.cwd
                 || prior.work != task.work
                 || prior.role != task.role
-                || matches!(prior.state, TaskState::Running | TaskState::Uncertain)
+                || prior.state == TaskState::Running
+                || (prior.state == TaskState::Uncertain
+                    && !matches!(reservation, Reservation::Managed(..)))
         })
     {
         return Err(Error::Conflict(
             "Bot target is busy, uncertain or owned by another Bot",
         ));
     }
-    // The first reservation must precede target creation. Never adopt an existing session.
-    let existing = sql
-        .query_row(
-            "SELECT workspace, saved=1 AND deleted=0 AND delegated_task IS NULL FROM conversations WHERE id=?",
+    let eligible = match reservation {
+        Reservation::New => !sql.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?)",
             [target],
-            |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, bool>(1)?)),
-        )
-        .optional()?;
-    match (existing, previous) {
-        (None, None) => (),
-        (Some((workspace, true)), Some(_)) if workspace == task.cwd => (),
-        _ => return Err(Error::Conflict("missing or unrelated Bot target")),
+            |row| row.get::<_, bool>(0),
+        )?,
+        Reservation::Continue(_) => ordinary_target(sql, target)?.as_ref() == Some(&task.cwd),
+        Reservation::Managed(..) => true,
+    };
+    if !eligible {
+        return Err(Error::Conflict("missing or unrelated Bot target"));
     }
     Ok(())
 }

@@ -88,6 +88,7 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
     actor.join(1, Some(visitor), None, None, out).await?;
     actor.update_subscriptions(|peers| peers.take_control(1))?;
     let (_grant, grant) = watch::channel(());
+    let (controller, _inbox) = mpsc::channel(1);
     let (reply, _rx) = oneshot::channel();
     let mut command = BotControl {
         scope: BotScope::random()?,
@@ -96,7 +97,11 @@ async fn assignment_respects_remote_control_reconnect_and_new_local_input() -> a
         key: TaskId::random()?,
         prompt: Some("next phase".into()),
         dispatch: None,
-        grant,
+        permit: Permit {
+            turn: grant,
+            controller: controller.downgrade(),
+        },
+        managed: None,
         reply,
         issued: Instant::now(),
     };

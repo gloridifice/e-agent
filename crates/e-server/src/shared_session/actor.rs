@@ -42,7 +42,7 @@ use super::{
 mod batches;
 mod bindings;
 mod bot;
-pub(super) use bot::BotControl;
+pub(super) use bot::{BotControl, BotManage};
 mod branches;
 mod btw;
 mod checkpoint;
@@ -145,7 +145,8 @@ struct Actor {
     assignment: Option<bot::Assignment>,
     last_assignment: Option<(String, e_runtime::bot::TaskState)>,
     last_intervention: Option<Instant>,
-    assignment_input: bool,
+    assignment_input: Option<bool>,
+    management: Option<watch::Sender<()>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -393,6 +394,11 @@ pub(super) async fn run(
             Event::Candidate(event) => actor.candidate_event(event).await,
             Event::Command(Some(Command::SessionCreated(id))) => {
                 let _ = actor.broadcast(Update::SessionCreated(id));
+            }
+            Event::Command(Some(Command::BotManage(request))) => {
+                actor
+                    .manage_session(*request, pending.is_some(), &commands)
+                    .await
             }
             Event::Command(Some(Command::BotControl(control))) => {
                 actor.control_assignment(*control).await
@@ -902,8 +908,14 @@ impl Actor {
             assignment: None,
             last_assignment: None,
             last_intervention: None,
-            assignment_input: false,
+            assignment_input: None,
+            management: None,
         })
+    }
+
+    fn mark_intervention(&mut self) {
+        self.last_intervention = Some(Instant::now());
+        self.management = None;
     }
 
     fn update_subscriptions<T>(&mut self, apply: impl FnOnce(&mut SubscriptionSet) -> T) -> T {
@@ -912,8 +924,8 @@ impl Actor {
         let controller = self.bot_controller();
         let result = apply(&mut self.subscriptions);
         if self.subscriptions.owner() != owner {
-            self.last_intervention = Some(Instant::now());
-            self.assignment_input = false;
+            self.mark_intervention();
+            self.assignment_input = None;
             self.bot_controller_changed(controller);
             self.operations.controller_changed();
             self.invalidate_private("Controller changed");
@@ -1200,6 +1212,7 @@ impl Actor {
                     if let Action::StopAssignment { task } = &action {
                         self.check_assignment_stop(task)?;
                         if self.waiting_on_assignment_children() {
+                            self.mark_intervention();
                             self.user_interrupt_requested();
                             return Ok(());
                         }
@@ -1209,17 +1222,17 @@ impl Actor {
                         Action::EditQueuedPrompt { submission, .. } => Some(*submission),
                         _ => None,
                     };
-                    let takeover = self.assigned_target
-                        && matches!(
-                            action,
-                            Action::Submit { .. }
-                                | Action::SubmitRecord { .. }
-                                | Action::EditQueuedPrompt { .. }
-                                | Action::RemoveQueuedPrompt { .. }
-                                | Action::CancelQueuedPrompt { .. }
-                                | Action::WithdrawAfterTurn { .. }
-                                | Action::WithdrawAsap { .. }
-                        );
+                    let intervention = !matches!(action, Action::BranchChoices);
+                    let takeover = matches!(
+                        action,
+                        Action::Submit { .. }
+                            | Action::SubmitRecord { .. }
+                            | Action::EditQueuedPrompt { .. }
+                            | Action::RemoveQueuedPrompt { .. }
+                            | Action::CancelQueuedPrompt { .. }
+                            | Action::WithdrawAfterTurn { .. }
+                            | Action::WithdrawAsap { .. }
+                    );
                     if !matches!(
                         action,
                         Action::ConfirmRecovery { .. }
@@ -1437,9 +1450,11 @@ impl Actor {
                         }
                         action => self.act(action).await.map(|_| ()),
                     };
-                    if takeover && action_result.is_ok() {
-                        self.last_intervention = Some(Instant::now());
-                        self.intervene_assignment(edited).await;
+                    if intervention && action_result.is_ok() {
+                        self.mark_intervention();
+                        if takeover {
+                            self.intervene_assignment(edited).await;
+                        }
                     }
                     action_result
                 }
@@ -1478,13 +1493,14 @@ impl Actor {
                 generation,
                 pending,
             } => {
-                if self.assigned_target
+                if self.bot.is_none()
                     && !self.subscriptions.remote(client)
                     && self.subscriptions.owns_live(client, generation)
-                    && self.assignment_input != pending
                 {
-                    self.assignment_input = pending;
-                    self.last_intervention = Some(Instant::now());
+                    let previous = self.assignment_input.replace(pending);
+                    if previous.unwrap_or(false) != pending {
+                        self.mark_intervention();
+                    }
                 }
             }
             ClientMessage::ReleaseLocalShell { generation, hold } => {

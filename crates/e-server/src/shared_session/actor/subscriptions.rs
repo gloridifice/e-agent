@@ -195,6 +195,12 @@ impl SubscriptionSet {
         })
     }
 
+    pub(super) fn local_controller_channel(&self) -> Option<mpsc::WeakSender<Wire>> {
+        let (id, _) = self.live_owner()?;
+        let peer = self.peers.get(&id)?;
+        peer.remote.is_none().then(|| peer.out.downgrade())
+    }
+
     pub(super) fn owns(&self, client: u64, generation: u64) -> bool {
         self.owner() == Some((client, generation))
     }
@@ -460,11 +466,18 @@ impl SubscriptionSet {
             if let Some(local) = self.controller.filter(|&id| !self.remote(id)) {
                 self.previous_local = Some(local);
             }
-        } else {
-            self.reservation = None;
-            self.previous_local = None;
+            self.advance_control(Some(client))?;
+            self.clear_abandoned_control();
+            return Ok(());
         }
-        self.advance_control(Some(client))?;
+        self.take_local_control(Some(client))
+    }
+
+    // A local coordinator transfers to unattended control, never to a fabricated subscriber.
+    pub(super) fn take_local_control(&mut self, client: Option<u64>) -> anyhow::Result<()> {
+        self.reservation = None;
+        self.previous_local = None;
+        self.advance_control(client)?;
         self.clear_abandoned_control();
         Ok(())
     }

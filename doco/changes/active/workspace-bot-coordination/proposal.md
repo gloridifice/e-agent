@@ -13,5 +13,7 @@ Allow the assigned main session to use managed subagents on enabled Bot routes. 
 
 Separate passive local viewing of an assigned target from intervention. Preserve eligible coordination during brief transport loss for the same local subscriber, without transferring grants or repeating a mutation. Distinguish temporary holds from permanent refusals and provide redacted diagnostics. Verify Pi and Codex with disposable service and Desktop fixtures.
 
+With explicit user consent, allow the local coordinator to take over an exact ordinary main conversation in its project, including a user-created conversation or one controlled by another client. Support explicit recovery of an uncertain assignment or failed binding without replay, interruption, invented completion or implicit execution. Preserve human priority, draft privacy, approval and cleanup holds. Verify permission denials and control races in disposable fixtures. No Status UI or new consent dialog.
+
 ## Result
 Pending — not completed.

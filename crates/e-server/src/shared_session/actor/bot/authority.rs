@@ -156,6 +156,7 @@ impl Actor {
     ) {
         let loss = self.subscriptions.take_controller_loss();
         let Some(bot) = self.bot.as_mut() else { return };
+        bot.managed.clear();
         bot.blocked = None;
         bot.dirty = true;
         let Some(turn) = &mut bot.turn else { return };

@@ -113,6 +113,8 @@ async fn main() {
         steering_test().await;
     } else if mode.as_deref() == Some("session-watch") {
         session_watch::run().await;
+    } else if mode.as_deref() == Some("workspace-bot-control") {
+        workspace_bot::control::run().await;
     } else if mode.as_deref() == Some("workspace-bot-reconnect") {
         workspace_bot::reconnect::run().await;
     } else if mode.as_deref() == Some("workspace-bot-pi") {
@@ -147,6 +149,7 @@ async fn main() {
         shared_children::scoped_handoff().await;
         shared_children::callback_delegation().await;
         workspace_bot::run().await;
+        workspace_bot::control::run().await;
         session_watch::run().await;
         tokio::time::timeout(Duration::from_secs(30), shared_queue::after_turn())
             .await

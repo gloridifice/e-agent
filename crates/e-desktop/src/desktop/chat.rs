@@ -47,7 +47,7 @@ pub struct SessionState {
     pub model_progress: Option<e_runtime::agent::progress::Progress>,
     pub connected: bool,
     pub controller: bool,
-    pub(crate) assignment_input: Option<tokio::sync::watch::Sender<bool>>,
+    pub(crate) assignment_input: Option<(tokio::sync::watch::Sender<bool>, Option<bool>)>,
     pub(crate) takeover: Takeover,
     pub connection_error: Option<String>,
     pub decision_error: Option<String>,

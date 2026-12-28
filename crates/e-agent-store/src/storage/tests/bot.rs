@@ -1236,6 +1236,78 @@ async fn recent_history_preserves_running_assignments_and_deduplication() -> Res
 }
 
 #[tokio::test]
+async fn managed_reservation_requires_the_target_lease_and_exact_uncertain_predecessor(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cwd = tmp.path();
+    let root = cwd.join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let owner = create(&store, cwd).await?;
+    store
+        .bot_request(Request::Routes {
+            routes: vec![choice()],
+        })
+        .await?;
+    let target = ConversationId::random()?;
+    let lease = store
+        .create(target.clone(), cwd.into(), "Human".into())
+        .await?;
+    let sibling = store
+        .create(ConversationId::random()?, cwd.into(), "Other".into())
+        .await?;
+    let first = Task {
+        target: target.as_str().into(),
+        ..job(&owner, cwd)?
+    };
+    let scope = BotScope::random()?;
+    assert!(sibling
+        .assign_managed_target(first.clone(), None, scope.clone())
+        .await
+        .is_err());
+    assert!(
+        lease
+            .assign_managed_target(first.clone(), None, scope.clone())
+            .await?
+    );
+    store.recover_bot_tasks().await?;
+    let next = Task {
+        id: TaskId::random()?.as_str().into(),
+        ..first.clone()
+    };
+    let prior = TaskId::parse(&first.id)?;
+    assert!(store
+        .continue_bot_task(next.clone(), prior.clone(), scope.clone())
+        .await
+        .is_err());
+    assert!(lease
+        .assign_managed_target(next.clone(), None, scope.clone())
+        .await
+        .is_err());
+    let rival = Task {
+        id: TaskId::random()?.as_str().into(),
+        ..next.clone()
+    };
+    let (left, right) = tokio::join!(
+        lease.assign_managed_target(next, Some(prior.clone()), BotScope::random()?),
+        lease.assign_managed_target(rival, Some(prior.clone()), BotScope::random()?)
+    );
+    assert!(matches!(
+        (left, right),
+        (Ok(true), Err(Error::Conflict(_))) | (Err(Error::Conflict(_)), Ok(true))
+    ));
+    let owner = ConversationId::parse(&owner)?;
+    assert_eq!(
+        store.owned_bot_task(owner, prior).await?.unwrap().state,
+        Uncertain
+    );
+    assert!(Inspection::new(Some(root))
+        .bot_target_origins()
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn unrelated_sessions_foreign_projects_and_non_bots_cannot_claim_jobs() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let cwd = tmp.path();

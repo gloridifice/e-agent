@@ -19,19 +19,15 @@ fn project_root(path: &Path) -> PathBuf {
 
 impl Desktop {
     pub(crate) fn sync_assignment_input(&mut self, cx: &mut Context<Self>) {
-        if self.demo || self.bots.live.is_empty() {
+        if self.demo {
             return;
         }
         for (&key, chat) in &mut self.chats {
-            if chat.remote.is_some()
-                || !chat.session.controller
-                || !chat.session.connected
-                || !self.bots.live.contains_key(&chat.session.info.id)
-            {
+            if chat.remote.is_some() || !chat.session.controller || !chat.session.connected {
                 continue;
             }
             let composer = &mut chat.composer;
-            let Some(signal) = &chat.session.assignment_input else {
+            let Some((signal, last)) = &mut chat.session.assignment_input else {
                 continue;
             };
             if signal.is_closed() || composer.editor.is_none() {
@@ -45,8 +41,18 @@ impl Desktop {
                 || self.voice.active(key)
                 || self.composer_activity.is_composing(key);
             let pending = editing || composer.checkpoint.get() != Checkpoint::Empty;
-            signal.send_if_modified(|old| std::mem::replace(old, pending) != pending);
-            if editing || composer.checkpoint.get() != Checkpoint::Stored {
+            // Report even an empty composer once per generation before allowing takeover.
+            if last.replace(pending) != Some(pending) {
+                signal.send_replace(pending);
+            }
+            if editing
+                || composer.checkpoint.get() != Checkpoint::Stored
+                || self
+                    .bots
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == chat.session.info.id)
+            {
                 continue;
             }
             let id = chat.session.info.id.clone();

@@ -167,8 +167,25 @@ pub enum BotRequest {
         work: Option<String>,
         role: Option<String>,
     },
+    Takeover {
+        conversation: String,
+        user_confirmed: bool,
+        #[serde(default, deserialize_with = "supplied")]
+        task_id: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        dispatch_id: Option<String>,
+    },
+    Recover {
+        conversation: String,
+        user_confirmed: bool,
+        #[serde(default, deserialize_with = "supplied")]
+        task_id: Option<String>,
+    },
     FollowUp {
-        task_id: String,
+        #[serde(default, deserialize_with = "supplied")]
+        task_id: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        management_id: Option<String>,
         #[serde(default, deserialize_with = "supplied")]
         dispatch_id: Option<String>,
         prompt: String,
@@ -210,7 +227,9 @@ fn bot_argument_error(args: &Value) -> &'static str {
         Some("follow_up") if args.get("work").is_some() || args.get("role").is_some() => {
             e_runtime::bot::FOLLOW_UP_LABEL_ERROR
         }
-        Some("follow_up") => "follow_up requires task_id and prompt strings; optional dispatch_id and complete agent/provider/model route with authorized reasoning_effort only. Omit unused fields, never send null.",
+        Some("takeover") => "takeover requires conversation and user_confirmed: true; include the latest task_id and current dispatch_id when applicable. No prompt.",
+        Some("recover") => "recover requires conversation and user_confirmed: true; include the latest task_id if assigned. No prompt.",
+        Some("follow_up") => "follow_up requires task_id or management_id and a new prompt; optional dispatch_id and complete agent/provider/model route with authorized reasoning_effort only. Omit unused fields, never send null.",
         Some("launch") => "launch requires agent, provider, model, title and prompt strings; optional reasoning_effort, workspace, work and role only.",
         Some("status") => "status accepts no fields or one filter: task_id, conversation, or work with optional role (strings).",
         Some("stop") => "stop requires task_id and accepts only optional dispatch_id (strings).",
@@ -218,7 +237,7 @@ fn bot_argument_error(args: &Value) -> &'static str {
         Some("update") => "update requires only fact_id and text (strings) and pinned (boolean).",
         Some("forget") => "forget requires only fact_id (string).",
         Some("recall") => "recall requires only query (string).",
-        _ => "Provide operation: launch, status, follow_up, stop, remember, update, forget or recall.",
+        _ => "Provide operation: launch, status, takeover, recover, follow_up, stop, remember, update, forget or recall.",
     }
 }
 

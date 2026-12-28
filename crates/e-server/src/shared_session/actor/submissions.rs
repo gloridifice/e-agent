@@ -81,6 +81,19 @@ impl Actor {
         if !proceed {
             return Ok(());
         }
+        self.retire_recovery_binding(pending.binding).await?;
+        self.enqueue_ordinary(pending.entry, Some(owner), false)?;
+        self.resolve_follow_up("superseded")?;
+        self.broadcast(Update::Notice(
+            e_runtime::shared_session::RecoveryState::CONTINUED_NOTICE.into(),
+        ))
+    }
+
+    pub(super) async fn retire_recovery_binding(
+        &self,
+        binding: Option<crate::storage::BindingId>,
+    ) -> anyhow::Result<()> {
+        ensure!(self.bindings.awaiting_send(), "Recovery state changed");
         self.require_no_local_shell()?;
         ensure!(
             !self.native_children_unverified,
@@ -90,7 +103,7 @@ impl Actor {
             !self.bindings.cleanup_unconfirmed(),
             "Cannot verify that the previous native work stopped"
         );
-        if let Some(binding) = pending.binding {
+        if let Some(binding) = binding {
             let lease = self.lease.as_ref().context("Missing recovery lease")?;
             if self.dsh_recovery == recovery::DshRecovery::CleanupVerified {
                 lease.retire_stopped_dsh(binding).await?;
@@ -98,11 +111,7 @@ impl Actor {
                 lease.retire_failed_binding(binding, true).await?;
             }
         }
-        self.enqueue_ordinary(pending.entry, Some(owner), false)?;
-        self.resolve_follow_up("superseded")?;
-        self.broadcast(Update::Notice(
-            e_runtime::shared_session::RecoveryState::CONTINUED_NOTICE.into(),
-        ))
+        Ok(())
     }
 
     pub(super) fn prepare_submission(

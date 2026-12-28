@@ -1320,12 +1320,15 @@ fn workspace_bot_draft_tracks_the_local_controller_even_with_a_full_inbox(cx: &m
         },
     );
     let (signal, mut first) = tokio::sync::watch::channel(false);
+    app.tx.try_send(Event::AssignmentInput(k, signal)).unwrap();
+    window.run_until_parked();
+    assert!(
+        *first.borrow_and_update(),
+        "protect input before the first assignment"
+    );
     app.tx
         .try_send(Event::Bots(Request::List, Ok(snapshot)))
         .unwrap();
-    app.tx.try_send(Event::AssignmentInput(k, signal)).unwrap();
-    window.run_until_parked();
-    assert!(*first.borrow_and_update());
 
     let (signal, mut regained) = tokio::sync::watch::channel(false);
     for event in [
@@ -1351,6 +1354,10 @@ fn workspace_bot_draft_tracks_the_local_controller_even_with_a_full_inbox(cx: &m
     });
     press(app.handle, &mut window, "backspace", false);
     assert!(!*regained.borrow_and_update());
+    let (signal, empty) = tokio::sync::watch::channel(false);
+    app.tx.try_send(Event::AssignmentInput(k, signal)).unwrap();
+    window.run_until_parked();
+    assert!(empty.has_changed().unwrap() && !*empty.borrow());
 }
 
 #[gpui::test]
@@ -1436,6 +1443,8 @@ fn workspace_bot_clear_releases_only_the_restored_checkpoint_before_idle(cx: &mu
         target
     })
     .collect();
+    // A user-created session must be able to release its draft hold before any assignment exists.
+    snapshot.live.remove(id);
     app.tx.try_send(Event::Sessions(targets.clone())).unwrap();
     app.tx
         .try_send(Event::Bots(Request::List, Ok(snapshot)))

@@ -4,6 +4,8 @@ use shared_children::{mcp, request, tool};
 
 #[path = "bot/continuation.rs"]
 mod continuation;
+#[path = "bot/control.rs"]
+pub(super) mod control;
 #[path = "bot/delivery.rs"]
 mod delivery;
 #[path = "bot/reconnect.rs"]
@@ -12,6 +14,16 @@ pub(super) mod reconnect;
 pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, results: &mut i32) {
     let text = p["input"][0]["text"].as_str().unwrap();
     let coordinator = text.contains("<e_bot_data>");
+    let managing = coordinator && text.ends_with("take over and recover");
+    let text = match text.split_once("\n\n<historical-reference>\n") {
+        Some((brief @ "continue working", history)) => {
+            assert!(
+                history.contains("manual work") && history.ends_with("</historical-reference>")
+            );
+            brief
+        }
+        _ => text,
+    };
     let (_, list) = mcp(bridge, 1, "tools/list", json!({})).unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.iter().any(|t| t["name"] == "e_bot"), coordinator);
@@ -101,8 +113,9 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
             number = format!("callback-{results}");
             gate = Some(format!("release-{results}"));
         } else {
-            let guidance = p["additionalContext"].to_string();
+            let guidance = p["additionalContext"].to_string().to_ascii_lowercase();
             assert!(guidance.contains("e_bot") && !guidance.contains("e_delegate"));
+            assert!(guidance.contains("user_confirmed") && guidance.contains("explicit consent"));
             assert!(guidance.contains("lead with the conclusion"));
             assert!(
                 guidance.contains("delegate first")
@@ -110,8 +123,10 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                     && guidance.contains("independent verification")
             );
             assert!(!guidance.contains("never delegate"));
-            assert!(text.contains("first-note") && text.ends_with("coordinate"));
-            gate = Some("release-owner".into());
+            if !managing {
+                assert!(text.contains("first-note") && text.ends_with("coordinate"));
+                gate = Some("release-owner".into());
+            }
         }
     } else if let Some((_, tail)) = text.split_once("<e_task_result>") {
         let result: Value =
@@ -126,9 +141,11 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         }
         number = format!("reviewed-{id}");
     } else {
-        let guidance = p["additionalContext"].to_string();
+        let guidance = p["additionalContext"].to_string().to_ascii_lowercase();
         assert!(
-            !guidance.contains("lead with the conclusion") && !guidance.contains("delegate first")
+            !guidance.contains("user_confirmed")
+                && !guidance.contains("lead with the conclusion")
+                && !guidance.contains("delegate first")
         );
         assert!(matches!(
             text,
@@ -222,10 +239,12 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
             "item/completed",
             json!({"threadId":thread,"turnId":number,"item":{"id":format!("answer-{number}"),"type":"agentMessage","text":format!("reply {number}")}}),
         );
-    } else if matches!(
-        text,
-        "continue working" | "finish during stop" | "manual work"
-    ) {
+    } else if managing
+        || matches!(
+            text,
+            "continue working" | "finish during stop" | "manual work"
+        )
+    {
         return;
     } else {
         notify(
@@ -257,7 +276,11 @@ async fn admitted(client: &mut Connection) {
                 if let TimelineFact::UserMessage { text, .. } = record.fact {
                     assert!(matches!(
                         text.as_str(),
-                        "coordinate" | "coordinate next" | "human handover" | "resume review"
+                        "coordinate"
+                            | "coordinate next"
+                            | "human handover"
+                            | "resume review"
+                            | "take over and recover"
                     ));
                 }
             }
@@ -1036,6 +1059,14 @@ pub(super) async fn run() {
     let children = Store::read_task_list(endpoint.state_dir().into(), target_id)
         .await
         .unwrap();
+    let (ok, refusal) = bot(
+        401,
+        json!({"operation":"takeover", "conversation":target, "task_id":task["task_id"], "user_confirmed":true}),
+    );
+    assert!(
+        !ok && refusal.as_str().unwrap().contains("not a callback"),
+        "{refusal}"
+    );
     assert_eq!(children.len(), 2);
     assert!(children
         .iter()
@@ -1266,6 +1297,14 @@ pub(super) async fn run() {
     assert!(ok, "{status}");
     assert_eq!(status["task"]["state"], "failed");
     assert_eq!(status["task"]["delivered"], true);
+    let (ok, refusal) = bot(
+        402,
+        json!({"operation":"follow_up", "task_id":active["task_id"], "prompt":"do not resume cancelled work"}),
+    );
+    assert!(
+        !ok && refusal.as_str().unwrap().contains("not a callback"),
+        "{refusal}"
+    );
     let stopped = Store::read_task_list(
         endpoint.state_dir().into(),
         ConversationId::parse(active_id).unwrap(),
