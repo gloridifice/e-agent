@@ -78,9 +78,7 @@ impl Target {
     pub(super) fn measure_document(&self, bounds: Bounds<Pixels>, w: &Window) {
         self.measure(bounds, bounds.size.height, w);
         if let Some(anchor) = self.anchor.upgrade() {
-            anchor
-                .document_top
-                .set(Some(bounds.top() - w.rem_size() * 0.875));
+            anchor.document_top.set(Some(bounds.top()));
         }
     }
 
@@ -635,7 +633,17 @@ impl Panel {
                 },
                 16.,
             )))
-            .child(div().min_w_0().flex_1().truncate().child(name(file)))
+            .child(
+                div()
+                    .id("peek-name")
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(name(file))
+                    .when(active && self.target.document.is_some(), |label| {
+                        label.tooltip(e_native_ui::components::tooltip(name(file)))
+                    }),
+            )
             .child(
                 div()
                     .text_size(type_size(11.))
