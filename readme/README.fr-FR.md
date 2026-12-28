@@ -47,25 +47,56 @@ L’application de bureau utilise GPUI plutôt qu’un navigateur intégré pour
 
 ![Une conversation avec une formule, du code Rust et un diagramme Mermaid. Le volet de droite montre les modifications apportées au fichier par l’outil.](desktop.webp)
 
-Depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases), téléchargez le programme d’installation ou le ZIP portable pour **Windows x64**, ou le DMG pour **macOS (Apple Silicon)**. Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
+L’application de bureau inclut l’interface en mode terminal (TUI) et le service local. Aucune installation supplémentaire n’est nécessaire.
 
-Sur Apple Silicon (macOS 14 ou version ultérieure), vous pouvez aussi utiliser `brew install --cask gloridifice/tap/e-agent`. La [demande d’ajout à WinGet](https://github.com/microsoft/winget-pkgs/pull/519371) est en cours d’examen.
+**Windows x64** · WinGet
 
-### TUI
+```powershell
+winget install --id Gloridifice.EAgent -e
+```
 
-L’application de bureau inclut la TUI et le service local. Pour ajouter les commandes au `PATH`, choisissez une seule méthode d’installation :
+**macOS 14 ou version ultérieure** · Apple Silicon
 
-| Gestionnaire | Installation |
-|---|---|
-| Scoop (Windows x64) | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` puis `scoop install gloridifice/e-agent-tui` |
-| Homebrew (macOS 14 ou ultérieur sur Apple Silicon, Linux x64) | `brew install gloridifice/tap/e-agent-tui` |
-| mise (les trois plateformes) | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+```bash
+brew install --cask gloridifice/tap/e-agent
+```
 
-Pour installer la même version que l’application de bureau avec mise, ajoutez le numéro de version après `]`, avant le guillemet final, par exemple `@0.5.0`.
+[GitHub Releases](https://github.com/gloridifice/e-agent/releases) propose aussi le programme d’installation Windows, le ZIP portable et le DMG macOS. Si WinGet ne trouve pas encore le paquet, téléchargez directement la version Windows.
+
+Ouvrez e, ajoutez un dossier de projet et choisissez un agent.
+
+### Terminal uniquement
+
+Si vous n’avez besoin que de la TUI, choisissez l’une des méthodes suivantes.
+
+**Scoop** · Windows x64
+
+```powershell
+scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket
+scoop install gloridifice/e-agent-tui
+```
+
+**Homebrew** · macOS 14 ou version ultérieure (Apple Silicon) / Linux x64
+
+```bash
+brew install gloridifice/tap/e-agent-tui
+```
+
+**mise** · Windows / macOS / Linux
+
+```bash
+mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'
+```
 
 Pour une installation manuelle, téléchargez l’archive `TUIONLY_` pour Windows x64, Linux x64 ou macOS (Apple Silicon) depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Vérifiez l’archive avec `SHA256SUMS`, puis extrayez `e` et `e-server` dans le même dossier du `PATH`.
 
-Lancez `e` dans le dossier du projet. Consultez `e --help` pour les options de lancement ou `/help` dans la TUI pour les raccourcis clavier.
+Dans le dossier du projet, lancez :
+
+```bash
+e
+```
+
+Consultez `e --help` pour les options de lancement ou `/help` dans la TUI pour les raccourcis clavier.
 
 ### Connecter un agent
 
@@ -88,9 +119,11 @@ La troncature locale limite le contexte envoyé au tour suivant sans effacer l�
 
 ### Mise à jour
 
-Si vous avez utilisé un gestionnaire de paquets, fermez les deux clients et arrêtez `e-server` avant de mettre à jour les paquets avec ce même gestionnaire. Si vous avez installé séparément les versions de bureau et de terminal, gardez-les à la même version.
+- **Application de bureau Windows** : utilisez la mise à jour intégrée ou la méthode d’installation d’origine.
+- **Gestionnaire de paquets** : utilisez le gestionnaire qui a servi à installer e.
+- **Installation manuelle** : téléchargez la dernière version depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases/latest). Relancez le programme d’installation ou remplacez l’application ou le paquet portable en entier. Pour la TUI, remplacez `e` et `e-server` ensemble.
 
-Pour une mise à jour manuelle, téléchargez la dernière version depuis [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Fermez les deux clients et arrêtez `e-server`. Relancez le programme d’installation ou remplacez l’application ou le paquet portable en entier. Si vous utilisez uniquement la version terminal, remplacez `e` et `e-server` ensemble à partir de la même archive.
+> Si vous avez installé les deux clients séparément, gardez-les à la même version. Avant toute mise à jour hors de l’application, fermez les deux clients et arrêtez `e-server`.
 
 ## Fonctionnalités
 

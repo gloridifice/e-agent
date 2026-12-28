@@ -47,25 +47,56 @@ The desktop app uses GPUI instead of an embedded browser to stay responsive and 
 
 ![A desktop conversation with a formula, Rust code and a Mermaid flowchart. Tool Preview shows the file diff on the right.](readme/desktop.webp)
 
-Download the installer or portable ZIP for **Windows x64**, or the DMG for **macOS (Apple Silicon)**, from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Open e, add a project folder, and select an agent.
+The desktop app includes the terminal interface (TUI) and local service. No separate installation is needed.
 
-On Apple Silicon (macOS 14+), you can also use `brew install --cask gloridifice/tap/e-agent`. The [WinGet submission](https://github.com/microsoft/winget-pkgs/pull/519371) is under review.
+**Windows x64** · WinGet
 
-### TUI
+```powershell
+winget install --id Gloridifice.EAgent -e
+```
 
-The desktop app includes the TUI and local service. For terminal commands on `PATH`, choose one installation method:
+**macOS 14+** · Apple Silicon
 
-| Manager | Install |
-|---|---|
-| Scoop (Windows x64) | `scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket` then `scoop install gloridifice/e-agent-tui` |
-| Homebrew (Apple Silicon macOS 14+, Linux x64) | `brew install gloridifice/tap/e-agent-tui` |
-| mise (all three platforms) | `mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'` |
+```bash
+brew install --cask gloridifice/tap/e-agent
+```
 
-To match a specific Desktop release with mise, append the version inside the quotes, for example `…]@0.5.0`.
+[GitHub Releases](https://github.com/gloridifice/e-agent/releases) also offers a Windows installer, a portable ZIP and a macOS DMG. Use the Windows downloads if WinGet can't find the package yet.
+
+Open e, add a project folder and select an agent.
+
+### Terminal only
+
+If you only need the TUI, choose one of the following methods.
+
+**Scoop** · Windows x64
+
+```powershell
+scoop bucket add gloridifice https://github.com/gloridifice/scoop-bucket
+scoop install gloridifice/e-agent-tui
+```
+
+**Homebrew** · macOS 14+ (Apple Silicon) / Linux x64
+
+```bash
+brew install gloridifice/tap/e-agent-tui
+```
+
+**mise** · Windows / macOS / Linux
+
+```bash
+mise use -g 'github:gloridifice/e-agent[matching=TUIONLY_]'
+```
 
 To install manually, download the `TUIONLY_` archive for Windows x64, Linux x64, or macOS (Apple Silicon) from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Verify it against `SHA256SUMS`, then put `e` and `e-server` together in a directory on `PATH`.
 
-Run `e` in your project directory. Use `e --help` for launch options or `/help` in the TUI for keyboard shortcuts.
+In your project directory, run:
+
+```bash
+e
+```
+
+Use `e --help` for launch options or `/help` in the TUI for keyboard shortcuts.
 
 ### Connect an agent
 
@@ -88,9 +119,11 @@ A local cutoff limits the context sent on the next turn without deleting history
 
 ### Update
 
-If you used a package manager, close both clients, stop `e-server` and upgrade through that manager. Keep separate Desktop and TUI installations on the same release.
+- **Windows desktop:** Use the in-app updater or the original installation method.
+- **Package manager:** Upgrade with the manager you used to install e.
+- **Manual installation:** Download the latest [GitHub Release](https://github.com/gloridifice/e-agent/releases/latest). Rerun the installer or replace the entire app or portable package. For the TUI, replace `e` and `e-server` together.
 
-For a manual update, download the latest version from [GitHub Releases](https://github.com/gloridifice/e-agent/releases). Close both clients and stop `e-server`. Rerun the installer or replace the entire app or portable package. For a terminal-only installation, replace `e` and `e-server` together from the same archive.
+> Keep separate Desktop and TUI installations on the same release. Before updating outside the app, close both clients and stop `e-server`.
 
 ## Features
 
