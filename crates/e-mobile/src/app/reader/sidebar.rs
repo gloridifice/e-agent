@@ -6,6 +6,7 @@ pub(in crate::app) struct Sidebar {
     pub(in crate::app) manage: bool,
     pub(super) recent: Option<ConversationPage>,
     collapsed: bool,
+    scroll: ScrollHandle,
 }
 
 impl Mobile {
@@ -58,6 +59,7 @@ impl Mobile {
         let mut tree = column()
             .flex_1()
             .id("project-tree")
+            .track_scroll(&self.sidebar.scroll)
             .overflow_y_scroll()
             .pb(px(12.));
         for (i, project) in self.devices.projects.iter().enumerate() {
@@ -247,5 +249,6 @@ impl Mobile {
             })
             .child(form::section("Projects", cx).mt(px(6.)))
             .child(tree)
+            .child(ScrollEdge::new(c.panel).tracked(&self.sidebar.scroll))
     }
 }

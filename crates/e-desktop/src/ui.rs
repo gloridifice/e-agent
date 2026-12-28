@@ -15,6 +15,7 @@ use e_native_ui::components::{
     column, glyph,
     input::text_input,
     row,
+    scroll_edge::ScrollEdge,
 };
 use std::time::{Duration, Instant};
 use yummy_gpui::{
@@ -685,6 +686,12 @@ impl Desktop {
         }
         let line = self.preview_sidebar(&mut frames, w, cx);
         let pinned = self.project_header(&frames[0], true, w, cx);
+        // The pinned temporary header can leave an empty branch and a gap
+        // before the first scrolling project.
+        let first_content = frames
+            .iter()
+            .find(|f| f.branch_top + f.height > f.top)
+            .map(|f| px(f.top));
         let view = cx.entity();
         let scroll = self.project_scroll.clone();
         // Prepaint sees the current viewport and the clamped offset, even after a search or resize.
@@ -747,6 +754,11 @@ impl Desktop {
                         .text_color(rgb(colors.text_muted))
                         .child(tr("没有匹配的会话", "No matching conversations")),
                 )
+            }))
+            .children(first_content.map(|top| {
+                ScrollEdge::dock(cx)
+                    .leading_space(top)
+                    .tracked(&self.project_scroll)
             }))
             .children(self.usage.footer(width, w, cx))
     }

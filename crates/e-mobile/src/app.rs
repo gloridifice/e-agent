@@ -7,6 +7,7 @@ use e_native_ui::{
     components::{
         action::{Variant, touch_button},
         column, form, input, row,
+        scroll_edge::ScrollEdge,
     },
     theme, typography,
 };
@@ -43,6 +44,7 @@ pub struct Mobile {
     navigation: Navigation,
     tx: mpsc::Sender<Command>,
     devices: VisitorState,
+    device_scroll: ScrollHandle,
     activity: e_client::activity::View,
     clock: Option<Task<()>>,
     message_clock: e_native_ui::content::activity::AnimationClock,
@@ -112,6 +114,7 @@ impl Mobile {
             navigation: Navigation::default(),
             tx,
             devices: VisitorState::default(),
+            device_scroll: ScrollHandle::default(),
             activity: Default::default(),
             clock: None,
             message_clock: Default::default(),

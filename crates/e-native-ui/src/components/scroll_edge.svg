@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="28" viewBox="0 0 256 28">
+  <defs>
+    <g id="dots">
+      <circle cy="2" r="4.9"/>
+      <circle cx="4" cy="6" r="4.35"/>
+      <circle cy="10" r="3.7"/>
+      <circle cx="4" cy="14" r="3"/>
+      <circle cy="18" r="2.25"/>
+      <circle cx="4" cy="22" r="1.5"/>
+      <circle cy="26" r=".75"/>
+    </g>
+    <g id="pair"><use xlink:href="#dots"/><use xlink:href="#dots" x="8"/></g>
+    <g id="four"><use xlink:href="#pair"/><use xlink:href="#pair" x="16"/></g>
+    <g id="eight"><use xlink:href="#four"/><use xlink:href="#four" x="32"/></g>
+    <g id="half"><use xlink:href="#eight"/><use xlink:href="#eight" x="64"/></g>
+  </defs>
+  <rect width="256" height="3"/>
+  <use xlink:href="#dots" x="-8"/>
+  <use xlink:href="#half"/>
+  <use xlink:href="#half" x="128"/>
+  <use xlink:href="#dots" x="256"/>
+</svg>

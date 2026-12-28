@@ -491,7 +491,11 @@ impl Mobile {
             .when(compact, |v| v.flex_row().items_center().py(px(4.)))
             .child(search(&r.search, hint, cx).when(compact, |v| v.flex_1().min_w_0()))
             .child(create.when(compact, |v| v.flex_1().min_w_0()));
-        column().flex_1().child(list).child(bar)
+        column()
+            .flex_1()
+            .child(list)
+            .child(ScrollEdge::new(c.panel).tracked(&r.catalog_scroll))
+            .child(bar)
     }
 }
 
