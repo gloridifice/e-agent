@@ -109,8 +109,11 @@ async fn progress(client: &mut Connection) -> u64 {
     }
 }
 
-async fn open_shared(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
-    let cwd = root.join("shared-acp");
+pub(super) async fn open_shared(
+    root: &Path,
+    workspace: &str,
+) -> (Endpoint, tokio::process::Child, Connection) {
+    let cwd = root.join(workspace);
     fs::create_dir(&cwd).unwrap();
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
@@ -141,7 +144,7 @@ async fn open_shared(root: &Path) -> (Endpoint, tokio::process::Child, Connectio
 
 pub(super) async fn sharing() {
     let temp = tempfile::tempdir().unwrap();
-    let (endpoint, mut server, mut a) = open_shared(temp.path()).await;
+    let (endpoint, mut server, mut a) = open_shared(temp.path(), "shared-acp").await;
     let cwd = temp.path().join("shared-acp");
     let ServerMessage::Attached {
         conversation,
@@ -603,7 +606,7 @@ const THOUGHT: &str = "Fixture thought";
 
 pub(super) async fn streamed_text(case: &str) {
     let temp = tempfile::tempdir().unwrap();
-    let (endpoint, mut server, mut client) = open_shared(temp.path()).await;
+    let (endpoint, mut server, mut client) = open_shared(temp.path(), "shared-acp").await;
     let ServerMessage::Attached {
         conversation,
         control,
@@ -840,7 +843,7 @@ async fn expect_resolution(client: &mut Connection, id: &str, expected: &str) {
 
 pub(super) async fn follow_up_questions() {
     let temp = tempfile::tempdir().unwrap();
-    let (endpoint, mut server, mut client) = open_shared(temp.path()).await;
+    let (endpoint, mut server, mut client) = open_shared(temp.path(), "shared-acp").await;
     let ServerMessage::Attached {
         conversation,
         control,

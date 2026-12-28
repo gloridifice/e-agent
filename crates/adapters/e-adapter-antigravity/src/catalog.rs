@@ -170,15 +170,19 @@ impl Catalog {
     pub(crate) fn apply_config(&mut self, options: &[Value]) {
         let model = config_selection(options, "model");
         let mode = config_selection(options, "mode");
-        let effort = config_selection(options, "thought_level");
         if self.exact_variants {
             if let Some(variants) = &mut self.model {
-                let current = model
-                    .as_ref()
-                    .zip(effort.as_ref())
-                    .and_then(|(model, effort)| {
+                let current = model.as_ref().and_then(|model| {
+                    let mut efforts = config_entries(options, "thought_level").peekable();
+                    if efforts.peek().is_none() {
+                        variants
+                            .offers(&model.current)
+                            .then_some(model.current.as_str())
+                    } else {
+                        let effort = parse_config_selection(efforts)?;
                         variants.variant_for(&model.current, &effort.current)
-                    });
+                    }
+                });
                 if let Some(id) = current {
                     variants.current = id.to_owned();
                 } else {
@@ -201,7 +205,11 @@ impl Catalog {
         {
             self.mode = mode;
         }
-        self.effort = if self.exact_variants { None } else { effort };
+        self.effort = if self.exact_variants {
+            None
+        } else {
+            config_selection(options, "thought_level")
+        };
     }
 
     pub(crate) fn route(&self) -> Option<ModelSelection> {
@@ -337,25 +345,46 @@ fn combined_route_needs_an_advertised_variant_after_config_update() {
         ]
     };
     let mut catalog = Catalog::from_setup(&json!({
-        "models":{"currentModelId":"m-high","availableModels":[{"modelId":"m-high","name":"M"},{"modelId":"n-high","name":"N"},{"modelId":"unknown","name":"Bare model"}]},
+        "models":{"currentModelId":"m-high","availableModels":[{"modelId":"m-high","name":"M"},{"modelId":"n-high","name":"N"},{"modelId":"bare","name":"Bare model"}]},
         "configOptions":options("m")
     }));
     catalog.apply_config(&options("n"));
     let selected = catalog.route().unwrap();
     assert_eq!(selected.model, "n-high");
-    catalog.apply_config(&options("unknown"));
-    assert!(!catalog.confirms(&selected));
-    assert!(catalog.route().is_none());
+    let [bare, effort] = options("bare");
+    let [unadvertised, _] = options("not-in-catalog");
+    let malformed = json!({"id":"thought_level","type":"select","currentValue":null});
+    let wrong_type = json!({"id":"effort","category":"thought_level","type":"boolean"});
+    for update in [
+        vec![unadvertised],
+        vec![bare.clone(), effort.clone()],
+        vec![bare.clone(), malformed],
+        vec![bare.clone(), wrong_type.clone()],
+        vec![bare, effort, wrong_type],
+    ] {
+        let mut updated = catalog.clone();
+        updated.apply_config(&update);
+        assert!(
+            updated.route().is_none(),
+            "accepted invalid update: {update:?}"
+        );
+    }
+}
+
+fn config_entries<'a>(options: &'a [Value], category: &'a str) -> impl Iterator<Item = &'a Value> {
+    options.iter().filter(move |op| {
+        op.get("category").and_then(Value::as_str) == Some(category)
+            || op.get("id").and_then(Value::as_str) == Some(category)
+    })
 }
 
 fn config_selection(options: &[Value], category: &str) -> Option<Selection> {
-    let mut entries = options.iter().filter(|op| {
-        op.get("type").and_then(Value::as_str) == Some("select")
-            && (op.get("category").and_then(Value::as_str) == Some(category)
-                || op.get("id").and_then(Value::as_str) == Some(category))
-    });
+    parse_config_selection(config_entries(options, category).filter(|op| op["type"] == "select"))
+}
+
+fn parse_config_selection<'a>(mut entries: impl Iterator<Item = &'a Value>) -> Option<Selection> {
     let entry = entries.next()?;
-    if entries.next().is_some() {
+    if entry["type"] != "select" || entries.next().is_some() {
         return None;
     }
     let id = entry.get("id")?.as_str()?.to_owned();
