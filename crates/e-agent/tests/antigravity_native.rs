@@ -21,6 +21,8 @@ mod dispatch;
 mod managed;
 #[path = "support/parity_codex.rs"]
 mod parity_codex;
+#[path = "antigravity_native/routes.rs"]
+mod routes;
 #[path = "antigravity_native/shared.rs"]
 mod shared;
 
@@ -42,9 +44,9 @@ async fn main() {
         // A detached TUI probes the catalog before the ACP session starts.
         println!("fixture-model\tFixture model");
     } else if std::env::args().nth(1).as_deref() == Some("shared") {
-        tokio::time::timeout(Duration::from_secs(25), shared::sharing())
-            .await
-            .expect("shared Antigravity scenario timed out");
+        check_shared().await;
+    } else if std::env::args().nth(1).as_deref() == Some("mixed-model-routes") {
+        check_mixed_model_routes().await;
     } else if std::env::args().nth(1).as_deref() == Some("follow-up-questions") {
         check_follow_up_questions().await;
     } else if std::env::args().nth(1).as_deref() == Some("streamed-text") {
@@ -70,9 +72,7 @@ async fn main() {
         disconnect_after_admission().await;
         continuation_and_absence().await;
         parent_guidance().await;
-        tokio::time::timeout(Duration::from_secs(25), shared::sharing())
-            .await
-            .expect("shared Antigravity scenario timed out");
+        check_shared().await;
         check_follow_up_questions().await;
         let [stop, deadline, tool] = shared::STREAM_CASES;
         tokio::join!(
@@ -82,6 +82,19 @@ async fn main() {
         );
         managed::check().await;
     }
+}
+
+async fn check_shared() {
+    tokio::time::timeout(Duration::from_secs(25), shared::sharing())
+        .await
+        .expect("shared Antigravity scenario timed out");
+    check_mixed_model_routes().await;
+}
+
+async fn check_mixed_model_routes() {
+    tokio::time::timeout(Duration::from_secs(25), routes::mixed_models())
+        .await
+        .expect("Antigravity mixed model routes timed out");
 }
 
 async fn check_follow_up_questions() {
@@ -549,6 +562,9 @@ fn server() {
     }
     if scenario == Some("shared-acp") {
         return shared::fixture(&cwd);
+    }
+    if scenario == Some(routes::WORKSPACE) {
+        return routes::fixture();
     }
     if scenario == Some("managed-acp") {
         return managed::fixture(&cwd);
