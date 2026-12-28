@@ -1,7 +1,7 @@
 use super::{
     Offer, Plan, RESTART_ARG, RestartMode, WORKER_ARG, files,
     manifest::{CRT, DESKTOP, METADATA_LIMIT, Manifest, Signed, Trust, UpdateKind, UpgradePlan},
-    registry, running_tag, service,
+    running_tag, service,
     transaction::{self, BACKUP, NEXT, Transaction},
     trust,
 };
@@ -321,7 +321,13 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
             Startup::Ready => {
                 outcome(dir, SUCCESS)?;
                 drop(maintenance);
-                registry::refresh_version(install, &pin, new.release_label());
+                if pin.label != "rehearsal" {
+                    crate::installation::refresh_version(
+                        install,
+                        pin.channel == super::Channel::Preview,
+                        new.release_label(),
+                    );
+                }
                 let _ = fs::remove_dir_all(dir.join(BACKUP));
                 return Ok(());
             }

@@ -10,6 +10,7 @@ use e_native_ui::components::{
 };
 mod prompts;
 mod shortcuts;
+mod updates;
 mod voice;
 pub(crate) use shortcuts::ShortcutMenu;
 
@@ -17,7 +18,9 @@ pub(super) const AGENTS: usize = 6;
 
 pub(super) const PROMPTS: usize = 7;
 
-pub(super) fn pages() -> [(Glyph, &'static str); 8] {
+pub(super) const UPDATES: usize = 8;
+
+pub(super) fn pages() -> [(Glyph, &'static str); 9] {
     [
         (Glyph::Settings, tr("常规", "General")),
         (Glyph::Palette, tr("外观", "Appearance")),
@@ -27,6 +30,7 @@ pub(super) fn pages() -> [(Glyph, &'static str); 8] {
         (Glyph::Terminal, tr("终端", "Terminal")),
         (Glyph::PanelLeft, tr("Agent 管理", "Agents")),
         (Glyph::FileText, tr("提示词注入管理", "Prompt Injection")),
+        (Glyph::RefreshCw, tr("更新", "Updates")),
     ]
 }
 
@@ -735,6 +739,7 @@ impl Desktop {
                 5 => self.terminal_settings(w, cx),
                 AGENTS => self.agent_settings(w, cx),
                 PROMPTS => self.prompt_settings(w, cx),
+                UPDATES => self.update_settings(w, cx),
                 _ => self.input_settings(w, cx),
             };
             body = body.child(

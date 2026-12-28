@@ -8,7 +8,6 @@ use crate::{
     desktop::Desktop,
     i18n::tr,
     notifications::{Kind, Level, Notification, Source},
-    ui::Menu,
 };
 use e_native_ui::components::{action::ghost_button, tooltip};
 use std::{f32::consts::TAU, time::Duration};
@@ -18,7 +17,9 @@ use yummy_gpui::kit::*;
 enum State {
     #[default]
     Quiet,
+    Current,
     Checking,
+    CheckFailed(String),
     Available(Box<Offer>),
     Transfer(u8),
     Verify,
@@ -51,6 +52,64 @@ impl UpdateUi {
             outcome,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn managed(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    pub(crate) fn settings_action(&self) -> Option<(&'static str, String, bool)> {
+        let local = self.plan.as_ref()?.source.local();
+        let check = tr("检查更新", "Check for updates");
+        Some(match &self.state {
+            State::Quiet => (check, String::new(), true),
+            State::Current => (
+                check,
+                tr("已是最新版本。", "You're up to date.").into(),
+                true,
+            ),
+            State::Checking => (tr("正在检查…", "Checking…"), String::new(), false),
+            State::Available(offer) => (
+                if local {
+                    tr("复制更新", "Copy update")
+                } else {
+                    tr("下载更新", "Download update")
+                },
+                format!(
+                    "{} {}",
+                    tr("发现新版本", "Update available:"),
+                    offer.candidate.tag
+                ),
+                true,
+            ),
+            State::Transfer(n) => (
+                if local {
+                    tr("正在复制…", "Copying…")
+                } else {
+                    tr("正在下载…", "Downloading…")
+                },
+                format!("{n}%"),
+                false,
+            ),
+            State::Verify => (tr("正在验证…", "Verifying…"), String::new(), false),
+            State::Ready(ready) => (
+                tr("选择重启方式", "Restart options"),
+                format!("{} {}", tr("更新已验证", "Verified update:"), ready.tag),
+                true,
+            ),
+            State::RetryTransfer(_, reason) => (tr("重试", "Retry"), reason.clone(), true),
+            State::CheckFailed(reason) => (
+                check,
+                format!("{} {reason}", tr("检查失败：", "Check failed:")),
+                true,
+            ),
+            State::Unavailable(reason) => (
+                check,
+                format!("{} {reason}", tr("更新不可用：", "Update unavailable:")),
+                true,
+            ),
+            State::Restarting => (tr("正在重启…", "Restarting…"), String::new(), false),
+        })
     }
 
     pub(crate) fn label(&self) -> Option<&str> {
@@ -166,7 +225,10 @@ impl Desktop {
             loop {
                 if view
                     .update(cx, |s, cx| {
-                        if matches!(s.update.state, State::Quiet) {
+                        if matches!(
+                            s.update.state,
+                            State::Quiet | State::Current | State::CheckFailed(_)
+                        ) {
                             s.check_update(false, cx);
                         }
                     })
@@ -187,14 +249,16 @@ impl Desktop {
             return;
         };
         self.update.state = State::Checking;
+        cx.notify();
         let local = plan.source.local();
         let check = cx.background_executor().spawn(async move { plan.check() });
         cx.spawn(async move |view, cx| {
             let next = match check.await {
-                Ok(Discovery::Current) => State::Quiet,
+                Ok(Discovery::Current) => State::Current,
                 Ok(Discovery::Offered(offer)) => State::Available(offer),
                 Ok(Discovery::Blocked(reason)) => State::Unavailable(reason),
-                Err(error) if local || manual => State::Unavailable(format!("{error:#}")),
+                Err(error) if local => State::Unavailable(format!("{error:#}")),
+                Err(error) if manual => State::CheckFailed(format!("{error:#}")),
                 Err(error) => {
                     eprintln!("Desktop update discovery: {error:#}");
                     State::Quiet
@@ -218,14 +282,17 @@ impl Desktop {
         ));
     }
 
-    fn click_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn click_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = self.update.plan.clone() else {
             return;
         };
         match &self.update.state {
+            State::Quiet | State::Current | State::CheckFailed(_) => self.check_update(true, cx),
             State::Ready(ready) => {
                 let full = ready.kind == UpdateKind::FullBundle;
-                self.popup(Menu::DesktopUpdate, w, cx);
+                if !self.open_update_menu(w, cx) {
+                    return;
+                }
                 if full {
                     self.check_update_service(plan, None, w, cx);
                 }
@@ -469,7 +536,7 @@ impl Desktop {
         cx.spawn_in(w, async move |view, cx| {
             let status = inspection.await;
             let _ = view.update_in(cx, |s, w, cx| {
-                if s.opened_menu != opened || s.menu.map(|(menu, _)| menu) != Some(Menu::DesktopUpdate) {
+                if s.opened_menu != opened || !s.update_menu_open() {
                     return;
                 }
                 s.update.service = match status {

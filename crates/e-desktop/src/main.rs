@@ -17,6 +17,7 @@ mod drafts;
 #[cfg(windows)]
 mod hidden;
 mod i18n;
+mod installation;
 #[cfg(all(test, windows))]
 mod interaction_perf;
 mod layout;
@@ -28,6 +29,7 @@ mod notifications;
 mod port;
 mod prompts;
 mod pty;
+mod releases;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -77,13 +79,9 @@ fn build_info() -> anyhow::Result<()> {
         capabilities.push("update-rehearsal");
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
-    let (preview_tag, (update_trust, update_key)) = (update::preview_tag(), update::trust_info()?);
+    let (update_trust, update_key) = update::trust_info()?;
     #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let (preview_tag, update_trust, update_key) = (
-        option_env!("E_DESKTOP_PREVIEW_TAG"),
-        None::<&str>,
-        None::<String>,
-    );
+    let (update_trust, update_key) = (None::<&str>, None::<String>);
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(
         &mut stdout,
@@ -92,7 +90,7 @@ fn build_info() -> anyhow::Result<()> {
             "variant": variant,
             "capabilities": capabilities,
             "channel": option_env!("E_DESKTOP_UPDATE_CHANNEL").unwrap_or("disabled"),
-            "previewTag": preview_tag,
+            "previewTag": releases::PREVIEW_TAG,
             "updateTrust": update_trust,
             "updateKeySha256": update_key,
         }),

@@ -1,18 +1,10 @@
-use super::manifest::{Channel, Trust};
 use std::path::Path;
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW, RegSetKeyValueW,
 };
 
-pub(super) fn refresh_version(install: &Path, pin: &Trust, version: &str) {
-    if pin.label == "rehearsal" {
-        return;
-    }
-    let suffix = if pin.channel == Channel::Preview {
-        "-preview"
-    } else {
-        ""
-    };
+pub(super) fn setup_key(install: &Path, preview: bool) -> Option<Vec<u16>> {
+    let suffix = if preview { "-preview" } else { "" };
     let key = wide(&format!(
         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\gloridifice.e-desktop{suffix}_is1"
     ));
@@ -32,14 +24,18 @@ pub(super) fn refresh_version(install: &Path, pin: &Trust, version: &str) {
         )
     } != 0
     {
-        return;
+        return None;
     }
     let installed = String::from_utf16_lossy(&installed[..size as usize / 2]);
-    if !std::fs::canonicalize(installed.trim_end_matches('\0'))
-        .is_ok_and(|path| install.canonicalize().is_ok_and(|install| install == path))
-    {
+    (std::fs::canonicalize(installed.trim_end_matches('\0')).ok()?
+        == install.canonicalize().ok()?)
+    .then_some(key)
+}
+
+pub(crate) fn refresh_version(install: &Path, preview: bool, version: &str) {
+    let Some(key) = setup_key(install, preview) else {
         return;
-    }
+    };
     let value = wide("DisplayVersion");
     let version = wide(version);
     // The native x64 process writes to the same registry view as 64-bit Setup.

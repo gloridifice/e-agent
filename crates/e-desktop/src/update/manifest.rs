@@ -3,9 +3,11 @@ use super::files;
 #[cfg(test)]
 #[path = "tests/manifest.rs"]
 pub(super) mod tests;
+use crate::releases::version;
+pub(super) use crate::releases::{Channel, METADATA_LIMIT, ReleaseId};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chrono::NaiveDate;
+#[cfg(test)]
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -35,70 +37,16 @@ const LICENSES: &[&str] = &[
     "licenses/LobeHub-MIT.txt",
     "licenses/Inter-OFL.txt",
 ];
-pub(super) const METADATA_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 512 * 1024 * 1024;
 const TARGET: &str = "windows-x64";
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Channel {
-    Stable,
-    Preview,
-}
 
 impl Channel {
     pub(super) fn manifest(self) -> &'static str {
         match self {
-            Self::Stable => "latest.json",
+            Self::Stable => crate::releases::STABLE_MANIFEST,
             Self::Preview => "preview.json",
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum ReleaseId {
-    Stable(Version),
-    Preview(NaiveDate, u16),
-}
-
-impl ReleaseId {
-    pub(super) fn parse(channel: Channel, tag: &str) -> Result<Self> {
-        match channel {
-            Channel::Stable => Ok(Self::Stable(version(
-                tag.strip_prefix('v').context("Missing stable tag prefix")?,
-            )?)),
-            Channel::Preview => {
-                let (day, seq) = tag
-                    .strip_prefix("preview-")
-                    .and_then(|tag| tag.split_once('.'))
-                    .context("Invalid Preview tag")?;
-                ensure!(
-                    day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()),
-                    "Invalid Preview date"
-                );
-                ensure!(
-                    !seq.starts_with('0')
-                        && seq.len() <= 4
-                        && !seq.is_empty()
-                        && seq.bytes().all(|b| b.is_ascii_digit()),
-                    "Invalid Preview sequence"
-                );
-                Ok(Self::Preview(
-                    NaiveDate::parse_from_str(day, "%Y%m%d")?,
-                    seq.parse()?,
-                ))
-            }
-        }
-    }
-}
-
-fn version(value: &str) -> Result<Version> {
-    let parsed = Version::parse(value)?;
-    ensure!(
-        parsed.pre.is_empty() && parsed.build.is_empty(),
-        "Expected a plain workspace version"
-    );
-    Ok(parsed)
 }
 
 #[derive(Clone)]

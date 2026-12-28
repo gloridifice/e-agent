@@ -74,6 +74,8 @@ pub struct Desktop {
     pub selection_owner: Option<base::TextSelectionScopeId>,
     pub selecting_text: bool,
     pub demo: bool,
+    pub(crate) install_source: crate::installation::Source,
+    pub(crate) manual_check: crate::releases::ManualCheck,
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
@@ -457,6 +459,8 @@ impl Desktop {
             reminders: Default::default(),
             devices: Default::default(),
             demo,
+            install_source: crate::installation::Source::detect(),
+            manual_check: Default::default(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             update: Default::default(),
             commands,

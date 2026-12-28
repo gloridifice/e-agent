@@ -395,6 +395,23 @@ impl Desktop {
             cx,
         );
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn open_update_menu(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
+        if self.active_menu() == Some(Menu::Settings)
+            && (self.prompts.saving || self.prompts.dirty(cx))
+        {
+            self.dismiss_menu(w, cx);
+            return false;
+        }
+        self.popup(Menu::DesktopUpdate, w, cx);
+        true
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn update_menu_open(&self) -> bool {
+        matches!(self.menu, Some((Menu::DesktopUpdate, _)))
+    }
+
     pub(crate) fn popup(&mut self, m: Menu, w: &mut Window, cx: &mut Cx) {
         self.popup_at(m, w.mouse_position(), w, cx);
     }
@@ -904,6 +921,10 @@ impl Desktop {
                         w,
                         cx,
                     );
+                }
+                "enter" if self.menu_index == settings::UPDATES && !e.is_held && !m.modified() => {
+                    self.settings_update_click(w, cx);
+                    cx.notify();
                 }
                 "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
                     self.apply_paste_limit(cx)

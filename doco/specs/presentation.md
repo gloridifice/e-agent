@@ -164,9 +164,15 @@ Project rows show the current Git branch in muted text. Append `*` directly to t
 
 See the [desktop style guide](../guides/desktop-style.md) for visual hierarchy, alignment, handle states and motion. The remaining sections describe terminal presentation, not the native desktop renderer.
 
+### Desktop update settings
+
+**Settings → Updates** shows the running Desktop build, its installation source and how to update it. Identify this copy, not a CLI or service found on `PATH`. Windows Setup and WinGet use the same installer and share one label. The portable bundle marker identifies the distribution, not the location of user data. Recommend Homebrew only when its Cask links to the running app. Show an unknown source when the evidence is insufficient.
+
+**Check for updates** runs without blocking the interface. On installations with the [Windows updater](#windows-desktop-updates), Settings and the title bar share discovery, download or local copy, verification, retry and restart confirmation. Checking alone never transfers a package. Other installations only compare GitHub release metadata and direct the user to update through the original channel. Tagged Preview builds compare Preview releases; other builds compare stable versions. Demo and fixture sessions keep the check disabled and make no update requests.
+
 ### Windows Desktop updates
 
-On Windows x64, a newer signed release offers an update button after **Help** and before the offline rehearsal tag, when present. Discovery does not download or install the package. The button keeps a download arrow cut out of a filled circle. It is muted when available, uses the theme accent during transfer and verification, and turns green when ready. Its position, size and icon do not change between these states. The outer progress ring is separated from the disc and fills clockwise from twelve o’clock in proportion to bytes transferred. It stays full during verification and disappears when ready. Discovery and transfer never open a window or steal focus. Current and unconfigured builds have no update action.
+On Windows x64, a newer signed release offers an update button after **Help** and before the offline rehearsal tag, when present. Discovery does not download or install the package. The button keeps a download arrow cut out of a filled circle. It is muted when available, uses the theme accent during transfer and verification, and turns green when ready. Its position, size and icon do not change between these states. The outer progress ring is separated from the disc and fills clockwise from twelve o’clock in proportion to bytes transferred. It stays full during verification and disappears when ready. Discovery and transfer never open a window or steal focus. Current and unconfigured builds have no title-bar update action.
 
 A failed download or local copy keeps the same arrow in red. Clicking it retries the transfer of the offered release immediately, and a subsequent transfer failure can be retried again. Each attempt still verifies the signed manifests and checks the package. If the update cannot be installed, such as after a compatibility or integrity check fails, the red arrow explains why and clicking it checks for an update again instead of retrying the transfer.
 

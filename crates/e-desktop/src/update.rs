@@ -1,7 +1,6 @@
 //! Signed Windows x64 bundle updates.
 mod files;
 mod manifest;
-mod registry;
 mod service;
 mod source;
 mod transaction;
@@ -23,17 +22,6 @@ pub(crate) enum RestartMode {
     Update,
     RestoreTabs,
     SkipTabs,
-}
-
-pub(crate) fn preview_tag() -> Option<&'static str> {
-    #[cfg(feature = "update-rehearsal")]
-    {
-        option_env!("E_DESKTOP_REHEARSAL_TAG")
-    }
-    #[cfg(not(feature = "update-rehearsal"))]
-    {
-        option_env!("E_DESKTOP_PREVIEW_TAG")
-    }
 }
 
 pub(crate) fn channel() -> &'static str {
@@ -92,8 +80,10 @@ pub(crate) fn trust_info() -> Result<(Option<&'static str>, Option<String>)> {
 
 fn running_tag(channel: Channel) -> Result<String> {
     let tag = match channel {
-        Channel::Preview => preview_tag().context("No Preview build tag")?.to_owned(),
-        Channel::Stable => concat!("v", env!("CARGO_PKG_VERSION")).to_owned(),
+        Channel::Preview => crate::releases::PREVIEW_TAG
+            .context("No Preview build tag")?
+            .to_owned(),
+        Channel::Stable => crate::releases::STABLE_TAG.to_owned(),
     };
     ReleaseId::parse(channel, &tag)?;
     Ok(tag)

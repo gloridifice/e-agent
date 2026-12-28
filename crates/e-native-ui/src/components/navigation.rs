@@ -20,15 +20,23 @@ pub fn navigation<const N: usize>(
     let colors = theme::colors(cx);
     let highlights = SlidingHighlights::new(id, Some(selected), w);
     let select = std::rc::Rc::new(select);
+    let scroll = w.with_element_namespace(id, |w| {
+        w.with_global_id("nav-scroll".into(), |key, w| {
+            w.with_element_state(key, |old: Option<(usize, Pixels, ScrollHandle)>, w| {
+                let height = w.viewport_size().height;
+                let (previous, old_height, scroll) = old.unwrap_or_default();
+                if previous != selected || old_height != height {
+                    scroll.scroll_to_item(selected);
+                }
+                (scroll.clone(), (selected, height, scroll))
+            })
+        })
+    });
     let mut list = super::column()
-        .flex_none()
-        .relative()
+        .id(id)
         .gap(px(4.))
-        .child(highlights.layer(
-            super::motion::navigation_hover(cx),
-            rgb(theme::control_selection(cx)),
-            px(theme::radius(cx).sm.into()),
-        ));
+        .overflow_y_scroll()
+        .track_scroll(&scroll);
     for (i, (icon, label)) in pages.into_iter().enumerate() {
         let (over, active) = w.with_element_namespace(id, |w| {
             (
@@ -59,5 +67,14 @@ pub fn navigation<const N: usize>(
                 .on_click(move |_, w, cx| select(&i, w, cx)),
         );
     }
-    list
+    super::column()
+        .relative()
+        .child(highlights.paint(
+            super::motion::navigation_hover(cx),
+            rgb(theme::control_selection(cx)),
+            px(theme::radius(cx).sm.into()),
+            Some(scroll),
+            true,
+        ))
+        .child(list)
 }
