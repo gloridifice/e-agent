@@ -5,7 +5,26 @@ use crate::{
 };
 use e_frontend::composer::HistoryNavigation;
 use std::{collections::VecDeque, ops::Range};
-use yummy_gpui::kit::component::input::{InputContent, TextareaState};
+use yummy_gpui::kit::component::input::{InputContent, TextDecoration, TextareaState};
+
+pub(crate) fn token_editor(w: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
+    // gpui-base 0.11 indexes undecorated IME runs from byte zero even after scrolling.
+    // A neutral span makes it clip runs to the visible lines before shaping inline tokens.
+    cx.observe_self(|field, cx| {
+        if field.tokens().is_empty() {
+            if !field.decorations().is_empty() {
+                field.set_decorations(Vec::new(), cx);
+            }
+        } else {
+            let range = 0..field.text().len();
+            if !matches!(field.decorations(), [span] if span.range == range) {
+                field.set_decorations(vec![TextDecoration::new(range, Default::default())], cx);
+            }
+        }
+    })
+    .detach();
+    TextareaState::new(w, cx)
+}
 
 pub(crate) mod activity;
 

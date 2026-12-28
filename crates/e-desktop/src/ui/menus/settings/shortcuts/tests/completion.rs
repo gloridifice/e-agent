@@ -151,6 +151,54 @@ fn switching_workspaces_restarts_the_open_file_query(cx: &mut TestAppContext) {
     assert!(app.rx.is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn directwrite_shapes_scrolled_token_composition() {
+    use gpui::{Platform, TestDispatcher};
+    use yummy_gpui::kit::component::input::{InlineToken, InputContent};
+
+    let windows = gpui_windows::WindowsPlatform::new(false).unwrap();
+    let mut cx =
+        TestAppContext::build_with_text_system(TestDispatcher::new(0), None, windows.text_system());
+    let app = open_desktop(&mut cx);
+    let editor = cx.update(|cx| {
+        app.view.read(cx).chats[&app.k]
+            .composer
+            .editor
+            .clone()
+            .unwrap()
+    });
+    let prefix = format!("@abc\n{}🙂", "ab\n".repeat(20));
+    let tail = "模型".repeat(32);
+    let content = InputContent::new(format!("{prefix}{tail}"))
+        .with_token(0..4, InlineToken::new("file:abc", "@abc"))
+        .unwrap();
+    cx.update_window(app.handle, |_, w, cx| {
+        editor.update(cx, |field, cx| {
+            field.focus(w, cx);
+            field.set_value(content, w, cx);
+            field.set_selected_range(prefix.len()..prefix.len(), cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for text in ["mo", "模型"] {
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, text, Some(2..2), w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let field = editor.read(cx);
+            assert!(field.visible_row_range().unwrap().start > 0);
+            assert_eq!(field.tokens().len(), 1);
+            assert_eq!(field.value().as_str(), format!("{prefix}{text}{tail}"));
+        });
+    }
+}
+
 #[gpui::test]
 fn ime_preedit_hides_matches_even_if_the_caret_does_not_move(cx: &mut TestAppContext) {
     let app = open_desktop(cx);

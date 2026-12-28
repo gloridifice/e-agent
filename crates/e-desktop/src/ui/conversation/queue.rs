@@ -5,7 +5,6 @@ use e_native_ui::components::{
     input::embedded_textarea,
 };
 use e_runtime::prompt_queue::PromptDelivery;
-use yummy_gpui::kit::component::input::TextareaState;
 
 pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
     let colors = crate::theme::colors(cx);
@@ -161,7 +160,7 @@ fn actions(k: Key, c: &Chat, id: u64, hover: f32, w: &mut Window, cx: &Cx) -> Op
                     }
                     let draft = citations::editable(&target.entry.text, &chat.session.info.id);
                     let editor = cx.new(|cx| {
-                        let mut field = TextareaState::new(w, cx).auto_grow(1, 5);
+                        let mut field = crate::ui::composer::token_editor(w, cx).auto_grow(1, 5);
                         field.set_value(draft, w, cx);
                         field
                     });

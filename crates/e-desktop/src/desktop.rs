@@ -1335,7 +1335,7 @@ impl Desktop {
     }
     fn attach(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
         let edit = cx.new(|cx| {
-            TextareaState::new(w, cx)
+            crate::ui::composer::token_editor(w, cx)
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
         });
