@@ -74,7 +74,6 @@ fn command_kind(params: &Value) -> Option<&str> {
 pub(crate) fn one_time_callback(
     method: &str,
     params: &Value,
-    local_id: &str,
     key: ApprovalKey,
     local_environment: bool,
 ) -> Option<(Kind, InteractionEvent)> {
@@ -136,7 +135,7 @@ pub(crate) fn one_time_callback(
             Approval::Once
         }),
         InteractionEvent::Approval {
-            id: local_id.into(),
+            id: review.key.request_id.clone(),
             capability,
             label: label.into(),
             reason: String::new(),
@@ -148,9 +147,8 @@ pub(crate) fn one_time_callback(
 pub(crate) fn present(
     method: &str,
     params: &Value,
-    local_id: &str,
     thread: &str,
-    key: ApprovalKey,
+    key: &ApprovalKey,
     file_fields: Option<&[ApprovalField]>,
     local_environment: bool,
 ) -> Option<(Kind, InteractionEvent)> {
@@ -256,7 +254,7 @@ pub(crate) fn present(
             };
             let review = ApprovalReview {
                 automation: super::permission::Handler.operation(request),
-                key,
+                key: key.clone(),
                 action,
                 scope,
                 fields,
@@ -268,7 +266,7 @@ pub(crate) fn present(
                 (
                     Kind::Approval(grant),
                     InteractionEvent::Approval {
-                        id: local_id.into(),
+                        id: key.request_id.clone(),
                         capability,
                         label: label.into(),
                         reason: String::new(),
@@ -327,7 +325,7 @@ pub(crate) fn present(
             Some((
                 Kind::Questions(questions),
                 InteractionEvent::Question {
-                    request_id: local_id.into(),
+                    request_id: key.request_id.clone(),
                     session_id: thread.into(),
                     questions: semantic,
                     follow_up: false,
