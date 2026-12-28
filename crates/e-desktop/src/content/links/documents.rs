@@ -42,9 +42,12 @@ fn project_file(root: &Path, relative: &Path) -> Option<Arc<File>> {
             }
         }
     }
-    let Target::File(path) =
-        target::resolve_local(relative.to_owned(), root, target::LocalUse::ImagePreview)?
-    else {
+    let root = root.canonicalize().ok()?;
+    let path = root.join(relative).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let Target::File(path) = target::classify_canonical(path)? else {
         return None;
     };
     File::inspect(path, None).ok()

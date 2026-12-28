@@ -22,7 +22,7 @@ pub(super) fn resolve(raw: &str, local_root: Option<&Path>) -> Option<Target> {
     let cwd = local_root?;
     let path = local_path(raw)?;
     let page = scheme.eq_ignore_ascii_case("file") && is_html(&path);
-    let target = resolve_local(path, cwd, LocalUse::Link)?;
+    let target = resolve_local(&path, cwd)?;
     if page
         && let Target::File(file) = &target
         && is_html(file)
@@ -85,22 +85,16 @@ pub(super) fn local_path(raw: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(super) enum LocalUse {
-    Link,
-    ImagePreview,
+pub(super) fn resolve_local(path: &Path, cwd: &Path) -> Option<Target> {
+    let path = if path.is_absolute() {
+        path.canonicalize().ok()?
+    } else {
+        cwd.canonicalize().ok()?.join(path).canonicalize().ok()?
+    };
+    classify_canonical(path)
 }
 
-pub(super) fn resolve_local(path: PathBuf, cwd: &Path, usage: LocalUse) -> Option<Target> {
-    let path = if path.is_relative() {
-        let root = cwd.canonicalize().ok()?;
-        let file = root.join(path).canonicalize().ok()?;
-        if matches!(usage, LocalUse::ImagePreview) && !file.starts_with(root) {
-            return None;
-        }
-        file
-    } else {
-        path.canonicalize().ok()?
-    };
+pub(super) fn classify_canonical(path: PathBuf) -> Option<Target> {
     #[cfg(windows)]
     let path = {
         // Shell operations expect an ordinary drive path, not a verbatim or UNC name.

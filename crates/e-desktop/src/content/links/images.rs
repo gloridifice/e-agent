@@ -1,5 +1,5 @@
 use super::SharedString;
-use super::target::{LocalUse, Target, local_path, resolve_local};
+use super::target::{Target, local_path, resolve_local};
 use markdown::mdast::Node;
 use std::{collections::HashMap, fmt::Write, ops::Range, path::Path};
 
@@ -64,8 +64,7 @@ pub(crate) fn prepare(
         owner,
         local_path,
         |path| {
-            let Target::File(file) = resolve_local(path.to_owned(), cwd, LocalUse::ImagePreview)?
-            else {
+            let Target::File(file) = resolve_local(path, cwd)? else {
                 return None;
             };
             load(&file)
@@ -340,38 +339,39 @@ mod tests {
         let external = temp.path().join("outside.BMP");
         std::fs::write(&external, []).unwrap();
         std::fs::write(cwd.join("a b.png"), []).unwrap();
-        assert!(
-            prepare(
-                "[outside](../outside.BMP)",
+        let absolute = format!("<{}>", external.to_str().unwrap().replace('\\', "/"));
+        for outside in ["../outside.BMP", absolute.as_str()] {
+            let body = format!(
+                "前 ![示例](a%20b.png) ![外部]({outside}) 后\n\n[图][ref] and [outside]({outside}).\n\nNext\n\n[ref]: a%20b.png"
+            );
+            let mut reads = vec![];
+            let display = prepare(
+                &body,
                 &cwd,
                 42,
-                |_| { panic!("relative links outside the workspace must not load automatically") },
-                |_| None
+                |path| {
+                    reads.push(path.canonicalize().unwrap());
+                    Some(reads.len() - 1)
+                },
+                |_| None,
             )
-            .is_none()
-        );
-        let absolute = external.to_str().unwrap().replace('\\', "/");
-        let body = format!(
-            "前 ![示例](a%20b.png) ![外部](<{absolute}>) 后\n\n[图][ref] and [a](a%20b.png).\n\nNext\n\n[ref]: a%20b.png"
-        );
-        let mut reads = vec![];
-        let display = prepare(
-            &body,
-            &cwd,
-            42,
-            |path| {
-                reads.push(path.file_name().unwrap().to_string_lossy().to_string());
-                Some(reads.len() - 1)
-            },
-            |_| None,
-        )
-        .unwrap();
-        assert_eq!(reads, ["a b.png", "outside.BMP"]);
-        assert_eq!(display.groups, [vec![0, 1], vec![0]]);
-        assert_eq!(
-            display.text,
-            "前 ![示例](e:gallery/42/0) 后\n\n[图][ref] and [a](a%20b.png).\n\n![a b.png](e:gallery/42/1)\n\nNext\n\n[ref]: a%20b.png"
-        );
+            .unwrap();
+            assert_eq!(
+                reads,
+                [
+                    cwd.join("a b.png").canonicalize().unwrap(),
+                    external.canonicalize().unwrap(),
+                ],
+                "{outside}"
+            );
+            assert_eq!(display.groups, [vec![0, 1], vec![0, 1]]);
+            assert_eq!(
+                display.text,
+                format!(
+                    "前 ![示例](e:gallery/42/0) 后\n\n[图][ref] and [outside]({outside}).\n\n![a b.png](e:gallery/42/1)\n\nNext\n\n[ref]: a%20b.png"
+                )
+            );
+        }
     }
 
     #[test]
