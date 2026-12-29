@@ -63,8 +63,17 @@ impl Actor {
     }
 
     async fn prepare_controller_send(&mut self) -> anyhow::Result<()> {
-        if self.recovery_state() == RecoveryState::Ready {
-            return Ok(());
+        match self.recovery_state() {
+            RecoveryState::Ready => return Ok(()),
+            // Live ACP background work blocks dispatch, not queue admission.
+            RecoveryState::NeedsEnd
+                if self.antigravity_work_unconfirmed()
+                    && self.bindings.worker().is_some()
+                    && !matches!(self.status, AgentStatus::Idle | AgentStatus::Error) =>
+            {
+                return Ok(());
+            }
+            _ => {}
         }
         ensure!(
             self.scheduler.foreground.is_none()
