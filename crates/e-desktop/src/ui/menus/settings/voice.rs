@@ -89,6 +89,7 @@ impl Desktop {
         let mb = target.size.div_ceil(1_000_000);
         Some(
             button_with(w, cx, "voice-download", Variant::Primary)
+                .child(glyph(Glyph::Download, 14.))
                 .child(format!("{verb} {mb} MB"))
                 .on_click(click(cx, move |s, _, cx| {
                     if s.demo {
@@ -203,6 +204,8 @@ impl Desktop {
             .flex_wrap()
             .min_w_0()
             .gap(px(8.))
+            .text_size(type_size(13.))
+            .text_color(rgb(theme::colors(cx).text_secondary))
             .child(title)
             .when(!expanded && configured, |label| {
                 label.child(description(tr("已配置", "Configured"), cx))
@@ -210,6 +213,10 @@ impl Desktop {
         disclosure("voice-mirror", title, expanded, cx, |s, open| {
             s.voice.mirror_expanded = open
         })
+        .bg(transparent_black())
+        .shadow(vec![])
+        .px_0()
+        .py(px(3.))
         .child(input(field, cx, |i| {
             i.context_menu(text_context(cx, field.clone()))
         }))
@@ -224,20 +231,7 @@ impl Desktop {
 
     fn local_settings(&self, m: &'static Model, w: &mut Window, cx: &Cx) -> Div {
         let info = self.voice.downloads.resource(m);
-        let mut body = column().flex_none().gap(px(9.)).child(secondary_label(
-            if self.voice.config.adapter == Adapter::SenseVoice {
-                tr(
-                    "中文、粤语、英语、日语和韩语 · 本地 CPU · 不支持自定义词典",
-                    "Chinese, Cantonese, English, Japanese and Korean · CPU · No vocabulary hints",
-                )
-            } else {
-                tr(
-                    "多语言识别 · 本地 CPU · 支持自定义词典",
-                    "Multilingual · CPU · Supports vocabulary hints",
-                )
-            },
-            cx,
-        ));
+        let mut body = surface::list();
         let mut models = choice_buttons();
         for item in MODELS.iter().filter(|x| x.engine() == m.engine()) {
             let installed = self.voice.downloads.resource(item).installed;
@@ -354,115 +348,160 @@ impl Desktop {
         }
         body.child(self.mirror_settings(cx))
     }
-    pub(super) fn voice_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn voice_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config;
-        let mut body = column()
-            .flex_none()
-            .gap(px(12.))
-            .text_size(type_size(13.))
-            .child(section(tr("识别引擎", "Speech engine"), cx))
-            .child(self.engine_tabs(w, cx));
-        if config.adapter == Adapter::Cloud {
-            body = body.child(secondary_label(
-                tr(
-                    "停止录音后，音频和词典将发送到以下地址。填写环境变量名，不要粘贴密钥。",
-                    "Audio and vocabulary go to this endpoint after recording. Enter an environment variable name, not a secret.",
-                ),
-                cx,
-            ));
-            for (i, label) in [
-                tr("转录接口完整地址", "Full transcription URL"),
-                tr("模型", "Model"),
-                tr("API 密钥环境变量", "API key environment variable"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                body = body.child(
-                    field(label).child(input(&self.voice.fields[i], cx, |input| {
-                        input.context_menu(text_context(cx, self.voice.fields[i].clone()))
-                    })),
-                );
+        let help = match config.adapter {
+            Adapter::Cloud => tr(
+                "录音结束后，音频和词典会发送到指定接口。仅填写环境变量名，不要粘贴密钥。",
+                "Audio and vocabulary go to this endpoint after recording. Enter an environment variable name, not a secret.",
+            ),
+            Adapter::SenseVoice => tr(
+                "中文、粤语、英语、日语和韩语 · 本地 CPU · 不使用自定义词典",
+                "Chinese, Cantonese, English, Japanese and Korean · CPU · No vocabulary hints",
+            ),
+            Adapter::Whisper => tr(
+                "多语言识别 · 本地 CPU · 支持自定义词典",
+                "Multilingual · CPU · Supports vocabulary hints",
+            ),
+            #[cfg(target_os = "macos")]
+            Adapter::MacOs => tr(
+                "使用 macOS 默认语音语言和自定义词典。请在系统设置 → 键盘 → 听写中启用相应语言。",
+                "Uses the default macOS speech language and vocabulary hints. Enable the language in System Settings → Keyboard → Dictation.",
+            ),
+        };
+        let stacked = narrow || cfg!(target_os = "macos");
+        let tabs = self
+            .engine_tabs(w, cx)
+            .when(!stacked, |r| r.w(rems(19.)))
+            .max_w_full();
+        let parent = self
+            .settings_view
+            .parent(Group::Engine, Some(help), tabs, stacked, cx);
+        let mut page = surface::list().child(parent);
+        if self.settings_view.expanded(Group::Engine) {
+            let mut body = card(cx);
+            if config.adapter == Adapter::Cloud {
+                for (i, name) in [
+                    tr("转录接口完整地址", "Full transcription URL"),
+                    tr("模型", "Model"),
+                    tr("API 密钥环境变量", "API key environment variable"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let icon = if i == 2 { Glyph::Lock } else { Glyph::Cloud };
+                    let editor = input(&self.voice.fields[i], cx, |input| {
+                        input
+                            .aria_label(name)
+                            .context_menu(text_context(cx, self.voice.fields[i].clone()))
+                    });
+                    body = body.child(surface::property_row(
+                        label(icon, name),
+                        div().w(rems(21.)).max_w_full().child(editor),
+                        narrow,
+                    ));
+                }
+            } else if let Some(model) = config.local_model() {
+                body = body.child(self.local_settings(model, w, cx));
             }
-        } else if let Some(model) = config.local_model() {
-            body = body.child(self.local_settings(model, w, cx));
-        }
-        #[cfg(target_os = "macos")]
-        if config.adapter == Adapter::MacOs {
-            let online = Toggle::new(
-                "voice-apple-online",
-                tr("允许 Apple 在线识别", "Allow online recognition by Apple"),
-                config.allow_apple_online,
-            )
-            .on_toggle(
-                w,
-                cx,
-                click(cx, |s, _, _| {
-                    s.voice.config.allow_apple_online = !s.voice.config.allow_apple_online;
-                }),
-            );
-            body = body
-                .child(secondary_label(tr(
-                    "使用 macOS 默认语音语言和自定义词典。请在系统设置 → 键盘 → 听写中启用相应语言。",
-                    "Uses the default macOS speech language and vocabulary hints. Enable the language in System Settings → Keyboard → Dictation.",
-                ), cx))
-                .child(online)
-                .child(secondary_label(tr(
-                    "默认仅在本机识别。开启后，若本机识别不可用，录音期间音频和词典可能会发送给 Apple。",
-                    "On-device only by default. If enabled and local recognition is unavailable, audio and vocabulary may go to Apple during recording.",
-                ), cx));
+            #[cfg(target_os = "macos")]
+            if config.adapter == Adapter::MacOs {
+                let online = toggle(
+                    "voice-apple-online", Glyph::Cloud,
+                    tr("允许 Apple 在线识别", "Allow online recognition by Apple"),
+                    Some(tr(
+                        "默认仅在本机识别。开启后，若本机识别不可用，录音期间音频和词典可能会发送给 Apple。",
+                        "On-device only by default. If enabled and local recognition is unavailable, audio and vocabulary may go to Apple during recording.",
+                    )),
+                    config.allow_apple_online, cx,
+                )
+                .on_toggle(
+                    w,
+                    cx,
+                    click(cx, |s, _, _| {
+                        s.voice.config.allow_apple_online = !s.voice.config.allow_apple_online;
+                    }),
+                );
+                body = body.child(online);
+            }
+            page = page.child(branch(body, cx));
         }
         let hold = tr("输入框内长按空格说话", "Hold Space in the composer to talk");
         let shortcut = self
             .shortcuts
             .hint(e_frontend::key_mapping::Action::ToggleVoice);
         let edit = button(w, cx, "voice-key")
-            .child(format!("{}  {shortcut}", tr("编辑快捷键", "Edit shortcut")))
+            .child(tr("编辑快捷键", "Edit shortcut"))
+            .child(
+                div()
+                    .rounded(px(4.))
+                    .px(px(6.))
+                    .font(mono_font(cx))
+                    .bg(rgb(theme::colors(cx).background))
+                    .child(shortcut),
+            )
+            .child(glyph(Glyph::ChevronRight, 12.))
             .on_click(click(cx, |s, w, cx| {
-                s.menu_index = 3;
+                s.select_settings_page(KEYS, w, cx);
                 s.key_filter
                     .update(cx, |field, cx| field.set_value("toggle_voice", w, cx));
                 w.focus(&s.focus, cx);
             }));
-        body.when_some(self.voice.message.clone(), |el, m| {
-            el.child(secondary_label(m, cx))
-        })
-        .child(section(tr("听写", "Dictation"), cx))
-        .child(
-            Toggle::new("voice-space", hold, config.hold_space).on_toggle(
-                w,
-                cx,
-                click(cx, |s, _, _| {
-                    s.voice.config.hold_space = !s.voice.config.hold_space;
-                }),
-            ),
+        let space = toggle(
+            "voice-space",
+            Glyph::Keyboard,
+            hold,
+            None,
+            config.hold_space,
+            cx,
         )
-        .child(setting_row(tr("开始或停止听写", "Toggle dictation")).child(edit))
-        .child(secondary_label(
+        .on_toggle(
+            w,
+            cx,
+            click(cx, |s, _, _| {
+                s.voice.config.hold_space = !s.voice.config.hold_space
+            }),
+        );
+        let mic = explained(
+            Glyph::Mic,
+            tr("开始或停止听写", "Toggle dictation"),
             tr(
                 "使用系统默认麦克风，每次最多录制 2 分钟。",
                 "Uses the default microphone, up to two minutes per recording.",
             ),
             cx,
+        );
+        let vocabulary = tr("自定义词典", "Vocabulary");
+        let help = if config.adapter == Adapter::SenseVoice {
+            tr(
+                "用逗号分隔。SenseVoice 识别不使用词典，校正仍可使用。",
+                "Comma-separated. SenseVoice ignores vocabulary, but correction can use it.",
+            )
+        } else {
+            tr("用逗号分隔", "Comma-separated")
+        };
+        let words = text_input(
+            &self.voice.fields[3],
+            tr("例如：GPUI, Rust, e-agent", "Example: GPUI, Rust, e-agent"),
+            InputSize::default(),
+            cx,
+            |i| {
+                i.aria_label(vocabulary)
+                    .context_menu(text_context(cx, self.voice.fields[3].clone()))
+            },
+        );
+        page.when_some(self.voice.message.clone(), |el, m| {
+            el.child(secondary_label(m, cx))
+        })
+        .child(section(tr("听写", "Dictation"), cx).mt(px(8.)))
+        .child(control(space, cx))
+        .child(property(mic, edit, narrow, cx))
+        .child(property(
+            explained(Glyph::BookOpen, vocabulary, help, cx),
+            div().w(rems(20.)).max_w_full().child(words),
+            narrow,
+            cx,
         ))
-        .child(
-            field(tr(
-                "自定义词典（用逗号分隔）",
-                "Vocabulary (comma-separated)",
-            ))
-            .child(input(&self.voice.fields[3], cx, |i| {
-                i.context_menu(text_context(cx, self.voice.fields[3].clone()))
-            }))
-            .when(config.adapter == Adapter::SenseVoice, |f| {
-                f.child(description(
-                    tr(
-                        "SenseVoice 识别不使用词典；校正仍可使用。",
-                        "SenseVoice recognition ignores vocabulary. Correction can still use it.",
-                    ),
-                    cx,
-                ))
-            }),
-        )
-        .child(self.correction_settings(w, cx))
+        .child(self.correction_settings(narrow, w, cx))
     }
 }

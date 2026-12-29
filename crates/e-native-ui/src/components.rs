@@ -14,6 +14,7 @@ pub mod motion;
 pub mod navigation;
 pub mod popup;
 pub mod scroll_edge;
+pub mod settings;
 pub mod shortcut;
 pub mod surface;
 

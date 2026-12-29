@@ -296,8 +296,8 @@ async fn unshare_between_directory_reads_retires_only_that_mount() -> Result<()>
 }
 
 #[tokio::test]
-async fn management_revokes_live_and_recoverable_devices() -> Result<()> {
-    for lost in [false, true] {
+async fn management_revokes_or_blocks_live_and_recoverable_devices() -> Result<()> {
+    for (lost, block) in [(false, false), (true, false), (false, true), (true, true)] {
         let Pair {
             _tmp,
             service,
@@ -316,16 +316,30 @@ async fn management_revokes_live_and_recoverable_devices() -> Result<()> {
         if lost {
             client.close(1u32.into(), b"transport lost");
         }
-        ipc.send(&HostCommand::Revoke {
-            fingerprint: visitor.fingerprint().into(),
-        })
-        .await?;
-        state(&mut ipc, |s| s.incoming.is_empty() && s.trusted.is_empty()).await?;
+        let fingerprint = visitor.fingerprint().to_owned();
+        let command = if block {
+            HostCommand::Block {
+                target: e_runtime::remote::BlockTarget::Visitor(fingerprint.clone()),
+            }
+        } else {
+            HostCommand::Revoke {
+                fingerprint: fingerprint.clone(),
+            }
+        };
+        ipc.send(&command).await?;
+        let status = state(&mut ipc, |s| s.incoming.is_empty() && s.trusted.is_empty()).await?;
+        assert_eq!(status.blocked.len(), usize::from(block));
         timeout(Duration::from_secs(3), client.closed()).await?;
         assert!(enter(&visitor, address, &pin, None, Some(first.resume))
             .await
             .is_err());
         assert!(enter(&visitor, address, &pin, None, None).await.is_err());
+        if block {
+            assert_eq!(status.blocked[0].peer.fingerprint, fingerprint);
+            ipc.send(&HostCommand::Unblock { fingerprint }).await?;
+            state(&mut ipc, |s| s.blocked.is_empty()).await?;
+            assert!(enter(&visitor, address, &pin, None, None).await.is_err());
+        }
         drop(ipc);
         management.await??;
         service.shutdown().await;

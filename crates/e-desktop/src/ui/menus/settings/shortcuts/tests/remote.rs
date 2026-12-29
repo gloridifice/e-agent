@@ -22,12 +22,14 @@ fn live_projects_device_entry_starts_discovery_only_in_enabled_builds(cx: &mut T
         let list = app.view.read(cx).project_scroll.bounds();
         let inset = crate::ui::action_inset(crate::theme::radius(cx));
         let tool = e_native_ui::components::action::SIDEBAR_TOOL_SIZE;
+        // Statistics, history and add-folder follow the globe on hover.
         gpui::point(
-            list.right() - inset - tool * 1.5,
+            list.right() - inset - tool * 3.5,
             list.top() - px(crate::ui::PROJECT_HEADER + 15.),
         )
     });
     window.simulate_mouse_move(point, None, Default::default());
+    window.run_until_parked();
     window.simulate_click(point, Default::default());
     let enabled = cfg!(any(debug_assertions, feature = "device-entry"));
     assert_eq!(
@@ -41,6 +43,118 @@ fn live_projects_device_entry_starts_discovery_only_in_enabled_builds(cx: &mut T
         )),
         enabled
     );
+}
+
+fn visitor_request(app: &OpenDesktop, id: u64, cx: &mut TestAppContext) {
+    use e_runtime::remote::{Consent, Peer};
+    let mut devices = Devices::default();
+    devices.host.pending.push(Consent {
+        request: id,
+        peer: Peer {
+            name: "Visitor".into(),
+            fingerprint: "a".repeat(64),
+        },
+        remember: true,
+    });
+    app.tx.try_send(Event::Devices(Box::new(devices))).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn visitor_review_notifies_once_in_background_without_activating(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    cx.update(|cx| {
+        cx.set_app_identity("e-desktop", "e Desktop");
+        app.view.update(cx, |s, _| s.demo = false);
+    });
+    visitor_request(&app, 1, cx);
+    visitor_request(&app, 1, cx);
+    let shown = cx.shown_system_notifications();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].actions.is_empty());
+    assert!(
+        !cx.update_window(app.handle, |_, w, _| w.is_window_active())
+            .unwrap()
+    );
+    app.tx.try_send(Event::Devices(Box::default())).unwrap();
+    cx.run_until_parked();
+    assert!(cx.delivered_system_notifications().is_empty());
+    cx.update_window(app.handle, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    visitor_request(&app, 2, cx);
+    assert_eq!(cx.shown_system_notifications().len(), 1);
+}
+
+#[gpui::test]
+fn visitor_review_does_not_accept_typing_or_reuse_a_stale_decision(cx: &mut TestAppContext) {
+    use e_client::devices::DeviceCommand;
+    use e_runtime::remote::HostCommand;
+
+    let app = open_desktop(cx);
+    let decision = || {
+        std::iter::from_fn(|| app.rx.try_recv().ok()).find_map(|cmd| match cmd {
+            Command::Device(DeviceCommand::Host(command)) => Some(command),
+            _ => None,
+        })
+    };
+    visitor_request(&app, 10, cx);
+    press(app.handle, cx, "enter", true);
+    press(app.handle, cx, "space", false);
+    assert!(decision().is_none());
+    press(app.handle, cx, "escape", true);
+    visitor_request(&app, 10, cx);
+    press(app.handle, cx, "escape", false);
+    assert!(matches!(
+        decision(),
+        Some(HostCommand::Decide {
+            request: 10,
+            allow: false
+        })
+    ));
+    assert!(decision().is_none());
+    visitor_request(&app, 11, cx);
+    press(app.handle, cx, "escape", false);
+    assert!(matches!(
+        decision(),
+        Some(HostCommand::Decide {
+            request: 11,
+            allow: false
+        })
+    ));
+}
+
+#[gpui::test]
+fn visitor_review_requires_separate_confirmation_to_block(cx: &mut TestAppContext) {
+    use e_client::devices::DeviceCommand;
+    use e_runtime::remote::{BlockTarget, HostCommand};
+
+    let app = open_desktop(cx);
+    visitor_request(&app, 20, cx);
+    let start_block = |cx: &mut TestAppContext| {
+        press(app.handle, cx, "tab", false);
+        press(app.handle, cx, "tab", false);
+        press(app.handle, cx, "enter", true);
+    };
+    start_block(cx);
+    press(app.handle, cx, "enter", false);
+    press(app.handle, cx, "escape", true);
+    assert!(app.rx.is_empty());
+    start_block(cx);
+    visitor_request(&app, 21, cx);
+    start_block(cx);
+    assert!(app.rx.is_empty());
+    for _ in 0..3 {
+        press(app.handle, cx, "tab", false);
+    }
+    press(app.handle, cx, "enter", true);
+    assert!(matches!(
+        app.rx.try_recv(),
+        Ok(Command::Device(DeviceCommand::Host(HostCommand::Block {
+            target: BlockTarget::Request(21)
+        })))
+    ));
+    assert!(app.rx.is_empty());
 }
 
 #[gpui::test]

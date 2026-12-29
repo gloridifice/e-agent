@@ -3,7 +3,7 @@ use crate::desktop::alerts::{Mode, Preferences};
 use e_native_ui::components::form::{StepValue, StepperIds, stepper};
 
 impl Desktop {
-    pub(super) fn alert_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn alert_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let mut prefs = self.alerts.preferences;
         let modes = [
             #[cfg(any(windows, target_os = "macos"))]
@@ -89,8 +89,8 @@ impl Desktop {
                 },
             );
             area = area
-                .child(setting_row(tr("提示音", "Tone")).child(tones))
-                .child(setting_row(label).child(volume));
+                .child(property(tr("提示音", "Tone"), tones, narrow, cx))
+                .child(property(label, volume, narrow, cx));
         } else {
             let status = match self.alerts.allowed {
                 Some(true) => tr("系统通知已允许", "System notifications allowed"),

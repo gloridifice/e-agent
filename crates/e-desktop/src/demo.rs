@@ -314,6 +314,7 @@ enum DeviceScene {
     Empty,
     Available,
     Manage,
+    Request,
 }
 
 pub fn start(source: &str) -> anyhow::Result<Driver> {
@@ -380,19 +381,20 @@ fn run(
     {
         let mut sample = devices::sample(&rows);
         if matches!(devices, DeviceScene::Manage) {
+            out.try_send(Event::Devices(Box::new(sample.clone())))?;
+            out.try_send(Event::ManageDevicesFixture)?;
+        }
+        if matches!(devices, DeviceScene::Manage | DeviceScene::Request) {
             sample.host.pending.push(e_runtime::remote::Consent {
                 request: 1,
                 peer: e_runtime::remote::Peer {
                     name: "Studio Laptop".into(),
                     fingerprint: "f65193cd".repeat(8),
                 },
-                remember: false,
+                remember: matches!(devices, DeviceScene::Request),
             });
         }
         out.try_send(Event::Devices(Box::new(sample.clone())))?;
-        if matches!(devices, DeviceScene::Manage) {
-            out.try_send(Event::ManageDevicesFixture)?;
-        }
         sample
     } else {
         Default::default()
@@ -419,6 +421,7 @@ fn run(
                 asides: HashMap::new(),
             };
             runtime.block_on(async move {
+                let consent_deadline = tokio::time::Instant::now() + e_runtime::lan::admission::CONSENT;
                 let mut timer = tokio::time::interval(Duration::from_millis(330));
                 timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
@@ -427,6 +430,10 @@ fn run(
                             Err(_) => break,
                             Ok(cmd)=>demo.command(cmd),
                         },
+                        _ = tokio::time::sleep_until(consent_deadline), if !demo.devices.host.pending.is_empty() => {
+                            demo.devices.host.pending.clear();
+                            vec![Event::Devices(Box::new(demo.devices.clone()))]
+                        }
                         _ = timer.tick(), if !demo.pending.is_empty() || !demo.asides.is_empty() => demo.advance(),
                     };
                     for event in batch {

@@ -18,7 +18,7 @@ use e_native_ui::components::{
 use e_runtime::{BackendId, PermissionLevel, shared_session::Route};
 pub(crate) use fonts::FontPicker;
 pub(crate) use models::ModelPicker;
-pub(crate) use settings::ShortcutMenu;
+pub(crate) use settings::{SettingsView, ShortcutMenu};
 use std::{cell::Cell, rc::Rc};
 use yummy_gpui::kit::{base::ElementExt, component::native_menu::NativeMenu};
 
@@ -240,7 +240,8 @@ impl Desktop {
         let anchor = Rc::new(Cell::new(Point::default()));
         let measured = anchor.clone();
         let switch = cx.listener(move |s, point: &Point<Pixels>, _, cx| {
-            if s.active_menu().is_some_and(|m| m.title_bar() && m != menu) {
+            if !s.devices.reviewing() && s.active_menu().is_some_and(|m| m.title_bar() && m != menu)
+            {
                 // Keep the original open time so switching doesn't restart the fade.
                 s.menu = Some((menu, *point));
                 s.menu_index = 0;
@@ -398,7 +399,7 @@ impl Desktop {
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn open_update_menu(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         if self.active_menu() == Some(Menu::Settings)
-            && (self.prompts.saving || self.prompts.dirty(cx))
+            && (self.prompts.pending.is_some() || self.prompts.dirty(cx))
         {
             self.dismiss_menu(w, cx);
             return false;
@@ -453,6 +454,7 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
+            self.settings_view.reset(w, cx);
             self.prompts.saved = None;
             self.prompts.error = None;
             self.prompts.discard = false;
@@ -561,11 +563,17 @@ impl Desktop {
             self.menu.map(|(menu, _)| menu)
         }
     }
+    pub(super) fn open_voice_settings(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.popup(Menu::Settings, w, cx);
+        self.select_settings_page(settings::VOICE, w, cx);
+    }
     fn select_settings_page(&mut self, page: usize, w: &mut Window, cx: &mut Cx) {
         if page != self.menu_index {
             self.voice.clear_key(w, cx);
             self.voice.mirror_expanded = false;
         }
+        self.settings_view.clear_search(w, cx);
+        self.settings_view.fold_appearance = false;
         self.menu_index = page;
         self.prompts.discard = false;
         if page == settings::PROMPTS && self.prompts.saved.is_none() {
@@ -581,10 +589,11 @@ impl Desktop {
         }
         if self.active_menu() == Some(Menu::Settings) {
             self.voice.clear_key(w, cx);
-            if self.prompts.saving {
+            if self.prompts.pending.is_some() {
                 return;
             }
             if self.prompts.dirty(cx) {
+                self.settings_view.clear_search(w, cx);
                 self.menu_index = settings::PROMPTS;
                 self.prompts.discard = !self.prompts.discard;
                 w.focus(&self.focus, cx);
@@ -871,17 +880,21 @@ impl Desktop {
         } else if self.active_menu() == Some(Menu::Settings) && self.shortcut_menu.is_some() {
             self.shortcut_menu_key(e);
         } else if self.active_menu() == Some(Menu::Settings) {
-            if matches!(self.menu_index, 5 | settings::PROMPTS)
+            if self.settings_search_key(e, w, cx) {
+                return;
+            }
+            if matches!(self.menu_index, settings::TERMINAL | settings::PROMPTS)
                 && key != "escape"
                 && !self.focus.is_focused(w)
             {
                 return;
             }
-            if self.menu_index == 4 && self.voice.correction_adapter.focus_handle(cx).is_focused(w)
+            if self.menu_index == settings::VOICE
+                && self.voice.correction_adapter.focus_handle(cx).is_focused(w)
             {
                 return;
             }
-            if self.menu_index == 4
+            if self.menu_index == settings::VOICE
                 && key != "escape"
                 && self
                     .voice
@@ -891,7 +904,7 @@ impl Desktop {
             {
                 return;
             }
-            if self.menu_index == 3
+            if self.menu_index == settings::KEYS
                 && self.key_filter.read(cx).focus_handle(cx).is_focused(w)
                 && key != "escape"
                 && key != "tab"
@@ -899,7 +912,7 @@ impl Desktop {
                 return;
             }
 
-            if self.menu_index == 1
+            if self.menu_index == settings::APPEARANCE
                 && !self.focus.is_focused(w)
                 && (key != "escape"
                     || !self
@@ -926,7 +939,12 @@ impl Desktop {
                     self.settings_update_click(w, cx);
                     cx.notify();
                 }
-                "enter" if self.menu_index == 2 && !e.is_held && !m.modified() => {
+                "enter"
+                    if self.menu_index == settings::GENERAL
+                        && self.paste_limit.read(cx).focus_handle(cx).is_focused(w)
+                        && !e.is_held
+                        && !m.modified() =>
+                {
                     self.apply_paste_limit(cx)
                 }
                 _ => return,

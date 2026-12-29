@@ -8,6 +8,7 @@ import { TracePreview } from './TracePreview'
 import { withTraces } from './traces'
 import { newRun, RunControls, runningSample, runStatus, type Run } from './running'
 import type { Language } from '../i18n'
+import type { Theme } from '../theme'
 import { CompactActivities, Layout, modes } from './CompactActivities'
 import './compact.css'
 import './trace.css'
@@ -41,7 +42,7 @@ function examples(zh: boolean, run: Run) {
 
 function App() {
   const [language, setLanguage] = useState<Language>('zh-CN')
-  const [theme, setTheme] = useState<'ferra' | 'light'>('ferra')
+  const [theme, setTheme] = useState<Theme>('ferra')
   const [mask, setMask] = useState(true)
   const [mode, setMode] = useState(readMode)
   const zh = language === 'zh-CN'

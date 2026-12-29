@@ -1,0 +1,24 @@
+dialog .update-actions {
+  & > .group-heading:first-child { margin-top: 0 }
+  & progress { accent-color: var(--accent); width: min(25vw, 300px); height: 10px }
+  & .update-fixtures { margin-top: 32px; color: var(--muted); font-size: 15px }
+  & summary { display: flex; align-items: center; width: fit-content; gap: 6px }
+  & summary:hover { background: none; color: var(--text) }
+  & summary svg { width: 16px }
+  & [open] summary svg { transform: rotate(90deg) }
+  & .update-fixtures .row-actions { margin: 16px 0 10px; gap: 18px }
+  & label { display: grid; gap: 6px; font-size: 15px }
+  & select { padding: 0 12px; color: var(--text); appearance: auto }
+  & option { color: var(--text); background: var(--panel) }
+}
+
+dialog.restart-options[open] {
+  display: block; position: fixed; inset: 0; margin: auto; padding: 24px; width: 460px; height: fit-content;
+  background: var(--panel); box-shadow: 0 10px 60px #0005; border-radius: 14px; color-scheme: inherit;
+  &::backdrop { background: #0006 }
+  & .close { top: 12px; right: 12px }
+  & p { font-size: 16px; margin: 8px 0 16px }
+  & small { color: var(--warning); margin-bottom: 10px }
+  & .restart-choice { width: 100%; padding: 12px; margin-top: 6px; background: var(--field); font-size: 16px }
+  & .restart-choice svg { width: 17px; color: var(--accent) }
+}

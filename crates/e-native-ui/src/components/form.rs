@@ -59,6 +59,7 @@ pub struct Toggle {
     content: Option<AnyElement>,
     checked: bool,
     disabled: bool,
+    outlined: bool,
 }
 
 impl Toggle {
@@ -69,7 +70,13 @@ impl Toggle {
             content: None,
             checked,
             disabled: false,
+            outlined: false,
         }
+    }
+
+    pub fn outlined(mut self) -> Self {
+        self.outlined = true;
+        self
     }
 
     pub fn content(mut self, label: impl IntoElement) -> Self {
@@ -95,7 +102,8 @@ impl Toggle {
         let base = property_row()
             .id(self.id.clone())
             .aria_label(self.label.clone())
-            .interactive_row(cx);
+            .interactive_row(cx)
+            .when(self.outlined, |row| row.py(px(2.)).gap(px(12.)));
         let (base, over) = if self.disabled {
             (base.opacity(0.55).cursor_default(), 0.)
         } else {
@@ -113,18 +121,29 @@ impl Toggle {
                 over,
             )
         };
+        let (width, thumb, fill, on) = if self.outlined {
+            (40., 12., rgb(c.accent).opacity(t), c.background)
+        } else {
+            (34., 14., mix(c.border, c.accent, t), c.panel)
+        };
         let track = row()
             .flex_none()
-            .w(px(34.))
+            .w(px(width))
             .h(px(20.))
             .px(px(3.))
             .rounded_full()
-            .bg(mix(c.border, c.accent, t).blend(rgb(c.text).opacity(0.12 * over)))
-            .child(div().ml(px(14. * t)).size(px(14.)).rounded_full().bg(mix(
-                c.text_secondary,
-                c.panel,
-                t,
-            )));
+            .when(self.outlined, |d| {
+                d.border_1()
+                    .border_color(mix(c.text_secondary, c.accent, t))
+            })
+            .bg(fill.blend(rgb(c.text).opacity(0.12 * over)))
+            .child(
+                div()
+                    .ml(px((width - 20.) * t))
+                    .size(px(thumb))
+                    .rounded_full()
+                    .bg(mix(c.text_secondary, on, t)),
+            );
         base.child(
             div().min_w_0().flex_1().child(
                 self.content

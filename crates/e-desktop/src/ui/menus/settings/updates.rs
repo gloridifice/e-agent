@@ -120,6 +120,7 @@ impl Desktop {
         if enabled {
             actions = actions.child(
                 button_with(w, cx, "settings-update", Variant::Primary)
+                    .child(glyph(Glyph::RefreshCw, 14.))
                     .child(label)
                     .on_click(click(cx, |s, w, cx| s.settings_update_click(w, cx))),
             );
@@ -130,21 +131,27 @@ impl Desktop {
             actions = actions.child(
                 button_with(w, cx, "settings-releases", Variant::Default)
                     .child(tr("查看发布版本", "View releases"))
+                    .child(glyph(Glyph::ArrowUpRight, 14.))
                     .on_click(click(cx, |_, _, cx| {
                         cx.open_url(&format!("https://github.com/{}/releases", releases::REPO))
                     })),
             );
         }
-        column()
-            .flex_none()
-            .gap(px(14.))
+        surface::list()
             .child(section("e Desktop", cx))
-            .child(setting_row(tr("当前构建", "Current build")).child(secondary_label(build, cx)))
-            .child(
-                setting_row(tr("安装来源", "Installed via"))
-                    .child(secondary_label(source_name(self.install_source), cx)),
-            )
-            .child(section(tr("更新建议", "How to update"), cx))
+            .child(property(
+                super::label(Glyph::AppWindow, tr("当前构建", "Current build")),
+                secondary_label(build, cx),
+                false,
+                cx,
+            ))
+            .child(property(
+                super::label(Glyph::Folder, tr("安装来源", "Installed via")),
+                secondary_label(source_name(self.install_source), cx),
+                false,
+                cx,
+            ))
+            .child(section(tr("更新建议", "How to update"), cx).mt(px(8.)))
             .child(secondary_label(guidance(self.install_source, managed), cx))
             .child(actions)
             .when(!status.is_empty(), |body| {

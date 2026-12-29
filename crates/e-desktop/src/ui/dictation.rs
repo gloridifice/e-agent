@@ -434,8 +434,7 @@ impl Desktop {
                     self.voice.downloads.resource(model).engine_error.is_some()
                 }))
         {
-            self.popup(Menu::Settings, w, cx);
-            self.menu_index = 4;
+            self.open_voice_settings(w, cx);
             self.voice.message = (config.adapter == Adapter::Cloud).then(|| {
                 tr(
                     "请检查服务地址、模型和密钥环境变量",
@@ -721,8 +720,7 @@ impl Desktop {
                 .child(div().truncate().child(label))
                 .tooltip(e_native_ui::components::tooltip(hint))
                 .on_click(click(cx, move |s, w, cx| {
-                    s.popup(Menu::Settings, w, cx);
-                    s.menu_index = 4;
+                    s.open_voice_settings(w, cx);
                     s.voice.config.adapter = if p.model.id == "sensevoice" {
                         Adapter::SenseVoice
                     } else {

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BookOpen, SlidersHorizontal } from 'lucide-react'
 import { DesktopWindow, type BotView } from '../DesktopReplica'
 import { Menu } from '../controls'
+import type { Theme } from '../theme'
 import { botActivity, botMood, displayRows, reduceDemo, start, type DemoAction } from './demo'
 import { BotChat } from './BotChat'
 import { AvatarButton, AvatarPicker, Memory, ModelSettings, Profile } from './Settings'
@@ -13,7 +14,7 @@ import './bot.css'
 type Sheet = { name: 'settings' } | { name: 'memory' | 'profile'; id: string } | { name: 'avatar'; id: string; button: HTMLElement }
 
 function BotPreview() {
-  const [theme, setTheme] = useState<'ferra' | 'light'>('ferra')
+  const [theme, setTheme] = useState<Theme>('ferra')
   const [mask, setMask] = useState(true)
   const [sheet, setSheet] = useState<Sheet>()
   const [state, set] = useState(start)

@@ -1,5 +1,5 @@
 import {
-  createContext, useContext, useLayoutEffect, useRef, useState,
+  createContext, Fragment, useContext, useLayoutEffect, useRef, useState,
   type ComponentProps, type ComponentType, type MouseEvent, type ReactNode,
 } from 'react'
 import {
@@ -36,6 +36,8 @@ export const TraceView = createContext<ComponentType<{
 export interface ConversationProps {
   row: Session
   maskPreviews: boolean
+  showKeyHints?: boolean
+  galleryAttachments?: ReactNode
   change: (patch: Partial<Session>) => void
   zoom: (url: string) => void
   scrolls: Map<string, number>
@@ -256,9 +258,10 @@ export function Conversation(props: ConversationProps) {
               const m = group.message
               if ('User' in m)
                 return (
-                  <UserMessage key={group.index} isNew={s.pending && group.index === s.items.length - 2}>
-                    {m.User}
-                  </UserMessage>
+                  <Fragment key={group.index}>
+                    {s.gallery && group.index === 0 && props.galleryAttachments}
+                    <UserMessage isNew={s.pending && group.index === s.items.length - 2}>{m.User}</UserMessage>
+                  </Fragment>
                 )
               if ('Failure' in m) return <Failure key={`${s.id}:${group.index}`} diagnostic={m.Failure} />
               if (!('Answer' in m)) return null
@@ -284,7 +287,7 @@ export function Conversation(props: ConversationProps) {
                 </div>
               )
             })}
-            <Composer {...props} />
+            <Composer {...props} placeholder={props.showKeyHints === false ? '' : undefined} />
           </div>
         </div>
         {back && (

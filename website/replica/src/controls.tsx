@@ -17,7 +17,7 @@ const marks = import.meta.glob('../../../crates/e-native-ui/assets/agents/*.svg'
   eager: true,
   import: 'default',
 }) as Record<string, string>
-export function AgentIcon({ agent }: { agent: Agent }) {
+export function AgentIcon({ agent }: { agent: Agent | 'claude' | 'cursor' }) {
   return (
     <i
       className="agent"

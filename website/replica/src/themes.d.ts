@@ -5,5 +5,7 @@ declare module 'desktop:themes' {
     radius: Record<string, number>
   }
   export const ferra: Theme
+  export const dark: Theme
   export const light: Theme
+  export const daylight: Theme
 }
