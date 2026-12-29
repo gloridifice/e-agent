@@ -55,13 +55,13 @@ impl Outbox {
     }
     pub fn push<P: Protocol>(
         &mut self,
-        facts: Vec<Projection>,
+        mut facts: Vec<Projection>,
         terminal: &[OperationId],
     ) -> Result<()> {
-        if facts.is_empty() {
+        let bytes = budget::prepare::<P>(&mut facts, 0)?;
+        if facts.is_empty() && terminal.is_empty() {
             return Ok(());
         }
-        let mut bytes = 0usize;
         for projection in &facts {
             match projection.fact.as_evidence() {
                 Some(RuntimeEventKind::Operations(_)) => return Err(uncertain()),
@@ -73,18 +73,12 @@ impl Outbox {
                 }
                 _ => {}
             }
-            let mut n = P::bytes(&projection.fact).max(size_of::<Projection>());
             if let Fact::BranchOffered(offer) = &projection.fact {
                 if projection.key != Some(offer.key()) || !terminal.contains(&offer.key().operation)
                 {
                     return Err(uncertain());
                 }
-                n = n.max(size_of::<Projection>().saturating_add(offer.payload_bytes()));
             }
-            if n > P::MAX_RECEIPT {
-                return Err(uncertain());
-            }
-            bytes = bytes.checked_add(n).ok_or_else(uncertain)?;
         }
         for id in terminal {
             if Some(*id) == self.stop_credit {

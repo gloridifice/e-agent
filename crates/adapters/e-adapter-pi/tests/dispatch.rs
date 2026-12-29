@@ -683,6 +683,41 @@ async fn mcp_redirect(worker: &mut Worker, owner: Attempt) -> String {
 }
 
 #[tokio::test]
+async fn large_edit_context_preserves_tool_results_and_settlement() {
+    let mut worker = Worker::start(1, true).await;
+    worker.prompt(1, "large-edit").await;
+    worker.until(settled).await;
+    let results = worker
+        .seen
+        .iter()
+        .filter_map(|p| {
+            let record = match evidence(p)? {
+                RuntimeEventKind::CapturedTool { record, .. }
+                | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
+                    record
+                }
+                _ => return None,
+            };
+            match &record.fact {
+                TimelineFact::ToolResult {
+                    output,
+                    mutation_diff,
+                    ..
+                } => Some((
+                    output.as_str(),
+                    mutation_diff
+                        .as_ref()
+                        .is_some_and(|d| d.source.ends_with("-a\n+b\n")),
+                )),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, [("Saved", true), ("Saved", false)]);
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn settlement_projects_only_the_owned_session_cost() {
     let mut worker = Worker::start(1, true).await;
     for (id, text, expected) in [

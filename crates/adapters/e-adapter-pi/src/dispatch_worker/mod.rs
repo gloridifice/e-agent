@@ -381,7 +381,7 @@ impl Protocol for Pi {
                 | RuntimeEventKind::SteerConsumed(record) => record_bytes(record),
                 RuntimeEventKind::Agent(event) => serialized_bound(event),
                 RuntimeEventKind::CapturedTool { record, payload } => {
-                    serialized_bound(record).saturating_add(json_heap(payload))
+                    record_bytes(record).saturating_add(json_heap(payload))
                 }
                 RuntimeEventKind::NativeInputAnchor(anchor) => anchor.capacity(),
                 RuntimeEventKind::CallbackInput { task, receipt } => {
@@ -433,9 +433,27 @@ impl Protocol for Pi {
     }
 }
 
-// User input is retained twice (plain text and content blocks). Charging the
-// generic JSON multiplier for both rejects valid near-limit submissions.
+// Charge flat strings directly: the generic JSON multiplier can reject a
+// small edit just because its patch includes a long unchanged context line.
 fn record_bytes(record: &TimelineRecord) -> usize {
+    if let TimelineFact::ToolResult {
+        activity_id,
+        output,
+        mutation_diff,
+        mutation_hunks,
+        ..
+    } = &record.fact
+    {
+        if mutation_hunks.capacity() == 0 {
+            return size_of::<TimelineRecord>()
+                + record.source_sequences.capacity() * size_of::<u64>()
+                + activity_id.capacity()
+                + output.capacity()
+                + mutation_diff.as_ref().map_or(0, |diff| {
+                    diff.source.capacity() + diff.path.as_ref().map_or(0, String::capacity)
+                });
+        }
+    }
     let TimelineFact::UserMessage {
         text,
         content,

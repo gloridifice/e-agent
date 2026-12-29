@@ -1,4 +1,5 @@
 //! Attach a validated manifest once, then construct a fresh driver for each binding.
+mod budget;
 mod driver;
 mod ledger;
 mod manifest;

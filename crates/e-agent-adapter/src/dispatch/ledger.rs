@@ -50,6 +50,7 @@ pub(super) struct Entry<P: Protocol> {
     response_sent: bool,
     pending: Option<Fact>,
     settlement: Vec<Projection>,
+    settlement_bytes: usize,
 }
 impl<P: Protocol> Entry<P> {
     fn new(mode: Mode, deadline: Option<Instant>) -> Self {
@@ -68,6 +69,7 @@ impl<P: Protocol> Entry<P> {
             response_sent: false,
             pending: None,
             settlement: Vec::new(),
+            settlement_bytes: 0,
         }
     }
     fn due(&self) -> Option<Instant> {
@@ -847,16 +849,21 @@ impl<P: Protocol> Ledger<P> {
                     | RefuseReverse { .. }
                     | LocalToolDecision { .. } => return Err(uncertain()),
                     Project(_, fact) if Some(key) == candidate => {
-                        let held = &mut self.entries.get_mut(&key.operation).unwrap().settlement;
-                        if held.len() >= e_runtime::EVENT_CAPACITY
-                            || P::bytes(&fact) > P::MAX_RECEIPT
-                        {
-                            return Err(uncertain());
-                        }
+                        let entry = self.entries.get_mut(&key.operation).unwrap();
+                        let held = &mut entry.settlement;
+                        let start = held.len();
                         held.push(Projection {
                             key: Some(key),
                             fact,
                         });
+                        entry.settlement_bytes = entry
+                            .settlement_bytes
+                            .saturating_add(budget::prepare::<P>(held, start)?);
+                        if entry.settlement_bytes
+                            > P::MAX_RECEIPT.saturating_mul(e_runtime::EVENT_CAPACITY)
+                        {
+                            return Err(uncertain());
+                        }
                     }
                     Project(_, fact) => facts.push(Projection {
                         key: Some(key),

@@ -1,7 +1,9 @@
 use e_agent_adapter::dispatch::*;
 use e_agent_kernel::turn::Settlement;
 use e_runtime::{
-    operation::*, spawn_dispatch_runtime, AgentRequest as A, BackendId, Binding, CommandEnvelope,
+    agent::{AgentEvent, TimelineEvent, TimelineFact, TimelineRecord, TokenUsage},
+    operation::*,
+    spawn_dispatch_runtime, AgentRequest as A, BackendId, Binding, CommandEnvelope,
     OperationId as Id, PromptInput, RuntimeCommand as R, RuntimeErrorKind,
     RuntimeEventKind as Event, RuntimeHandle,
 };
@@ -45,8 +47,19 @@ impl Protocol for Peer {
     type Baseline = String;
     const MAX_FRAME: usize = 32;
     const MAX_RECEIPT: usize = 2048;
-    fn bytes(_: &Fact) -> usize {
-        512
+    fn bytes(fact: &Fact) -> usize {
+        512 + match timeline(fact) {
+            Some(
+                TimelineFact::AssistantChunk {
+                    text, reasoning, ..
+                }
+                | TimelineFact::AssistantMessage {
+                    text, reasoning, ..
+                },
+            ) => text.len() + reasoning.len(),
+            Some(TimelineFact::ToolResult { output, .. }) => output.len(),
+            _ => 0,
+        }
     }
     fn take_refusal(state: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
         Ok(state
@@ -971,6 +984,96 @@ async fn verified_teardown_finalizes_one_indivisible_batch_before_stream_closure
         assert!(a.worker.recv().await.is_none());
     }
 }
+fn timeline(fact: &Fact) -> Option<&TimelineFact> {
+    match fact.as_evidence()? {
+        Event::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => Some(&record.fact),
+        _ => None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_display_data_does_not_retire_a_healthy_run() {
+    use e_runtime::agent::ActivityState;
+    let mut features = slots();
+    features.prompt.register = |h| {
+        prompt_hooks(h);
+        h.handle(22, |_, v, _| {
+            let key = v.foreground().unwrap();
+            let project = |fact| {
+                Effect::Project(
+                    key,
+                    Fact::evidence(Event::Agent(AgentEvent::Timeline(TimelineEvent::Append(
+                        TimelineRecord {
+                            sequence: None,
+                            time_ms: None,
+                            surface: None,
+                            source_sequences: vec![],
+                            fact,
+                        },
+                    )))),
+                )
+            };
+            let text = "甲🙂".repeat(900);
+            Ok(vec![
+                Effect::Candidate(key, Settlement::Run, vec![]),
+                project(TimelineFact::ToolResult {
+                    activity_id: "tool".into(),
+                    output: "x".repeat(5000),
+                    state: ActivityState::Failure,
+                    output_truncated: false,
+                    execution_metrics: None,
+                    starts_thinking: false,
+                    mutation_diff: None,
+                    mutation_hunks: vec![],
+                }),
+                project(TimelineFact::AssistantChunk {
+                    text: text.clone(),
+                    reasoning: "r".repeat(6000),
+                    turn: Some(1),
+                    step: None,
+                    usage: Some(TokenUsage::default()),
+                }),
+                project(TimelineFact::AssistantMessage {
+                    saved_sequence: None,
+                    text,
+                    reasoning: String::new(),
+                    content: vec![],
+                    turn: Some(1),
+                    step: None,
+                    usage: None,
+                }),
+                Effect::Terminal(key, Fact::evidence(Event::NativeControlFinished)),
+            ])
+        });
+    };
+    let mut a = session(Arc::new(Features::try_new(features).unwrap()), 1, 64, false);
+    a.start().await;
+    a.event(22).await;
+    let batch = a.batch().await;
+    assert!(
+        matches!(timeline(&batch.facts[0].fact), Some(TimelineFact::ToolResult { activity_id, state: ActivityState::Failure, output_truncated: true, .. }) if activity_id == "tool")
+    );
+    let mut body = String::new();
+    let mut usages = 0;
+    for p in &batch.facts[..batch.facts.len() - 2] {
+        assert!(Peer::bytes(&p.fact) <= Peer::MAX_RECEIPT);
+        if let Some(TimelineFact::AssistantChunk { text, usage, .. }) = timeline(&p.fact) {
+            body.push_str(text);
+            usages += usize::from(usage.is_some());
+        }
+    }
+    assert_eq!(body, "甲🙂".repeat(900));
+    assert_eq!(usages, 1);
+    assert!(
+        matches!(timeline(&batch.facts[batch.facts.len()-2].fact), Some(TimelineFact::AssistantMessage { text, .. }) if *text == body)
+    );
+    assert!(matches!(
+        batch.facts.last().unwrap().fact.as_evidence(),
+        Some(Event::NativeControlFinished)
+    ));
+    a.worker.shutdown().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn joint_settlement_holds_the_entire_end_batch_until_both_receipts() {
     let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);

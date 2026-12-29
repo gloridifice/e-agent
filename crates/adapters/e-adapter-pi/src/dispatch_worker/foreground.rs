@@ -1134,16 +1134,10 @@ fn project(projector: &mut PiAdapter, key: Attempt, record: &RpcRecord) -> Resul
                             TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. }
                         ) =>
                 {
-                    let payload = payload.take().unwrap();
-                    if serialized_bound(&record)
-                        .saturating_add(json_heap(&payload))
-                        .saturating_add(size_of::<Projection>())
-                        >= MAX_RECEIPT
-                    {
-                        agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
-                    } else {
-                        Fact::evidence(RuntimeEventKind::CapturedTool { record, payload })
-                    }
+                    Fact::evidence(RuntimeEventKind::CapturedTool {
+                        record,
+                        payload: payload.take().unwrap(),
+                    })
                 }
                 other => agent(other),
             };

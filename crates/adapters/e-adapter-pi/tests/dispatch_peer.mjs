@@ -209,6 +209,15 @@ for await (const line of input) {
       out({type:'message_end', message});
       response(command, {disposition:'started'});
       if (command.message.startsWith('stats-')) end();
+      if (command.message === 'large-edit') {
+        for (const size of [365257, 3 * 1024 * 1024]) {
+          const tool = {toolName:'edit', toolCallId:`edit-${size}`};
+          out({type:'tool_execution_start', ...tool, args:{path:'index.html', edits:[{oldText:'a', newText:'b'}]}});
+          const patch = `--- index.html\n+++ index.html\n@@ -1,2 +1,2 @@\n ${'x'.repeat(size)}\n-a\n+b\n`;
+          out({type:'tool_execution_end', ...tool, isError:false, result:{content:[{type:'text', text:'Saved'}], details:{patch}}});
+        }
+        end();
+      }
       if (command.message === 'stop-with-extension') {
         out({type:'extension_ui_request', method:'select', id:'stop-question', title:'Which option?', options:['a','b']});
       }
