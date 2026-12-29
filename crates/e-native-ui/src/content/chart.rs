@@ -105,7 +105,8 @@ impl Chart {
                     .linear()
                     .stroke(accent)
                     .x_tick_count(6)
-                    .grid(true)
+                    // A dashed grid submits a separate quad for every dash on every scroll frame.
+                    .grid_dashed(false)
                     .interactive(true)
                     .appear(false);
                 if matches!(self.kind, Kind::Line) {

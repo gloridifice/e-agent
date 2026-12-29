@@ -42,7 +42,7 @@ impl Bars {
             .max_band_width(px(56.))
             .value_axis(true)
             .band_tick_count(6)
-            .grid(true)
+            .grid_dashed(false)
             .appear(false);
         Self { chart, highlight }
     }

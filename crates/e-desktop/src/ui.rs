@@ -1424,14 +1424,14 @@ impl Desktop {
                         status(("tree-status", key), state, drafted(c, cx), w, cx)
                             .into_any_element()
                     };
-                    let trailing = row()
-                        .h_full()
-                        .flex_shrink_0()
-                        .gap(px(2.))
-                        .when(show_reminder && row_action.is_none(), |r| {
-                            r.child(sidebar::reminder_button(key, marked, w, cx).opacity(over))
-                        })
-                        .child(action);
+                    if show_reminder && row_action.is_none() {
+                        action = row()
+                            .h_full()
+                            .flex_shrink_0()
+                            .gap(px(2.))
+                            .child(sidebar::reminder_button(key, marked, w, cx).opacity(over))
+                            .child(action);
+                    }
                     rows = rows.child(
                         session
                             .absolute()
@@ -1449,14 +1449,8 @@ impl Desktop {
                             .bg(bg)
                             .when(is_candidate, |row| row.text_color(rgb(colors.accent)))
                             .child(leading)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(self.animated_title(key, title, w)),
-                            )
-                            .child(trailing)
+                            .child(self.animated_title(key, title, w).flex_1())
+                            .child(action)
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |s, _, w, cx| {
@@ -1615,11 +1609,10 @@ impl Desktop {
                 }
                 tab = tab
                     .child(mark)
-                    .child(div().max_w(px(170.)).truncate().child(self.animated_title(
-                        k,
-                        self.title(k).into(),
-                        w,
-                    )))
+                    .child(
+                        self.animated_title(k, self.title(k).into(), w)
+                            .max_w(px(170.)),
+                    )
                     .child(
                         close
                             .size(px(19.))
