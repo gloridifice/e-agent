@@ -16,6 +16,7 @@ Exact registries, defaults, payload fields, and CLI options come from source, te
 ## Guides
 
 - [Development](guides/development.md) — checkout install, build, dependencies, release, Pi workflows, and diagnostic entry points.
+- [Release planning](guides/release-planning.md) — GitHub milestones, parallel feature development, release scope and maintenance fixes.
 - [Testing and validation](guides/testing.md) — scoped checks, protocol verification, DSH upgrades, and terminal compatibility.
 - [DSH integration](guides/dsh-integration.md) — native CLI installation, ACP startup, and troubleshooting.
 - [iOS visitor](guides/mobile-ios.md) — build and package the remote client.

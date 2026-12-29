@@ -86,6 +86,7 @@ Choose validation proportionally to the change and read [doco/guides/testing.md]
 
 ## Task guides
 
+- [Release planning](doco/guides/release-planning.md): schedule issues by GitHub milestone, not by version branch. Do not assign a target version, integrate future work early or publish without maintainer approval.
 - Build, install, dependency, debug, and performance entry points: [doco/guides/development.md](doco/guides/development.md)
 - Test and validation policy, including terminal compatibility: [doco/guides/testing.md](doco/guides/testing.md)
 - DSH ACP installation and validation: [doco/guides/dsh-integration.md](doco/guides/dsh-integration.md)
