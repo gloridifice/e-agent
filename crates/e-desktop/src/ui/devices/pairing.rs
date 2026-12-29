@@ -152,7 +152,7 @@ impl Desktop {
         let data = &self.devices.data;
         let c = crate::theme::colors(cx);
         if !p.entering {
-            let refresh = button(w, cx, "device-discover")
+            let refresh = ghost_button(w, cx, "device-discover")
                 .tab_index(0)
                 .child(glyph(Glyph::RefreshCw, 14.))
                 .child(if data.discovering {
@@ -162,36 +162,61 @@ impl Desktop {
                 })
                 .on_click(click(cx, |s, _, _| s.device_command(Device::Discover)));
             body = body.child(
-                form::setting_row(form::description(tr("局域网中的设备", "LAN devices"), cx))
+                surface::card(cx).child(
+                    form::setting_row(
+                        row()
+                            .gap(px(10.))
+                            .child(glyph(Glyph::Radar, 18.))
+                            .child(tr("局域网中的设备", "LAN devices")),
+                    )
                     .child(
-                        controls()
-                            .child(
-                                button(w, cx, "device-manual")
-                                    .tab_index(0)
-                                    .child(glyph(Glyph::Plus, 14.))
-                                    .child(tr("手动输入地址", "Enter address"))
-                                    .on_click(click(cx, |s, w, cx| s.enter_target(None, w, cx))),
-                            )
-                            .child(refresh),
+                        controls().child(refresh).child(
+                            button(w, cx, "device-manual")
+                                .tab_index(0)
+                                .child(glyph(Glyph::Plus, 14.))
+                                .child(tr("手动输入地址", "Enter address"))
+                                .on_click(click(cx, |s, w, cx| s.enter_target(None, w, cx))),
+                        ),
                     ),
+                ),
             );
             let mut hosts = nearby(data).peekable();
             if hosts.peek().is_none() {
-                body = body.child(column().flex_1().min_h(px(100.)).items_center().justify_center().gap(px(8.))
-                    .text_color(rgb(c.text_secondary)).child(glyph(Glyph::Radar, 26.))
-                    .child(if data.discovering { tr("正在查找附近的设备…", "Looking for devices…") } else { tr("未发现新的设备", "No new devices found") })
-                    .child(form::description(tr("请确认对方已在同一局域网开启共享。", "Check that sharing is on and both devices are on the same network."), cx).text_center()));
-                return body;
+                let hint = tr(
+                    "请确认对方已在同一局域网开启共享。",
+                    "Check that sharing is on and both devices are on the same network.",
+                );
+                return body.child(
+                    surface::card(cx)
+                        .min_h(px(172.))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            glyph(Glyph::MonitorSmartphone, 26.).text_color(rgb(c.text_secondary)),
+                        )
+                        .child(if data.discovering {
+                            tr("正在查找附近的设备…", "Looking for devices…")
+                        } else {
+                            tr("未发现新的设备", "No new devices found")
+                        })
+                        .child(form::description(hint, cx).text_center()),
+                );
             }
-            let mut devices = column().flex_none().gap(px(12.));
+            let mut devices = surface::card(cx).gap(px(4.));
             for (peer, addr) in hosts {
                 let addr = *addr;
                 let id = format!("device-use-{}", peer.fingerprint.to_ascii_lowercase());
                 let contents = row()
                     .min_w_0()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(glyph(Glyph::Monitor, 16.))
-                    .child(cards::identity(&peer.name, addr.to_string(), cx))
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(div().truncate().child(peer.name.clone()))
+                            .child(form::description(addr.to_string(), cx)),
+                    )
                     .child(
                         row()
                             .flex_none()
@@ -202,24 +227,27 @@ impl Desktop {
                             .child(glyph(Glyph::ChevronRight, 14.)),
                     );
                 devices = devices.child(
-                    button(w, cx, id)
+                    ghost_button(w, cx, id)
                         .tab_index(0)
-                        .w_full()
-                        .p_0()
-                        .rounded(px(crate::theme::radius(cx).lg.into()))
+                        .row_gutter()
+                        .py(px(8.))
+                        .text_size(type_size(15.))
+                        .text_color(rgb(c.text))
                         .tooltip(cards::detail_tip(format!("{} · {addr}", peer.name)))
-                        .child(
-                            e_native_ui::components::surface::panel(cx)
-                                .bg(transparent_black())
-                                .shadow(vec![])
-                                .child(contents),
-                        )
+                        .child(contents.flex_1())
                         .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
                 );
             }
             return body.child(devices);
         }
-        let back = button(w, cx, "device-back")
+        body.child(self.pairing_form(p, w, cx))
+    }
+
+    fn pairing_form(&self, p: &Panel, w: &mut Window, cx: &Cx) -> Div {
+        let data = &self.devices.data;
+        let c = crate::theme::colors(cx);
+        let mut body = surface::card(cx).py(px(14.)).gap(px(14.));
+        let back = ghost_button(w, cx, "device-back")
             .tab_index(0)
             .child(glyph(Glyph::ArrowLeft, 14.))
             .child(tr("返回设备列表", "Back to devices"))
@@ -238,7 +266,15 @@ impl Desktop {
                     .filter(|(id, _)| *id == request)
                     .map_or(Pairing::Waiting, |(_, status)| status)
             });
-            body = body.child(form::setting_row(addr.to_string()).child(back));
+            body = body.child(
+                form::setting_row(
+                    row()
+                        .gap(px(10.))
+                        .child(glyph(Glyph::Monitor, 16.))
+                        .child(addr.to_string()),
+                )
+                .child(back),
+            );
             match status {
                 Some(Pairing::Waiting) => {
                     return body
@@ -316,6 +352,7 @@ impl Desktop {
                     ),
                     p.remember,
                 )
+                .outlined()
                 .on_toggle(
                     w,
                     cx,
@@ -336,21 +373,29 @@ impl Desktop {
                 Self::connect_device,
             )))
         } else {
-            body.child(controls().child(back))
-                .child(input(
-                    &p.address,
-                    tr("主机地址", "Host address"),
-                    "192.168.1.5:8443",
-                    cx,
-                ))
-                .child(controls().child(action(
-                    "device-address-next",
-                    tr("继续", "Continue"),
-                    Variant::Primary,
-                    w,
-                    cx,
-                    Self::choose_address,
-                )))
+            body.child(
+                form::setting_row(
+                    row()
+                        .gap(px(10.))
+                        .child(glyph(Glyph::Globe, 16.))
+                        .child(tr("手动输入地址", "Enter address")),
+                )
+                .child(back),
+            )
+            .child(input(
+                &p.address,
+                tr("主机地址", "Host address"),
+                "192.168.1.5:8443",
+                cx,
+            ))
+            .child(controls().child(action(
+                "device-address-next",
+                tr("继续", "Continue"),
+                Variant::Primary,
+                w,
+                cx,
+                Self::choose_address,
+            )))
         }
     }
 }

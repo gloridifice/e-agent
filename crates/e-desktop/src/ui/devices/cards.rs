@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use e_client::devices::VisitorView;
-use e_native_ui::components::{action::tool_with_hover, surface};
+use e_native_ui::components::action::tool_with_hover;
 use e_runtime::remote::Peer;
 
 const GAP: f32 = 6.;
@@ -12,14 +12,8 @@ const MONITOR: f32 = 18.;
 const DISCLOSURE_REM: f32 = 0.875;
 const HEADER_GAP_REM: f32 = 0.5;
 
-pub(super) fn card(cx: &App) -> yummy_gpui::Panel {
-    surface::panel(cx)
-        .bg(surface::control_fill(cx, 0.))
-        .flex_none()
-}
-
-fn device_card(cx: &App) -> yummy_gpui::Panel {
-    card(cx).text_color(rgb(crate::theme::colors(cx).text_secondary))
+fn device_card(cx: &App) -> Div {
+    surface::card(cx).text_color(rgb(crate::theme::colors(cx).text_secondary))
 }
 
 pub(super) fn identity(name: &str, detail: String, cx: &App) -> Div {
@@ -235,7 +229,7 @@ impl Desktop {
                 }
             }
         })
-        .bg(surface::control_fill(cx, 0.))
+        .bg(surface::card_fill(cx))
         .actions(header);
         let arrow = w.rem_size() * DISCLOSURE_REM;
         let indent = arrow + w.rem_size() * HEADER_GAP_REM;
@@ -317,7 +311,7 @@ pub(super) fn visitor_card(
     panel: &Panel,
     w: &mut Window,
     cx: &Cx,
-) -> yummy_gpui::Panel {
+) -> Div {
     let pin = &peer.fingerprint;
     let kind = persistence(remembered);
     let mut header = panel

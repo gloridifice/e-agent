@@ -33,13 +33,12 @@ impl Desktop {
         if panel.fingerprints
             && let Some(me) = &host.identity
         {
-            body = body.child(sharing::identity(me, w, cx));
+            body = body.child(surface::control(sharing::identity(me, w, cx), cx));
         }
         if host.pending.is_empty() && data.outgoing.is_empty() && !visitors {
             return body.child(
-                column()
-                    .flex_1()
-                    .min_h(px(144.))
+                surface::card(cx)
+                    .min_h(px(210.))
                     .items_center()
                     .justify_center()
                     .gap(px(12.))
@@ -76,8 +75,12 @@ impl Desktop {
                 "Only allow the visitor you shared the secret with. They can read shared history and run commands through agents on this computer. Projects are not sandboxes.",
             );
             body = body.child(
-                cards::card(cx)
-                    .child(form::section(tr("连接请求", "Connection request"), cx))
+                surface::card(cx)
+                    .py(px(14.))
+                    .child(surface::leading(
+                        glyph(Glyph::MonitorSmartphone, 16.),
+                        tr("连接请求", "Connection request"),
+                    ))
                     .child(form::setting_row(inline_details(
                         &consent.peer.name,
                         persistence(consent.remember),

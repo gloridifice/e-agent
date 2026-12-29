@@ -6,7 +6,8 @@ use e_client::{
 use e_native_ui::components::{
     action::{Variant, button_with},
     form::{self, Toggle},
-    tooltip,
+    navigation::{NavigationLayout, NavigationRow, navigation_rows},
+    settings as surface, tooltip,
 };
 use e_runtime::{lan::discovery, remote::HostCommand as Host};
 use std::{
@@ -405,27 +406,27 @@ impl Desktop {
         let (width, height, rail, compact) = self.sidebar_dialog_size(w);
         let hint_height = self.key_hint_height(w);
         let t = e_native_ui::components::motion::entrance(Some(p.opened), 150., w, cx);
+        let layout = surface::SettingsPage::new(width, height, rail, compact);
+        let network = tr("局域网", "Local network");
         let nav = column()
-            .flex_none()
-            .w(rail)
-            .p(px(if compact { 8. } else { 12. }))
-            .bg(rgb(colors.panel))
-            .rounded_l(px(crate::theme::radius(cx).xl.into()))
+            .flex_1()
+            .gap(px(14.))
             .when(!compact, |nav| {
-                nav.child(
-                    div()
-                        .mx(px(9.))
-                        .mt(px(6.))
-                        .mb(px(18.))
-                        .text_size(type_size(16.))
-                        .child(tr("局域网", "Local network")),
-                )
+                nav.child(surface::title(network).pl(px(8.)))
             })
-            .child(e_native_ui::components::navigation::navigation(
+            .child(navigation_rows(
                 "device-nav",
-                Page::ALL.map(Page::item),
+                Page::ALL.map(|page| {
+                    let (icon, label) = page.item();
+                    NavigationRow {
+                        icon,
+                        label,
+                        nested: false,
+                        expanded: None,
+                    }
+                }),
                 p.page as usize,
-                compact,
+                NavigationLayout::Tree { compact },
                 w,
                 cx,
                 cx.listener(|s, index: &usize, w, cx| {
@@ -443,15 +444,8 @@ impl Desktop {
             });
         let header = row()
             .flex_none()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(type_size(18.))
-                    .child(p.page.item().1),
-            )
+            .gap(px(10.))
+            .child(surface::title(p.page.item().1).flex_1().min_w_0())
             .when(
                 p.page == Page::Manage
                     && (self.devices.data.host.identity.is_some()
@@ -492,14 +486,13 @@ impl Desktop {
                     cx,
                     |s, w, cx| s.device_page(Page::Manage, w, cx),
                 ))
-            })
-            .child(
-                ghost_button(w, cx, "devices-close")
-                    .tab_index(0)
-                    .child(glyph(Glyph::Close, 14.))
-                    .tooltip(tooltip(tr("关闭 (Esc)", "Close (Esc)")))
-                    .on_click(click(cx, Self::close_devices)),
-            );
+            });
+        let close = ghost_button(w, cx, "devices-close")
+            .tab_index(0)
+            .child(glyph(Glyph::Close, 14.))
+            .tooltip(tooltip(tr("关闭 (Esc)", "Close (Esc)")))
+            .on_click(click(cx, Self::close_devices));
+        let header = layout.header(network, header, close, cx);
         let mut body = column()
             .id(("devices-page", p.page as usize))
             .flex_1()
@@ -523,10 +516,9 @@ impl Desktop {
         let mut panel = column()
             .flex_1()
             .min_w_0()
-            .px(px(if compact { 14. } else { 24. }))
-            .py(px(16.))
-            .gap(px(14.))
-            .text_size(type_size(14.))
+            .min_h_0()
+            .gap(px(12.))
+            .text_size(type_size(15.))
             .child(header);
         if let Some(msg) = p.error {
             panel = panel.child(div().w_full().text_color(rgb(colors.error)).child(msg));
@@ -549,16 +541,13 @@ impl Desktop {
                     ),
             )
             .child(
-                form::dialog(width, height, t, cx)
-                    .items_stretch()
+                layout
+                    .surface(t, nav, panel.child(body), cx)
                     .id("devices")
                     .track_focus(&p.focus)
                     .tab_group()
                     .tab_stop(false)
-                    .occlude()
-                    .child(nav)
-                    .child(panel.child(body))
-                    .child(form::dialog_stroke(cx)),
+                    .occlude(),
             )
     }
 }

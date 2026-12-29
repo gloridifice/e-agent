@@ -30,6 +30,29 @@ impl SettingsPage {
         }
     }
 
+    pub fn header(
+        self,
+        parent: &'static str,
+        title: Div,
+        close: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        if self.compact {
+            return title.child(close);
+        }
+        let trail = row()
+            .gap(px(5.))
+            .text_color(rgb(theme::colors(cx).text_secondary))
+            .text_size(text(14.))
+            .child(parent)
+            .child(super::glyph(crate::Glyph::ChevronRight, 12.));
+        column()
+            .flex_none()
+            .gap(px(5.))
+            .child(row().justify_between().child(trail).child(close))
+            .child(title)
+    }
+
     pub fn surface(
         self,
         progress: f32,

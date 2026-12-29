@@ -360,12 +360,6 @@ impl Desktop {
         } else {
             tr("设置", "Settings")
         };
-        let trail = row()
-            .gap(px(5.))
-            .text_color(rgb(theme::colors(cx).text_secondary))
-            .text_size(type_size(14.))
-            .child(parent)
-            .child(glyph(Glyph::ChevronRight, 12.));
         let header = row()
             .flex_none()
             .gap(px(10.))
@@ -384,15 +378,7 @@ impl Desktop {
                         })),
                 )
             });
-        let header = if layout.compact {
-            header.child(close)
-        } else {
-            column()
-                .flex_none()
-                .gap(px(5.))
-                .child(row().justify_between().child(trail).child(close))
-                .child(header)
-        };
+        let header = layout.header(parent, header, close, cx);
         let fade = effects::changed("settings-page-change", page, 150., w, cx);
         let mut body = column()
             .flex_1()

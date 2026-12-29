@@ -218,20 +218,24 @@ impl Desktop {
             "开启后，下次启动将自动恢复共享。本地项目默认共享，非沙箱。访客可通过 Agent 在本机执行命令。",
             "Sharing resumes on startup. Local projects are shared by default, not sandboxed. Visitors can run commands on this PC through agents.",
         );
-        body = body
+        let host_card = surface::card(cx)
+            .gap(px(4.))
             .child(
                 Toggle::new(
                     "device-host",
                     tr("允许局域网设备连接", "Allow LAN connections"),
                     host.listening.is_some(),
                 )
+                .outlined()
                 .on_toggle(w, cx, click(cx, Self::toggle_host))
                 .tab_index(0),
             )
-            .child(form::description(warning, cx));
+            .child(form::description(warning, cx).pb(px(4.)));
+        body = body.child(host_card);
+        let mut settings = surface::card(cx).py(px(12.)).gap(px(12.));
         if let Some(addr) = host.listening {
             let name = host.identity.as_ref().map_or("", |me| me.name.as_str());
-            body = body.child(
+            settings = settings.child(
                 controls()
                     .child(inline_details(name, addr.to_string(), cx).flex_1())
                     .child(copy(
@@ -246,23 +250,22 @@ impl Desktop {
                 .devices
                 .deadline
                 .filter(|(_, end)| *end > Instant::now());
-            body = body.child(
-                form::setting_row(form::description(tr("一次性配对", "One-time pairing"), cx))
-                    .child(action(
-                        "device-generate",
-                        if active.is_some() {
-                            tr("重新生成配对码", "Regenerate code")
-                        } else {
-                            tr("生成配对码", "Generate code")
-                        },
-                        Variant::Primary,
-                        w,
-                        cx,
-                        |s, w, cx| s.issue(false, w, cx),
-                    )),
+            settings = settings.child(
+                form::setting_row(tr("一次性配对", "One-time pairing")).child(action(
+                    "device-generate",
+                    if active.is_some() {
+                        tr("重新生成配对码", "Regenerate code")
+                    } else {
+                        tr("生成配对码", "Generate code")
+                    },
+                    Variant::Primary,
+                    w,
+                    cx,
+                    |s, w, cx| s.issue(false, w, cx),
+                )),
             );
             if p.issuing.is_some() {
-                body = body.child(form::description(
+                settings = settings.child(form::description(
                     tr("正在开启配对…", "Opening pairing…"),
                     cx,
                 ));
@@ -320,14 +323,14 @@ impl Desktop {
                             },
                         ));
                 }
-                body = body.child(line);
+                settings = settings.child(line);
             } else {
-                body = body.child(form::description(
+                settings = settings.child(form::description(
                     tr("未开启新设备配对。", "Not accepting new pairings."),
                     cx,
                 ));
             }
-            body = body.child(
+            settings = settings.child(
                 controls()
                     .child(div().flex_1().min_w(px(128.)).child(text_input(
                         &p.custom,
@@ -346,7 +349,7 @@ impl Desktop {
                     )),
             );
         } else {
-            body = body
+            settings = settings
                 .child(input(
                     &p.name,
                     tr("设备名称", "Device name"),
@@ -360,10 +363,17 @@ impl Desktop {
                     cx,
                 ));
         }
-        body = body.child(form::section(tr("共享项目", "Shared projects"),cx))
-            .child(form::description(tr("共享对所有已获准的访客生效。隐藏项目不会停止共享。", "Sharing applies to all authorized visitors. Hiding a project does not stop sharing."),cx));
+        let scope = tr(
+            "共享对所有已获准的访客生效。隐藏项目不会停止共享。",
+            "Sharing applies to all authorized visitors. Hiding a project does not stop sharing.",
+        );
+        let mut projects = surface::card(cx)
+            .py(px(12.))
+            .gap(px(6.))
+            .child(tr("共享项目", "Shared projects"))
+            .child(form::description(scope, cx));
         if host.projects.is_empty() {
-            body = body.child(form::description(
+            projects = projects.child(form::description(
                 tr("暂无可共享的本地项目。", "No local projects to share."),
                 cx,
             ));
@@ -371,13 +381,19 @@ impl Desktop {
         for (project, enabled) in &host.projects {
             let workspace = project.id.clone();
             let shared = *enabled;
-            body = body.child(
+            projects = projects.child(
                 Toggle::new(
                     format!("share-{}", workspace.0),
                     project.name.clone(),
                     shared,
                 )
-                .content(inline_details(&project.name, project.path.clone(), cx))
+                .outlined()
+                .content(
+                    row()
+                        .gap(px(10.))
+                        .child(glyph(Glyph::Folder, 16.))
+                        .child(inline_details(&project.name, project.path.clone(), cx).flex_1()),
+                )
                 .on_toggle(
                     w,
                     cx,
@@ -391,6 +407,6 @@ impl Desktop {
                 .tab_index(0),
             );
         }
-        body
+        body.child(surface::branches([settings, projects], cx))
     }
 }
