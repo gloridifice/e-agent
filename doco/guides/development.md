@@ -345,7 +345,7 @@ Both sources share one Preview queue and build Windows x64, Apple Silicon and Li
 
 Before enabling Preview:
 
-1. Protect `master` and restrict creation of stable release tags to trusted maintainers or release automation. Protect release tags against modification and deletion. The workflow's ref check does not replace repository rules.
+1. Protect `master` and restrict creation of stable release tags to trusted maintainers or release automation. Restrict release tag deletion to trusted maintainers or release automation acting with explicit user authorization for the exact tag. The workflow's ref check does not replace repository rules.
 2. In `preview-signing`, select only the `master` **branch** and stable-tag pattern (for example `v*.*.*`) as a **tag** rule. Remove any former `dev/main` allowance, including from `macos-preview-signing` if configured. Require reviewer approval. Use a separate Ed25519 pair as below: repository variable `PREVIEW_UPDATE_PUBLIC_KEY` and environment secret `PREVIEW_UPDATE_PRIVATE_KEY`. Never put the private key in repository secrets. Keep `release-signing` restricted to stable tags with no branch allowance. Allow the publishing workflow's `GITHUB_TOKEN` to create `preview-*` tags; do not put Preview tags under the Stable tag creation rule.
 3. Land the workflow and packager together on the default `master` branch before dispatching. Create new stable tags only from commits containing the new workflow. Let old Preview runs finish or cancel them before rollout; do not rerun the old publisher afterwards.
 
@@ -372,7 +372,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Use the actual workspace version and a new tag; do not move an existing release tag. Downloaded executables still require the appropriate native runtime and setup described above.
+Use the actual workspace version and normally create a new tag. Deleting a version tag requires explicit user authorization naming that tag. Permission to publish or retry a release is not permission to delete a tag. Before deletion, verify the remote target and publication status. For an unpublished Stable build, rehearse the corrected commit first, then delete the authorized tag only if its target is unchanged and recreate it on the verified commit. Never force-update a tag or replace published binaries under the same version. Downloaded executables still require the appropriate native runtime and setup described above.
 
 ### Stable package channels
 
