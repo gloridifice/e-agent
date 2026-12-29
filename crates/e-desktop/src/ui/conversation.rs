@@ -625,7 +625,7 @@ fn chat(
             .track_scroll(&c.viewport.scroll)
             .child(w.with_element_namespace(("chat-row", k), |w| frame.render(c, None, w, cx)))
     };
-    let edge = ScrollEdge::dock(cx).leading_space(first_padding);
+    let edge = ScrollEdge::transcript(cx).leading_space(first_padding);
     let edge = match &c.viewport.list {
         Some(list) => edge.virtual_list(list),
         None => edge.tracked(&c.viewport.scroll),

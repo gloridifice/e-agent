@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="352" height="14.5" viewBox="0 0 352 14.5">
+  <defs>
+    <!-- Six equal steps over 18px minus the final radius, cropped 3.5px at the top. -->
+    <g id="dots">
+      <circle cy="-3.5" r="3.25"/>
+      <circle cx="2.75" cy="-.608333" r="2.816667"/>
+      <circle cy="2.283333" r="2.383333"/>
+      <circle cx="2.75" cy="5.175" r="1.95"/>
+      <circle cy="8.066667" r="1.516667"/>
+      <circle cx="2.75" cy="10.958333" r="1.083333"/>
+      <circle cy="13.85" r=".65"/>
+    </g>
+    <g id="pair"><use xlink:href="#dots"/><use xlink:href="#dots" x="5.5"/></g>
+    <g id="four"><use xlink:href="#pair"/><use xlink:href="#pair" x="11"/></g>
+    <g id="eight"><use xlink:href="#four"/><use xlink:href="#four" x="22"/></g>
+    <g id="sixteen"><use xlink:href="#eight"/><use xlink:href="#eight" x="44"/></g>
+    <g id="half"><use xlink:href="#sixteen"/><use xlink:href="#sixteen" x="88"/></g>
+  </defs>
+  <use xlink:href="#dots" x="-5.5"/>
+  <use xlink:href="#half"/>
+  <use xlink:href="#half" x="176"/>
+  <use xlink:href="#dots" x="352"/>
+</svg>

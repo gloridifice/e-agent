@@ -7,6 +7,7 @@ pub struct ScrollEdge {
     background: u32,
     inset: Pixels,
     leading: Pixels,
+    transcript: bool,
 }
 
 impl ScrollEdge {
@@ -15,14 +16,21 @@ impl ScrollEdge {
             background,
             inset: px(0.),
             leading: px(0.),
+            transcript: false,
         }
     }
 
     pub fn dock(cx: &App) -> Self {
         Self {
-            background: theme::colors(cx).panel,
             inset: INSET_STROKE,
-            leading: px(0.),
+            ..Self::new(theme::colors(cx).panel)
+        }
+    }
+
+    pub fn transcript(cx: &App) -> Self {
+        Self {
+            transcript: true,
+            ..Self::dock(cx)
         }
     }
 
@@ -97,14 +105,26 @@ impl ScrollEdge {
 
     fn paint(&self, bounds: Bounds<Pixels>, w: &mut Window, cx: &App) {
         // GPUI caches one monochrome tile per scale, independent of theme and pane width.
-        let tile = size(px(256.), px(28.));
+        let (tile, path, svg): (_, _, &[u8]) = if self.transcript {
+            (
+                size(px(352.), px(14.5)),
+                "e-native-ui/transcript-edge.svg",
+                include_bytes!("transcript_edge.svg"),
+            )
+        } else {
+            (
+                size(px(256.), px(28.)),
+                "e-native-ui/scroll-edge.svg",
+                include_bytes!("scroll_edge.svg"),
+            )
+        };
         let color = rgb(self.background).into();
         let mut origin = bounds.origin;
         while origin.x < bounds.right() {
             let result = w.paint_svg(
                 Bounds::new(origin, tile),
-                "e-native-ui/scroll-edge.svg".into(),
-                Some(include_bytes!("scroll_edge.svg")),
+                path.into(),
+                Some(svg),
                 Default::default(),
                 color,
                 cx,
