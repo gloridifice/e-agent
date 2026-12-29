@@ -12,7 +12,7 @@ fn claim(
          WHERE task=?2 AND scope=?3 AND phase='pending' AND EXISTS (
            SELECT 1 FROM bot_tasks t JOIN conversations c ON c.id=t.owner
            WHERE t.id=?2 AND t.owner=?4 AND t.delivered=0 AND c.active_binding=?5
-             AND t.state IN ('completed','failed','stopped'))",
+             AND t.state IN ('completed','failed','stopped','uncertain'))",
             params![
                 delivery.operation,
                 offer.task,
@@ -46,7 +46,7 @@ pub(in crate::storage) fn admit(
     if let Some(task) = task {
         if tx.execute(
             "UPDATE bot_tasks SET delivered=1 WHERE id=? AND owner=? AND delivered=0
-             AND state IN ('completed','failed','stopped')",
+             AND state IN ('completed','failed','stopped','uncertain')",
             params![task, owner],
         )? != 1
         {

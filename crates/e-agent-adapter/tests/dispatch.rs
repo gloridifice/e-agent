@@ -1697,7 +1697,7 @@ async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
     for mode in ["panic", "late", "reader", "reducer", "ambiguous"] {
         let mut a = session(table.clone(), 1, 64, false);
         a.worker.command_sender().try_send(prompt(mode)).unwrap();
-        a.batch().await;
+        let attempt = a.batch().await.facts[0].key.unwrap();
         if mode != "panic" {
             a.bytes(b"input").await;
             match mode {
@@ -1713,5 +1713,19 @@ async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
         }
         assert!(a.worker.join().await.is_err(), "{mode}");
         assert_eq!(a.cleaned.load(Ordering::SeqCst), 1, "{mode}");
+        let diagnostics = a.worker.dispatch_diagnostics();
+        let fault = diagnostics.get().unwrap();
+        assert_eq!(fault.binding, attempt.binding);
+        assert_eq!(fault.operation, Some(attempt.operation));
+        assert_eq!(fault.run, attempt.run);
+        assert_eq!(fault.slot, Some(Slot::Prompt));
+        let expected = match mode {
+            "panic" | "late" => "workflow_panic",
+            "reader" => "reader_eof",
+            "reducer" => "transition_panic",
+            "ambiguous" => "route_resolution",
+            _ => unreachable!(),
+        };
+        assert_eq!(fault.stage, expected, "{mode}");
     }
 }

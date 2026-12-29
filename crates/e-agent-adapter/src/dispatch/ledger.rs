@@ -94,6 +94,7 @@ struct Stop {
 }
 pub(super) struct Ledger<P: Protocol> {
     pub gate: OperationGate,
+    diagnostics: DispatchDiagnostics,
     state: P::State,
     slots: HashMap<OperationId, Slot>,
     entries: HashMap<OperationId, Entry<P>>,
@@ -141,9 +142,10 @@ impl<P: Protocol> Ledger<P> {
     pub fn idle(&self) -> bool {
         self.entries.is_empty() && !self.retiring && !self.gate.fenced()
     }
-    pub fn new(binding: Binding, state: P::State) -> Self {
+    pub fn new(binding: Binding, state: P::State, diagnostics: DispatchDiagnostics) -> Self {
         Self {
             gate: OperationGate::new(binding),
+            diagnostics,
             state,
             slots: HashMap::new(),
             entries: HashMap::new(),
@@ -156,6 +158,31 @@ impl<P: Protocol> Ledger<P> {
             retiring: false,
         }
     }
+    fn diagnose(&self, stage: &'static str, key: Option<Attempt>) {
+        let key = key.or_else(|| self.gate.foreground()).or_else(|| {
+            if self.entries.len() != 1 {
+                return None;
+            }
+            self.gate.lookup(*self.entries.keys().next()?)
+        });
+        self.record(
+            stage,
+            key,
+            key.and_then(|k| self.slots.get(&k.operation).copied()),
+        );
+    }
+
+    fn record(&self, stage: &'static str, key: Option<Attempt>, slot: Option<Slot>) {
+        let _ = self.diagnostics.set(DispatchFailure {
+            at: std::time::SystemTime::now(),
+            binding: self.gate.binding(),
+            operation: key.map(|k| k.operation),
+            run: key.and_then(|k| k.run),
+            slot,
+            stage,
+        });
+    }
+
     fn owner(&self, key: Attempt) -> Result<Owner> {
         self.gate.owner(key).ok_or_else(invalid)
     }
@@ -207,10 +234,12 @@ impl<P: Protocol> Ledger<P> {
         for key in keys {
             let owner = self.owner(key)?;
             self.out.cancellation = (self.slots[&key.operation] == Slot::Prompt).then_some(key);
-            self.lifecycle(table, owner, Cause::Cleanup(key, true))?;
+            self.lifecycle(table, owner, Cause::Cleanup(key, true))
+                .inspect_err(|_| self.diagnose("cleanup_receipt", Some(key)))?;
             self.out.cancellation = None;
         }
         if !self.verified_end() {
+            self.diagnose("unsettled_operations", None);
             return Err(uncertain());
         }
         Ok(())
@@ -298,10 +327,6 @@ impl<P: Protocol> Ledger<P> {
     ) -> Result<Option<Start<P>>> {
         let id = s.envelope.operation;
         let lane = Lane::of(&s.envelope.command);
-        if self.seen.len() >= 65536 || !self.seen.insert(id) || !self.out.room::<P>(lane) {
-            return Err(uncertain());
-        }
-        self.out.reserve(id, lane)?;
         let mut key = Attempt {
             binding: shared.binding,
             operation: id,
@@ -310,6 +335,20 @@ impl<P: Protocol> Ledger<P> {
                 _ => None,
             },
         };
+        let refusal_stage = if self.seen.len() >= 65536 {
+            Some("operation_limit")
+        } else if !self.seen.insert(id) {
+            Some("duplicate_operation")
+        } else if !self.out.room::<P>(lane) {
+            Some("outbox_full")
+        } else {
+            None
+        };
+        if let Some(stage) = refusal_stage {
+            self.diagnose(stage, Some(key));
+            return Err(uncertain());
+        }
+        self.out.reserve(id, lane)?;
         let denied = Refusal::Failed(invalid());
         let refusal = |this: &mut Self, key, reason| {
             s.ticket.retire();
@@ -368,6 +407,7 @@ impl<P: Protocol> Ledger<P> {
             s.authorization.as_ref().map(Authorization::scope),
         ) {
             if matches!(reason, Refusal::Unsupported | Refusal::Uncertain(_)) {
+                self.record("admission_validation", Some(key), Some(plan.slot));
                 return Err(uncertain());
             }
             return refusal(self, key, reason);
@@ -395,7 +435,10 @@ impl<P: Protocol> Ledger<P> {
                 );
             }
             Err(Fault::Stale) => return refusal(self, key, denied),
-            Err(_) => return Err(uncertain()),
+            Err(_) => {
+                self.record("gate_reservation", Some(key), Some(plan.slot));
+                return Err(uncertain());
+            }
         };
         key = owner.key;
         if lane == Lane::Stop {
@@ -512,9 +555,11 @@ impl<P: Protocol> Ledger<P> {
             && (self.gate.phase(owner) != Ok(Phase::Proven)
                 || self.entries[&key.operation].restoration.is_some())
         {
+            self.diagnose("unproven_effect", Some(key));
             fact = Fact::Refused(Refusal::Uncertain(uncertain()))
         }
         if matches!(fact, Fact::Refused(Refusal::Uncertain(_))) {
+            self.diagnose("uncertain_refusal", Some(key));
             self.gate.hold(owner).map_err(fault)?;
             self.retiring = true;
         } else if !refusal && !self.gate.ready(owner).map_err(fault)? {
@@ -856,12 +901,18 @@ impl<P: Protocol> Ledger<P> {
                             key: Some(key),
                             fact,
                         });
-                        entry.settlement_bytes = entry
-                            .settlement_bytes
-                            .saturating_add(budget::prepare::<P>(held, start)?);
+                        let added = match budget::prepare::<P>(held, start) {
+                            Ok(bytes) => bytes,
+                            Err(error) => {
+                                self.diagnose("settlement_projection", Some(key));
+                                return Err(error);
+                            }
+                        };
+                        entry.settlement_bytes = entry.settlement_bytes.saturating_add(added);
                         if entry.settlement_bytes
                             > P::MAX_RECEIPT.saturating_mul(e_runtime::EVENT_CAPACITY)
                         {
+                            self.diagnose("settlement_capacity", Some(key));
                             return Err(uncertain());
                         }
                     }
@@ -952,6 +1003,7 @@ impl<P: Protocol> Ledger<P> {
                         self.entries.get_mut(&key.operation).unwrap().restoration = None;
                     }
                     Hold(_) => {
+                        self.diagnose("operation_hold", Some(key));
                         self.gate.hold(owner).map_err(fault)?;
                         self.retiring = true;
                     }
@@ -961,7 +1013,9 @@ impl<P: Protocol> Ledger<P> {
         facts.sort_by_key(|p| matches!(p.fact, Fact::ReadinessChanged { .. }));
         let ready = facts
             .split_off(facts.partition_point(|p| !matches!(p.fact, Fact::ReadinessChanged { .. })));
-        self.out.push::<P>(facts, &[])?;
+        self.out
+            .push::<P>(facts, &[])
+            .inspect_err(|_| self.diagnose("projection_rejected", None))?;
         let fg = self.gate.foreground();
         if let Some(key) = fg {
             let o = self.owner(key)?;
@@ -1151,6 +1205,7 @@ impl<P: Protocol> Ledger<P> {
                     if self.retired.contains(&id) {
                         return Ok(vec![]);
                     }
+                    self.diagnose("unmatched_response", None);
                     return Err(uncertain());
                 };
                 let owner = self.owner(step.key)?;
@@ -1166,7 +1221,9 @@ impl<P: Protocol> Ledger<P> {
                 (slot, f, Cause::Response(step), msg)
             }
             Incoming::Notification(keys, msg) | Incoming::Reverse(keys, msg) => {
-                let (slot, f) = routes.resolve(&keys)?;
+                let (slot, f) = routes
+                    .resolve(&keys)
+                    .inspect_err(|_| self.diagnose("route_resolution", None))?;
                 (slot, f, Cause::Native, msg)
             }
             Incoming::DisplayNotice {
@@ -1189,7 +1246,13 @@ impl<P: Protocol> Ledger<P> {
         let mut effects = vec![];
         let mut maintenance = None;
         let mut local_decision = None;
-        for effect in owner(P::domain(&mut self.state, slot), &view, Some(&msg))? {
+        let key = match cause {
+            Cause::Response(step) => Some(step.key),
+            _ => self.gate.foreground(),
+        };
+        let effects_for_owner = owner(P::domain(&mut self.state, slot), &view, Some(&msg))
+            .inspect_err(|_| self.record("native_reducer", key, Some(slot)))?;
+        for effect in effects_for_owner {
             match effect {
                 Effect::Maintain(token) if notification && maintenance.is_none() => {
                     maintenance = Some(token)
@@ -1218,13 +1281,17 @@ impl<P: Protocol> Ledger<P> {
         }
         let mut groups = vec![(slot, effects)];
         for (s, observe) in &routes.observers {
-            groups.push((*s, observe(&self.state, &view, &msg)?))
+            let observed = observe(&self.state, &view, &msg)
+                .inspect_err(|_| self.record("native_observer", key, Some(*s)))?;
+            groups.push((*s, observed))
         }
         let read = match cause {
             Cause::Response(step) if view.maintenance(step.key) => Some(self.owner(step.key)?),
             _ => None,
         };
-        let wake = self.apply(groups)?;
+        let wake = self
+            .apply(groups)
+            .inspect_err(|_| self.record("apply_evidence", key, Some(slot)))?;
         if let Some(owner) = read {
             self.remove(owner, false)?;
         }
@@ -1292,23 +1359,38 @@ impl<P: Protocol> Context<P> {
             let mut l = self.0.ledger.lock().map_err(|_| uncertain())?;
             let start = l.out.checkpoint();
             let result = f(&mut l).and_then(|v| {
-                l.release_pending()?;
-                l.out.combine(start)?;
+                l.release_pending()
+                    .inspect_err(|_| l.diagnose("release_pending", None))?;
+                l.out
+                    .combine(start)
+                    .inspect_err(|_| l.diagnose("combine_batch", None))?;
                 Ok(v)
             });
             if result.is_err() {
+                l.diagnose("ledger_transition", None);
                 l.out.discard_tail(start);
                 l.gate.fence();
             }
             result
         }))
-        .unwrap_or_else(|_| Err(uncertain()));
+        .unwrap_or_else(|_| {
+            self.diagnose("transition_panic", None);
+            Err(uncertain())
+        });
         self.0.changed.notify_one();
         self.0.evidence.notify_waiters();
         self.0.publish.notify_one();
         self.0.writer.notify_one();
         result
     }
+    pub(super) fn diagnose(&self, stage: &'static str, key: Option<Attempt>) {
+        self.0
+            .ledger
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .diagnose(stage, key);
+    }
+
     pub(super) fn inspect<T>(&self, f: impl FnOnce(&Ledger<P>) -> T) -> Result<T> {
         let l = self.0.ledger.lock().map_err(|_| uncertain())?;
         Ok(f(&l))
@@ -1332,7 +1414,10 @@ impl<P: Protocol> Context<P> {
                 Lane::Ordinary => &self.0.ordinary,
                 Lane::Stop => return Err(uncertain()),
             };
-            tx.try_send(frame).map_err(|_| uncertain())?;
+            tx.try_send(frame).map_err(|_| {
+                self.diagnose("native_frame_queue", None);
+                uncertain()
+            })?;
         }
         for w in wakes {
             let _ = w.send(());
@@ -1340,7 +1425,15 @@ impl<P: Protocol> Context<P> {
         Ok(())
     }
     pub(super) fn lifecycle(&self, o: Owner, cause: Cause) -> Result<()> {
-        let wakes = self.change(|l| l.lifecycle(&self.0.table, o, cause))?;
+        let wakes = self.change(|l| {
+            let stage = match cause {
+                Cause::Timeout(_) => "operation_timeout",
+                Cause::Lost(_) => "lost_owner",
+                _ => "owner_transfer",
+            };
+            l.lifecycle(&self.0.table, o, cause)
+                .inspect_err(|_| l.diagnose(stage, Some(o.key)))
+        })?;
         for w in wakes {
             let _ = w.send(());
         }

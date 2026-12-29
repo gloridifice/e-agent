@@ -41,7 +41,11 @@ impl<P: Protocol> Driver<P> {
         let (control, b) = mpsc::channel(e_runtime::CONTROL_CAPACITY);
         let (stop, c) = mpsc::channel(1);
         let ctx = Context(Arc::new(Shared {
-            ledger: Mutex::new(Ledger::new(binding, state)),
+            ledger: Mutex::new(Ledger::new(
+                binding,
+                state,
+                endpoint.events.dispatch_diagnostics(),
+            )),
             table,
             binding,
             backend,
@@ -128,6 +132,9 @@ impl<P: Protocol> Driver<P> {
             budget,
         )
         .await;
+        if result.is_err() {
+            ctx.diagnose("dispatch_loop", None);
+        }
         let _ = ctx.change(|l| {
             l.gate.fence();
             Ok(())
@@ -136,11 +143,13 @@ impl<P: Protocol> Driver<P> {
         readers.abort_all();
         jobs.abort_all();
         if matches!(readers.join_next().await, Some(Err(e)) if e.is_panic()) {
+            ctx.diagnose("reader_panic", None);
             result = Err(uncertain());
         }
         let output = writers.join_next().await;
         let pipe_preserved = !cfg!(windows) || matches!(output, Some(Ok(_)));
         if !matches!(output, Some(Ok((true, _)))) {
+            ctx.diagnose("writer_exit", None);
             result = Err(uncertain());
         }
         // The Windows cleanup owner must enumerate job members before stdin closes.
@@ -148,6 +157,7 @@ impl<P: Protocol> Driver<P> {
         drop(output);
         while let Some(join) = jobs.join_next().await {
             if join.is_err_and(|e| e.is_panic()) {
+                ctx.diagnose("workflow_panic", None);
                 result = Err(uncertain())
             }
         }
@@ -180,6 +190,7 @@ impl<P: Protocol> Driver<P> {
             })
             .unwrap_or(false)
         {
+            ctx.diagnose("unverified_end", None);
             result = Err(match result {
                 Err(error) => RuntimeError::new(RuntimeErrorKind::Uncertain, error.message),
                 Ok(()) => uncertain(),
@@ -189,10 +200,12 @@ impl<P: Protocol> Driver<P> {
             timeout(DRAIN_LIMIT, publisher.join_next()).await,
             Ok(Some(Ok(Ok(()))))
         ) {
+            ctx.diagnose("publisher_drain", None);
             publisher.shutdown().await;
             result = Err(uncertain())
         }
         if !verified {
+            ctx.diagnose("cleanup_unconfirmed", None);
             return Err(cleanup_error());
         }
         result
@@ -247,28 +260,49 @@ async fn drive<P: Protocol>(
                 if waiting.is_empty() && ports.stop.is_empty() && ports.ordinary.is_empty() && ports.control.is_empty() {
                     return Ok(());
                 }
+                ctx.diagnose("shutdown_with_queued_input", None);
                 return Err(uncertain());
             },
             Some(s) = ports.stop.recv() => s,
             _ = until(deadline) => {
                 let now = Instant::now();
                 let (stop, expired) = ctx.inspect(|l| (l.stop_deadline(), l.expired(now)))?;
-                if stop.is_some_and(|d| d <= now) { return Err(uncertain()) }
+                if stop.is_some_and(|d| d <= now) {
+                    ctx.diagnose("stop_timeout", None);
+                    return Err(uncertain())
+                }
                 for owner in expired {
                     ctx.lifecycle(owner, Cause::Timeout(owner.key))?;
                     if let Some((_, task)) = owners.values().find(|(o,_)| *o == owner) {
                         task.abort();
                     }
                 }
-                if ctx.inspect(|l| !l.expired(now).is_empty())? { return Err(uncertain()) }
+                if let Some(owner) = ctx.inspect(|l| l.expired(now).into_iter().next())? {
+                    ctx.diagnose("expired_after_timeout", Some(owner.key));
+                    return Err(uncertain())
+                }
                 continue;
             },
-            _ = &mut writer_failed => return Err(transport()),
-            _ = publisher.join_next() => return Err(uncertain()),
+            _ = &mut writer_failed => {
+                ctx.diagnose("writer_exit", None);
+                return Err(transport())
+            },
+            _ = publisher.join_next() => {
+                ctx.diagnose("publisher_exit", None);
+                return Err(uncertain())
+            },
             item = async {
                 tokio::select! {
                     msg = rx.recv() => {
-                        ctx.reduce(msg.ok_or_else(|| reader_result.try_recv().ok().and_then(Result::err).unwrap_or_else(transport))?)?;
+                        ctx.reduce(msg.ok_or_else(|| {
+                            let (stage, error) = match reader_result.try_recv() {
+                                Ok(Ok(())) => ("reader_eof", transport()),
+                                Ok(Err(error)) => ("reader_error", error),
+                                Err(_) => ("reader_aborted", transport()),
+                            };
+                            ctx.diagnose(stage, None);
+                            error
+                        })?)?;
                         Ok(None)
                     },
                     Some(job) = jobs.join_next_with_id(), if !jobs.is_empty() => {
@@ -276,8 +310,15 @@ async fn drive<P: Protocol>(
                             Ok((id, finish)) => (id, Some(finish.0), false),
                             Err(e) => (e.id(), None, e.is_panic()),
                         };
-                        let (owner, _) = owners.remove(&id).ok_or_else(uncertain)?;
-                        if token.is_some_and(|t| t != owner) { return Err(uncertain()) }
+                        let (owner, _) = owners.remove(&id).ok_or_else(|| {
+                            ctx.diagnose("workflow_owner_missing", None);
+                            uncertain()
+                        })?;
+                        if token.is_some_and(|t| t != owner) {
+                            ctx.diagnose("workflow_owner_mismatch", Some(owner.key));
+                            return Err(uncertain())
+                        }
+                        if panic { ctx.diagnose("workflow_panic", Some(owner.key)); }
                         if ctx.inspect(|l| l.gate.owner(owner.key) == Some(owner))? {
                             ctx.lifecycle(owner, Cause::Lost(owner.key))?;
                         }
@@ -365,8 +406,17 @@ async fn write<P: Protocol, W: AsyncWrite + Unpin>(
             })?;
             tokio::select! {
                 biased;
-                _ = sleep_until(deadline) => return Err(transport()),
-                result = &mut write => { result.map_err(|_| transport())?; break },
+                _ = sleep_until(deadline) => {
+                    ctx.diagnose("write_timeout", step.map(|s| s.key));
+                    return Err(transport())
+                },
+                result = &mut write => {
+                    result.map_err(|_| {
+                        ctx.diagnose("write_error", step.map(|s| s.key));
+                        transport()
+                    })?;
+                    break
+                },
                 _ = ctx.0.writer.notified() => {},
             }
         }

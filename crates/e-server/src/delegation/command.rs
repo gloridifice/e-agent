@@ -217,6 +217,7 @@ async fn run(
     .enqueue(lease, spec.id, State::Running)
     .await?;
     Ok(ChildOutcome {
+        dispatch_failure: None,
         state,
         first_line: Some(preview),
     })

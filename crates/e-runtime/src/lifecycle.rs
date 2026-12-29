@@ -403,6 +403,7 @@ pub const EVENT_CAPACITY: usize = 256;
 #[cfg(feature = "local")]
 pub struct RuntimeHandle {
     binding: Binding,
+    diagnostics: crate::operation::DispatchDiagnostics,
     commands: crate::CommandSender,
     idle: watch::Receiver<bool>,
     events: mpsc::Receiver<RuntimeEvent>,
@@ -413,6 +414,10 @@ pub struct RuntimeHandle {
 
 #[cfg(feature = "local")]
 impl RuntimeHandle {
+    pub fn dispatch_diagnostics(&self) -> crate::operation::DispatchDiagnostics {
+        self.diagnostics.clone()
+    }
+
     pub fn binding(&self) -> Binding {
         self.binding
     }
@@ -468,6 +473,7 @@ impl Drop for RuntimeHandle {
 #[derive(Clone)]
 pub struct RuntimeEventSender {
     binding: Binding,
+    diagnostics: crate::operation::DispatchDiagnostics,
     idle: watch::Sender<bool>,
     events: mpsc::Sender<RuntimeEvent>,
     shutdown: watch::Receiver<bool>,
@@ -475,6 +481,10 @@ pub struct RuntimeEventSender {
 
 #[cfg(feature = "local")]
 impl RuntimeEventSender {
+    pub fn dispatch_diagnostics(&self) -> crate::operation::DispatchDiagnostics {
+        self.diagnostics.clone()
+    }
+
     pub fn report_idle(&self, idle: bool) {
         self.idle
             .send_if_modified(|value| std::mem::replace(value, idle) != idle);
@@ -543,8 +553,10 @@ where
         .expect("fresh event channel");
     let (stop, shutdown) = watch::channel(false);
     let (idle_tx, idle) = watch::channel(false);
+    let diagnostics = crate::operation::DispatchDiagnostics::default();
     let event_sender = RuntimeEventSender {
         binding,
+        diagnostics: diagnostics.clone(),
         idle: idle_tx,
         events: event_tx,
         shutdown: shutdown.clone(),
@@ -568,6 +580,7 @@ where
     });
     RuntimeHandle {
         binding,
+        diagnostics,
         commands,
         idle,
         events,

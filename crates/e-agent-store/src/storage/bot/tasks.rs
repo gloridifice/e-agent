@@ -16,6 +16,23 @@ enum Reservation {
 }
 
 impl Conversation {
+    pub async fn save_bot_prior_success(&self, task: TaskId, prior: BotPriorSuccess) -> Result<()> {
+        validate_text(&prior.summary, 4096)?;
+        self.request(move |db, target| {
+            let saved = db.sql.execute(
+                "INSERT INTO bot_prior_success(task,dispatch,run,summary)
+                 SELECT id,?1,?2,?3 FROM bot_tasks WHERE id=?4 AND target=?5 AND state='running'
+                 AND EXISTS(SELECT 1 FROM runs WHERE conversation=?5 AND id=?2)
+                 ON CONFLICT(task) DO UPDATE SET dispatch=excluded.dispatch,run=excluded.run,summary=excluded.summary",
+                params![prior.dispatch_id, prior.run, prior.summary, task, target],
+            )?;
+            if saved != 1 {
+                return Err(Error::Conflict("Bot assignment changed before promotion"));
+            }
+            Ok(())
+        }).await.map_err(redact)
+    }
+
     /// A first brief after explicit takeover, never an implicit launch or a retry.
     pub async fn assign_managed_target(
         &self,
@@ -132,6 +149,22 @@ impl Store {
         .map_err(redact)
     }
 
+    pub async fn bot_prior_success(
+        &self,
+        owner: ConversationId,
+        task: TaskId,
+    ) -> Result<Option<BotPriorSuccess>> {
+        self.request(move |db| {
+            Ok(db.sql.query_row(
+                "SELECT p.dispatch,p.run,p.summary FROM bot_prior_success p JOIN bot_tasks t ON t.id=p.task
+                 WHERE t.owner=? AND p.task=?",
+                params![owner, task], |r| Ok(BotPriorSuccess {
+                    dispatch_id: r.get(0)?, run: r.get(1)?, summary: r.get(2)?,
+                }),
+            ).optional()?)
+        }).await.map_err(redact)
+    }
+
     pub async fn pending_bot_result(
         &self,
         owner: ConversationId,
@@ -141,7 +174,7 @@ impl Store {
             let mut stmt = db.sql.prepare(&format!(
                 "SELECT {FIELDS}, summary FROM bot_result_outbox o JOIN bot_tasks t ON t.id=o.task
                  WHERE o.scope=? AND o.phase='pending' AND t.owner=? AND t.delivered=0
-                 AND t.state IN ('completed','failed','stopped') ORDER BY t.seq LIMIT 1"
+                 AND t.state IN ('completed','failed','stopped','uncertain') ORDER BY t.seq LIMIT 1"
             ))?;
             let mut rows = stmt.query(params![scope, owner])?;
             rows.next()?.map(read).transpose()
@@ -293,8 +326,7 @@ impl Store {
                 "UPDATE bot_tasks SET state=json_extract(?, '$'), summary=?, user_cancelled=? WHERE id=? AND state=json_extract(?, '$')",
                 params![serde_json::to_string(&to)?, summary, user_cancelled, id, serde_json::to_string(&from)?],
             )? != 1 { return Ok(false); }
-            let (phase, reason) = if to == Uncertain { ("retired", Some("unknown_outcome")) } else { ("pending", None) };
-            tx.execute("UPDATE bot_result_outbox SET phase=?, retirement=? WHERE task=? AND phase='armed'", params![phase,reason,id])?;
+            tx.execute("UPDATE bot_result_outbox SET phase='pending' WHERE task=? AND phase='armed'", [id])?;
             tx.commit()?;
             Ok(true)
         }).await.map_err(redact)

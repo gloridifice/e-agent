@@ -372,5 +372,8 @@ pub(super) async fn run(
     assert!(sequences.windows(2).all(|s| s[0] < s[1]));
     fs::write(cwd.join("resume-7"), []).unwrap();
     settled(&mut client).await;
+    admitted(&mut client).await;
+    fs::write(cwd.join("resume-8"), []).unwrap();
+    settled(&mut client).await;
     server.kill().await.unwrap();
 }

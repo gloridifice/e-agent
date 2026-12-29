@@ -49,7 +49,7 @@ pub(super) fn spec() -> Tool {
             label("role", "Duty within work, up to 128 UTF-8 bytes. Omit for no role or without work."),
         ]),
         operation("status", "No filter returns enabled routes, recent tasks and management handles. Choose at most one filter: task_id, conversation or work with optional role.", vec![
-            id("task_id", "One assignment's outcome, including older assignments. Omit for other filters."),
+            id("task_id", "One assignment's outcome, including older assignments. Any prior_success is an earlier dispatch, not the final result. Omit for other filters."),
             id("conversation", "Exact project conversation ID for its latest assignment or management handle. Omit for other filters."),
             label("work", "Exact work label for current owners (up to 32, newest first). Omit for other filters."),
             label("role", "Exact role within work. Omit to include all roles."),

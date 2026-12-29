@@ -25,13 +25,13 @@ mod activation;
 mod activity;
 mod actor;
 mod antigravity;
-mod bot_log;
 mod catalog;
 mod claude;
 mod codex;
 #[cfg(feature = "lan")]
 mod content;
 mod cursor;
+mod diagnostics;
 mod dsh;
 #[cfg(feature = "lan")]
 mod gateway;
@@ -107,6 +107,7 @@ struct Registry {
     outgoing: outgoing::Outgoing,
     prompts: tokio::sync::OnceCell<Arc<crate::prompts::Authority>>,
     bot_log: std::sync::OnceLock<mpsc::Sender<String>>,
+    dispatch_log: std::sync::OnceLock<mpsc::Sender<String>>,
     store: Store,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
@@ -384,6 +385,7 @@ impl Service {
             outgoing: Default::default(),
             prompts: Default::default(),
             bot_log: Default::default(),
+            dispatch_log: Default::default(),
             store,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),

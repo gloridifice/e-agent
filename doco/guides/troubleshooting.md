@@ -21,6 +21,10 @@ Check the existing task card before repeating any request. A successful status l
 
 The service writes best-effort diagnostics under the active state root in `logs/bot-coordination.log` with one bounded previous file. Compare Unix milliseconds, service-local actor number, generation, binding epoch, operation and admission status. `controller_queue_full` and `controller_channel_closed` distinguish delivery failures. `bot_admission_pending` or `bot_reconnecting` followed by `ready` means a held call passed the gate, not that work completed. `bot_grant_revoked` or a target control refusal is not a model outage. Verify dispatch and delivery records separately. Missing log lines do not prove non-delivery.
 
+A queued follow-up shares the assignment. Its predecessor does not wake the Bot separately. Check exact task status for `prior_success` and compare its dispatch ID with the request in question. For new assignments, `uncertain` with `delivered: true` means the Bot's native input accepted a warning, not that the task succeeded. Do not replay the input. An older retired offer or a task abandoned at restart does not generate a new warning.
+
+For native worker failures, check `logs/native-dispatch.log` and its bounded `native-dispatch.previous.log` under the same state root. Match the assignment or managed child task ID when present, then PID, binding instance and epoch. Operation and run numbers are local to the worker, not database IDs. The timestamp is Unix milliseconds; `-` means unavailable. The stage describes the first observed fault, not proof of a tool's effects. Logging can drop records under pressure or on exit.
+
 ## A model is listed by the native CLI but Desktop cannot select it
 
 Refresh the agent in Desktop before changing credentials. Cursor uses the ACP catalog, not the combined aliases printed by `--list-models`. If a saved route or mark uses `gpt-6-luna-none`, reselect `gpt-6-luna`, set the reasoning level to `none`, and update the mark or startup default. Leaving effort unset uses native settings; it does not mean `none`.

@@ -8,3 +8,10 @@ CREATE TABLE IF NOT EXISTS bot_result_outbox (
     CHECK ((operation IS NULL) = (phase IN ('armed','pending','retired')))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS bot_result_scope ON bot_result_outbox(scope, phase);
+
+CREATE TABLE IF NOT EXISTS bot_prior_success (
+    task TEXT PRIMARY KEY REFERENCES bot_tasks(id) ON DELETE CASCADE,
+    dispatch TEXT NOT NULL,
+    run TEXT NOT NULL,
+    summary TEXT NOT NULL CHECK (length(CAST(summary AS BLOB)) <= 4096)
+) STRICT;

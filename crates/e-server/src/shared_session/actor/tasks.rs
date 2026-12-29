@@ -1670,6 +1670,11 @@ impl Actor {
                         return Err(error);
                     }
                 };
+                if let (Some(fault), Some(registry)) =
+                    (outcome.dispatch_failure, self.registry.upgrade())
+                {
+                    registry.log_dispatch_failure(backend, Some(&task), fault);
+                }
                 let parent = self
                     .task_parent()
                     .ok()

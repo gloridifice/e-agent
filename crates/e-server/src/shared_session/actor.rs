@@ -2735,8 +2735,18 @@ impl Actor {
         let _ = self.resolve_follow_up("retired");
         self.reset_dispatch();
         self.scheduler.clear_echo();
+        let diagnostics = self
+            .bindings
+            .worker()
+            .map(RuntimeHandle::dispatch_diagnostics);
         if let Err(error) = self.bindings.stop().await {
             let _ = self.broadcast(Update::Failure(error.to_string()));
+        }
+        if let Some(fault) = diagnostics.as_ref().and_then(|d| d.get()) {
+            if let Some(registry) = self.registry.upgrade() {
+                let task = self.assignment.as_ref().and_then(|job| job.task_id());
+                registry.log_dispatch_failure(self.backend, task.as_ref(), *fault);
+            }
         }
         self.tasks.aliases = None;
     }

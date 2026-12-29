@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::{Conversation, TaskChildState, TaskDeliveryState};
+use crate::storage::{BotPriorSuccess, Conversation, TaskChildState, TaskDeliveryState};
 use std::collections::HashMap;
 use TaskState::*;
 
@@ -34,6 +34,10 @@ struct AssignedChild {
 }
 
 impl Assignment {
+    pub(in crate::shared_session::actor) fn task_id(&self) -> Option<TaskId> {
+        TaskId::parse(&self.task.id).ok()
+    }
+
     pub(in crate::shared_session::actor) fn permits_task(
         &self,
         parent: &Parent,
@@ -90,6 +94,22 @@ impl Assignment {
         }
     }
 
+    async fn checkpoint(
+        &self,
+        lease: &Conversation,
+        run: &RunId,
+        summary: &str,
+    ) -> crate::storage::Result<()> {
+        let prior = BotPriorSuccess {
+            dispatch_id: TaskId::parse(&self.dispatch)?,
+            run: run.clone(),
+            summary: assignment_summary(summary),
+        };
+        lease
+            .save_bot_prior_success(TaskId::parse(&self.task.id)?, prior)
+            .await
+    }
+
     async fn child_outcome(&self, lease: &Conversation, parent: TaskState) -> TaskState {
         let mut failed = false;
         let mut cancelled = false;
@@ -121,6 +141,12 @@ enum StopSource {
     Bot,
 }
 
+fn assignment_summary(detail: &str) -> String {
+    let mut summary = bounded(detail, 4096);
+    summary.retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+    summary
+}
+
 pub(in crate::shared_session::actor) async fn finish(
     store: &Store,
     registry: &Weak<Registry>,
@@ -129,9 +155,7 @@ pub(in crate::shared_session::actor) async fn finish(
     detail: &str,
 ) {
     task.state = state;
-    task.summary = bounded(detail, 4096);
-    task.summary
-        .retain(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+    task.summary = assignment_summary(detail);
     match store
         .transition_bot_task(
             task.id.clone(),
@@ -153,9 +177,6 @@ pub(in crate::shared_session::actor) async fn finish(
         return;
     };
     registry.catalog_changed.send_replace(());
-    if state == Uncertain {
-        return;
-    }
     let Ok(owner) = ConversationId::parse(&task.owner) else {
         return;
     };
@@ -906,11 +927,20 @@ impl Actor {
         if state == Completed {
             if let Some((id, dispatch)) = job
                 .queued
-                .take()
+                .as_ref()
                 .filter(|(id, _)| self.scheduler.ordinary(*id).is_some())
             {
-                job.submission = id;
-                job.dispatch = dispatch;
+                if job.checkpoint(lease, run, &summary).await.is_err() {
+                    self.complete_assignment(
+                        Failed,
+                        "Could not save the previous result; queued follow-up not sent",
+                    )
+                    .await;
+                    return;
+                }
+                job.submission = *id;
+                job.dispatch.clone_from(dispatch);
+                job.queued = None;
                 job.run = None;
                 job.stopping = None;
                 job.children.clear();

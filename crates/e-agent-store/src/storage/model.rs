@@ -74,6 +74,14 @@ pub enum BotRetirement {
 }
 
 #[cfg(feature = "host")]
+#[derive(Clone, Debug, Serialize)]
+pub struct BotPriorSuccess {
+    pub dispatch_id: TaskId,
+    pub run: RunId,
+    pub summary: String,
+}
+
+#[cfg(feature = "host")]
 #[derive(Clone, Debug)]
 pub struct BotOffer {
     pub scope: BotScope,

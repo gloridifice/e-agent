@@ -136,6 +136,7 @@ impl Outcome {
 }
 
 pub struct ChildOutcome {
+    pub dispatch_failure: Option<e_runtime::operation::DispatchFailure>,
     pub state: State,
     pub first_line: Option<String>,
 }
@@ -162,6 +163,7 @@ pub(super) async fn run(
         shared_pi: matches!(&launch, Launch::Pi { options, .. } if options.delegated_child),
     };
     let mut phase = State::Queued;
+    let mut dispatch_failure = None;
     let outcome = if *ports.cancel.borrow() {
         Outcome(State::Cancelled, None, None)
     } else {
@@ -180,6 +182,7 @@ pub(super) async fn run(
                 .await;
                 activity.set_retry(false);
                 let cleanup = child.shutdown().await;
+                dispatch_failure = child.dispatch_diagnostics().get().copied();
                 let outcome = outcome?;
                 match (outcome.0, cleanup) {
                     (State::Completed | State::Cancelled, Err(_)) => {
@@ -211,7 +214,11 @@ pub(super) async fn run(
     }
     .enqueue(&lease, task, phase)
     .await?;
-    Ok(ChildOutcome { state, first_line })
+    Ok(ChildOutcome {
+        state,
+        first_line,
+        dispatch_failure,
+    })
 }
 
 fn history_content(fact: &TimelineFact) -> Option<RecordContent> {

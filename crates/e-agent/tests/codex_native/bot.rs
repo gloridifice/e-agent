@@ -43,9 +43,14 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         if coordinator {
             if text.contains("<e_bot_result>") {
                 *results += 1;
-                assert!(*results <= 7);
+                assert!(*results <= 8);
                 assert!(text.contains("\"work\":\"parser\""));
-                assert!(text.contains("\"state\":\"completed\""));
+                let state = if *results == 8 {
+                    "uncertain"
+                } else {
+                    "completed"
+                };
+                assert!(text.contains(&format!("\"state\":\"{state}\"")));
             }
             number = if text.ends_with("human handover") {
                 assert_eq!(*results, 0, "callback overtook queued user input");
@@ -86,7 +91,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         assert!(text.contains("fixture-model"));
         if let Some((_, tail)) = text.split_once("<e_bot_result>") {
             *results += 1;
-            assert!(*results <= 6, "duplicate result delivery");
+            assert!(*results <= 7, "duplicate result delivery");
             let result: Value =
                 serde_json::from_str(tail.split_once("</e_bot_result>").unwrap().0).unwrap();
             assert_eq!(
@@ -97,7 +102,8 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                     "failed",
                     "stopped",
                     "stopped",
-                    "completed"
+                    "completed",
+                    "uncertain"
                 ][*results as usize - 1]
             );
             let cancelled = matches!(*results, 4 | 5);
@@ -837,7 +843,8 @@ async fn restored(endpoint: &Endpoint, log: &std::path::Path, owner: &str, live:
             card(9),
             "reply callback-5".into(),
             card(10),
-            "reply callback-6".into()
+            "reply callback-6".into(),
+            "reply callback-7".into()
         ]
     );
     server.kill().await.unwrap();
@@ -1562,6 +1569,21 @@ pub(super) async fn run() {
     );
     fs::write(cwd.join("release-6"), []).unwrap();
     settled(&mut client).await;
+    tokio::time::timeout(Duration::from_secs(6), admitted(&mut client))
+        .await
+        .expect("missing uncertainty warning after child loss");
+    let (ok, reason) = bot(
+        62,
+        json!({"operation":"recover", "conversation":uncertain["conversation"],"task_id":uncertain["task_id"],"user_confirmed":true}),
+    );
+    assert!(
+        !ok && reason
+            .as_str()
+            .is_some_and(|s| s.contains("not a callback")),
+        "{reason}"
+    );
+    fs::write(cwd.join("release-7"), []).unwrap();
+    settled(&mut client).await;
     assert!(!bot(18, json!({"operation":"remember","text":"idle"})).0);
     let state = store
         .bot_request(Request::Get { id: id.clone() })
@@ -1582,6 +1604,7 @@ pub(super) async fn run() {
         (&active, TaskState::Stopped),
         (&direct, TaskState::Stopped),
         (&race, TaskState::Completed),
+        (&uncertain, TaskState::Uncertain),
     ] {
         let stored = state
             .tasks
@@ -1595,7 +1618,7 @@ pub(super) async fn run() {
         );
         assert!(stored.delivered);
     }
-    assert_eq!(state.tasks.iter().filter(|t| t.delivered).count(), 6);
+    assert_eq!(state.tasks.iter().filter(|t| t.delivered).count(), 7);
     assert!(live.windows(2).all(|w| w[0] < w[1]));
     server.kill().await.unwrap();
     restored(&endpoint, &temp.path().join("restarted.log"), &id, &live).await;

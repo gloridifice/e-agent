@@ -772,11 +772,15 @@ async fn startup_retires_unsent_results_without_replaying_unconfirmed_or_legacy_
     let attempted = job(&id, tmp.path())?;
     let unsent = job(&id, tmp.path())?;
     let refused = job(&id, tmp.path())?;
-    for task in [&attempted, &refused, &unsent] {
+    for (task, outcome) in [
+        (&attempted, Uncertain),
+        (&refused, Completed),
+        (&unsent, Uncertain),
+    ] {
         assert!(store.reserve_bot_task(task.clone(), scope.clone()).await?);
         assert!(
             store
-                .transition_bot_task(task.id.clone(), Running, Completed, "kept".into(), false)
+                .transition_bot_task(task.id.clone(), Running, outcome, "kept".into(), false)
                 .await?
         );
     }
@@ -877,9 +881,17 @@ async fn startup_retires_unsent_results_without_replaying_unconfirmed_or_legacy_
         .is_none());
     let tasks = legacy.bot_tasks(owner).await?;
     assert_eq!(tasks.len(), 3);
-    assert!(tasks
-        .iter()
-        .all(|t| t.state == Completed && !t.delivered && t.summary == "kept"));
+    for task in tasks {
+        assert_eq!(
+            task.state,
+            if task.id == refused.id {
+                Completed
+            } else {
+                Uncertain
+            }
+        );
+        assert!(!task.delivered && task.summary == "kept");
+    }
     Ok(())
 }
 

@@ -8,6 +8,53 @@ use std::sync::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunKey(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DispatchSlot {
+    Prompt,
+    Interrupt,
+    Steer,
+    Withdraw,
+    ClearAsap,
+    ModelGet,
+    ModelSet,
+    Ping,
+    Capture,
+    Command,
+    Compact,
+    CompactionRoute,
+    Reload,
+    ToolDecision,
+    Confirmation,
+    Answers,
+    CancelQuestions,
+    McpGet,
+    McpSave,
+    McpAction,
+    McpReload,
+    Continuation,
+    Generate,
+    History,
+    ExportHistory,
+    Branch,
+    Attach,
+    ListSessions,
+    NewInput,
+    HostToolResponse,
+}
+
+/// The first fault survives teardown even when the event channel is full or closed.
+#[derive(Clone, Copy, Debug)]
+pub struct DispatchFailure {
+    pub at: std::time::SystemTime,
+    pub binding: Binding,
+    pub operation: Option<OperationId>,
+    pub run: Option<RunKey>,
+    pub slot: Option<DispatchSlot>,
+    pub stage: &'static str,
+}
+
+pub type DispatchDiagnostics = Arc<std::sync::OnceLock<DispatchFailure>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Target {
     #[default]
