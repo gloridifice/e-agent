@@ -87,6 +87,32 @@ fn render_image(source: DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
+#[derive(Default)]
+struct BrandMarks(std::collections::HashMap<(u32, u32), Arc<RenderImage>>);
+
+impl Global for BrandMarks {}
+
+pub(super) fn brand_mark(size: f32, w: &Window, cx: &mut App) -> impl IntoElement {
+    let accent = crate::theme::colors(cx).accent;
+    let edge = (size * w.scale_factor()).round() as u32;
+    let image = cx
+        .default_global::<BrandMarks>()
+        .0
+        .entry((accent, edge))
+        .or_insert_with(|| {
+            let mut logo = image::load_from_memory(include_bytes!("../../../../readme/logo.png"))
+                .expect("embedded e logo")
+                .thumbnail_exact(edge, edge)
+                .into_rgba8();
+            let [_, r, g, b] = accent.to_be_bytes();
+            for pixel in logo.pixels_mut() {
+                pixel.0 = [r, g, b, pixel[3]];
+            }
+            render_image(DynamicImage::ImageRgba8(logo))
+        });
+    img(image.clone()).size(px(size)).flex_shrink_0()
+}
+
 pub(super) fn decode_clipboard(bytes: &[u8]) -> Option<DynamicImage> {
     #[cfg(target_os = "macos")]
     if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Tiff)) {

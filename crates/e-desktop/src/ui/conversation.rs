@@ -1126,14 +1126,7 @@ impl ChatFrame {
                     .items_center()
                     .gap(px(10.))
                     .min_h(px(100.))
-                    .child(
-                        div()
-                            .font_family("Georgia")
-                            .italic()
-                            .text_size(px(40.))
-                            .text_color(rgb(colors.accent))
-                            .child("e"),
-                    )
+                    .child(images::brand_mark(32., w, cx))
                     .child(
                         div()
                             .text_size(type_size(16.))
