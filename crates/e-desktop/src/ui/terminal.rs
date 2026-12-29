@@ -15,10 +15,51 @@ mod paint;
 mod tests;
 use paint::Metrics;
 
+#[derive(Clone)]
 pub(crate) struct TerminalTab {
     pub title: String,
     pub cwd: PathBuf,
     view: Entity<Screen>,
+    managed: bool,
+}
+
+pub(crate) struct TerminalEvents {
+    pub started: async_channel::Receiver<Result<(), String>>,
+    pub exit: async_channel::Receiver<portable_pty::ExitStatus>,
+}
+
+enum Launch {
+    Interactive(ShellConfig, Option<PathBuf>),
+    Action(std::sync::Arc<crate::desktop::actions::Action>),
+}
+
+impl Launch {
+    fn open(
+        self,
+        dir: PathBuf,
+        exited: async_channel::Sender<portable_pty::ExitStatus>,
+    ) -> anyhow::Result<(Pty, async_channel::Receiver<Vec<u8>>)> {
+        match self {
+            Self::Interactive(shell, demo_dir) => {
+                let (program, args) = shell.command()?;
+                let dir = demo_dir.filter(|_| !dir.is_dir()).unwrap_or(dir);
+                Pty::open(program, args, dir, 80, 24, exited, &Default::default())
+            }
+            Self::Action(action) => {
+                let program = e_runtime::platform::default_shell();
+                #[cfg(windows)]
+                let args = vec![
+                    "-NoLogo".into(),
+                    "-NoProfile".into(),
+                    "-Command".into(),
+                    action.command.as_str().into(),
+                ];
+                #[cfg(unix)]
+                let args = vec!["-c".into(), action.command.as_str().into()];
+                Pty::open(program, args, dir, 80, 24, exited, &action.env)
+            }
+        }
+    }
 }
 
 impl TerminalTab {
@@ -29,20 +70,39 @@ impl TerminalTab {
         number: usize,
         w: &mut Window,
         cx: &mut Cx,
-    ) -> (Self, async_channel::Receiver<()>) {
-        let (exited, exit) = async_channel::bounded(1);
+    ) -> (Self, async_channel::Receiver<portable_pty::ExitStatus>) {
         let title = format!("{} · {number}", shell.label());
+        let (tab, events) = Self::launch(Launch::Interactive(shell, demo_dir), title, cwd, w, cx);
+        (tab, events.exit)
+    }
+
+    pub(crate) fn action(
+        action: std::sync::Arc<crate::desktop::actions::Action>,
+        cwd: PathBuf,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> (Self, TerminalEvents) {
+        let title = action.name.clone();
+        Self::launch(Launch::Action(action), title, cwd, w, cx)
+    }
+
+    fn launch(
+        launch: Launch,
+        title: String,
+        cwd: PathBuf,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> (Self, TerminalEvents) {
+        let managed = matches!(launch, Launch::Action(_));
+        let (exited, exit) = async_channel::bounded(1);
+        let (ready, started) = async_channel::bounded(1);
         let dir = cwd.clone();
         let view = cx.new(|cx: &mut Context<Screen>| {
             let mut screen = Screen::new(w, cx);
             screen.reader = Some(cx.spawn(async move |view, cx| {
                 let opened = cx
                     .background_executor()
-                    .spawn(async move {
-                        let (program, args) = shell.command()?;
-                        let dir = demo_dir.filter(|_| !dir.is_dir()).unwrap_or(dir);
-                        Pty::open(program, args, dir, 80, 24, exited)
-                    })
+                    .spawn(async move { launch.open(dir, exited) })
                     .await;
                 let Ok(Some(output)) = view.update(cx, |s, cx| {
                     cx.notify();
@@ -53,14 +113,17 @@ impl TerminalTab {
                             if let Some(bytes) = s.pending.take().filter(|v| !v.is_empty()) {
                                 s.write(bytes);
                             }
+                            let _ = ready.try_send(Ok(()));
                             Some(output)
                         }
                         Err(error) => {
                             s.pending = None;
-                            s.notice = Some(format!(
+                            let message = format!(
                                 "{}: {error:#}",
                                 tr("终端启动失败", "Terminal launch failed")
-                            ));
+                            );
+                            let _ = ready.try_send(Err(message.clone()));
+                            s.notice = Some(message);
                             None
                         }
                     }
@@ -85,18 +148,36 @@ impl TerminalTab {
                         .timer(Duration::from_millis(8))
                         .await;
                 }
-                let _ = view.update(cx, |s, cx| {
-                    s.notice = Some(tr("终端输出已断开", "Terminal output disconnected").into());
-                    cx.notify();
-                });
+                if !managed {
+                    let _ = view.update(cx, |s, cx| {
+                        s.notice =
+                            Some(tr("终端输出已断开", "Terminal output disconnected").into());
+                        cx.notify();
+                    });
+                }
             }));
             screen
         });
-        (Self { title, cwd, view }, exit)
+        (
+            Self {
+                title,
+                cwd,
+                view,
+                managed,
+            },
+            TerminalEvents { started, exit },
+        )
+    }
+
+    pub(crate) fn release_process(&self, cx: &mut Cx) {
+        self.view.update(cx, |s, cx| {
+            s.pty = None;
+            cx.notify();
+        });
     }
 
     pub fn busy(&self, cx: &App) -> bool {
-        self.view.read(cx).pty.as_ref().is_some_and(Pty::busy)
+        !self.managed && self.view.read(cx).pty.as_ref().is_some_and(Pty::busy)
     }
 
     pub(crate) fn focus(&self, cx: &App) -> FocusHandle {

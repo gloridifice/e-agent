@@ -42,6 +42,7 @@ macro_rules! primary_key {
     };
 }
 
+mod actions;
 mod bot;
 pub(crate) use bot::BotUi;
 pub(crate) mod bot_art;
@@ -1813,6 +1814,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.resolve_bot_projects(cx);
+        self.watch_actions(cx);
         self.sync_assignment_input(cx);
         self.retire_viewer(w, cx);
         self.message_clock.begin_frame(cx);

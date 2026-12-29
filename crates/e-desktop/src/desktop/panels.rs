@@ -289,7 +289,13 @@ impl Desktop {
         .detach();
     }
 
-    fn place_panel(&mut self, key: Key, place: PanelPlace, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn place_panel(
+        &mut self,
+        key: Key,
+        place: PanelPlace,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match place {
             PanelPlace::Dock => {
                 // The new tab is not in the tree yet; only existing dock tabs are candidates.

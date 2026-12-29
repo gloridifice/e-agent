@@ -34,7 +34,7 @@ markdown = "1"
 unicode-segmentation = "1"
 percent-encoding = "2.3"
 url = "2"
-e-native-ui.workspace = true
+e-native-ui = { workspace = true, features = ["lucide-catalog"] }
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 async-channel = "2"
 e-agent-store.workspace = true
