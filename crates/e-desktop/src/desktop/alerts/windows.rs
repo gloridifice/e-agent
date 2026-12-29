@@ -6,8 +6,9 @@ use windows::{
     UI::Notifications::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
-    core::{HSTRING, IInspectable},
+    core::{HRESULT, HSTRING, IInspectable},
 };
+use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const APP_ID: &str = "Gloridifice.EDesktop";
@@ -39,10 +40,18 @@ impl Adapter {
             self.notifier = Some(register()?);
         }
         let notifier = self.notifier.as_ref().unwrap();
-        let enabled = notifier.Setting()? == NotificationSetting::Enabled;
-        let _ = sender.try_send(Feedback::Permission(enabled));
-        if !enabled {
-            return Ok(());
+        let setting = match notifier.Setting() {
+            Ok(setting) => Some(setting),
+            // Windows may create the app's notification settings only on the first Show.
+            Err(error) if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND) => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(setting) = setting {
+            let enabled = setting == NotificationSetting::Enabled;
+            let _ = sender.try_send(Feedback::Permission(enabled));
+            if !enabled {
+                return Ok(());
+            }
         }
         let xml = XmlDocument::new()?;
         xml.LoadXml(&HSTRING::from("<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>"))?;
@@ -55,13 +64,21 @@ impl Adapter {
         let toast = ToastNotification::CreateToastNotification(&xml)?;
         toast.SetTag(&HSTRING::from(format!("{token:x}")))?;
         toast.SetGroup(&HSTRING::from("sessions"))?;
+        let clicks = sender.clone();
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
             move |_, _| {
-                let _ = sender.try_send(Feedback::Click(token));
+                let _ = clicks.try_send(Feedback::Click(token));
                 Ok(())
             },
         ))?;
         notifier.Show(&toast)?;
+        if setting.is_none()
+            && let Ok(setting) = notifier.Setting()
+        {
+            let _ = sender.try_send(Feedback::Permission(
+                setting == NotificationSetting::Enabled,
+            ));
+        }
         self.active.insert(token, toast);
         Ok(())
     }
