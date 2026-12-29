@@ -227,7 +227,9 @@ cp -a "$E_RPM_ROOT/usr" "%{{buildroot}}/"
     result.rename(dest)
     actual = output('rpm', '-qp', '--queryformat', '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}', dest)
     require(actual == f'{name} {version}-1 x86_64', f'Unexpected RPM identity: {actual}')
-    extracted.mkdir()
+    # The RPM owns the launcher symlinks, not /usr/bin. GNU cpio can defer
+    # links containing '..' before creating their missing parent directory.
+    (extracted / 'usr/bin').mkdir(parents=True)
     with tempfile.TemporaryFile() as archive:
         run('rpm2cpio', dest, stdout=archive)
         archive.seek(0)
