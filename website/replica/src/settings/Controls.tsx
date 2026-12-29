@@ -5,7 +5,7 @@ import { themeStyle, type Theme } from '../theme'
 import { changedKeys, presets, typography, type Group, type Parent, type Property } from './catalog'
 import { ActivityPreview, sampleFont, TypographyPreview } from './Previews'
 import { CorrectionRules, EngineFields } from './Voice'
-import { PromptFields } from './Prompts'
+import { PromptFields, type PromptDraft } from './Prompts'
 import { FontPicker, type useLocalFonts } from './FontPicker'
 import { DirectoryPicker } from './WorkspaceControls'
 
@@ -70,7 +70,7 @@ function FontPreview({ values }: { values: Record<string, Value> }) {
   </div>
 }
 
-type Controls = { values: Record<string, Value>; change: Change }
+type Controls = { values: Record<string, Value>; change: Change; promptDraft?: PromptDraft }
 
 export function PropertyGroup({ group, values, change, reset, searching, fonts }: Controls & {
   group: Group; reset: (keys: string[]) => void; searching: boolean; fonts: ReturnType<typeof useLocalFonts>
@@ -115,7 +115,7 @@ export function PropertyGroup({ group, values, change, reset, searching, fonts }
   )
 }
 
-function DependentRow({ row, values, change, searching, copy, editor }: Controls & {
+function DependentRow({ row, values, change, searching, copy, editor, promptDraft }: Controls & {
   row: Parent; searching: boolean; copy: ReactNode; editor: ReactNode
 }) {
   const [expanded, setExpanded] = useState(true)
@@ -135,22 +135,20 @@ function DependentRow({ row, values, change, searching, copy, editor }: Controls
         {editor}
       </div>
       <div className="branches" id={branchId} hidden={!expanded}>
-        <div className="dependent-fields">
-          {preview}
-          {row.control === 'engine'
-            ? <EngineFields fields={row.children} values={values} change={change} searching={searching} />
-            : showFields && <fieldset disabled={!active} aria-label={row.label}>
-              {row.id === 'inject'
-                ? <PromptFields rows={row.children} values={values} change={change} render={render} />
-                : row.children.map(render)}
-            </fieldset>}
-        </div>
+        {promptDraft ? <PromptFields rows={row.children} values={values} change={change} render={render} draft={promptDraft} /> : (
+          <div className="dependent-fields">
+            {preview}
+            {row.control === 'engine'
+              ? <EngineFields fields={row.children} values={values} change={change} searching={searching} />
+              : showFields && <fieldset disabled={!active} aria-label={row.label}>{row.children.map(render)}</fieldset>}
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
-export function PropertyRow({ row, values, change, searching = false, systemMotion = false }: Controls & {
+export function PropertyRow({ row, values, change, searching = false, systemMotion = false, promptDraft }: Controls & {
   row: Property | Parent; searching?: boolean; systemMotion?: boolean
 }) {
   const { id, icon: Icon, label, control, options } = row
@@ -214,7 +212,7 @@ export function PropertyRow({ row, values, change, searching = false, systemMoti
       {control === 'font' && <Stepper label={label + '字号'} value={Number(values[id + 'Size'])} zoom={false} update={v => change(id + 'Size', v)} />}
     </div>
   }
-  if (parent) return <DependentRow row={row} values={values} change={change} searching={searching} copy={copy} editor={editor()} />
+  if (parent) return <DependentRow promptDraft={promptDraft} row={row} values={values} change={change} searching={searching} copy={copy} editor={editor()} />
   if (typeof value === 'boolean') return editor()
   return <div className="property">{copy}{editor()}</div>
 }

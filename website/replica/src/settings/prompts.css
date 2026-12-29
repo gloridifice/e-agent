@@ -1,27 +1,29 @@
 dialog {
   & .prompt-editor { padding: 0; border: none; margin: 0; min-width: 0 }
   & .prompt-editor:disabled { opacity: .65 }
-  & .prompt-fields { padding: 16px 20px 4px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px }
-  & .prompt-fields .group-heading { grid-column: 1 / -1; margin: 0 }
-  & .prompt-fields label:only-of-type { grid-column: 1 / -1 }
-  & .prompt-fields label > span, & .prompt-actions > div:first-child, & .discard-prompts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
-  & .prompt-fields small { margin: 0 }
-  & .byte-count { margin-left: auto; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums }
-  & .prompt-fields textarea, & .shell-editor { font: inherit; color: var(--text); font-size: 16px; line-height: 1.6; border: 1px solid var(--line); background: var(--field); padding: 10px 14px; border-radius: var(--md); resize: vertical }
-  & .prompt-fields textarea { display: block; margin-top: 10px; width: 100%; min-height: 118px; max-height: 210px; field-sizing: content }
+  & .branches fieldset.prompt-fields { padding: 18px 20px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px }
+  & .prompt-label, & .prompt-actions, & .discard-prompts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  & .prompt-label small { margin: 0; font-size: 14px }
+  & .prompt-input, & .shell-editor { border: 1px solid var(--line); background: var(--field); border-radius: var(--md) }
+  & .prompt-fields label, & .prompt-input { display: flex; flex-direction: column; min-width: 0 }
+  & .prompt-input { flex: 1; margin-top: 10px; cursor: text }
+  & .prompt-fields textarea, & .shell-editor { font: inherit; color: var(--text); font-size: 16px; line-height: 1.6; padding: 10px 14px; resize: vertical }
+  & .prompt-fields textarea { flex: 1 0 auto; border: 0; outline: none; background: none; min-height: 100px; max-height: 210px; field-sizing: content }
   & .prompt-fields textarea::placeholder { color: var(--muted) }
-  & .prompt-fields textarea:focus, & .shell-editor:focus { outline: 2px solid var(--accent); outline-offset: -2px }
-  & .prompt-fields textarea[aria-invalid=true] { outline-color: var(--error); border-color: var(--error) }
-  & fieldset:disabled .prompt-fields { opacity: .55 }
-  & .builtin-fields { padding-bottom: 8px }
-  & .builtin-fields .group-heading { margin: 16px 20px 4px }
-  & .branches .builtin-fields .property { min-height: 54px; padding-block: 8px }
-  & .prompt-actions { padding: 6px 0 12px 54px }
-  & .prompt-actions svg { width: 16px; height: 16px }
-  & .prompt-actions [aria-expanded=true] svg { transform: rotate(90deg) }
-  & .prompt-actions [role=status] { margin-left: auto; font-size: 15px; color: var(--muted) }
-  & .prompt-actions [data-invalid=true], & .prompt-fields [data-invalid=true], & .discard-prompts .danger { color: var(--error) }
-  & .prompt-templates { padding: 14px 20px; margin-top: 14px; background: var(--card); border-radius: 10px }
+  & .byte-count { align-self: flex-end; margin: 0 12px 8px; font-size: 14px; color: var(--text_secondary); font-variant-numeric: tabular-nums }
+  & .prompt-input:focus-within, & .shell-editor:focus { outline: 2px solid var(--accent); outline-offset: -2px }
+  & .prompt-input[data-invalid=true] { outline-color: var(--error); border-color: var(--error) }
+  & .prompt-fields:disabled { opacity: .55 }
+  & .prompt-fields:disabled .prompt-input { cursor: default }
+  & .prompt-actions { padding: 15px 20px 18px }
+  & .prompt-actions .action { min-width: 80px; justify-content: center }
+  & .prompt-actions [role=status] { font-size: 15px; color: var(--muted) }
+  & .prompt-actions [data-invalid=true], & .prompt-input[data-invalid=true] .byte-count, & .discard-prompts .danger { color: var(--error) }
+  & .branches .builtin-fields .property { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 12px; min-height: 54px; padding-block: 8px }
+  & .builtin-fields .property > svg, & .prompt-disclosure > svg { width: 20px; height: 20px }
+  & .prompt-disclosure { margin: 0 10px 10px; min-height: 35px; padding: 0 10px; color: var(--text_secondary); font-size: 16px }
+  & .prompt-disclosure[aria-expanded=true] svg { transform: rotate(90deg) }
+  & .prompt-templates { padding: 0 20px 12px }
   & .prompt-templates pre { white-space: pre-wrap; font: 14px/1.65 eMono, monospace; overflow-wrap: anywhere }
   & .discard-prompts { margin-right: var(--right); padding: 20px; border-radius: 10px; background: var(--card) }
   & .discard-prompts strong { margin-right: auto }

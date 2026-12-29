@@ -147,25 +147,52 @@ pub fn property_row(label: impl IntoElement, editor: impl IntoElement, stacked: 
 }
 
 pub fn branch(content: impl IntoElement, cx: &App) -> Div {
+    branch_row(content, false, cx)
+}
+
+pub fn branches<const N: usize>(items: [impl IntoElement; N], cx: &App) -> Div {
+    list().children(
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, content)| branch_row(content, i + 1 < N, cx)),
+    )
+}
+
+fn branch_row(content: impl IntoElement, continued: bool, cx: &App) -> Div {
     let c = theme::colors(cx);
     let line = rgb(c.text).opacity(0.16);
     let center = INSET + px(ICON_SIZE / 2.);
+    let bend = px(9.);
+    let height = px(34.);
+    let gap = px(8.);
     row()
         .items_start()
         .flex_none()
         .min_w_0()
+        .when(continued, |r| {
+            r.relative().child(
+                div()
+                    .absolute()
+                    .left(center - px(1.))
+                    .top(height - gap - bend)
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(line),
+            )
+        })
         .child(
             div()
                 .flex_none()
                 .ml(center - px(1.))
                 .mr(px(4.))
-                .mt(px(-8.))
+                .mt(-gap)
                 .w(BRANCH_INSET - center - px(3.))
-                .h(px(34.))
+                .h(height)
                 .border_l_2()
                 .border_b_2()
                 .border_color(line)
-                .rounded_bl(px(9.)),
+                .rounded_bl(bend),
         )
         .child(column().flex_1().min_w_0().gap(px(10.)).child(content))
 }

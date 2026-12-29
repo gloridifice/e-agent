@@ -376,7 +376,7 @@ impl Desktop {
                         .child(glyph(Glyph::Settings2, 16.))
                         .child(tr("初始设置", "Initial setup"))
                         .on_click(click(cx, |s, w, cx| {
-                            if s.prompts.saving || s.prompts.dirty(cx) {
+                            if s.prompts.pending.is_some() || s.prompts.dirty(cx) {
                                 s.dismiss_menu(w, cx);
                             } else {
                                 s.open_setup(false, w, cx);

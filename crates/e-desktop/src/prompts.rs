@@ -32,12 +32,20 @@ pub fn publish(settings: &Settings) -> Result<Vec<Section>, &'static str> {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Text,
+    Enabled,
+    Delegation,
+    Background,
+    Chart,
+}
+
 pub struct Editor {
     pub fields: [Entity<TextareaState>; 2],
     pub saved: Option<Settings>,
-    pub draft: Settings,
     pub error: Option<String>,
-    pub saving: bool,
+    pub pending: Option<Change>,
     pub discard: bool,
     pub preview: bool,
 }
@@ -57,40 +65,46 @@ impl Editor {
         Self {
             fields,
             saved: None,
-            draft: Settings::default(),
             error: None,
-            saving: false,
+            pending: None,
             discard: false,
             preview: false,
         }
     }
     pub fn load(&mut self, result: Result<Settings, String>, w: &mut Window, cx: &mut App) {
-        self.saving = false;
+        let pending = self.pending.take();
         match result {
             Err(e) => self.error = Some(e),
             Ok(saved) => {
-                for (field, value) in self.fields.iter().zip([&saved.common, &saved.desktop]) {
-                    field.update(cx, |f, cx| f.set_value(value.clone(), w, cx));
+                if pending.is_none() {
+                    for (field, value) in self.fields.iter().zip([&saved.common, &saved.desktop]) {
+                        field.update(cx, |f, cx| f.set_value(value.clone(), w, cx));
+                    }
                 }
                 self.error = None;
-                self.saved = Some(saved.clone());
-                self.draft = saved;
+                self.saved = Some(saved);
             }
         }
     }
-    fn values(&self, cx: &App) -> Settings {
-        Settings {
-            common: self.fields[0].read(cx).value().to_string(),
-            desktop: self.fields[1].read(cx).value().to_string(),
-            ..self.draft.clone()
-        }
-    }
     pub fn dirty(&self, cx: &App) -> bool {
-        self.saved.as_ref().is_some_and(|s| *s != self.values(cx))
+        self.saved.as_ref().is_some_and(|s| {
+            self.fields[0].read(cx).value().as_str() != s.common
+                || self.fields[1].read(cx).value().as_str() != s.desktop
+        })
     }
-    pub fn edit(&self, cx: &App) -> Result<Edit, &'static str> {
+    pub fn edit(&self, change: Change, cx: &App) -> Result<Edit, &'static str> {
         let before = self.saved.clone().ok_or("Prompt settings not loaded")?;
-        let after = self.values(cx);
+        let mut after = before.clone();
+        match change {
+            Change::Text => {
+                after.common = self.fields[0].read(cx).value().to_string();
+                after.desktop = self.fields[1].read(cx).value().to_string();
+            }
+            Change::Enabled => after.enabled = !before.enabled,
+            Change::Delegation => after.delegation = !before.delegation,
+            Change::Background => after.background = !before.background,
+            Change::Chart => after.chart = !before.chart,
+        }
         after.validate()?;
         let sections = publish(&after)?;
         Ok(Edit {

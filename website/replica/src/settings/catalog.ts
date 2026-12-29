@@ -134,7 +134,7 @@ export const voice: Page = {
 }
 
 export const prompts: Parent = {
-  id: 'inject', icon: FileText, label: '启用提示词注入', help: '保存后，从下一条普通消息起生效，不中断当前任务。', initial: true,
+  id: 'inject', icon: FileText, label: '启用提示词注入', help: '从下一条普通消息起生效，不中断当前任务。', initial: true,
   activeWhen: true, inactive: 'disable', children: [
     { id: 'commonPrompt', icon: FileText, label: '通用提示词', help: '桌面端与终端共用', initial: '', control: 'prompt' },
     { id: 'desktopPrompt', icon: FileText, label: '桌面端提示词', help: '仅桌面端', initial: '', control: 'prompt' },

@@ -398,7 +398,7 @@ impl Desktop {
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn open_update_menu(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         if self.active_menu() == Some(Menu::Settings)
-            && (self.prompts.saving || self.prompts.dirty(cx))
+            && (self.prompts.pending.is_some() || self.prompts.dirty(cx))
         {
             self.dismiss_menu(w, cx);
             return false;
@@ -588,7 +588,7 @@ impl Desktop {
         }
         if self.active_menu() == Some(Menu::Settings) {
             self.voice.clear_key(w, cx);
-            if self.prompts.saving {
+            if self.prompts.pending.is_some() {
                 return;
             }
             if self.prompts.dirty(cx) {

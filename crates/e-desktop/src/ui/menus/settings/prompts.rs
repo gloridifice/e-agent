@@ -1,15 +1,24 @@
 use super::*;
+use crate::prompts::Change;
 use e_native_ui::components::action::disabled_button;
 
+fn guidance_label(icon: Glyph, title: &'static str) -> Div {
+    row()
+        .min_w_0()
+        .gap(px(10.))
+        .child(glyph(icon, 16.))
+        .child(title)
+}
+
 impl Desktop {
-    fn save_prompts(&mut self, cx: &mut Cx) {
+    fn save_prompts(&mut self, change: Change, cx: &mut Cx) {
         if self.remote_workspace(self.current).is_some() {
             return;
         }
-        if self.prompts.saving || !self.prompts.dirty(cx) {
+        if self.prompts.pending.is_some() || (change == Change::Text && !self.prompts.dirty(cx)) {
             return;
         }
-        match self.prompts.edit(cx) {
+        match self.prompts.edit(change, cx) {
             Err(_) => {
                 self.prompts.error = Some(
                     tr(
@@ -21,15 +30,15 @@ impl Desktop {
             }
             Ok(edit) => {
                 self.prompts.error = None;
-                self.prompts.saving =
-                    self.dispatch(Command::SavePrompts(self.current, Box::new(edit)));
+                if self.dispatch(Command::SavePrompts(self.current, Box::new(edit))) {
+                    self.prompts.pending = Some(change);
+                }
             }
         }
     }
 
     pub(super) fn prompt_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let editor = &self.prompts;
-        let s = &editor.draft;
         let mut body = surface::list();
         if editor.discard {
             return body
@@ -62,161 +71,91 @@ impl Desktop {
         if let Some(error) = &editor.error {
             body = body.child(secondary_label(error.clone(), cx));
         }
-        if editor.saved.is_none() {
+        let Some(s) = &editor.saved else {
             return if editor.error.is_some() {
                 body
             } else {
                 body.child(description(tr("正在读取…", "Loading…"), cx))
             };
-        }
-        let disabled = !s.enabled || editor.saving;
+        };
         let can_save = self.demo
             || self
                 .chats
                 .get(&self.current)
                 .is_some_and(|c| c.remote.is_none() && c.session.controller && c.session.connected);
+        let busy = editor.pending.is_some() || !can_save;
         let (_, title) = Group::Prompts.heading();
         let master = Toggle::new("prompts-master", title, s.enabled)
             .outlined()
             .content(state_label(s.enabled, cx))
-            .disabled(editor.saving)
+            .disabled(busy)
             .on_toggle(
                 w,
                 cx,
                 click(cx, |s, w, cx| {
-                    s.prompts.draft.enabled = !s.prompts.draft.enabled;
+                    s.save_prompts(Change::Enabled, cx);
                     w.focus(&s.focus, cx);
                 }),
             );
         let help = tr(
-            "保存后，从下一条普通消息起生效，不中断当前任务。",
+            "从下一条普通消息起生效，不中断当前任务。",
             "Changes apply to the next ordinary message without interrupting running tasks.",
         );
         body = body.child(self.settings_view.parent(
             Group::Prompts,
             Some(help),
-            master.w(rems(5.5)),
+            master.w(rems(6.5)),
             false,
             cx,
         ));
         if self.settings_view.expanded(Group::Prompts) {
-            let mut fields = row()
-                .items_start()
+            let custom = card(cx)
+                .py(px(14.))
                 .gap(px(12.))
-                .when(narrow, |el| el.flex_col());
-            for (i, (label, scope, hint)) in [
+                .child(self.prompt_fields(s.enabled, narrow, cx))
+                .child(self.prompt_save_row(busy, w, cx));
+            let mut guidance = card(cx).gap(px(6.));
+            for (i, (icon, label, checked, change)) in [
                 (
-                    tr("通用提示词", "Common prompt"),
-                    tr("桌面端与终端共用", "Desktop and terminal"),
-                    tr(
-                        "例如：默认用中文回答，保留代码和命令原文。",
-                        "Example: Reply in Chinese. Keep code and commands unchanged.",
-                    ),
+                    Glyph::Layers,
+                    tr("子代理指导", "Subagents"),
+                    s.delegation,
+                    Change::Delegation,
                 ),
-                (
-                    tr("桌面端提示词", "Desktop prompt"),
-                    tr("仅桌面端", "Desktop only"),
-                    tr(
-                        "例如：修改界面后，附上关键页面的截图。",
-                        "Example: Include screenshots after UI changes.",
-                    ),
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let area = &editor.fields[i];
-                let bytes = area.read(cx).value().len();
-                let limit = e_runtime::delegation_guidance::MAX_SECTION_BYTES;
-                let counter = description(format!("{bytes} / {limit} {}", tr("字节", "bytes")), cx)
-                    .text_size(type_size(11.))
-                    .when(bytes > limit, |d| {
-                        d.text_color(rgb(theme::colors(cx).error))
-                    });
-                let mut field = field(
-                    row()
-                        .gap(px(6.))
-                        .flex_wrap()
-                        .justify_between()
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .flex_wrap()
-                                .child(label)
-                                .child(description(scope, cx).text_size(type_size(11.))),
-                        )
-                        .child(counter),
-                );
-                if disabled {
-                    field = field.opacity(0.55).child(
-                        e_native_ui::components::input::disabled_field(cx)
-                            .p(px(8.))
-                            .min_h(px(88.))
-                            .child(area.read(cx).value().to_string()),
-                    );
-                } else {
-                    let text = form_textarea(area, cx, |editor| {
-                        editor
-                            .aria_label(label)
-                            .context_menu(text_context(cx, area.clone()))
-                    })
-                    .relative()
-                    .min_h(px(88.))
-                    .when(bytes == 0, |frame| {
-                        frame.child(
-                            description(hint, cx)
-                                .absolute()
-                                .top(px(8.))
-                                .left(px(8.))
-                                .right(px(8.)),
-                        )
-                    });
-                    field = field.child(text);
-                }
-                fields = fields.child(
-                    div()
-                        .min_w_0()
-                        .when(!narrow, |d| d.flex_1())
-                        .when(narrow, |d| d.w_full())
-                        .child(field),
-                );
-            }
-            let mut guidance = card(cx)
-                .gap(px(6.))
-                .child(section(tr("自定义提示词", "Custom prompts"), cx))
-                .child(fields)
-                .child(section(tr("内置提示词", "Built-in guidance"), cx).mt(px(10.)));
-            for (i, (icon, label, checked)) in [
-                (Glyph::Layers, tr("子代理指导", "Subagents"), s.delegation),
                 (
                     Glyph::List,
                     tr("后台工具指导", "Background tools"),
                     s.background,
+                    Change::Background,
                 ),
-                (Glyph::ChartColumn, tr("图表指导", "Charts"), s.chart),
+                (
+                    Glyph::ChartColumn,
+                    tr("图表指导", "Charts"),
+                    s.chart,
+                    Change::Chart,
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 guidance = guidance.child(
-                    toggle(("prompts-option", i), icon, label, None, checked, cx)
-                        .disabled(disabled)
-                        .on_toggle(
-                            w,
-                            cx,
-                            click(cx, move |s, _, _| {
-                                let d = &mut s.prompts.draft;
-                                let value = match i {
-                                    0 => &mut d.delegation,
-                                    1 => &mut d.background,
-                                    _ => &mut d.chart,
-                                };
-                                *value = !*value;
-                            }),
-                        ),
+                    switch_row(
+                        ("prompts-option", i),
+                        label,
+                        guidance_label(icon, label),
+                        checked,
+                        cx,
+                    )
+                    .disabled(!s.enabled || busy)
+                    .on_toggle(
+                        w,
+                        cx,
+                        click(cx, move |s, _, cx| s.save_prompts(change, cx)),
+                    ),
                 );
             }
-            body = body.child(branch(guidance, cx));
+            guidance = guidance.child(self.prompt_templates(w, cx));
+            body = body.child(surface::branches([custom, guidance], cx));
         }
         if !can_save {
             body = body.child(description(
@@ -227,51 +166,137 @@ impl Desktop {
                 cx,
             ));
         }
-        let label = if editor.saving {
+        body
+    }
+
+    fn prompt_fields(&self, enabled: bool, narrow: bool, cx: &Cx) -> Div {
+        let mut fields = row()
+            .items_stretch()
+            .gap(px(16.))
+            .when(narrow, |el| el.flex_col());
+        let labels = [
+            (
+                tr("通用提示词", "Common prompt"),
+                tr("桌面端与终端共用", "Desktop and terminal"),
+                tr(
+                    "例如：用中文回答，保留代码原文。",
+                    "Example: Reply in Chinese. Keep code unchanged.",
+                ),
+            ),
+            (
+                tr("桌面端提示词", "Desktop prompt"),
+                tr("仅桌面端", "Desktop only"),
+                tr(
+                    "例如：修改界面后，附上截图。",
+                    "Example: Include screenshots after UI changes.",
+                ),
+            ),
+        ];
+        for (area, (label, scope, hint)) in self.prompts.fields.iter().zip(labels) {
+            let bytes = area.read(cx).value().len();
+            let limit = e_runtime::delegation_guidance::MAX_SECTION_BYTES;
+            let counter = description(format!("{bytes} / {limit} {}", tr("字节", "bytes")), cx)
+                .absolute()
+                .bottom(px(6.))
+                .right(px(10.))
+                .text_size(type_size(11.))
+                .when(bytes > limit, |d| {
+                    d.text_color(rgb(theme::colors(cx).error))
+                });
+            let input = if enabled {
+                form_textarea(area, cx, |editor| {
+                    editor
+                        .aria_label(label)
+                        .context_menu(text_context(cx, area.clone()))
+                })
+                .when(bytes == 0, |frame| {
+                    frame.child(
+                        description(hint, cx)
+                            .absolute()
+                            .top(px(8.))
+                            .left(px(8.))
+                            .right(px(8.)),
+                    )
+                })
+            } else {
+                e_native_ui::components::input::disabled_field(cx)
+                    .p(px(8.))
+                    .child(
+                        div()
+                            .line_clamp(7)
+                            .overflow_hidden()
+                            .child(area.read(cx).value().to_string()),
+                    )
+            };
+            let heading = row()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(label)
+                .child(description(scope, cx).text_size(type_size(11.)));
+            fields = fields.child(
+                field(heading)
+                    .gap(px(8.))
+                    .when(!enabled, |d| d.opacity(0.55))
+                    .when(narrow, |d| d.w_full())
+                    .when(!narrow, |d| d.flex_1())
+                    .child(
+                        input
+                            .relative()
+                            .flex_grow(1.)
+                            .min_h(type_size(104.))
+                            .pb(type_size(26.))
+                            .child(counter),
+                    ),
+            );
+        }
+        fields
+    }
+
+    fn prompt_save_row(&self, busy: bool, w: &mut Window, cx: &Cx) -> Div {
+        let editor = &self.prompts;
+        let saving = editor.pending == Some(Change::Text);
+        let label = if saving {
             tr("保存中…", "Saving…")
         } else {
             tr("保存", "Save")
         };
         let dirty = editor.dirty(cx);
-        let save = if can_save && !editor.saving && dirty {
-            button_with(w, cx, "prompts-save", Variant::Primary)
+        let save = if !busy && dirty {
+            button(w, cx, "prompts-save")
+                .min_w(px(64.))
+                .justify_center()
                 .child(label)
-                .on_click(click(cx, |s, _, cx| s.save_prompts(cx)))
+                .on_click(click(cx, |s, _, cx| s.save_prompts(Change::Text, cx)))
                 .into_any_element()
         } else {
-            disabled_button(cx, label).into_any_element()
+            disabled_button(cx, label).min_w(px(64.)).into_any_element()
         };
-        body = body.child(
-            row()
-                .ml(surface::BRANCH_INSET)
-                .justify_between()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(
-                    button(w, cx, "prompts-preview")
-                        .child(glyph(
-                            if editor.preview {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            14.,
-                        ))
-                        .child(if editor.preview {
-                            tr("收起原文", "Hide templates")
-                        } else {
-                            tr("查看内置原文", "View templates")
-                        })
-                        .on_click(click(cx, |s, _, _| s.prompts.preview = !s.prompts.preview)),
+        row()
+            .flex_wrap()
+            .gap(px(10.))
+            .child(save)
+            .when(dirty && !saving, |r| {
+                r.child(
+                    description(tr("有未保存的更改", "Unsaved changes"), cx)
+                        .text_size(type_size(12.)),
                 )
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .when(dirty && !editor.saving, |r| {
-                            r.child(description(tr("有未保存的更改", "Unsaved changes"), cx))
-                        })
-                        .child(save),
-                ),
+            })
+    }
+
+    fn prompt_templates(&self, w: &mut Window, cx: &Cx) -> Div {
+        let editor = &self.prompts;
+        let (icon, label) = if editor.preview {
+            (Glyph::ChevronDown, tr("收起原文", "Hide templates"))
+        } else {
+            (Glyph::ChevronRight, tr("查看内置原文", "View templates"))
+        };
+        let mut body = surface::list().child(
+            row().child(
+                ghost_button(w, cx, "prompts-preview")
+                    .ml(px(-8.))
+                    .child(guidance_label(icon, label))
+                    .on_click(click(cx, |s, _, _| s.prompts.preview = !s.prompts.preview)),
+            ),
         );
         if editor.preview {
             use e_runtime::delegation_guidance as g;

@@ -11,7 +11,7 @@ import { WorkspacePreview } from './Previews'
 import { actions, matches, voiceAction } from './bindings'
 import { Shortcuts, useShortcuts } from './Shortcuts'
 import { ModelLibrary } from './Voice'
-import { PromptActions, usePrompts } from './Prompts'
+import { usePrompts } from './Prompts'
 import { Setup } from './Setup'
 import { LayoutReset } from './WorkspaceControls'
 import { Updates, useUpdates } from './Updates'
@@ -178,12 +178,9 @@ function Preview() {
           }}>放弃修改</button>
         </div> : page === shortcuts && !term ? <Shortcuts editor={editor} /> : <section key={page.name + term}>
           {rows.map(row => {
-            if (row.id === 'inject' && 'initial' in row) return prompts.loaded ? <Fragment key={row.id}>
-              <fieldset className="prompt-editor" disabled={prompts.saving} aria-busy={prompts.saving}>
-                <PropertyRow row={row} values={values} change={change} searching={!!term} />
-              </fieldset>
-              <PromptActions draft={prompts} />
-            </Fragment> : <p key={row.id} role="status">正在读取…</p>
+            if (row.id === 'inject' && 'initial' in row) return prompts.loaded ? <fieldset key={row.id} className="prompt-editor" disabled={prompts.saving} aria-busy={prompts.saving}>
+              <PropertyRow row={row} values={values} change={change} searching={!!term} promptDraft={prompts} />
+            </fieldset> : <p key={row.id} role="status">正在读取…</p>
             if (row.id === 'updates' && 'children' in row) return <Updates key={row.id} fields={row.children} update={update}
               guardRestart={prompts.dirty || prompts.saving ? close : undefined} />
             if (row.id === 'layoutReset') return <LayoutReset key={row.id} reset={() => layoutReset.current?.()} />
