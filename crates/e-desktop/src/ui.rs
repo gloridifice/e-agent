@@ -1578,14 +1578,7 @@ impl Desktop {
                     .text_color(rgb(colors.accent));
             }
             if k == 0 {
-                tab = tab.px(px(10.)).child(
-                    div()
-                        .text_color(rgb(colors.accent))
-                        .text_size(px(25.))
-                        .font_family("Georgia")
-                        .italic()
-                        .child("e"),
-                );
+                tab = tab.px(px(8.)).child(images::brand_mark(18., w, cx));
             } else {
                 let (close, t) = interactive(("close-tab", k), w, cx);
                 let mark = if let Some(profile) = self.bot_profile(k) {
