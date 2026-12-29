@@ -1,5 +1,5 @@
 use super::{Feedback, Sender};
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, io::Write};
 use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::TypedEventHandler,
@@ -19,10 +19,30 @@ pub(super) struct Adapter {
     active: HashMap<u64, ToastNotification>,
 }
 
+fn register_icon(key: &RegKey) -> anyhow::Result<()> {
+    const ICON: &[u8] = include_bytes!("../../../assets/e.ico");
+
+    // The shell needs a standalone icon at a stable path shared by all installations.
+    let base = directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("No local cache"))?;
+    let dir = base.cache_dir().join(APP_ID);
+    let path = dir.join("e.ico");
+    if fs::read(&path).as_deref().ok() != Some(ICON) {
+        fs::create_dir_all(&dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(ICON)?;
+        file.persist(&path)?;
+    }
+    key.set_value("IconUri", &path.as_os_str())?;
+    key.set_value("IconBackgroundColor", &"0")?;
+    Ok(())
+}
+
 fn register() -> anyhow::Result<ToastNotifier> {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = root.create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
     key.set_value("DisplayName", &"e Desktop")?;
+    // An unavailable icon cache must not block notification delivery.
+    let _ = register_icon(&key);
     Ok(ToastNotificationManager::CreateToastNotifierWithId(
         &HSTRING::from(APP_ID),
     )?)
