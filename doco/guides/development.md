@@ -185,6 +185,22 @@ Live sends use the same [native launch permissions](../specs/runtime-and-adapter
 
 For local conversations, the composer’s `+` picker, file drops and clipboard imports create [indexed local references](../specs/interaction-and-sessions.md#desktop-attachments), not file uploads. The Help menu lists desktop gestures. Use File to add a project or refresh the conversation list, and View to restore the default workspace. Run `cargo test --locked -p e-desktop` for layout, Preview and isolated service checks.
 
+### GPUI DevTools
+
+To inspect the mock desktop, run either command from the repository root:
+
+```powershell
+# Stock GPUI inspector
+cargo run --locked -p e-desktop --features devtools -- --mock
+
+# Skip passive overlays when picking elements
+python tools/prototypes/gpui-picker.py
+```
+
+Both commands open DevTools automatically. Press `Ctrl+Alt+I` (`Cmd+Option+I` on macOS) to toggle the panel. Hover over an element to highlight it, then click to lock the selection and inspect its source and box model. Click the picker icon to select again. While picking, scroll up to reach elements behind an overlay.
+
+The [picker script](../../tools/prototypes/gpui-picker.py) patches a copy of `gpui-pre` in `target/gpui-pre` so transparent, noninteractive overlays such as the notification layer no longer intercept selection. The Cargo override applies only to that run and leaves the registry cache untouched. Standard Release and Preview packages neither enable `devtools` nor apply the patch.
+
 ### LAN workspaces
 
 Use matching live Debug or Preview Desktop and `e-server` builds on two devices running Windows or Apple Silicon macOS. The Debug and Preview packager variants include LAN; for a raw Cargo build, add `--features e-agent/lan` when building the service. Stable does not provide LAN workspaces. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
