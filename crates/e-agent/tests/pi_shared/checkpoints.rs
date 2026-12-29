@@ -3,7 +3,7 @@ use e_runtime::shared_session::Route;
 
 const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
 const REPLY: &str = "Fixture answer 雪";
-const PRIVATE_COMMAND: &str = "printf ignored # token PRIVATE_TAIL_OPERAND";
+const PRIVATE_COMMAND: &str = "printf ignored # token=PRIVATE_TAIL_OPERAND";
 const PRIVATE_OUTPUT: &str = "PRIVATE_TAIL_OUTPUT\nsecond line";
 const CODEX_TURN: &str = "Verify the previous agent's checkpoint";
 const CODEX_REPLY: &str = "Codex checkpoint receipt";
@@ -971,7 +971,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                             );
                         }
                         emit(
-                            json!({"type":"tool_execution_start","toolCallId":"early-edit","toolName":"edit","args":{"path":"token-PRIVATE_TAIL_PATH","oldText":"old","newText":"PRIVATE_TAIL_PATCH"}}),
+                            json!({"type":"tool_execution_start","toolCallId":"early-edit","toolName":"edit","args":{"path":"PRIVATE_TAIL_PATH/.env","oldText":"old","newText":"PRIVATE_TAIL_PATCH"}}),
                         );
                         emit(
                             json!({"type":"tool_execution_end","toolCallId":"early-edit","toolName":"edit","isError":false,"result":{"content":[{"type":"text","text":PRIVATE_OUTPUT}],"details":{"diff":"+PRIVATE_TAIL_PATCH"}}}),
