@@ -35,7 +35,7 @@ impl Desktop {
         {
             body = body.child(surface::control(sharing::identity(me, w, cx), cx));
         }
-        if host.pending.is_empty() && data.outgoing.is_empty() && !visitors {
+        if data.outgoing.is_empty() && !visitors {
             return body.child(
                 surface::card(cx)
                     .min_h(px(210.))
@@ -66,56 +66,6 @@ impl Desktop {
                         cx,
                         |s, w, cx| s.device_page(Page::Connect, w, cx),
                     )),
-            );
-        }
-        for consent in &host.pending {
-            let id = consent.request;
-            let warning = tr(
-                "只允许你认识且刚刚提供过密码的访客。允许后，访客可以阅读共享历史，并通过 Agent 在本机执行命令。共享项目不是沙箱。",
-                "Only allow the visitor you shared the secret with. They can read shared history and run commands through agents on this computer. Projects are not sandboxes.",
-            );
-            body = body.child(
-                surface::card(cx)
-                    .py(px(14.))
-                    .child(surface::leading(
-                        glyph(Glyph::MonitorSmartphone, 16.),
-                        tr("连接请求", "Connection request"),
-                    ))
-                    .child(form::setting_row(inline_details(
-                        &consent.peer.name,
-                        persistence(consent.remember),
-                        cx,
-                    )))
-                    .child(form::description(warning, cx))
-                    .child(
-                        controls()
-                            .child(command(
-                                format!("deny-{id}"),
-                                tr("拒绝", "Deny"),
-                                Variant::Default,
-                                w,
-                                cx,
-                                move || {
-                                    Device::Host(Host::Decide {
-                                        request: id,
-                                        allow: false,
-                                    })
-                                },
-                            ))
-                            .child(command(
-                                format!("allow-{id}"),
-                                tr("允许访问", "Allow access"),
-                                Variant::Danger,
-                                w,
-                                cx,
-                                move || {
-                                    Device::Host(Host::Decide {
-                                        request: id,
-                                        allow: true,
-                                    })
-                                },
-                            )),
-                    ),
             );
         }
         if !data.outgoing.is_empty() {
@@ -155,16 +105,12 @@ impl Desktop {
     #[cfg(any(debug_assertions, feature = "device-entry"))]
     pub(in crate::ui) fn device_globe(&self, w: &mut Window, cx: &Cx) -> Div {
         let count = self.devices.count();
-        let pending = !self.devices.data.host.pending.is_empty();
         let label = tr("连接与管理设备", "Connect and manage devices");
         row()
             .flex_none()
             .child(
                 sidebar_tool(w, cx, "device-globe", Glyph::Globe, label)
                     .tab_index(0)
-                    .when(pending, |b| {
-                        b.text_color(rgb(crate::theme::colors(cx).accent))
-                    })
                     .on_click(click(cx, Self::open_devices)),
             )
             .when(count != 0, |r| {
@@ -177,20 +123,6 @@ impl Desktop {
                         .on_click(click(cx, Self::open_devices)),
                 )
             })
-    }
-
-    pub(in crate::ui) fn device_alert(&self, w: &mut Window, cx: &Cx) -> Stateful<Div> {
-        action(
-            "device-alert",
-            tr("查看连接请求", "Review connection request"),
-            Variant::Primary,
-            w,
-            cx,
-            Self::open_devices,
-        )
-        .absolute()
-        .right(px(20.))
-        .top(px(44.))
     }
 
     pub(crate) fn online(&self, p: &ProjectView) -> bool {

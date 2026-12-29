@@ -18,6 +18,20 @@ pub struct Consent {
     pub remember: bool,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockedPeer {
+    pub peer: Peer,
+    pub blocked_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BlockTarget {
+    Request(u64),
+    Visitor(String),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChallengeStatus {
@@ -33,6 +47,7 @@ pub struct HostStatus {
     pub pending: Vec<Consent>,
     pub incoming: Vec<Peer>,
     pub trusted: Vec<Peer>,
+    pub blocked: Vec<BlockedPeer>,
     pub projects: Vec<(Workspace, bool)>,
     pub challenge: Option<ChallengeStatus>,
 }
@@ -59,6 +74,12 @@ pub enum HostCommand {
         fingerprint: String,
     },
     Revoke {
+        fingerprint: String,
+    },
+    Block {
+        target: BlockTarget,
+    },
+    Unblock {
         fingerprint: String,
     },
     Register {
@@ -88,5 +109,6 @@ pub enum HostEvent {
     IssueFailed {
         request: u64,
     },
+    BlocklistFailed,
     Failed,
 }

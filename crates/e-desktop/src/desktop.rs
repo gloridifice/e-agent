@@ -2271,6 +2271,7 @@ impl Desktop {
             }
             Devices(state) => {
                 self.update_devices(*state, cx);
+                self.sync_visitor_review(w, cx);
                 let online = self
                     .devices
                     .data
@@ -2351,7 +2352,7 @@ impl Desktop {
                 generation,
                 code,
             } => self.pairing_issued(request, generation, code),
-            PairingIssueFailed(request) => self.pairing_issue_failed(request),
+            PairingIssueFailed(request) => self.pairing_issue_failed(request, cx),
             PairingUnavailable(request) => self.pairing_unavailable(request),
             BotIndex(index) => self.bot_ui.index = std::rc::Rc::new(index),
             Bots(request, result) => self.receive_bots(request, result, w, cx),

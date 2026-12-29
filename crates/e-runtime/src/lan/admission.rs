@@ -9,7 +9,7 @@ use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 use zeroize::Zeroizing;
 
 #[cfg(feature = "local")]
-use crate::remote::{ChallengeStatus, Consent};
+use crate::remote::{BlockTarget, BlockedPeer, ChallengeStatus, Consent};
 #[cfg(feature = "local")]
 use anyhow::Context;
 #[cfg(feature = "local")]
@@ -38,7 +38,7 @@ pub use wire::{join, pair};
 
 #[cfg(feature = "local")]
 const RECOVERY: Duration = Duration::from_secs(30);
-const CONSENT: Duration = Duration::from_secs(60);
+pub const CONSENT: Duration = Duration::from_secs(60);
 const IO: Duration = Duration::from_secs(10);
 #[cfg(feature = "local")]
 const INVITATION: Duration = Duration::from_secs(300);
@@ -54,6 +54,7 @@ const MAX_TRUST: usize = 128;
 pub struct Status {
     pub pending: Vec<Consent>,
     pub trusted: Vec<Peer>,
+    pub blocked: Vec<BlockedPeer>,
     pub incoming: Vec<Peer>,
     pub challenge: Option<ChallengeStatus>,
 }
@@ -91,7 +92,7 @@ struct State {
     generation: u64,
     challenge: Option<Challenge>,
     attempts: BTreeMap<u64, Attempt>,
-    trusted: BTreeMap<String, Peer>,
+    access: trust::Access,
     links: BTreeMap<String, Link>,
 }
 
@@ -183,10 +184,10 @@ use super::discovery::valid_name;
 impl Gate {
     /// One gate per private, owner-only state directory.
     pub async fn open(private_root: PathBuf) -> Result<Self> {
-        let (trust, trusted) = trust::Store::open(private_root).await?;
+        let (trust, access) = trust::Store::open(private_root).await?;
         Ok(Self(Arc::new(Inner {
             state: Mutex::new(State {
-                trusted,
+                access,
                 ..State::default()
             }),
             trust,
@@ -300,7 +301,8 @@ impl Gate {
                 .filter(|a| a.approve.is_some())
                 .map(|a| a.consent.clone())
                 .collect(),
-            trusted: state.trusted.values().cloned().collect(),
+            trusted: state.access.trusted.values().cloned().collect(),
+            blocked: state.access.blocked.values().cloned().collect(),
             incoming: state.links.values().map(|link| link.peer.clone()).collect(),
             challenge: state
                 .challenge

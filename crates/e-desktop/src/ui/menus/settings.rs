@@ -8,7 +8,7 @@ use e_native_ui::components::{
     },
     input::{form_textarea, input, search_field},
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
-    settings::{self as surface, SettingsPage, branch, card, control, property},
+    settings::{self as surface, SettingsPage, branch, caption, card, control, property},
 };
 use yummy_gpui::kit::component::input::{InputEvent, InputState};
 mod appearance;
@@ -122,16 +122,6 @@ impl SettingsView {
         stacked: bool,
         cx: &Cx,
     ) -> Stateful<Div> {
-        let (icon, title) = group.heading();
-        let open = self.expanded(group);
-        let c = theme::colors(cx);
-        let color = rgb(if open { c.accent } else { c.text_secondary });
-        let copy = caption(
-            glyph(icon, surface::ICON_SIZE).when(open, |g| g.text_color(color)),
-            title,
-            help,
-            cx,
-        );
         let editor = div()
             .id(("settings-parent-control", group as usize))
             .min_w_0()
@@ -141,55 +131,22 @@ impl SettingsView {
                     .on_click(|_, _, cx| cx.stop_propagation())
             })
             .child(editor);
-        card(cx)
-            .id(("settings-group", group as usize))
-            .aria_label(title)
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(c.hover)))
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(surface::property_row(copy, editor, stacked).flex_1())
-                    .child(
-                        glyph(
-                            if open {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            14.,
-                        )
-                        .text_color(color),
-                    ),
-            )
-            .on_click(click(cx, move |s, w, cx| {
-                w.focus(&s.focus, cx);
-                if !s.settings_view.collapsed.remove(&group) {
-                    s.settings_view.collapsed.insert(group);
-                }
-            }))
+        surface::parent(
+            ("settings-group", group as usize),
+            group.heading(),
+            help,
+            editor,
+            self.expanded(group),
+            stacked,
+            cx,
+        )
+        .on_click(click(cx, move |s, w, cx| {
+            w.focus(&s.focus, cx);
+            if !s.settings_view.collapsed.remove(&group) {
+                s.settings_view.collapsed.insert(group);
+            }
+        }))
     }
-}
-
-fn caption(
-    icon: impl IntoElement,
-    title: &'static str,
-    help: Option<impl Into<SharedString>>,
-    cx: &App,
-) -> Div {
-    surface::leading(
-        icon,
-        column()
-            .gap(px(2.5))
-            .child(title)
-            .when_some(help, |d, text| {
-                d.min_h(px(47.)).justify_center().child(
-                    description(text, cx)
-                        .text_size(type_size(12.))
-                        .line_height(relative(1.45)),
-                )
-            }),
-    )
 }
 
 fn label(icon: Glyph, title: &'static str) -> Div {
@@ -198,18 +155,6 @@ fn label(icon: Glyph, title: &'static str) -> Div {
 
 fn explained(icon: Glyph, title: &'static str, help: &'static str, cx: &App) -> Div {
     caption(glyph(icon, surface::ICON_SIZE), title, Some(help), cx)
-}
-
-fn state_label(checked: bool, cx: &App) -> Div {
-    secondary_label(
-        if checked {
-            tr("开", "On")
-        } else {
-            tr("关", "Off")
-        },
-        cx,
-    )
-    .flex_none()
 }
 
 fn toggle(
@@ -222,23 +167,6 @@ fn toggle(
 ) -> Toggle {
     let copy = caption(glyph(icon, surface::ICON_SIZE), title, help, cx);
     switch_row(id, title, copy, checked, cx)
-}
-
-fn switch_row(
-    id: impl Into<ElementId>,
-    title: &'static str,
-    copy: Div,
-    checked: bool,
-    cx: &App,
-) -> Toggle {
-    Toggle::new(id, title, checked).outlined().content(
-        row()
-            .min_w_0()
-            .min_h(px(32.))
-            .gap(px(12.))
-            .child(copy.flex_1())
-            .child(state_label(checked, cx)),
-    )
 }
 
 impl Desktop {

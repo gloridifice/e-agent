@@ -310,7 +310,7 @@ impl Gate {
             Request::Continue { mut resume } => {
                 timeout(IO, rx.read_to_end(0)).await??;
                 let mut state = self.state();
-                let remembered = state.trusted.contains_key(&peer.fingerprint);
+                let remembered = state.access.trusted.contains_key(&peer.fingerprint);
                 let link = state
                     .links
                     .get_mut(&peer.fingerprint)
@@ -404,6 +404,10 @@ impl Gate {
             );
             ensure!(&host != pin, "cannot pair with self");
             ensure!(
+                !state.access.blocked.contains_key(pin),
+                "device unavailable"
+            );
+            ensure!(
                 state.links.len() < MAX_LINKS && !state.links.contains_key(pin),
                 "device busy"
             );
@@ -461,6 +465,7 @@ impl Gate {
         ensure!(connection.close_reason().is_none(), "visitor closed");
         ensure!(
             state.links.len() < MAX_LINKS
+                && !state.access.blocked.contains_key(&consent.peer.fingerprint)
                 && !state.links.contains_key(&consent.peer.fingerprint)
                 && !state.attempts.contains_key(&consent.request),
             "device busy"
@@ -495,15 +500,16 @@ impl Gate {
         };
         let prepared = if remember {
             let pins = {
-                let state = self.state();
+                let mut access = self.state().access.clone();
                 ensure!(
-                    state.trusted.len() < MAX_TRUST
-                        || state.trusted.contains_key(&peer.fingerprint),
+                    access.trusted.len() < MAX_TRUST
+                        || access.trusted.contains_key(&peer.fingerprint),
                     "trust store full"
                 );
-                let mut pins = state.trusted.clone();
-                pins.insert(peer.fingerprint.clone(), peer.clone());
-                pins
+                access
+                    .trusted
+                    .insert(peer.fingerprint.clone(), peer.clone());
+                access
             };
             Some(store.prepare(pins).await?)
         } else {
@@ -516,6 +522,10 @@ impl Gate {
             "request closed"
         );
         let pin = peer.fingerprint.clone();
+        ensure!(
+            !state.access.blocked.contains_key(&pin),
+            "device unavailable"
+        );
         ensure!(
             state.links.len() < MAX_LINKS && !state.links.contains_key(&pin),
             "device busy"
@@ -532,12 +542,13 @@ impl Gate {
             if let Some(file) = prepared {
                 // Serialize and fsync outside the lock; publish only after revalidating consent.
                 store.commit(file)?;
-                state.trusted.insert(pin.clone(), peer.clone());
+                state.access.trusted.insert(pin.clone(), peer.clone());
             }
             (peer, remember)
         } else {
             (
                 state
+                    .access
                     .trusted
                     .get(&pin)
                     .context("device is not remembered")?

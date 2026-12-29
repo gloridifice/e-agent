@@ -1,10 +1,10 @@
 //! Stateless settings layout. The host owns search, disclosure state and actions.
 use super::{
     column,
-    form::{dialog, dialog_stroke},
-    row,
+    form::{description, dialog, dialog_stroke},
+    glyph, row,
 };
-use crate::{theme, typography::text};
+use crate::{Glyph, theme, typography::text};
 use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy)]
@@ -135,6 +135,68 @@ pub fn leading(icon: impl IntoElement, copy: impl IntoElement) -> Div {
                 .child(icon),
         )
         .child(div().min_w_0().flex_1().child(copy))
+}
+
+pub fn caption(
+    icon: impl IntoElement,
+    title: &'static str,
+    help: Option<impl Into<SharedString>>,
+    cx: &App,
+) -> Div {
+    leading(
+        icon,
+        column()
+            .gap(px(2.5))
+            .child(title)
+            .when_some(help, |d, help| {
+                d.min_h(px(47.)).justify_center().child(
+                    description(help, cx)
+                        .text_size(text(12.))
+                        .line_height(relative(1.45)),
+                )
+            }),
+    )
+}
+
+pub fn parent(
+    id: impl Into<ElementId>,
+    (icon, title): (Glyph, &'static str),
+    help: Option<&'static str>,
+    editor: impl IntoElement,
+    open: bool,
+    stacked: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    let color = rgb(if open { c.accent } else { c.text_secondary });
+    let copy = caption(
+        glyph(icon, ICON_SIZE).when(open, |g| g.text_color(color)),
+        title,
+        help,
+        cx,
+    );
+    card(cx)
+        .id(id)
+        .aria_label(title)
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(c.hover)))
+        .focus_visible(|s| s.bg(rgb(c.hover)))
+        .child(
+            row()
+                .gap(px(12.))
+                .child(property_row(copy, editor, stacked).flex_1())
+                .child(
+                    glyph(
+                        if open {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        },
+                        14.,
+                    )
+                    .text_color(color),
+                ),
+        )
 }
 
 pub fn control(control: impl IntoElement, cx: &App) -> Div {

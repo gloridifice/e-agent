@@ -5,7 +5,7 @@ use e_client::{
 };
 use e_runtime::{
     host_catalog::{Workspace, WorkspaceId},
-    remote::{ChallengeStatus, HostCommand, HostStatus, Peer},
+    remote::{BlockTarget, BlockedPeer, ChallengeStatus, HostCommand, HostStatus, Peer},
 };
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -223,6 +223,32 @@ impl Demo {
                     }
                     host.incoming.push(consent.peer);
                 }
+            }
+            DeviceCommand::Host(HostCommand::Block { target }) => {
+                let peer = match target {
+                    BlockTarget::Request(request) => host
+                        .pending
+                        .iter()
+                        .find(|c| c.request == request)
+                        .map(|c| &c.peer),
+                    BlockTarget::Visitor(pin) => host
+                        .incoming
+                        .iter()
+                        .chain(&host.trusted)
+                        .find(|p| p.fingerprint == pin),
+                };
+                let Some(peer) = peer.cloned() else { return };
+                host.pending
+                    .retain(|c| c.peer.fingerprint != peer.fingerprint);
+                host.incoming.retain(|p| p.fingerprint != peer.fingerprint);
+                host.trusted.retain(|p| p.fingerprint != peer.fingerprint);
+                host.blocked.push(BlockedPeer {
+                    peer,
+                    blocked_at_ms: chrono::Utc::now().timestamp_millis() as u64,
+                });
+            }
+            DeviceCommand::Host(HostCommand::Unblock { fingerprint }) => {
+                host.blocked.retain(|b| b.peer.fingerprint != fingerprint);
             }
             DeviceCommand::Host(HostCommand::Disconnect { fingerprint }) => {
                 host.incoming.retain(|v| v.fingerprint != fingerprint);

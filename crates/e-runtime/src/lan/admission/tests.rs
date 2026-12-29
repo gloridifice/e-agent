@@ -354,6 +354,72 @@ async fn only_one_concurrent_pair_can_request_consent_and_denial_burns_it() -> R
 }
 
 #[tokio::test]
+async fn blocked_request_survives_restart_without_consuming_another_invitation() -> Result<()> {
+    let mut host = Host::start().await?;
+    let visitor = device()?;
+    let code = host.gate.issue(None).await?.1.unwrap();
+    let (attempt, denied) = tokio::join!(host.connect(&visitor, Some(code), true, None), async {
+        let request = host.pending().await?.request;
+        host.gate.block(BlockTarget::Request(request)).await?;
+        assert!(host.gate.decide(request, true).await.is_err());
+        Ok::<_, anyhow::Error>(())
+    });
+    denied?;
+    assert!(attempt.is_err());
+    host.restart().await?;
+    let blocked = host.gate.status().await.blocked;
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].peer.fingerprint, visitor.fingerprint());
+    let code = host.gate.issue(None).await?.1.unwrap();
+    for _ in 0..GUESSES {
+        assert!(host
+            .connect(&visitor, Some(code.clone()), false, None)
+            .await
+            .is_err());
+    }
+    let other = device()?;
+    let (joined, allowed) = tokio::join!(host.connect(&other, Some(code), true, None), async {
+        host.gate.decide(host.pending().await?.request, true).await
+    });
+    allowed?;
+    joined?;
+    host.restart().await?;
+    assert_eq!(
+        host.gate.status().await.blocked[0].peer.fingerprint,
+        visitor.fingerprint()
+    );
+    host.gate.unblock(visitor.fingerprint().into()).await?;
+    host.restart().await?;
+    assert!(host.gate.status().await.blocked.is_empty());
+    assert!(host.connect(&visitor, None, false, None).await.is_err());
+    host.pair(&visitor, false).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_block_write_still_denies_the_request_without_publishing_a_block() -> Result<()> {
+    let host = Host::start().await?;
+    let visitor = device()?;
+    let code = host.gate.issue(None).await?.1.unwrap();
+    std::fs::create_dir(host._root.path().join("lan-trust-v1.json"))?;
+    let (attempt, denied) = tokio::join!(host.connect(&visitor, Some(code), true, None), async {
+        let request = host.pending().await?.request;
+        assert!(host
+            .gate
+            .block(BlockTarget::Request(request))
+            .await
+            .is_err());
+        assert!(host.gate.decide(request, true).await.is_err());
+        Ok::<_, anyhow::Error>(())
+    });
+    denied?;
+    assert!(attempt.is_err());
+    let status = host.gate.status().await;
+    assert!(status.pending.is_empty() && status.blocked.is_empty() && status.trusted.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn expiry_and_reissue_retire_old_pairing_without_authority() -> Result<()> {
     let host = Host::start().await?;
     let visitor = device()?;
@@ -429,6 +495,11 @@ async fn canceled_or_timed_out_consent_cannot_remember_a_device() -> Result<()> 
                 tokio::time::resume();
                 assert!(timeout(IO, joining).await?.is_err());
             }
+            assert!(host
+                .gate
+                .block(BlockTarget::Request(request))
+                .await
+                .is_err());
             Ok::<_, anyhow::Error>(())
         });
         checked?;

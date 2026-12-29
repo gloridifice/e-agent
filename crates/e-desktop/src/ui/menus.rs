@@ -240,7 +240,8 @@ impl Desktop {
         let anchor = Rc::new(Cell::new(Point::default()));
         let measured = anchor.clone();
         let switch = cx.listener(move |s, point: &Point<Pixels>, _, cx| {
-            if s.active_menu().is_some_and(|m| m.title_bar() && m != menu) {
+            if !s.devices.reviewing() && s.active_menu().is_some_and(|m| m.title_bar() && m != menu)
+            {
                 // Keep the original open time so switching doesn't restart the fade.
                 s.menu = Some((menu, *point));
                 s.menu_index = 0;

@@ -103,6 +103,9 @@ impl Desktop {
     }
 
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
+        if self.devices.reviewing() {
+            return self.visitor_review_key(event, w, cx);
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.composing(w, cx) {
             return;

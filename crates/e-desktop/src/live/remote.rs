@@ -55,6 +55,18 @@ pub(super) async fn publish(
             ))
             .await?
         }
+        fleet::Event::BlocklistFailed => {
+            out.send(Event::failure(
+                NoticeSource::Service,
+                Kind::Device,
+                None,
+                tr(
+                    "黑名单更新失败。请检查设备状态、黑名单容量和本机存储权限。",
+                    "Could not update the blocklist. Check device status, list capacity and local storage permissions.",
+                ),
+            ))
+            .await?
+        }
         fleet::Event::HostFailed => {
             out.send(Event::failure(
                 NoticeSource::Service,

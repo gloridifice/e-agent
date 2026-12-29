@@ -9,15 +9,19 @@ use e_native_ui::components::{
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
     settings as surface, tooltip,
 };
-use e_runtime::{lan::discovery, remote::HostCommand as Host};
+use e_runtime::{
+    lan::discovery,
+    remote::{BlockTarget, HostCommand as Host},
+};
 use std::{
     net::SocketAddrV4,
     time::{SystemTime, UNIX_EPOCH},
 };
-use yummy_gpui::kit::component::input::InputState;
+use yummy_gpui::kit::component::input::{InputEvent, InputState};
 
 mod cards;
 mod connected;
+mod consent;
 mod listen;
 mod pairing;
 mod sharing;
@@ -27,16 +31,18 @@ enum Page {
     Connect,
     Share,
     Manage,
+    Blocked,
 }
 
 impl Page {
-    const ALL: [Self; 3] = [Self::Connect, Self::Share, Self::Manage];
+    const ALL: [Self; 4] = [Self::Connect, Self::Share, Self::Manage, Self::Blocked];
 
     fn item(self) -> (Glyph, &'static str) {
         match self {
             Self::Connect => (Glyph::Globe, tr("连接设备", "Connect")),
             Self::Share => (Glyph::MonitorUp, tr("共享本机", "Share this PC")),
             Self::Manage => (Glyph::MonitorSmartphone, tr("设备管理", "Devices")),
+            Self::Blocked => (Glyph::Ban, tr("黑名单", "Blocklist")),
         }
     }
 }
@@ -46,13 +52,18 @@ pub(crate) struct DeviceState {
     pub(crate) data: Devices,
     pub(crate) sharing: Option<crate::settings::LanSharing>,
     panel: Option<Panel>,
+    review: Option<consent::Review>,
     serial: u64,
     deadline: Option<(u64, Instant)>,
 }
 
 impl DeviceState {
     pub(crate) fn open(&self) -> bool {
-        self.panel.is_some()
+        self.panel.is_some() || self.reviewing()
+    }
+
+    pub(super) fn reviewing(&self) -> bool {
+        self.review.is_some()
     }
 
     fn request(&mut self) -> u64 {
@@ -84,6 +95,7 @@ struct Panel {
     page: Page,
     entering: bool,
     fingerprints: bool,
+    share_collapsed: bool,
     collapsed: std::collections::HashSet<ServerId>,
     scroll: ScrollHandle,
     name: Entity<InputState>,
@@ -97,7 +109,34 @@ struct Panel {
     pair_request: Option<u64>,
     password: Entity<InputState>,
     remember: bool,
-    error: Option<&'static str>,
+    error: Option<FieldError>,
+}
+
+struct FieldError {
+    field: EntityId,
+    message: &'static str,
+    _until_edit: Subscription,
+}
+
+impl FieldError {
+    fn new(input: &Entity<InputState>, message: &'static str, cx: &mut Cx) -> Self {
+        let until_edit = cx.subscribe(input, |s, field, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(p) = &mut s.devices.panel
+                && p.error
+                    .as_ref()
+                    .is_some_and(|e| e.field == field.entity_id())
+            {
+                p.error = None;
+                cx.notify();
+            }
+        });
+        Self {
+            field: input.entity_id(),
+            message,
+            _until_edit: until_edit,
+        }
+    }
 }
 
 fn secret(w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
@@ -105,6 +144,17 @@ fn secret(w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
 }
 
 impl Panel {
+    fn feedback(&self, input: &Entity<InputState>, cx: &App) -> Option<Div> {
+        self.error
+            .as_ref()
+            .filter(|e| e.field == input.entity_id())
+            .map(|e| {
+                form::description(e.message, cx)
+                    .max_w_full()
+                    .text_color(rgb(crate::theme::colors(cx).error))
+            })
+    }
+
     fn reset_target(&mut self, w: &mut Window, cx: &mut Cx) {
         self.target = None;
         self.password = secret(w, cx);
@@ -232,6 +282,9 @@ impl Desktop {
     }
 
     pub(crate) fn finish_failed_device_operation(&mut self) {
+        if let Some(review) = &mut self.devices.review {
+            review.sending = false;
+        }
         if let Some(panel) = &mut self.devices.panel {
             panel.issuing = None;
         }
@@ -272,11 +325,7 @@ impl Desktop {
         self.devices.panel = Some(Panel {
             focus,
             opened: Instant::now(),
-            page: if !d.host.pending.is_empty()
-                || self.devices.count() > 0
-                || !d.projects.is_empty()
-                || !d.outgoing.is_empty()
-            {
+            page: if self.devices.count() > 0 || !d.projects.is_empty() || !d.outgoing.is_empty() {
                 Page::Manage
             } else if d.host.listening.is_some() {
                 Page::Share
@@ -285,6 +334,7 @@ impl Desktop {
             },
             entering: false,
             fingerprints: false,
+            share_collapsed: false,
             collapsed: Default::default(),
             scroll: ScrollHandle::new(),
             name: cx.new(|cx| {
@@ -399,10 +449,8 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn device_panel(&self, w: &mut Window, cx: &Cx) -> Div {
-        let p = self.devices.panel.as_ref().unwrap();
-        let colors = crate::theme::colors(cx);
-        let pending = self.devices.data.host.pending.len();
+    pub(super) fn device_panel(&self, w: &mut Window, cx: &Cx) -> Option<Div> {
+        let p = self.devices.panel.as_ref()?;
         let (width, height, rail, compact) = self.sidebar_dialog_size(w);
         let hint_height = self.key_hint_height(w);
         let t = e_native_ui::components::motion::entrance(Some(p.opened), 150., w, cx);
@@ -476,17 +524,7 @@ impl Desktop {
                             })),
                     )
                 },
-            )
-            .when(pending > 0 && p.page != Page::Manage, |r| {
-                r.child(action(
-                    "device-pending",
-                    tr("查看请求", "Requests"),
-                    Variant::Primary,
-                    w,
-                    cx,
-                    |s, w, cx| s.device_page(Page::Manage, w, cx),
-                ))
-            });
+            );
         let close = ghost_button(w, cx, "devices-close")
             .tab_index(0)
             .child(glyph(Glyph::Close, 14.))
@@ -510,44 +548,44 @@ impl Desktop {
         }
         body = match p.page {
             Page::Connect => self.pairing_panel(body, p, w, cx),
-            Page::Share => self.sharing_panel(body, p, w, cx),
-            Page::Manage => self.connected_panel(body.gap(px(12.)), p, w, cx),
+            Page::Share => self.sharing_panel(body, p, layout.body_width, w, cx),
+            Page::Manage => self.connected_panel(body, p, w, cx),
+            Page::Blocked => self.blocked_panel(body, p, w, cx),
         };
-        let mut panel = column()
+        let panel = column()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .gap(px(12.))
             .text_size(type_size(15.))
             .child(header);
-        if let Some(msg) = p.error {
-            panel = panel.child(div().w_full().text_color(rgb(colors.error)).child(msg));
-        }
-        row()
-            .absolute()
-            .inset_0()
-            .pb(hint_height)
-            .justify_center()
-            .child(
-                dialog_backdrop(t, hint_height, w, cx)
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.close_devices(w, cx);
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(
-                layout
-                    .surface(t, nav, panel.child(body), cx)
-                    .id("devices")
-                    .track_focus(&p.focus)
-                    .tab_group()
-                    .tab_stop(false)
-                    .occlude(),
-            )
+        Some(
+            row()
+                .absolute()
+                .inset_0()
+                .pb(hint_height)
+                .justify_center()
+                .child(
+                    dialog_backdrop(t, hint_height, w, cx)
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.close_devices(w, cx);
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    layout
+                        .surface(t, nav, panel.child(body), cx)
+                        .id("devices")
+                        .track_focus(&p.focus)
+                        .tab_group()
+                        .tab_stop(false)
+                        .occlude(),
+                ),
+        )
     }
 }
