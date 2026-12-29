@@ -30,6 +30,8 @@ client/run-err.txt
 # ---------- brooks 工具缓存 ----------
 .brooks-lint-history.json
 
+/output/
+
 # ---------- 系统杂项 ----------
 Thumbs.db
 Desktop.ini
