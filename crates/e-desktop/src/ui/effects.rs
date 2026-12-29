@@ -148,20 +148,21 @@ pub(super) fn status(
 ) -> Div {
     let state = (state, draft && state == Status::Idle);
     let (old, t) = switch(id, state, 140., w, cx);
-    let layer = |(state, draft): (Status, bool), alpha| {
+    let icon = |(state, draft): (Status, bool)| {
         if draft {
             super::draft_icon(cx)
         } else {
             super::status_icon(state, cx)
         }
-        .absolute()
-        .inset_0()
-        .opacity(alpha)
     };
+    let current = icon(state);
+    if t >= 1. {
+        return current;
+    }
     row()
         .relative()
         .size(px(14.))
         .flex_shrink_0()
-        .when(t < 1., |d| d.child(layer(old, 1. - t)))
-        .child(layer(state, t))
+        .child(icon(old).absolute().inset_0().opacity(1. - t))
+        .child(current.absolute().inset_0().opacity(t))
 }
