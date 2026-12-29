@@ -104,7 +104,7 @@ jobs:
     name: Sign verified desktop manifests
     needs: [validate, desktop, macos, linux]
     if: needs.validate.outputs.mode == 'stable' || needs.validate.outputs.mode == 'preview'
-    environment: ${{ inputs.preview_tag && 'preview-signing' || 'release-signing' }}
+    environment: ${{ needs.validate.outputs.mode == 'preview' && 'preview-signing' || 'release-signing' }}
     runs-on: ubuntu-24.04
     env:
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
@@ -131,10 +131,20 @@ jobs:
         with:
           name: release-desktop-linux-x64
           path: dist
-      - name: Check package contents and sign exact manifest bytes
+      - name: Verify packages and sign Preview manifests
+        if: needs.validate.outputs.mode == 'preview'
         env:
-          UPDATE_PRIVATE_KEY: ${{ secrets[inputs.preview_tag && 'PREVIEW_UPDATE_PRIVATE_KEY' || 'UPDATE_PRIVATE_KEY'] }}
-        run: python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
+          UPDATE_PRIVATE_KEY: ${{ secrets.PREVIEW_UPDATE_PRIVATE_KEY }}
+        run: |
+          : "${UPDATE_PRIVATE_KEY:?Missing PREVIEW_UPDATE_PRIVATE_KEY in preview-signing}"
+          python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
+      - name: Verify packages and sign Stable manifests
+        if: needs.validate.outputs.mode == 'stable'
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+        run: |
+          : "${UPDATE_PRIVATE_KEY:?Missing UPDATE_PRIVATE_KEY in release-signing}"
+          python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-signatures
