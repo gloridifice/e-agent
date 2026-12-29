@@ -9,6 +9,7 @@ license.workspace = true
 disallowed_types = "deny"
 
 [features]
+devtools = ["dep:gpui-devtools"]
 acceptance = ["dep:e-server", "e-server/acceptance"]
 preview = ["device-entry"]
 update-rehearsal = ["preview"]
@@ -16,6 +17,7 @@ device-entry = []
 tracy = ["dep:tracy-client", "e-native-ui/tracy"]
 
 [dependencies]
+gpui-devtools = { version = "0.7", optional = true }
 tracy-client = { workspace = true, optional = true }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

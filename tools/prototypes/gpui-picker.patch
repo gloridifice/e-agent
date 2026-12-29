@@ -1,0 +1,43 @@
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -2478,7 +2478,7 @@
+                     window.with_content_mask(
+                         style.overflow_mask(bounds, window.rem_size()),
+                         |window| {
+-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
++                            let hitbox = if self.should_insert_hitbox(&style, bounds, window, cx) {
+                                 Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                             } else {
+                                 None
+@@ -2497,7 +2497,13 @@
+         )
+     }
+
+-    fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
++    fn should_insert_hitbox(
++        &self,
++        style: &Style,
++        bounds: Bounds<Pixels>,
++        window: &Window,
++        cx: &App,
++    ) -> bool {
+         self.hitbox_behavior != HitboxBehavior::Normal
+             || self.window_control.is_some()
+             || style.mouse_cursor.is_some()
+@@ -2522,7 +2528,15 @@
+             || !self.drop_listeners.is_empty()
+             || !self.drag_over_styles.is_empty()
+             || self.tooltip_builder.is_some()
+-            || window.is_inspector_picking(cx)
++            // Don't turn passive overlay wrappers into inspector-only mouse targets.
++            || (window.is_inspector_picking(cx)
++                && ((style.position != crate::Position::Absolute
++                    && bounds.size.height < window.viewport_size().height)
++                    || style.background.as_ref()
++                        .and_then(|fill| fill.color())
++                        .is_some_and(|bg| !bg.is_transparent())
++                    || style.border_color.is_some_and(|color| !color.is_transparent())
++                    || !style.box_shadow.is_empty()))
+     }
+
+     fn clamp_scroll_position(

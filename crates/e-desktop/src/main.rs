@@ -426,6 +426,15 @@ fn main() -> anyhow::Result<()> {
     });
     app.run(move |cx| {
         let (_window, _desktop) = open(cx).expect("open e Desktop");
+        #[cfg(feature = "devtools")]
+        {
+            gpui_devtools::init(cx);
+            if demo {
+                _window
+                    .update(cx, |_, window, cx| window.toggle_inspector(cx))
+                    .expect("open demo inspector");
+            }
+        }
         #[cfg(target_os = "macos")]
         macos::install(_window, &_desktop, cx);
         cx.activate(true);

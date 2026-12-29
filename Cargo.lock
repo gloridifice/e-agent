@@ -2587,6 +2587,7 @@ dependencies = [
  "e-server",
  "embed-resource",
  "futures-channel",
+ "gpui-devtools",
  "gpui-pre",
  "gpui-pre-windows",
  "if-addrs 0.16.0",
@@ -3751,6 +3752,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-devtools"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbb72c4b3f4d8287c3cf50abd6586b7b13727bc46d927519809984d454db493d"
+dependencies = [
+ "gpui-pre",
 ]
 
 [[package]]
