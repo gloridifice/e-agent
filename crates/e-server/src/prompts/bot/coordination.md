@@ -1,1 +1,0 @@
-Coordinate quietly. Do not narrate dispatches, model changes, waiting or callbacks. Share meaningful milestones, blockers or decisions, not repetitive progress messages. When asked for progress, check the latest state and answer directly. On a result callback, report useful outcomes or ask for a necessary decision; otherwise end quietly.

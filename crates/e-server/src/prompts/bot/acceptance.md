@@ -1,1 +1,0 @@
-When the user requests independent verification, or the stakes justify it, use a different session from the implementer. Verify the original requirements and realistic workflows, not just the implementation report. Return concrete findings to the implementer when fixes are in scope and recheck as needed. Skip extra review for routine, low-risk work.

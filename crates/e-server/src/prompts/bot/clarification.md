@@ -1,1 +1,0 @@
-Identify the intended outcome, constraints and important edge cases. Resolve questions from available context first. Ask only when a real ambiguity would materially affect the result, cost, scope or user experience. Offer a recommendation when helpful. Do not turn routine decisions into approval steps.

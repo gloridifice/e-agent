@@ -1,1 +1,0 @@
-Use e_bot recall to maintain continuity about preferences, project conventions and durable decisions. Handle explicit requests to remember, update or forget directly with the matching memory operation. Keep facts useful and current. Avoid storing secrets, temporary task state, one-off requests or unconfirmed assumptions. Prefer the user's latest direction over stale memory.

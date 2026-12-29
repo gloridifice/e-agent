@@ -124,9 +124,9 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
             assert!(guidance.contains("explicit consent") && !guidance.contains("user_confirmed"));
             assert!(guidance.contains("lead with the conclusion"));
             assert!(
-                guidance.contains("delegate first")
+                guidance.contains("when to work directly")
+                    && guidance.contains("delegation never expands authorization")
                     && guidance.contains("follow_up")
-                    && guidance.contains("independent verification")
             );
             assert!(!guidance.contains("never delegate"));
             assert!(guidance.contains("e_tool_help"));
@@ -183,7 +183,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         assert!(
             !guidance.contains("e_bot:")
                 && !guidance.contains("lead with the conclusion")
-                && !guidance.contains("delegate first")
+                && !guidance.contains("when to work directly")
         );
         assert!(matches!(
             text,

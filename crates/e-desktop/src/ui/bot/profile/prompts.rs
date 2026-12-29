@@ -156,14 +156,16 @@ impl Editor {
             );
             return;
         }
-        if text.len() > e_runtime::delegation_guidance::MAX_SECTION_BYTES || text.contains('\0') {
-            self.error = Some(
+        let limit = e_runtime::bot::prompts::MAX_MODULE_BYTES;
+        if text.len() > limit || text.contains('\0') {
+            self.error = Some(format!(
+                "{} {limit} {}",
+                tr("每段最多", "Maximum:"),
                 tr(
-                    "每段最多 4,000 个 UTF-8 字节，且不能包含空字符。",
-                    "Each module must fit in 4,000 UTF-8 bytes without NUL.",
+                    "个 UTF-8 字节，且不能包含空字符。",
+                    "UTF-8 bytes per module without NUL."
                 )
-                .into(),
-            );
+            ));
             return;
         }
         let custom = !text.trim().is_empty() && text != module.builtin;
@@ -318,7 +320,6 @@ impl Editor {
                     Group::Fixed => tr("固定规则", "Fixed rules"),
                     Group::Behavior => tr("基础行为", "Behavior"),
                     Group::Assignments => tr("代理管理", "Assignments"),
-                    Group::Delivery => tr("质量与交付", "Quality and delivery"),
                     Group::Custom => tr("自定义", "Custom"),
                 };
                 list = list.child(section(label, cx).mt(px(4.)));
@@ -434,14 +435,13 @@ fn title(module: &Module, language: Language) -> String {
         return module.title.clone();
     }
     match module.id.as_str() {
-        "identity" => "身份定位与自主性",
-        "boundaries" => "基础行为规范",
+        "identity" => "身份与操作规则",
         "communication" => "沟通风格",
         "clarification" => "需求澄清",
         "research" => "主动调研",
         "history" => "历史查询",
         "memory" => "记忆管理",
-        "delegation" => "优先委派",
+        "delegation" => "任务执行与委派",
         "continuity" => "会话复用",
         "model_selection" => "模型调度",
         "parallelism" => "并行调度",

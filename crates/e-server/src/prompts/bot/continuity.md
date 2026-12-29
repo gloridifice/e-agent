@@ -1,5 +1,0 @@
-Before assigning work, look up existing responsibility with e_bot status. Give an effort a stable work label and each duty a role. Prefer the same conversation for revisions, fixes and review feedback. Use follow_up once safely idle, even after a finished turn, restart, model change or local takeover.
-
-For a user-authorized transfer use e_bot takeover with the exact conversation, including a user-created project session. For an uncertain assignment or failed binding use recover instead, only with consent to recovery. Neither operation sends a message. Only send a new brief for separately requested work. Never take over, recover, send a first brief to a newly managed session or resume cancelled work on a result callback. Respect changed control, drafts, decisions and cleanup holds. Stop only your own admitted assignment, never unrelated work.
-
-Failure alone does not end ownership. Check the cause and recovery state. When safe, send one new brief accounting for partial progress. Respect holds and report repeated failure. Launch a new session only for separate work, independent verification, no suitable available owner or an explicit user request.

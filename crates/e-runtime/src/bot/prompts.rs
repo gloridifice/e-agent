@@ -2,12 +2,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MAX_MODULE_BYTES: usize = 16_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Group {
     Fixed,
     Behavior,
     Assignments,
-    Delivery,
     Custom,
 }
 

@@ -2,12 +2,13 @@ use super::Authority;
 use crate::storage::Store;
 use anyhow::{ensure, Result};
 use e_runtime::{
-    bot::prompts::{Action, Group, Module, Page, Request, Settings},
+    bot::prompts::{Action, Group, Module, Page, Request, Settings, MAX_MODULE_BYTES},
     delegation_guidance::MAX_SECTION_BYTES,
     prompt::{PromptRegistry, Section},
 };
 use std::collections::HashMap;
 
+#[derive(Clone, Copy)]
 struct Template {
     id: &'static str,
     title: &'static str,
@@ -27,27 +28,42 @@ macro_rules! module {
 }
 
 const MODULES: &[Template] = &[
-    module!("identity", "Identity and autonomy", Fixed),
-    module!("boundaries", "Operating boundaries", Fixed),
+    module!("identity", "Identity and operating rules", Fixed),
     module!("communication", "Communication style", Behavior),
-    module!("clarification", "Clarifying requirements", Behavior),
-    module!("research", "Direct research", Behavior),
-    module!("history", "Conversation history", Behavior),
-    module!("memory", "Project memory", Behavior),
-    module!("delegation", "Delegate execution", Assignments),
-    module!("continuity", "Reuse sessions", Assignments),
-    module!("model_selection", "Model selection", Assignments),
-    module!("parallelism", "Parallel assignments", Assignments),
-    module!("quality", "Quality review", Delivery),
-    module!("acceptance", "Independent verification", Delivery),
-    module!("coordination", "Quiet coordination", Delivery),
-    Template {
-        id: "custom",
-        title: "Custom instructions",
-        group: Group::Custom,
-        text: "",
-    },
+    module!("delegation", "Task execution and delegation", Assignments),
 ];
+
+const CUSTOM: Template = Template {
+    id: "custom",
+    title: "Custom instructions",
+    group: Group::Custom,
+    text: "",
+};
+
+// Only saved overrides survive retirement; a missing default contributes no text.
+const RETIRED: &[&str] = &[
+    "clarification",
+    "research",
+    "history",
+    "memory",
+    "continuity",
+    "model_selection",
+    "parallelism",
+    "quality",
+    "acceptance",
+    "coordination",
+];
+
+fn modules(settings: &Settings) -> impl Iterator<Item = Template> + '_ {
+    let saved = RETIRED.iter().filter_map(|&id| {
+        settings.effective(id).map(|_| Template {
+            id,
+            title: id,
+            ..CUSTOM
+        })
+    });
+    MODULES.iter().copied().chain(saved).chain([CUSTOM])
+}
 
 #[derive(Default)]
 pub(super) struct Revisions {
@@ -64,9 +80,7 @@ impl Revisions {
 fn compose(settings: &Settings) -> Result<Vec<Section>> {
     for (id, value) in settings.global.iter().chain(&settings.local) {
         ensure!(
-            MODULES
-                .iter()
-                .any(|m| m.id == id && m.group != Group::Fixed),
+            modules(settings).any(|m| m.id == id && m.group != Group::Fixed),
             "Unknown or fixed Bot prompt module"
         );
         if let Some(text) = &value.text {
@@ -75,13 +89,13 @@ fn compose(settings: &Settings) -> Result<Vec<Section>> {
                 "Enter prompt text or restore the default"
             );
             ensure!(
-                text.len() <= MAX_SECTION_BYTES && !text.contains('\0'),
-                "Each Bot prompt must fit in {MAX_SECTION_BYTES} UTF-8 bytes without NUL"
+                text.len() <= MAX_MODULE_BYTES && !text.contains('\0'),
+                "Each Bot prompt must fit in {MAX_MODULE_BYTES} UTF-8 bytes without NUL"
             );
         }
     }
     let mut registry = PromptRegistry::default();
-    for module in MODULES {
+    for module in modules(settings) {
         let value = settings.effective(module.id);
         if value.is_some_and(|v| !v.enabled) {
             continue;
@@ -89,16 +103,41 @@ fn compose(settings: &Settings) -> Result<Vec<Section>> {
         let text = value
             .and_then(|v| v.text.as_deref())
             .unwrap_or_else(|| module.text.trim());
-        if !text.is_empty() {
+        let normalized = text.replace("\r\n", "\n");
+        for (part, chunk) in chunks(&normalized).enumerate() {
+            let id = if part == 0 {
+                format!("bot.{}", module.id)
+            } else {
+                format!("bot.{}.{part}", module.id)
+            };
             registry
                 .add(Section {
-                    id: format!("bot.{}", module.id),
-                    text: text.into(),
+                    id,
+                    text: chunk.into(),
                 })
                 .map_err(anyhow::Error::msg)?;
         }
     }
     Ok(registry.finish())
+}
+
+fn chunks(mut rest: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.len() <= MAX_SECTION_BYTES {
+            return Some(std::mem::take(&mut rest));
+        }
+        // Preview and native text injection rejoin sections with a blank line.
+        let end = rest.floor_char_boundary(MAX_SECTION_BYTES);
+        let (chunk, next) = match rest[..end].rfind("\n\n") {
+            Some(at) if at > 0 => (&rest[..at], &rest[at + 2..]),
+            _ => rest.split_at(end),
+        };
+        rest = next;
+        Some(chunk)
+    })
 }
 
 impl Authority {
@@ -129,13 +168,12 @@ impl Authority {
             }
         };
         Ok(Page {
-            modules: MODULES
-                .iter()
+            modules: modules(&settings)
                 .map(|m| Module {
                     id: m.id.into(),
                     title: m.title.into(),
                     group: m.group,
-                    builtin: m.text.trim().into(),
+                    builtin: m.text.trim().replace("\r\n", "\n"),
                 })
                 .collect(),
             preview: sections
@@ -177,6 +215,29 @@ mod tests {
         BackendId,
     };
 
+    #[test]
+    fn long_overrides_keep_utf8_and_respect_saved_retired_choices() -> Result<()> {
+        let mut settings = Settings::default();
+        let text = "字".repeat(MAX_SECTION_BYTES);
+        let saved = Override {
+            enabled: true,
+            text: Some(text.clone()),
+        };
+        settings.global.insert("research".into(), saved);
+        let sections = compose(&settings)?;
+        let delivered: String = sections.iter().map(|s| s.text.as_str()).collect();
+        assert!(delivered.ends_with(&text));
+        settings.local.insert(
+            "research".into(),
+            Override {
+                enabled: false,
+                text: None,
+            },
+        );
+        assert!(!compose(&settings)?.iter().any(|s| s.text.contains('字')));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn scoped_drafts_preview_the_next_binding_without_changing_active_prompts() -> Result<()>
     {
@@ -203,6 +264,12 @@ mod tests {
             action,
         };
         let original = service.bot_page(&store, request(Action::Load)).await?;
+        let delegation = original
+            .modules
+            .iter()
+            .find(|m| m.id == "delegation")
+            .unwrap();
+        assert!(original.preview.contains(&delegation.builtin));
         let active = service
             .binding_inputs(None, false, &store, Some(first))
             .await?;
@@ -215,10 +282,10 @@ mod tests {
         let mut draft = Settings::default();
         draft
             .global
-            .insert("research".into(), custom("Shared policy"));
+            .insert("communication".into(), custom("Shared policy"));
         draft
             .local
-            .insert("research".into(), custom("Project policy"));
+            .insert("communication".into(), custom("Project policy"));
         draft.local.insert(
             "delegation".into(),
             Override {

@@ -47,28 +47,16 @@ impl Bots {
                 "You are a demo Workspace Bot.",
             ),
             (
-                "research",
-                "Direct research",
+                "communication",
+                "Communication style",
                 Group::Behavior,
-                "Investigate the question yourself.",
-            ),
-            (
-                "history",
-                "Conversation history",
-                Group::Behavior,
-                "Check earlier conversations for context.",
+                "Lead with the conclusion.",
             ),
             (
                 "delegation",
-                "Delegate execution",
+                "Task execution and delegation",
                 Group::Assignments,
-                "Assign implementation work to another session.",
-            ),
-            (
-                "quality",
-                "Quality review",
-                Group::Delivery,
-                "Verify the results.",
+                "Handle straightforward tasks directly. Delegate independent work when useful.",
             ),
             ("custom", "Custom instructions", Group::Custom, ""),
         ]
