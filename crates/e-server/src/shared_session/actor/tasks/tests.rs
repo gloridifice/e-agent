@@ -56,13 +56,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
     };
     actor.log = Some(log);
     tokio::time::pause();
-    for (n, confirmed, expected) in [
-        (1, Some(true), Consumed),
-        (2, Some(false), Unreconciled),
-        (3, None, Unreconciled),
-        (4, Some(true), Consumed),
-    ] {
-        let tasks = &mut actor.tasks;
+    let queue = async || -> anyhow::Result<TaskId> {
         let id = TaskId::random()?;
         lease
             .queue_command(TaskAdmission {
@@ -81,16 +75,41 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
         lease
             .transition_task_child(id.clone(), Running, Completed, Some("ok".into()), None)
             .await?;
-        assert!(tasks.offer(&lease, &parent, BackendId::Pi).await?.is_some());
+        Ok(id)
+    };
+    for (n, confirmed, missing_echo, expected) in [
+        (1, Some(true), false, Consumed),
+        (2, Some(false), false, Unreconciled),
+        (3, None, false, Unreconciled),
+        (4, Some(true), true, Consumed),
+    ] {
+        let id = queue().await?;
         let op = OperationId(n);
-        let delivery = tasks.delivery.as_mut().unwrap();
-        if confirmed.is_some() {
+        let owner = Attempt {
+            binding,
+            operation: op,
+            run: Some(RunKey(n)),
+        };
+        actor.scheduler.set_foreground(Some(owner));
+        let mode = if confirmed.is_some() {
+            Delivery::Steer
+        } else {
+            Delivery::Input
+        };
+        assert!(actor
+            .tasks
+            .offer(&lease, &parent, BackendId::Pi, mode)
+            .await?
+            .is_some());
+        let delivery = actor.tasks.reservation(mode).as_mut().unwrap();
+        if mode == Delivery::Steer {
             delivery.dispatched(OperationId(n + 10));
-            delivery.steered(op);
-            assert_eq!(tasks.active_callback(), Some(&id));
+            actor.enter_steered_callback().await?;
+            assert_eq!(actor.tasks.active_callback(), Some(&id));
         } else {
             delivery.dispatched(op);
         }
+        let tasks = &mut actor.tasks;
         let deadline = tasks.receiver_deadline;
         assert!(
             timeout(
@@ -106,6 +125,41 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
             Delivered
         );
         if let Some(confirmed) = confirmed {
+            let later = queue().await?;
+            let steer = OperationId(n + 20);
+            assert!(tasks
+                .offer(&lease, &parent, BackendId::Pi, mode)
+                .await?
+                .is_some());
+            tasks.pending_steer.as_mut().unwrap().dispatched(steer);
+            assert_eq!(tasks.active_callback(), Some(&id));
+            let active = if missing_echo {
+                // Missing evidence for the new attempt must not retire the entered batch.
+                actor.scheduler.steering_callback(steer);
+                actor
+                    .reduce_batch(
+                        binding,
+                        Batch {
+                            sequence: actor.batch_sequence + 1,
+                            facts: vec![Projection {
+                                key: Some(Attempt {
+                                    operation: steer,
+                                    ..owner
+                                }),
+                                fact: Fact::evidence(e_runtime::RuntimeEventKind::SteerUnresolved),
+                            }],
+                        },
+                    )
+                    .await?;
+                assert_eq!(
+                    lease.task(later).await?.unwrap().delivery_state,
+                    Unreconciled
+                );
+                id.clone()
+            } else {
+                actor.enter_steered_callback().await?;
+                later
+            };
             let end = AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
                 sequence: None,
                 time_ms: None,
@@ -126,22 +180,17 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
             actor
                 .observe_task_result(Some(OperationId(99)), &settlement)
                 .await?;
-            assert_eq!(actor.tasks.active_callback(), Some(&id));
+            assert_eq!(actor.tasks.active_callback(), Some(&active));
             actor.observe_task_result(Some(op), &settlement).await?;
+            assert_eq!(lease.task(active).await?.unwrap().delivery_state, expected);
         } else {
-            let key = Some(Attempt {
-                binding,
-                operation: op,
-                run: Some(RunKey(n)),
-            });
-            actor.scheduler.set_foreground(key);
             actor
                 .reduce_batch(
                     binding,
                     Batch {
-                        sequence: 1,
+                        sequence: actor.batch_sequence + 1,
                         facts: vec![Projection {
-                            key,
+                            key: Some(owner),
                             fact: Fact::Detached,
                         }],
                     },
@@ -152,7 +201,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
         assert_eq!(lease.task(id).await?.unwrap().delivery_state, expected);
         assert!(actor
             .tasks
-            .offer(&lease, &parent, BackendId::Pi)
+            .offer(&lease, &parent, BackendId::Pi, mode)
             .await?
             .is_none());
     }

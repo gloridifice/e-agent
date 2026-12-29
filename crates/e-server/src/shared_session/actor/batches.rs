@@ -180,8 +180,7 @@ impl Actor {
                                 self.release_callback().await?;
                             }
                             RuntimeEventKind::SteerUnresolved => {
-                                self.scheduler.callback_steer = None;
-                                self.finish_task_delivery(false).await?;
+                                self.fail_callback_steer().await?;
                             }
                             _ => self.evidence_event(binding, operation, *kind).await?,
                         }
@@ -241,6 +240,9 @@ impl Actor {
         if let Some(owner) = end.filter(|key| Some(*key) == self.scheduler.foreground) {
             self.scheduler.set_foreground(None);
             // A terminal run cannot supply missing callback evidence later.
+            if self.scheduler.callback_steer.is_some() {
+                self.fail_callback_steer().await?;
+            }
             if self.tasks.owns_delivery(Some(owner.operation)) {
                 self.finish_task_delivery(false).await?;
             }
@@ -278,7 +280,7 @@ impl Actor {
             }
             if let Refusal::Failed(error) = reason {
                 if callback {
-                    return self.finish_task_delivery(false).await;
+                    return self.fail_callback_steer().await;
                 }
                 self.scheduler.finish_flight();
                 self.fail_submission(&error.to_string(), false);

@@ -213,13 +213,17 @@ impl CallbackBatch {
     }
 
     pub(super) async fn finish(&self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
+        Self::settle(lease, self.ids(), consumed).await
+    }
+
+    async fn settle(lease: &Conversation, ids: Vec<TaskId>, consumed: bool) -> anyhow::Result<()> {
         let state = if consumed {
             TaskDeliveryState::Consumed
         } else {
             TaskDeliveryState::Unreconciled
         };
         lease
-            .transition_task_deliveries(self.ids(), TaskDeliveryState::Delivered, state)
+            .transition_task_deliveries(ids, TaskDeliveryState::Delivered, state)
             .await?;
         Ok(())
     }
@@ -231,6 +235,8 @@ pub struct NativeDelivery {
     completed: bool,
     pub(crate) steered: bool,
     timing: CallbackTiming,
+    // Earlier entries share the parent outcome, not the latest callback's tool scope.
+    earlier: Vec<(Vec<TaskId>, CallbackTiming)>,
 }
 
 impl NativeDelivery {
@@ -257,6 +263,7 @@ impl NativeDelivery {
                 completed: false,
                 steered: false,
                 timing: CallbackTiming::new(),
+                earlier: Vec::new(),
             },
             PromptInput::text(prompt),
         )))
@@ -280,10 +287,22 @@ impl NativeDelivery {
         Ok(())
     }
 
-    pub(crate) fn steered(&mut self, parent: OperationId) -> &[CallbackPreview] {
+    pub(crate) fn steer_into(
+        mut self,
+        parent: OperationId,
+        active: &mut Option<Self>,
+    ) -> anyhow::Result<&[CallbackPreview]> {
+        if let Some(previous) = active.take() {
+            anyhow::ensure!(
+                previous.steered && previous.owns(Some(parent)),
+                "Callback parent changed before steering entry"
+            );
+            self.earlier = previous.earlier;
+            self.earlier.push((previous.batch.ids(), previous.timing));
+        }
         self.steered = true;
         self.operation = Some(parent);
-        self.batch.enter()
+        Ok(active.insert(self).batch.enter())
     }
 
     pub fn dispatched(&mut self, operation: OperationId) {
@@ -362,7 +381,14 @@ impl NativeDelivery {
     }
 
     pub async fn finish(mut self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
-        self.batch.finish(lease, consumed).await?;
+        let mut ids = self.batch.ids();
+        for (earlier, _) in &mut self.earlier {
+            ids.append(earlier);
+        }
+        CallbackBatch::settle(lease, ids, consumed).await?;
+        for (_, mut timing) in self.earlier {
+            timing.received(consumed);
+        }
         self.timing.received(consumed);
         Ok(())
     }

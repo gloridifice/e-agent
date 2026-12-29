@@ -55,6 +55,7 @@ pub(super) struct Tasks {
     pending_result: Option<PendingResult>,
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
+    pending_steer: Option<NativeDelivery>,
     delivery: Option<NativeDelivery>,
     callback: Option<CallbackObservation>,
     trailing_silence: Option<Watermark>,
@@ -205,13 +206,17 @@ impl Tasks {
     }
 
     pub(super) fn entered_steer(&self) -> bool {
-        self.delivery
-            .as_ref()
-            .is_some_and(|delivery| delivery.steered)
+        self.pending_steer.is_none()
+            && self
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| delivery.steered)
     }
 
     pub(super) fn delivering(&self) -> bool {
-        self.delivery.is_some() || self.coordinator.awaiting_receipt()
+        self.pending_steer.is_some()
+            || self.delivery.is_some()
+            || self.coordinator.awaiting_receipt()
     }
 
     pub(super) fn real_work(&self) -> bool {
@@ -275,12 +280,24 @@ impl Tasks {
         Ok(())
     }
 
+    fn reservation(&mut self, mode: Delivery) -> &mut Option<NativeDelivery> {
+        match mode {
+            Delivery::Input => &mut self.delivery,
+            Delivery::Steer => &mut self.pending_steer,
+        }
+    }
+
     async fn offer(
         &mut self,
         lease: &Conversation,
         parent: &Parent,
         backend: BackendId,
+        mode: Delivery,
     ) -> anyhow::Result<Option<PromptInput>> {
+        ensure!(
+            self.reservation(mode).is_none(),
+            "Callback already reserved"
+        );
         let Some((delivery, prompt)) = NativeDelivery::begin(
             lease,
             parent,
@@ -293,7 +310,7 @@ impl Tasks {
             self.pending_result = None;
             return Ok(None);
         };
-        self.delivery = Some(delivery);
+        *self.reservation(mode) = Some(delivery);
         self.refresh_results(lease, parent).await?;
         Ok(Some(prompt))
     }
@@ -843,7 +860,8 @@ impl Actor {
             }
         }
         let log = self.log.as_ref().expect("owned parent binding");
-        let ordinary_run = (!self.tasks.delivering() || self.scheduler.callback_steer.is_some())
+        let ordinary_run = self.tasks.delivery.is_none()
+            && !self.tasks.coordinator.awaiting_receipt()
             && log.ordinary_admitted();
         let allowed = match &action {
             Action::Bot { .. } => self.bot_turn(),
@@ -1766,7 +1784,7 @@ impl Actor {
     pub(super) async fn release_callback(&mut self) -> anyhow::Result<()> {
         let delivery = self
             .tasks
-            .delivery
+            .pending_steer
             .take()
             .context("Missing callback reservation")?;
         let lease = self.lease.as_ref().context("Missing callback lease")?;
@@ -1782,15 +1800,13 @@ impl Actor {
 
     pub(super) async fn enter_steered_callback(&mut self) -> anyhow::Result<()> {
         let parent = self.scheduler.foreground.context("Missing callback run")?;
-        let delivery = self
+        let pending = self
             .tasks
-            .delivery
-            .as_mut()
+            .pending_steer
+            .take()
             .context("Missing callback reservation")?;
-        let rows = self
-            .tasks
-            .displays
-            .entered(delivery.steered(parent.operation));
+        let previews = pending.steer_into(parent.operation, &mut self.tasks.delivery)?;
+        let rows = self.tasks.displays.entered(previews);
         self.publish_callbacks(rows).await
     }
 
@@ -1820,7 +1836,7 @@ impl Actor {
             }
             return Ok(());
         }
-        let Some(prompt) = self.tasks.offer(lease, &parent, self.backend).await? else {
+        let Some(prompt) = self.tasks.offer(lease, &parent, self.backend, mode).await? else {
             return Ok(());
         };
         match self.dispatch_delivery(mode, prompt, None).await {
@@ -1830,13 +1846,17 @@ impl Actor {
                     self.scheduler.steering_callback(operation);
                 }
                 self.tasks
-                    .delivery
+                    .reservation(mode)
                     .as_mut()
                     .expect("reserved delivery")
                     .dispatched(operation);
             }
             Err(error) => {
-                self.finish_task_delivery(false).await?;
+                if mode == Delivery::Steer {
+                    self.fail_callback_steer().await?;
+                } else {
+                    self.finish_task_delivery(false).await?;
+                }
                 return Err(error);
             }
         }
@@ -1887,24 +1907,42 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) async fn fail_callback_steer(&mut self) -> anyhow::Result<()> {
+        self.scheduler.callback_steer = None;
+        let pending = self
+            .tasks
+            .pending_steer
+            .take()
+            .context("Missing callback reservation")?;
+        self.settle_delivery(pending, false).await
+    }
+
     pub(super) async fn finish_task_delivery(&mut self, consumed: bool) -> anyhow::Result<()> {
         if let Some(delivery) = self.tasks.delivery.take() {
-            self.scheduler.callback_steer = None;
-            let discarded = delivery.unentered_ids();
-            delivery
-                .finish(self.lease.as_ref().expect("committed lease"), consumed)
-                .await?;
+            self.settle_delivery(delivery, consumed).await?;
             self.finish_callback_display(consumed).await?;
-            self.discard_callbacks(discarded)?;
-            if !consumed {
-                self.work.note(Outcome::Uncertain);
-                let message = if self.bot.is_some() {
-                    "The last request could not be confirmed. It will not be retried.".into()
-                } else {
-                    format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())
-                };
-                self.broadcast(Update::Failure(message))?;
-            }
+        }
+        Ok(())
+    }
+
+    async fn settle_delivery(
+        &mut self,
+        delivery: NativeDelivery,
+        consumed: bool,
+    ) -> anyhow::Result<()> {
+        let discarded = delivery.unentered_ids();
+        delivery
+            .finish(self.lease.as_ref().expect("committed lease"), consumed)
+            .await?;
+        self.discard_callbacks(discarded)?;
+        if !consumed {
+            self.work.note(Outcome::Uncertain);
+            let message = if self.bot.is_some() {
+                "The last request could not be confirmed. It will not be retried.".into()
+            } else {
+                format!("{} did not confirm a child result. Inspect history tasks; results are not replayed.", self.backend.name())
+            };
+            self.broadcast(Update::Failure(message))?;
         }
         Ok(())
     }

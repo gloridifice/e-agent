@@ -40,7 +40,7 @@ async fn run() {
     let mut live_batches = Vec::new();
     let mut live_notices = BTreeSet::new();
     for (i, (scenario, sizes, added, removed)) in [
-        ("steered", &[1][..], 0, 0),
+        ("steered", &[1, 1][..], 0, 0),
         ("silent", &[16, 4][..], 2, 1),
         ("tool", &[16, 4][..], 1, 1),
         ("answer", &[16, 4][..], 1, 1),
@@ -66,8 +66,16 @@ async fn run() {
             .await
             .unwrap();
         let (mut groups, mut adds, mut removals, mut finished) = (0, 0, 0, 0);
+        let runs = if scenario == "steered" {
+            1
+        } else {
+            sizes.len()
+        };
         loop {
-            let ServerMessage::Update { update, .. } = next(&mut client).await else {
+            let message = tokio::time::timeout(Duration::from_secs(10), next(&mut client))
+                .await
+                .unwrap_or_else(|_| panic!("{scenario}: stalled after {groups} callback batches"));
+            let ServerMessage::Update { update, .. } = message else {
                 continue;
             };
             match update {
@@ -85,7 +93,22 @@ async fn run() {
                             "nonzero exit is not silent-callback failure"
                         );
                     }
-                    if scenario == "steered" {
+                    if scenario == "steered" && groups == 0 {
+                        fs::write(root.path().join("workspace/first-entered"), []).unwrap();
+                    } else if scenario == "steered" {
+                        assert_eq!(finished, 0, "both callbacks must enter the same run");
+                        assert_eq!(rows[0].label, "Probe01");
+                        let tasks = Store::inspect_tasks(
+                            Some(endpoint.state_dir().to_owned()),
+                            ConversationId::parse(&conversation).unwrap(),
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                        assert_eq!(tasks.len(), 2);
+                        assert!(tasks
+                            .iter()
+                            .all(|task| task.delivery_state == TaskDeliveryState::Delivered));
                         client
                             .send(&ClientMessage::Act {
                                 generation: control.generation,
@@ -116,7 +139,7 @@ async fn run() {
                 }
                 Update::Agent(AgentEvent::Session(SessionEvent::Status(
                     e_runtime::agent::AgentStatus::Idle,
-                ))) if finished == sizes.len() => break,
+                ))) if finished == runs && groups == sizes.len() => break,
                 _ => {}
             }
         }
@@ -224,11 +247,15 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
         let sizes: &[usize] = match scenario.as_str() {
             "silent" | "answer" | "tool" => &[16, 4],
             "bytes" => &[7, 1],
-            "steered" | "failed" | "aborted" => &[1],
+            "steered" => &[1, 1],
+            "failed" | "aborted" => &[1],
             _ => panic!("unexpected scenario"),
         };
         let mut expected = std::collections::BTreeMap::new();
         for i in 0..sizes.iter().sum::<usize>() {
+            if scenario == "steered" && i == 1 {
+                wait_for_file("first-entered");
+            }
             let label = format!("Probe{i:02}");
             let task = bridge.ok(
                 json!({"action":"command", "call_id":label, "label":label, "command":"fixture"}),

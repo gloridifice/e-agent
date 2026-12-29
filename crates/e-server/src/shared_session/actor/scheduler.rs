@@ -28,6 +28,7 @@ impl SteeringPolicy {
 
     fn start(&mut self, readiness: &Readiness) {
         self.observed.clone_from(readiness);
+        self.deferred = false;
         self.retry = None;
     }
 
@@ -141,7 +142,13 @@ impl Actor {
             && self.stop_attempt.is_none()
             && self.operations.cancellation().is_none()
             && self.scheduler.head().is_none()
-            && facts.check(Operation::Dispatch).is_ok()
+            && facts
+                .check(if self.tasks.entered_steer() {
+                    Operation::SteerAfterCallback
+                } else {
+                    Operation::Dispatch
+                })
+                .is_ok()
             && self.can_steer()
             && self.scheduler.can_steer_callback())
         .then_some(Delivery::Steer)
