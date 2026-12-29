@@ -1,0 +1,28 @@
+dialog {
+  & .prompt-editor { padding: 0; border: none; margin: 0; min-width: 0 }
+  & .prompt-editor:disabled { opacity: .65 }
+  & .prompt-fields { padding: 16px 20px 4px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px }
+  & .prompt-fields .group-heading { grid-column: 1 / -1; margin: 0 }
+  & .prompt-fields label:only-of-type { grid-column: 1 / -1 }
+  & .prompt-fields label > span, & .prompt-actions > div:first-child, & .discard-prompts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  & .prompt-fields small { margin: 0 }
+  & .byte-count { margin-left: auto; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums }
+  & .prompt-fields textarea, & .shell-editor { font: inherit; color: var(--text); font-size: 16px; line-height: 1.6; border: 1px solid var(--line); background: var(--field); padding: 10px 14px; border-radius: var(--md); resize: vertical }
+  & .prompt-fields textarea { display: block; margin-top: 10px; width: 100%; min-height: 118px; max-height: 210px; field-sizing: content }
+  & .prompt-fields textarea::placeholder { color: var(--muted) }
+  & .prompt-fields textarea:focus, & .shell-editor:focus { outline: 2px solid var(--accent); outline-offset: -2px }
+  & .prompt-fields textarea[aria-invalid=true] { outline-color: var(--error); border-color: var(--error) }
+  & fieldset:disabled .prompt-fields { opacity: .55 }
+  & .builtin-fields { padding-bottom: 8px }
+  & .builtin-fields .group-heading { margin: 16px 20px 4px }
+  & .branches .builtin-fields .property { min-height: 54px; padding-block: 8px }
+  & .prompt-actions { padding: 6px 0 12px 54px }
+  & .prompt-actions svg { width: 16px; height: 16px }
+  & .prompt-actions [aria-expanded=true] svg { transform: rotate(90deg) }
+  & .prompt-actions [role=status] { margin-left: auto; font-size: 15px; color: var(--muted) }
+  & .prompt-actions [data-invalid=true], & .prompt-fields [data-invalid=true], & .discard-prompts .danger { color: var(--error) }
+  & .prompt-templates { padding: 14px 20px; margin-top: 14px; background: var(--card); border-radius: 10px }
+  & .prompt-templates pre { white-space: pre-wrap; font: 14px/1.65 eMono, monospace; overflow-wrap: anywhere }
+  & .discard-prompts { margin-right: var(--right); padding: 20px; border-radius: 10px; background: var(--card) }
+  & .discard-prompts strong { margin-right: auto }
+}

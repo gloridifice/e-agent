@@ -446,12 +446,22 @@ impl Deck {
     }
 
     pub(crate) fn sent_cards(&self, cards: &[Card], w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        self.card_strip(cards, true, w, cx)
+    }
+
+    pub(in crate::ui) fn card_strip(
+        &self,
+        cards: &[Card],
+        interactive: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let slots = cards
             .iter()
             .map(|card| Slot {
                 key: card.id,
                 data: self.prepare(card.clone(), w, cx),
-                active: true,
+                active: interactive,
                 opacity: 1.,
                 extent: 1.,
             })
@@ -541,6 +551,8 @@ impl Deck {
                     over = 1.;
                 }
                 active && (held || draft.hover == Some(id))
+            } else if !active {
+                false
             } else {
                 let (hovered, change) = effects::hover_state(&("sent-hover", id).into(), w);
                 let hovered = hovered || held;

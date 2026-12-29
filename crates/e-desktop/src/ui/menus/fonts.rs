@@ -2,7 +2,7 @@ use super::*;
 use crate::{theme, typography::Typography};
 use component::select::{SearchableVec, SelectEvent, SelectState};
 use e_native_ui::components::form::{
-    StepValue, StepperIds, description, field, section, setting_row, stepper,
+    StepValue, StepperIds, description, field, setting_row, stepper,
 };
 use e_native_ui::components::input::searchable_select;
 
@@ -240,15 +240,20 @@ impl Desktop {
                 ));
             }
         }
-        let preview = row()
+        let sample = || {
+            column()
+                .flex_none()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(rgb(colors.background))
+                .rounded(px(theme::radius(cx).sm.into()))
+        };
+        let preview = sample()
+            .flex_row()
+            .items_center()
             .flex_wrap()
-            .flex_none()
             .gap(px(18.))
-            .px(px(12.))
-            .py(px(8.))
-            .bg(rgb(colors.panel))
-            .rounded(px(theme::radius(cx).sm.into()))
-            .inset_stroke(cx)
             .child(
                 div()
                     .text_size(type_size(15.))
@@ -261,12 +266,49 @@ impl Desktop {
                     .text_color(rgb(colors.text_secondary))
                     .child("iIl1  0O  { }  中文"),
             );
+        let pane = |icon, name| {
+            sample()
+                .flex_1()
+                .min_w_0()
+                .when(narrow, |d| d.flex_none().w_full())
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .text_size(type_size(11.))
+                        .text_color(rgb(colors.text_secondary))
+                        .child(glyph(icon, 12.))
+                        .child(name),
+                )
+        };
+        let conversation = t.conversation as f32 / 100.;
+        let chat = pane(Glyph::MessagesSquare, tr("会话", "Chat"))
+            .child(div().text_size(type_size(15.) * conversation).child(tr(
+                "先把关键词转成小写：",
+                "Lowercase the search term first:",
+            )))
+            .child(
+                div()
+                    .font(mono_font(cx))
+                    .text_size(typography::code_size(cx, 13.) * conversation)
+                    .text_color(rgb(colors.accent))
+                    .child("let term = query.to_lowercase();"),
+            );
+        let code = pane(
+            Glyph::FileText,
+            tr("预览 · search.rs", "Preview · search.rs"),
+        )
+        .child(
+            div()
+                .font(mono_font(cx))
+                .text_size(mono(cx, 13.) * (t.preview as f32 / 100.))
+                .child("title.to_lowercase()\n    .contains(term)"),
+        );
         column()
             .flex_none()
             .gap(px(7.))
             .child(
-                section(tr("字体", "Fonts"), cx).child(
-                    button(w, cx, "reset-fonts")
+                row().justify_end().child(
+                    ghost_button(w, cx, "reset-fonts")
                         .child(glyph(Glyph::RotateCcw, 14.))
                         .child(tr("恢复默认字体和缩放", "Reset fonts and zoom"))
                         .on_click(click(cx, |s, w, cx| {
@@ -285,7 +327,14 @@ impl Desktop {
             )
             .child(fields)
             .child(preview)
-            .child(section(tr("缩放", "Zoom"), cx).mt(px(7.)))
             .child(zoom)
+            .child(
+                row()
+                    .items_stretch()
+                    .gap(px(8.))
+                    .when(narrow, |r| r.flex_col())
+                    .child(chat)
+                    .child(code),
+            )
     }
 }

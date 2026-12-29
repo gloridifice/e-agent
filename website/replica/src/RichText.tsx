@@ -15,7 +15,7 @@ hljs.registerLanguage('rust', rust)
 hljs.registerLanguage('bash', shell)
 hljs.registerLanguage('json', json)
 const MathText = lazy(() => import('./Math'))
-export const Palette = createContext<'ferra' | 'light'>('ferra')
+export const Palette = createContext<keyof typeof themes>('ferra')
 
 function Highlight({ text, language }: { text: string; language: string }) {
   if (!hljs.getLanguage(language)) return <>{text}</>

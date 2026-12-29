@@ -87,7 +87,7 @@ use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
-pub(crate) use menus::{ContextMenu, Entry, FontPicker, ModelPicker, ShortcutMenu};
+pub(crate) use menus::{ContextMenu, Entry, FontPicker, ModelPicker, SettingsView, ShortcutMenu};
 pub(crate) use navigation::Navigation;
 use navigation::Track;
 use paging::PageTarget;

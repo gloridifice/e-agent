@@ -1,0 +1,62 @@
+.settings-workspace {
+  height: 100%;
+  & > .e-replica {
+    zoom: var(--global-scale);
+    --mono: var(--mono-family);
+    font-family: var(--regular-family);
+    font-size: calc(var(--body-size) * .87);
+  }
+  &[data-align=true] .workspace:has(.sidebar) .flow { margin-left: 0 }
+  &[data-static=true] * { animation: none; transition: none }
+  & .transcript { font-size: calc(var(--body-size) * var(--chat-scale)) }
+  & .bubble { line-height: 1.7 }
+  & .flow > .deck { align-self: end; max-width: 100%; padding-inline: 14px }
+  & .flow > .deck + .bubble { position: relative; margin-top: 0 }
+  & .calls button > svg { width: 14px; height: 14px }
+  & .flow :is(.activities, .compact-group) { font-size: calc(var(--mono-size) * var(--chat-scale)); line-height: 1.55 }
+  & .flow .code pre { font-size: calc(var(--mono-size) * var(--chat-scale) * var(--code-scale)) }
+  & .snapshot { font-size: calc(var(--body-size) * var(--preview-scale)) }
+  & .snapshot :is(pre, .diff, .masked-lines) { font-size: calc(var(--mono-size) * var(--preview-scale)) }
+}
+
+dialog {
+  & .title { gap: 12px }
+  & .title h2 { margin-right: auto }
+  & .setup-button { font-size: 16px; height: 36px; padding-inline: 10px; gap: 7px; color: var(--muted) }
+  & .setup-button svg, & .row-actions svg { width: 17px; height: 17px }
+  & .row-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 16px }
+  & .row-actions .action { gap: 8px }
+  & .row-actions a, & .setup-agent a { display: inline-flex; gap: 5px; align-items: center; text-decoration: none; color: var(--text) }
+  & .row-actions a:hover, & .setup-agent a:hover { color: var(--accent) }
+  & .update-actions p { margin: 16px 0; font-size: 17px }
+  & .folder-path { max-width: min(30vw, 480px); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & input.path-input { height: 40px; background: var(--field); border: 1px solid var(--line); padding: 6px 12px; font-size: 16px; border-radius: var(--md) }
+  & .row-actions input.path-input { width: 32vw }
+  & .branches .property:has(.shell-editor, .path-input) { align-items: start; padding-block: 16px }
+  & .branches .property :is(.shell-editor, .path-input) { width: min(44vw, 670px); font-family: eMono, monospace }
+  & .shell-editor { field-sizing: content; min-height: calc(3lh + 22px); max-height: calc(7lh + 22px) }
+  & .property:disabled { opacity: .65 }
+  & .paste .paste-status { display: flex; align-items: center; border: none; background: none; color: var(--muted); font-size: 14px; padding: 0 }
+  & .paste .paste-status[data-invalid=true] { color: var(--error) }
+}
+
+dialog .setup-flow {
+  display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0 var(--right) 24px 0;
+  & .setup-steps { display: flex; align-items: center; gap: 16px; padding-bottom: 24px }
+  & .setup-steps button { padding: 7px 12px; font-size: 17px; color: var(--muted) }
+  & .setup-steps span { display: grid; place-items: center; background: var(--field); width: 26px; height: 26px; border-radius: 50%; font-size: 15px }
+  & .setup-steps [aria-current] { background: var(--selection); color: var(--accent) }
+  & svg { width: 16px; height: 16px }
+  & .setup-content { overflow: auto; flex: 1; scrollbar-color: var(--border) transparent }
+  & .row-actions { padding: 0 0 14px; color: var(--muted) }
+  & > .row-actions { padding: 18px 0 0; border-top: 1px solid var(--line); margin-top: 10px }
+  & .row-actions button:last-child { margin-left: auto }
+  & .setup-agent { position: relative }
+  & .setup-agent[inert] { opacity: .55 }
+  & .setup-agent .property small { display: none }
+  & .setup-agent .property:has(small) { min-height: 64px }
+  & .setup-agent > span { display: flex; align-items: center; position: absolute; right: 146px; top: 21px; gap: 24px; font-size: 15px; color: var(--muted) }
+  & .setup-agent .property svg, & .setup-agent .property .agent { width: 21px; height: 21px }
+  & .setup-result { display: flex; align-items: center; justify-content: space-between; border-radius: 10px; background: var(--card); padding: 18px 20px; margin-bottom: 10px }
+  & .setup-result span { color: var(--muted) }
+}

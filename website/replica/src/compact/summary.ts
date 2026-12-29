@@ -3,7 +3,7 @@ import { protectedDetail } from '../simulation'
 
 type Kind = 'thought' | 'image' | 'read' | 'edit' | 'search' | 'test' | 'command' | 'other' | 'view' | 'custom'
 
-function classify({ value }: Call): Kind {
+export function classify({ value }: Call): Kind {
   if (value.trace) return value.trace.operation === 'read' ? 'view' : value.trace.operation
   if (value.thinking) return 'thought'
   if (value.image) return 'image'

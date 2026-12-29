@@ -278,6 +278,8 @@ npm run dev
 
 Open the local URL Vite prints. Changes to the React components and CSS appear without a manual rebuild. Stop the server with Ctrl+C. Run `npm ci` again after switching to a different lockfile.
 
+Open `/settings-demo.html` on the same server for the [standalone settings reference](../../website/settings-demo.html). It starts in Appearance. Close Settings to see how the choices affect the sample workspace. Reload to discard changes. Service actions, downloads, connection tests and updates are simulated in memory. Local font discovery requires an explicit request and browser permission. The native application does not embed this page.
+
 To check the production build, stay in `website/` and run:
 
 ```sh

@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useImperativeHandle,
   useRef,
+  type Ref,
   useEffect,
   useLayoutEffect,
   useState,
@@ -36,13 +38,15 @@ import './desktop.css'
 
 export { themeStyle }
 
-interface ReplicaProps {
+interface ReplicaProps extends Pick<ConversationProps, 'galleryAttachments' | 'showKeyHints'> {
   theme: Theme
   language: Language
   onThemeChange: (theme: Theme) => void
   onLanguageChange?: (language: Language) => void
   maskPreviews: boolean
   onMaskChange: (enabled: boolean) => void
+  onOpenSettings?: () => void
+  resetLayoutRef?: Ref<() => void>
   showDiff?: boolean
   initialTabs?: string[]
   samples?: Fixture[]
@@ -85,7 +89,7 @@ interface WindowProps extends ReplicaProps {
 
 export function DesktopWindow({
   theme, language: lang, onLanguageChange: setLang, onThemeChange: setTheme, maskPreviews,
-  onMaskChange, launch, tabs, active, rows, dispatch, bots, toolbar,
+  onMaskChange, onOpenSettings, resetLayoutRef, galleryAttachments, showKeyHints, launch, tabs, active, rows, dispatch, bots, toolbar,
 }: WindowProps) {
   const t = useMemo(() => translate(lang), [lang])
   const current = rows.find((s) => s.id === active)
@@ -138,6 +142,13 @@ export function DesktopWindow({
     }
   }, [popup, zoom])
   const change = (patch: Partial<Session>) => dispatch({ type: 'change', id: active, patch })
+  function resetLayout() {
+    setSidebar(undefined)
+    setSideWidth(undefined)
+    setFull(false)
+    if (current) change({ hidden: false, fraction: undefined })
+  }
+  useImperativeHandle(resetLayoutRef, () => resetLayout)
   function open(id: string) {
     dispatch({ type: 'open', id })
     setFull(false)
@@ -292,12 +303,7 @@ export function DesktopWindow({
           <>
             {action(t('projects'), toggleSide, '', show)}
             {current && current.preview >= 0 && action(t('preview'), togglePreview, '', !current.hidden)}
-            {action(t('resetLayout'), () => {
-              setSidebar(undefined)
-              setSideWidth(undefined)
-              setFull(false)
-              if (current) change({ hidden: false, fraction: undefined })
-            })}
+            {action(t('resetLayout'), resetLayout)}
           </>
         )
       case 'help':
@@ -357,7 +363,7 @@ export function DesktopWindow({
   const visible = rows.filter((s) => terms.length ? matches(`${s.title} ${s.cwd}`) : !s.settled)
   const topMenu = popup && Object.hasOwn(menus, popup.name)
   const conversation: ConversationProps | undefined = current && {
-    row: current, maskPreviews, change, scrolls: scrolls.current, menu, full, setFull,
+    row: current, maskPreviews, galleryAttachments, showKeyHints, change, scrolls: scrolls.current, menu, full, setFull,
     zoom: (url) => { setScale(1); setZoom(url) },
     send: () => dispatch({ type: 'send', id: active, now: Date.now() }),
     stop: () => dispatch({ type: 'stop', id: active }),
@@ -370,7 +376,7 @@ export function DesktopWindow({
           ref={root}
           className="e-replica"
           lang={lang}
-          data-theme={theme}
+          data-theme={theme === 'daylight' ? 'light' : theme}
           style={themeStyle(theme)}
           tabIndex={-1}
           onKeyDown={(e) => {
@@ -408,10 +414,14 @@ export function DesktopWindow({
                 key={name}
                 className={popup?.name === name ? 'chosen' : ''}
                 onMouseEnter={(e) => {
+                  if (name === 'settings' && onOpenSettings) return
                   if (topMenu && popup?.name !== name) menu(name)(e)
                 }}
                 title={menus[name]}
-                onClick={menu(name)}
+                onClick={name === 'settings' && onOpenSettings ? () => {
+                  dismiss()
+                  onOpenSettings()
+                } : menu(name)}
               >
                 {name === 'settings' ? <Settings /> : menus[name]}
               </button>

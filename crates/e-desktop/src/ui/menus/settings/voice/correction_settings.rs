@@ -5,55 +5,77 @@ use crate::{
 };
 
 impl Desktop {
-    pub(super) fn correction_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+    pub(super) fn correction_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let config = &self.voice.config.correction;
         let rules = tr("校正规则（可选）", "Correction rules (optional)");
         let key = tr("新的 DeepSeek API 密钥", "New DeepSeek API key");
         let busy = self.voice.correction_busy;
         let shown = self.voice.correction_worker.is_some();
-        let label = tr("校正适配器", "Correction adapter");
+        let (icon, title) = Group::Correction.heading();
         let picker = e_native_ui::components::input::select(
             &self.voice.correction_adapter,
-            label,
+            title,
             !shown,
             cx,
             |s| s,
         );
-        let body = column()
-            .flex_none()
-            .gap(px(10.))
-            .child(section(tr("识别后校正", "Dictation correction"), cx))
-            .child(setting_row(label).child(div().w(rems(12.)).max_w_full().child(picker)));
+        let picker = div().w(rems(12.)).max_w_full().child(picker);
         if !config.enabled {
-            return body;
+            return property(label(icon, title), picker, narrow, cx);
         }
-        let mut body = body
-            .child(description(tr(
-                "即使使用离线识别，也会将识别文本、词典和自定义规则发送到 DeepSeek 官方 API，由 Flash 模型校正。不发送音频或附件，不需要 Agent。远程会话仅插入识别原文。",
-                "DeepSeek Flash receives recognized text, vocabulary and custom rules via the official API, even with offline recognition. No audio, attachments or agent access. Remote chats use recognition only.",
-            ), cx))
-            .child(field(Toggle::new("voice-correction-context", tr("使用近期对话和草稿", "Include recent dialogue and draft"), config.use_context)
-                    .on_toggle(w, cx, click(cx, |s, _, _| s.voice.config.correction.use_context = !s.voice.config.correction.use_context)))
-                    .child(description(tr(
-                        "校正时，将发送当前会话最近三轮内已完成的对话，以及光标附近的草稿，作为只读参考。不发送摘要、工具结果或推理。",
-                        "While correcting, send finalized dialogue from the last three turns and draft text near the cursor as read-only reference. No summaries, tool output or reasoning.",
-                    ), cx)))
-            .child(field(rules).child(form_textarea(&self.voice.rules, cx, |editor| editor.aria_label(rules)
-                    .context_menu(text_context(cx, self.voice.rules.clone())))));
+        let help = tr(
+            "即使离线识别，也会将识别文本、词典和规则发给 DeepSeek Flash。不发送音频或附件。远程会话只插入原文。",
+            "DeepSeek Flash receives recognized text, vocabulary and rules even after offline recognition. No audio or attachments. Remote chats use recognition only.",
+        );
+        let page = surface::list().child(self.settings_view.parent(
+            Group::Correction,
+            Some(help),
+            picker,
+            narrow,
+            cx,
+        ));
+        if !self.settings_view.expanded(Group::Correction) {
+            return page;
+        }
+        let context_help = tr(
+            "发送最近三轮已完成的对话和光标附近的草稿作为参考，不含摘要、工具结果或推理。",
+            "Send the last three completed turns and nearby draft text. No summaries, tool output or reasoning.",
+        );
+        let context = toggle(
+            "voice-correction-context",
+            Glyph::FileText,
+            tr("使用近期对话和草稿", "Include recent dialogue and draft"),
+            Some(context_help),
+            config.use_context,
+            cx,
+        )
+        .on_toggle(
+            w,
+            cx,
+            click(cx, |s, _, _| {
+                s.voice.config.correction.use_context = !s.voice.config.correction.use_context;
+            }),
+        );
+        let editor = form_textarea(&self.voice.rules, cx, |editor| {
+            editor
+                .aria_label(rules)
+                .context_menu(text_context(cx, self.voice.rules.clone()))
+        });
+        let mut body = card(cx).child(context).child(surface::property_row(
+            label(Glyph::FileText, rules),
+            div().w(rems(21.)).max_w_full().child(editor),
+            narrow,
+        ));
         if !self.demo {
-            body = body.child(field(key)
-                .child(input(&self.voice.correction_key, cx, |i| i.aria_label(key)))
-                .child(description(tr(
-                    "密钥仅存于系统凭据库，优先于 DEEPSEEK_API_KEY 环境变量。移除已保存密钥后可使用环境变量。",
-                    "The OS credential store takes precedence over DEEPSEEK_API_KEY. Remove the saved key to use the environment variable.",
-                ), cx)));
-        } else {
-            body = body.child(description(
-                tr(
-                    "演示不会访问网络或系统凭据。",
-                    "Fixtures never access the network or OS credentials.",
-                ),
-                cx,
+            let help = tr(
+                "密钥仅存于系统凭据库，优先于 DEEPSEEK_API_KEY 环境变量。移除已保存密钥后可使用环境变量。",
+                "The OS credential store takes precedence over DEEPSEEK_API_KEY. Remove the saved key to use the environment variable.",
+            );
+            let secret = input(&self.voice.correction_key, cx, |i| i.aria_label(key));
+            body = body.child(surface::property_row(
+                explained(Glyph::Lock, key, help, cx),
+                div().w(rems(21.)).max_w_full().child(secret),
+                narrow,
             ));
         }
         let mut actions = row().flex_wrap().gap(px(8.));
@@ -99,8 +121,19 @@ impl Desktop {
                 );
             }
         }
-        body.child(actions.when_some(self.voice.correction_status, |el, label| el.child(secondary_label(label, cx))))
-            .child(description(tr("连接测试只发送示例文本，不发送对话、草稿、词典或规则。", "The connection test sends only a built-in example, not your dialogue, draft, vocabulary or rules."), cx))
+        let status = self.voice.correction_status.unwrap_or_else(|| {
+            if self.demo {
+                tr("演示不访问网络或系统凭据。连接测试只使用示例文本，不发送对话、草稿、词典或规则。",
+                    "Demo mode uses sample text only. No network or credential access.")
+            } else {
+                tr("连接测试只发送示例文本，不发送对话、草稿、词典或规则。",
+                    "The connection test sends only a built-in example, not your dialogue, draft, vocabulary or rules.")
+            }
+        });
+        page.child(branch(
+            body.child(actions.child(description(status, cx))),
+            cx,
+        ))
     }
 
     fn correction_action(&mut self, action: KeyAction, w: &mut Window, cx: &mut Cx) {

@@ -101,6 +101,7 @@ pub struct Desktop {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
     pub key_filter: Entity<InputState>,
+    pub(crate) settings_view: crate::ui::SettingsView,
     pub pressed: HashSet<String>,
     pub(crate) navigation: Option<crate::ui::Navigation>,
     pub(crate) paging: Option<crate::ui::Paging>,
@@ -318,6 +319,7 @@ impl Desktop {
             crate::settings::config_dir().map(|dir| dir.join("key_mapping.toml"))
         };
         let shortcuts = crate::shortcuts::Shortcuts::new(key_path);
+        let settings_view = crate::ui::SettingsView::new(window, cx);
         let key_filter = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&key_filter, |_, _, ev, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -506,6 +508,7 @@ impl Desktop {
             citations: Default::default(),
             paste_limit,
             key_filter,
+            settings_view,
             shortcut_menu: None,
             pressed: Default::default(),
             navigation: None,

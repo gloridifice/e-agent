@@ -52,7 +52,7 @@ impl Desktop {
                         s.refresh_key_hints();
                     }
                     Err(e) => {
-                        if matches!(s.menu, Some((Menu::Settings, _))) && s.menu_index == 3 {
+                        if matches!(s.menu, Some((Menu::Settings, _))) && s.menu_index == KEYS {
                             s.shortcuts.error = Some(e.to_string());
                         } else {
                             s.local_error(e.to_string());
@@ -177,6 +177,10 @@ impl Desktop {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
                 keycap(cap, key.to_string(), amount, cx)
+                    .min_h(px(26.))
+                    .px(px(10.))
+                    .bg(rgb(c.background).blend(rgb(c.active).opacity(amount)))
+                    .border_color(rgb(c.accent).opacity(amount))
                     .tooltip(e_native_ui::components::tooltip(tr(
                         "点击替换快捷键",
                         "Click to replace shortcut",
@@ -216,12 +220,13 @@ impl Desktop {
             });
         r.w_full()
             .flex_none()
-            .min_h(px(36.))
-            .py(px(4.))
-            .px(px(6.))
-            .gap(px(6.))
-            .rounded(px(theme::radius(cx).sm.into()))
-            .bg(rgb(c.hover).opacity(over * 0.65))
+            .text_size(type_size(14.))
+            .min_h(px(43.))
+            .py(px(6.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(theme::radius(cx).md.into()))
+            .bg(surface::card_fill(cx).blend(rgb(c.hover).opacity(over * 0.65)))
             .when(narrow, |r| r.flex_col().items_start())
             .child(
                 row()
@@ -368,6 +373,7 @@ impl Desktop {
                     w.with_element_namespace(("shortcut", index), |w| {
                         column()
                             .w_full()
+                            .pb(px(4.))
                             .when(heading, |r| {
                                 r.child(
                                     section(scope_name(scope), cx)
@@ -406,10 +412,9 @@ impl Desktop {
                 row()
                     .flex_none()
                     .gap(px(8.))
-                    .child(div().min_w_0().flex_1().child(text_input(
+                    .child(div().min_w_0().flex_1().child(search_field(
                         &self.key_filter,
                         tr("搜索操作或快捷键", "Find an action or shortcut"),
-                        InputSize::default(),
                         cx,
                         |input| input.context_menu(text_context(cx, self.key_filter.clone())),
                     )))

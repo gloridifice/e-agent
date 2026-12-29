@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle, type LucideIcon } from 'lucide-react'
 import { activity, protectedDetail, type Item, type Activity } from './simulation'
 import { Clock, CopyButton, duration, useText, useWidth } from './controls'
 
@@ -86,11 +86,12 @@ function Gallery({ photos, zoom }: { photos: Call[]; zoom: (src: string) => void
     </div>
   )
 }
-export function CallRow({ row, selected, pick, marker = true }: {
+export function CallRow({ row, selected, pick, marker = true, icon: Icon }: {
   row: Call[]
   selected: number
   pick: (index: number, expand: boolean) => void
   marker?: boolean
+  icon?: LucideIcon
 }) {
   const t = useText()
   const running = row.some(c => c.value.timing === 'Running')
@@ -107,7 +108,7 @@ export function CallRow({ row, selected, pick, marker = true }: {
           data-running={value.timing === 'Running' || undefined}
           onClick={(e) => pick(index, e.detail === 2)}
         >
-          {marker && n === 0 && (running ? <LoaderCircle className="spin" size={12} /> : <i>•</i>)}
+          {marker && n === 0 && (running ? <LoaderCircle className="spin" size={12} /> : Icon ? <Icon /> : <i>•</i>)}
           <span>
             <Label value={value} />
             {n < row.length - 1 ? ';' : ''}
@@ -131,12 +132,14 @@ export function Activities({
   selected,
   pick,
   zoom,
+  iconFor,
 }: {
   rows: Call[][]
   closed: boolean
   selected: number
   pick: (index: number, expand: boolean) => void
   zoom: (url: string) => void
+  iconFor?: (call: Call) => LucideIcon
 }) {
   const t = useText()
   const [expanded, setExpanded] = useState(false)
@@ -155,7 +158,7 @@ export function Activities({
               </button>
             )}
             {appear && (
-              <CallRow row={row} selected={selected} pick={pick} />
+              <CallRow row={row} selected={selected} pick={pick} icon={iconFor?.(row[0])} />
             )}
             {appear && <ActivityGallery calls={row} zoom={zoom} />}
           </div>
