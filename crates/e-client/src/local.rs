@@ -14,6 +14,8 @@ use e_runtime::{
 #[derive(Clone)]
 pub struct LocalHost {
     endpoint: Arc<Endpoint>,
+    #[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+    pub(crate) activity_wake: Arc<tokio::sync::Notify>,
     frontend: Frontend,
     publish: Publish,
 }
@@ -22,6 +24,8 @@ impl LocalHost {
     pub fn new(endpoint: Endpoint, frontend: Frontend, publish: Publish) -> Self {
         Self {
             endpoint: Arc::new(endpoint),
+            #[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+            activity_wake: Arc::default(),
             frontend,
             publish,
         }
@@ -93,11 +97,15 @@ impl LocalHost {
 
     pub async fn attach(&self, target: AttachTarget) -> io::Result<(SessionClient, Attachment)> {
         let connection = self.endpoint.connect_or_launch().await?;
+        #[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+        self.activity_wake.notify_one();
         session_client::attach(connection, target, self.advertisement()).await
     }
 
     pub async fn resume(&self, point: &ResumePoint) -> io::Result<(SessionClient, Attachment)> {
         let connection = self.endpoint.connect_or_launch().await?;
+        #[cfg(any(feature = "local-catalog", feature = "lan", feature = "direct"))]
+        self.activity_wake.notify_one();
         point.reconnect(connection, self.advertisement()).await
     }
 

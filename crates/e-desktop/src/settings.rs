@@ -121,6 +121,8 @@ pub struct Saved {
     #[serde(default)]
     pub voice: crate::voice::Config,
     #[serde(default)]
+    pub(crate) alerts: crate::desktop::alerts::Preferences,
+    #[serde(default)]
     pub terminal: crate::shell::ShellConfig,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub attachment_receipts: crate::attachments::Receipts,
@@ -248,6 +250,18 @@ mod tests {
         });
         std::fs::write(&path, legacy.to_string()).unwrap();
         let mut saved = Saved::load(&path).unwrap();
+        use crate::desktop::alerts::Mode;
+        assert_eq!(
+            saved.alerts.mode,
+            if cfg!(any(windows, target_os = "macos")) {
+                Mode::System
+            } else {
+                Mode::Off
+            }
+        );
+        saved.alerts.mode = Mode::Sound;
+        saved.alerts.volume = 35;
+        saved.alerts.completed = false;
         assert!(saved.show_key_hints);
         assert!(saved.mask_sensitive_previews);
         assert!(!saved.compact_tool_calls);
@@ -265,6 +279,9 @@ mod tests {
             saved.show_activity_icons = show_activity_icons;
             saved.save(&path).unwrap();
             let restored = Saved::load(&path).unwrap();
+            assert_eq!(restored.alerts.mode, Mode::Sound);
+            assert_eq!(restored.alerts.volume, 35);
+            assert!(!restored.alerts.completed && restored.alerts.approval);
             assert!(!restored.show_key_hints);
             assert!(!restored.mask_sensitive_previews);
             assert!(restored.compact_tool_calls);

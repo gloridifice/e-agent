@@ -9,6 +9,7 @@ use e_runtime::{
 };
 
 mod decisions;
+pub(in crate::shared_session) use decisions::{visible_questions, visible_review};
 #[cfg(test)]
 mod tests;
 mod timeline;

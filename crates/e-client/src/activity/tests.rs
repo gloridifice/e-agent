@@ -57,15 +57,29 @@ async fn switching_mounts_keeps_only_continuous_grants_until_the_snapshot() {
                 sample: Sample {
                     stream: "c".repeat(32),
                     state: Activity::Blocked,
+                    decision: None,
+                    outcome: None,
                     elapsed_ms: 8000,
                 },
                 received: Instant::now(),
+                baseline: [0; 2],
             },
         )
     };
-    let rows = Rows::from([("a".into(), row(&alpha)), ("b".into(), row(&beta))]);
+    use e_runtime::session_activity::{Alert, Decision, Outcome};
+    let mut rows = Rows::from([("a".into(), row(&alpha)), ("b".into(), row(&beta))]);
+    let decision = |revision: u64| {
+        Some(Alert {
+            revision: revision.try_into().unwrap(),
+            kind: Decision::Approval,
+        })
+    };
+    rows.get_mut("a").unwrap().1.sample.decision = decision(1);
     let original = output();
     original.publish(Some(&rows));
+    let alpha_reading = || view.borrow().get(Some(alpha.key()), "a").unwrap().clone();
+    let initial = alpha_reading();
+    assert_eq!(initial.reminder_since(None), None);
     let check_alpha = || {
         let v = view.borrow();
         assert!(v.ready(Some(alpha.key())));
@@ -83,8 +97,59 @@ async fn switching_mounts_keeps_only_continuous_grants_until_the_snapshot() {
     check_alpha();
     assert!(!view.borrow().ready(Some(beta.key())));
     assert!(view.borrow().get(Some(beta.key()), "b").is_none());
-    output().publish(Some(&rows));
+    let mut next = rows.clone();
+    next.get_mut("a").unwrap().1.sample.decision = decision(2);
+    next.get_mut("b").unwrap().1.sample.decision = decision(2);
+    output().publish(Some(&next));
     assert!(view.borrow().ready(Some(beta.key())));
+    let pending = alpha_reading();
+    assert_eq!(
+        pending.reminder_since(Some(&initial)),
+        Some(Reminder::Decision(Decision::Approval))
+    );
+    assert_eq!(
+        view.borrow()
+            .get(Some(beta.key()), "b")
+            .unwrap()
+            .reminder_since(None),
+        None
+    );
+    let row = &mut next.get_mut("a").unwrap().1.sample;
+    row.decision = None;
+    row.outcome = Some(Alert {
+        revision: 1.try_into().unwrap(),
+        kind: Outcome::Completed,
+    });
+    row.state = Activity::Working;
+    output().publish(Some(&next));
+    let result = alpha_reading();
+    assert_eq!(
+        result.reminder_since(Some(&pending)),
+        Some(Reminder::Outcome(Outcome::Completed))
+    );
+    assert_eq!(result.reminder_since(Some(&result)), None);
+    // A replacement can reuse revision numbers. A decision wins over a result
+    // in the same frame; resolving it must not resurrect that result.
+    let row = &mut next.get_mut("a").unwrap().1.sample;
+    row.stream = "d".repeat(32);
+    row.state = Activity::Blocked;
+    row.decision = decision(1);
+    row.outcome.as_mut().unwrap().kind = Outcome::Failed;
+    output().publish(Some(&next));
+    let replacement = alpha_reading();
+    assert_eq!(
+        replacement.reminder_since(Some(&pending)),
+        Some(Reminder::Decision(Decision::Approval))
+    );
+    next.get_mut("a").unwrap().1.sample.decision = None;
+    output().publish(Some(&next));
+    assert_eq!(alpha_reading().reminder_since(Some(&replacement)), None);
+    next.remove("a");
+    output().publish(Some(&next));
+    assert!(view.borrow().get(Some(alpha.key()), "a").is_none());
+    output().publish(None);
+    output().publish(Some(&rows));
+    assert_eq!(alpha_reading().reminder_since(None), None);
     directory.retire(beta.key());
     let replacement = workspace(directory.attach(&link, "def").unwrap());
     monitor.remote([alpha.clone(), replacement.clone()]);
@@ -130,6 +195,8 @@ fn reordered_and_missing_deltas_cannot_replace_newer_activity() {
             Some(Sample {
                 stream: "c".repeat(32),
                 state,
+                decision: None,
+                outcome: None,
                 elapsed_ms: 8000,
             }),
         )],

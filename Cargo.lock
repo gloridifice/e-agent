@@ -2598,6 +2598,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-foundation 0.3.2",
  "objc2-speech",
+ "objc2-user-notifications",
  "oo7",
  "percent-encoding",
  "portable-pty",
@@ -2620,7 +2621,9 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "url",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
+ "winreg 0.56.0",
  "yummy-gpui",
  "zip",
 ]

@@ -8,6 +8,7 @@ use e_native_ui::components::{
     },
     input::{form_textarea, input},
 };
+mod alerts;
 mod prompts;
 mod shortcuts;
 mod updates;
@@ -448,6 +449,7 @@ impl Desktop {
                 ),
                 cx,
             ))
+            .child(self.alert_settings(w, cx))
             .child(section(tr("隐私", "Privacy"), cx).mt(px(10.)))
             .child(
                 Toggle::new(

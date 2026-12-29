@@ -18,9 +18,41 @@ use tokio::{
 pub struct Reading {
     sample: Sample,
     received: Instant,
+    baseline: [u64; 2],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reminder {
+    Decision(e_runtime::session_activity::Decision),
+    Outcome(e_runtime::session_activity::Outcome),
 }
 
 impl Reading {
+    fn revisions(&self) -> [u64; 2] {
+        [
+            self.sample.decision.map_or(0, |a| a.revision.get()),
+            self.sample.outcome.map_or(0, |a| a.revision.get()),
+        ]
+    }
+
+    pub fn decision_pending(&self) -> bool {
+        self.sample.decision.is_some()
+    }
+
+    pub fn reminder_since(&self, previous: Option<&Self>) -> Option<Reminder> {
+        let old = previous
+            .filter(|r| r.stream() == self.stream())
+            .map_or([0; 2], Reading::revisions);
+        let [decision, outcome] = self.revisions();
+        if decision > self.baseline[0].max(old[0]) {
+            return self.sample.decision.map(|a| Reminder::Decision(a.kind));
+        }
+        if outcome > self.baseline[1].max(old[1]) && !self.decision_pending() {
+            return self.sample.outcome.map(|a| Reminder::Outcome(a.kind));
+        }
+        None
+    }
+
     pub fn status(&self) -> crate::conversation::Status {
         use crate::conversation::Status;
         match self.sample.state {
@@ -72,6 +104,7 @@ impl Projection {
                         Reading {
                             sample,
                             received: now,
+                            baseline: [0; 2],
                         },
                     ),
                 );
@@ -172,6 +205,28 @@ impl View {
             }
             _ => None,
         }
+    }
+
+    pub fn readings(
+        &self,
+    ) -> impl Iterator<Item = (Option<&crate::directory::Mount>, &str, &Reading)> {
+        self.local
+            .iter()
+            .chain(self.remote.values())
+            .flat_map(|slot| {
+                slot.rows.iter().flat_map(|rows| rows.iter()).filter_map(
+                    move |(id, (scope, reading))| {
+                        let key = match scope {
+                            None => None,
+                            Some(m) if slot.covers(&m.workspace.0) => {
+                                Some(slot.mounts.get(&m.workspace.0)?)
+                            }
+                            _ => return None,
+                        };
+                        Some((key, id.as_str(), reading))
+                    },
+                )
+            })
     }
 
     fn slot(&mut self, host: &Host) -> Option<&mut Slot> {
@@ -357,8 +412,25 @@ impl Output {
             {
                 return false;
             }
+            // Keep the snapshot boundary in the published view even if the UI skips frames.
+            let mut next = rows.cloned();
+            if let Some(rows) = &mut next {
+                for (id, (scope, reading)) in rows {
+                    let continuous = slot.rows.is_some()
+                        && scope.as_ref().is_none_or(|m| slot.covers(&m.workspace.0));
+                    reading.baseline = if continuous {
+                        slot.rows
+                            .as_ref()
+                            .and_then(|old| old.get(id))
+                            .filter(|(mount, r)| mount == scope && r.stream() == reading.stream())
+                            .map_or([0; 2], |(_, r)| r.baseline)
+                    } else {
+                        reading.revisions()
+                    };
+                }
+            }
             slot.inherited = None;
-            slot.rows = rows.cloned().map(Arc::new);
+            slot.rows = next.map(Arc::new);
             true
         });
     }
@@ -375,7 +447,15 @@ impl Output {
             {
                 return;
             }
-            sleep(Duration::from_millis(500)).await;
+            let retry = sleep(Duration::from_millis(500));
+            match &source {
+                #[cfg(feature = "local")]
+                Source::Local(host) => {
+                    tokio::select! { _ = retry => (), _ = host.activity_wake.notified() => () }
+                }
+                #[cfg(any(feature = "lan", feature = "direct"))]
+                Source::Remote(..) => retry.await,
+            }
         }
     }
 

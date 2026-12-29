@@ -34,6 +34,82 @@ pub(super) struct FollowUpQuestion {
 }
 
 impl Actor {
+    pub(super) fn alert_decisions(&self) -> [Option<super::super::activity::Request>; 2] {
+        use super::super::{
+            activity::Request,
+            remote::{visible_questions, visible_review},
+        };
+        use e_runtime::{session_activity::Decision, shared_session::ChildReview};
+        let mut local = None;
+        let mut visitor = None;
+        let mut offer = |request: Request, visible: bool| {
+            local.get_or_insert_with(|| request.clone());
+            if visible {
+                visitor.get_or_insert(request);
+            }
+        };
+        if let Some(review) = self
+            .review
+            .as_ref()
+            .filter(|r| r.visible && r.answer.is_none())
+        {
+            let (kind, visible) = match &review.event {
+                InteractionEvent::Approval { review, .. } => (
+                    Decision::Approval,
+                    review.as_ref().is_some_and(visible_review),
+                ),
+                InteractionEvent::Question { questions, .. } => {
+                    (Decision::Question, visible_questions(questions))
+                }
+                _ => unreachable!(),
+            };
+            offer(
+                Request {
+                    owner: Some(review.key.owner),
+                    task: None,
+                    id: review.key.request.clone(),
+                    kind,
+                },
+                visible,
+            );
+        }
+        if let Some(q) = &self.follow_up_question {
+            offer(
+                Request {
+                    owner: None,
+                    task: None,
+                    id: q.request_id.clone(),
+                    kind: Decision::Question,
+                },
+                visible_questions(&q.questions),
+            );
+        }
+        for child in &self.tasks.decisions {
+            let (id, kind, visible) = match &child.review {
+                ChildReview::Approval { review, .. } => (
+                    &review.key.request_id,
+                    Decision::Approval,
+                    visible_review(review),
+                ),
+                ChildReview::Questions {
+                    request_id,
+                    questions,
+                    ..
+                } => (request_id, Decision::Question, visible_questions(questions)),
+            };
+            offer(
+                Request {
+                    owner: None,
+                    task: Some(child.task.clone()),
+                    id: id.clone(),
+                    kind,
+                },
+                visible,
+            );
+        }
+        [local, visitor]
+    }
+
     pub(super) fn matches_follow_up(&self, session_id: &str, request_id: &str) -> bool {
         self.follow_up_question
             .as_ref()

@@ -1354,6 +1354,13 @@ async fn queue_after_turn() {
             break;
         }
     }
+    use e_runtime::session_activity::{Activity, Frame, Outcome};
+    let mut activity = endpoint.connect().await.unwrap();
+    activity.send(&ClientMessage::WatchActivity).await.unwrap();
+    let snapshot = activity.recv::<Frame>().await.unwrap().unwrap();
+    assert!(
+        matches!(snapshot.changes.as_slice(), [(key, Some(row))] if key.conversation == conversation && row.outcome.is_none())
+    );
     let queue = |text: &str| submit(text, PromptDelivery::AfterTurn);
     let mut b = endpoint.connect().await.unwrap();
     b.send(&ClientMessage::Attach {
@@ -1581,6 +1588,24 @@ async fn queue_after_turn() {
     assert_ne!(replacement, binding);
     while states().len() < 5 || states().last() != Some(&settled) {
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    loop {
+        let update = activity.recv::<Frame>().await.unwrap().unwrap();
+        let [(key, Some(row))] = update.changes.as_slice() else {
+            panic!("lost live queue")
+        };
+        assert_eq!(key.conversation, conversation);
+        if row.state == Activity::Idle {
+            let result = row.outcome.expect("final queued run should alert");
+            assert_eq!(result.kind, Outcome::Completed);
+            assert_eq!(
+                result.revision.get(),
+                1,
+                "intermediate or uncertain result alerted"
+            );
+            break;
+        }
+        assert!(row.outcome.is_none(), "alert before final settlement");
     }
     assert!(Store::inspect_pending(
         Some(endpoint.state_dir().to_owned()),

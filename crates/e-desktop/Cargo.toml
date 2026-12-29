@@ -56,6 +56,7 @@ image = { version = "0.25", default-features = false, features = ["ico"] }
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["tiff"] }
 objc2 = "0.6"
@@ -63,7 +64,7 @@ objc2-avf-audio = { version = "0.3", default-features = false, features = ["AVAu
 objc2-speech = { version = "0.3", default-features = false, features = ["block2", "objc2-avf-audio", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSError", "NSString"] }
 security-framework = "3"
 
 [target.'cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))'.dependencies]
@@ -74,6 +75,8 @@ ring = "0.17"
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
+winreg = "0.56"
 e-server = { workspace = true, optional = true }
 arboard = { version = "3", default-features = false }
 futures-channel = "0.3"

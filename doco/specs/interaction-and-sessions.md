@@ -80,6 +80,8 @@ Use Up/Down and Enter to choose an action. Escape dismisses the menu before affe
 
 ## Desktop sessions
 
+Clicking a [system notification](presentation.md#desktop-notifications) while Desktop is running restores the window and navigates to the matching accessible conversation, reopening a closed tab if needed. It never submits a decision or takes control. A revoked remote workspace cannot be reopened by an old notification.
+
 When observing a connected session on this PC or another device, choose **Take control** to start composing. Desktop waits for the server to grant control before restoring the editor and focusing it in the active conversation. A failed request leaves the session read-only and can be retried. Losing control hides the current draft and attachments without clearing them. Composer shortcuts and file drops cannot edit the hidden draft.
 
 ### Remote workspaces

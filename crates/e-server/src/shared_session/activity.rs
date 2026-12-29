@@ -4,7 +4,7 @@ use super::{closed, WRITE_TIMEOUT};
 use crate::storage::ConversationId;
 use e_runtime::{
     local_ipc::Connection,
-    session_activity::{Activity, Frame, Key, Sample},
+    session_activity::{Activity, Alert, Decision, Frame, Key, Outcome, Sample},
 };
 use std::{
     collections::HashMap,
@@ -68,6 +68,8 @@ pub(super) struct Live {
     pub shared: bool,
     pub stream: String,
     state: Activity,
+    decisions: [Option<Alert<Decision>>; 2],
+    outcome: Option<Alert<Outcome>>,
     since: Instant,
     elapsed: Duration,
 }
@@ -82,7 +84,41 @@ impl Live {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Request {
+    pub owner: Option<e_runtime::operation::Attempt>,
+    pub task: Option<String>,
+    pub id: String,
+    pub kind: Decision,
+}
+
+#[derive(Default)]
+struct DecisionSlot {
+    request: Option<Request>,
+    revision: u64,
+}
+
+impl DecisionSlot {
+    fn update(&mut self, next: Option<Request>) {
+        if next != self.request {
+            if next.is_some() {
+                self.revision += 1;
+            }
+            self.request = next;
+        }
+    }
+
+    fn alert(&self) -> Option<Alert<Decision>> {
+        Some(Alert {
+            revision: self.revision.try_into().ok()?,
+            kind: self.request.as_ref()?.kind,
+        })
+    }
+}
+
 pub(super) struct Publisher {
+    decisions: [DecisionSlot; 2],
+    outcome: Option<Alert<Outcome>>,
     hub: Arc<Hub>,
     id: ConversationId,
     stream: String,
@@ -96,30 +132,50 @@ impl Publisher {
             id,
             stream,
             previous: None,
+            decisions: Default::default(),
+            outcome: None,
+        }
+    }
+
+    pub(super) fn alerts(&mut self, requests: [Option<Request>; 2], outcome: Option<Outcome>) {
+        for (slot, request) in self.decisions.iter_mut().zip(requests) {
+            slot.update(request);
+        }
+        if let Some(kind) = outcome {
+            let revision = self.outcome.map_or(1, |old| old.revision.get() + 1);
+            self.outcome = Some(Alert {
+                revision: revision.try_into().unwrap(),
+                kind,
+            });
         }
     }
 
     pub(super) fn publish(&mut self, workspace: &Path, shared: bool, state: Activity) {
+        let decisions = self.decisions.each_ref().map(DecisionSlot::alert);
         if self.previous.as_ref().is_some_and(|old| {
-            old.state == state
+            old.decisions == decisions
+                && old.outcome == self.outcome
+                && old.state == state
                 && old.shared == shared
                 && old.workspace.as_os_str() == workspace.as_os_str()
         }) {
             return;
         }
-        let elapsed = if state.timed() || state == Activity::Blocked {
-            self.previous
-                .as_ref()
-                .map_or(Duration::ZERO, |old| old.elapsed())
-        } else {
-            Duration::ZERO
+        let (since, elapsed) = match self.previous.as_ref() {
+            Some(old) if old.state == state => (old.since, old.elapsed),
+            Some(old) if state.timed() || state == Activity::Blocked => {
+                (Instant::now(), old.elapsed())
+            }
+            _ => (Instant::now(), Duration::ZERO),
         };
         let next = Arc::new(Live {
             workspace: workspace.to_owned(),
             shared,
             state,
+            decisions,
+            outcome: self.outcome,
             stream: self.stream.clone(),
-            since: Instant::now(),
+            since,
             elapsed,
         });
         self.hub.current.send_modify(|rows| {
@@ -169,16 +225,22 @@ impl Cursor {
             .map(|key| (key.clone(), None))
             .collect();
         for (key, live) in &current {
-            if !self
-                .previous
-                .get(key)
-                .is_some_and(|old| Arc::ptr_eq(old, live))
-            {
+            let audience = usize::from(key.mount.is_some());
+            if !self.previous.get(key).is_some_and(|old| {
+                Arc::ptr_eq(old, live)
+                    || (old.stream == live.stream
+                        && old.state == live.state
+                        && old.since == live.since
+                        && old.decisions[audience] == live.decisions[audience]
+                        && old.outcome == live.outcome)
+            }) {
                 changes.push((
                     key.clone(),
                     Some(Sample {
                         stream: live.stream.clone(),
                         state: live.state,
+                        decision: live.decisions[audience],
+                        outcome: live.outcome,
                         elapsed_ms: live.elapsed().as_millis() as u64,
                     }),
                 ));

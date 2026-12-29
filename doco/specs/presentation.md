@@ -208,6 +208,11 @@ Keep the complete original AppImage for [offline recovery](../guides/development
 
 ### Desktop notifications
 
+While Desktop runs, [session reminders](runtime-and-adapters.md#session-activity-stream) can reach closed tabs as well as open ones. In the background or minimized, report enabled completions, failures, approvals and questions. In the foreground report only decisions outside the current conversation. Consume suppressed changes without replay. The two [output modes](configuration-and-storage.md#desktop-state) are exclusive:
+
+- System on Windows and macOS uses OS permission, sound and quiet settings. Show only the event and available project and conversation labels. Replace older entries for the conversation and withdraw obsolete decisions where supported. Do not fall back to audio on denial.
+- Sound only plays a short E cue at the configured volume without a banner or system notification permission. Off disables both outputs. Neither mode replaces in-window feedback.
+
 Route Desktop feedback by what happened, regardless of whether a service reply or a local action reported it. Input validation, rejected submissions, draft imports and dictation feedback appear in the owning composer without clearing the draft or activating its conversation. Keep field-specific validation with its controls. Show connection problems, delivery uncertainty, decisions, retained transcript notices, retry and turn outcomes in their own context. Do not repeat them as transient window notices or derive notifications from history, unknown protocol payloads or agent text.
 
 Other transient feedback appears in a bottom-right stack above the workspace or open Settings, not in a top banner. Include the conversation title for scoped feedback, including when that conversation is in the background. Show the newest visible card below the others without changing workspace layout or keyboard focus. Each card uses a themed severity shape and label and has its own Close action. Only cards take pointer input. Wrap and limit the displayed text to keep Close usable in small windows. Honor reduced motion.

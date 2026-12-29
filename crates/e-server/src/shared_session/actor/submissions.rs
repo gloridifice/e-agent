@@ -383,6 +383,7 @@ impl Actor {
     }
 
     pub(super) fn fail_submission(&mut self, error: &str, uncertain: bool) {
+        self.work.main_run |= self.scheduler.head().is_some();
         self.work.note(if uncertain {
             work::Outcome::Uncertain
         } else {

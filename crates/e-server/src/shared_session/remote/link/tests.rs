@@ -116,7 +116,43 @@ async fn activity_stream_requires_current_mount_and_only_exposes_live_members() 
     assert!(
         matches!(change.changes.as_slice(), [(k, Some(next))] if k == key && next.stream != sample.stream)
     );
+    use e_runtime::session_activity::{Decision, Outcome};
+    let request = |id: &str, kind| {
+        Some(crate::shared_session::activity::Request {
+            owner: None,
+            task: None,
+            id: id.into(),
+            kind,
+        })
+    };
+    let hidden = || request("not for publication", Decision::Approval);
+    replacement.alerts([hidden(), None], None);
+    replacement.publish(&path, true, Activity::Background);
+    for revision in 1..=2 {
+        replacement.alerts(
+            [
+                hidden(),
+                request(&format!("visitor-{revision}"), Decision::Question),
+            ],
+            None,
+        );
+        replacement.publish(&path, true, Activity::Background);
+        let update = timeout(wait, stream.next()).await??;
+        assert_eq!(update.sequence, revision + 1);
+        let [(k, Some(row))] = update.changes.as_slice() else {
+            anyhow::bail!("missing decision")
+        };
+        assert_eq!(key, k);
+        assert_eq!(row.decision.unwrap().kind, Decision::Question);
+        assert_eq!(row.decision.unwrap().revision.get(), revision);
+        assert!(!serde_json::to_string(&update)?.contains("not for publication"));
+    }
+    replacement.alerts([None, None], Some(Outcome::Failed));
     replacement.publish(&path, true, Activity::Failed);
+    let result = timeout(wait, stream.next()).await??;
+    assert!(
+        matches!(result.changes.as_slice(), [(_, Some(row))] if row.decision.is_none() && row.outcome.is_some_and(|o| o.kind == Outcome::Failed))
+    );
     assert!(matches!(
         call(
             &client,

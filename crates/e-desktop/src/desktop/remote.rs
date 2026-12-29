@@ -345,6 +345,23 @@ impl Desktop {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn open_remote_alert(
+        &mut self,
+        ws: &WorkspaceKey,
+        id: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.remote.entry(ws.clone()).or_default();
+        let route = page.route().cloned().unwrap_or(Route {
+            backend: e_runtime::BackendId::Pi,
+            model: None,
+        });
+        let key = self.remote_chat(ws, id, String::new(), route);
+        self.open_sidebar_session(key, w, cx);
+    }
+
     fn remote_chat(
         &mut self,
         workspace: &WorkspaceKey,

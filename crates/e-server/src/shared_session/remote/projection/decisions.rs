@@ -6,9 +6,12 @@ use e_runtime::{
     AgentEvent, ApprovalAction, ApprovalField, ApprovalReview, ApprovalScope,
 };
 
+pub(in crate::shared_session) fn visible_review(value: &ApprovalReview) -> bool {
+    value.scope == ApprovalScope::Once && !value.key.request_id.starts_with(HISTORY_REVIEW_PREFIX)
+}
+
 fn review(value: &ApprovalReview) -> Option<(String, ApprovalReview)> {
-    if value.scope != ApprovalScope::Once || value.key.request_id.starts_with(HISTORY_REVIEW_PREFIX)
-    {
+    if !visible_review(value) {
         return None;
     }
     let label = match value.action {
@@ -35,15 +38,19 @@ fn review(value: &ApprovalReview) -> Option<(String, ApprovalReview)> {
 }
 
 // Never drop or rewrite an individual option: the host validates the selected label.
-fn choices(questions: &[Question]) -> Option<Vec<Question>> {
-    if questions.iter().any(|item| {
+pub(in crate::shared_session) fn visible_questions(questions: &[Question]) -> bool {
+    !questions.iter().any(|item| {
         sensitive(&item.question)
             || item
                 .options
                 .iter()
                 .flatten()
                 .any(|option| sensitive(&option.label) || option.label.contains("Attachments:\n[#"))
-    }) {
+    })
+}
+
+fn choices(questions: &[Question]) -> Option<Vec<Question>> {
+    if !visible_questions(questions) {
         return None;
     }
     Some(

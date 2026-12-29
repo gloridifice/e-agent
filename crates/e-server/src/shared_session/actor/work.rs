@@ -31,6 +31,7 @@ pub(super) struct Work {
     sender: Option<watch::Sender<Option<End>>>,
     outcome: Outcome,
     pub(super) user_stop: bool,
+    pub(super) main_run: bool,
 }
 
 impl Work {
@@ -50,7 +51,12 @@ impl Work {
 }
 
 impl Actor {
-    pub(super) async fn publish_work(&mut self, phase: &watch::Sender<Phase>, split: bool) {
+    pub(super) async fn publish_work(
+        &mut self,
+        phase: &watch::Sender<Phase>,
+        split: bool,
+    ) -> Option<e_runtime::session_activity::Outcome> {
+        use e_runtime::session_activity::Outcome as ResultKind;
         let head = self.scheduler.head().map(|s| s.phase);
         let blocked = matches!(
             head,
@@ -89,7 +95,7 @@ impl Actor {
                 self.work.sender = Some(tx);
                 phase.send_replace(Phase::Busy(rx));
             }
-            return;
+            return None;
         }
         let mut work = std::mem::take(&mut self.work);
         let unavailable = unknown
@@ -122,6 +128,12 @@ impl Actor {
             };
             true
         });
+        let result = match work.outcome {
+            _ if !work.main_run || work.user_stop => None,
+            Outcome::Completed => Some(ResultKind::Completed),
+            Outcome::Failed => Some(ResultKind::Failed),
+            Outcome::UserInterrupted | Outcome::Uncertain => None,
+        };
         if let Some(tx) = work.sender.filter(|tx| tx.receiver_count() > 0) {
             let at = Instant::now();
             let through = match &self.lease {
@@ -139,5 +151,6 @@ impl Actor {
                 at,
             }));
         }
+        result
     }
 }

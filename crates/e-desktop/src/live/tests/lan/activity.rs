@@ -102,6 +102,13 @@ fn unopened_session_activity(cx: &mut TestAppContext) {
     };
     let (window, a) = open(cx, &local, host_root.clone());
     let (remote_window, b) = open(cx, &visitor, visitor_root);
+    cx.update(|cx| {
+        for view in [&a, &b] {
+            view.update(cx, |s, _| {
+                s.alerts.configure(crate::desktop::alerts::Mode::Off)
+            });
+        }
+    });
     let wait = |cx: &mut TestAppContext, label: &str, ready: &dyn Fn(&gpui::App) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(16);
         loop {
@@ -219,6 +226,11 @@ fn unopened_session_activity(cx: &mut TestAppContext) {
     cx.update(|cx| {
         for s in [a.read(cx), b.read(cx)] {
             check(s, Status::Blocked);
+            let reading = s
+                .activity
+                .get(s.remote_workspace(row(s).unwrap()), &id)
+                .unwrap();
+            assert!(reading.decision_pending());
         }
     });
     rt.block_on(timeout_reply(
@@ -238,6 +250,12 @@ fn unopened_session_activity(cx: &mut TestAppContext) {
     cx.update(|cx| {
         for s in [a.read(cx), b.read(cx)] {
             check(s, Status::Working);
+            assert!(
+                !s.activity
+                    .get(s.remote_workspace(row(s).unwrap()), &id)
+                    .unwrap()
+                    .decision_pending()
+            );
         }
     });
     let k = cx.update(|cx| row(a.read(cx)).unwrap());

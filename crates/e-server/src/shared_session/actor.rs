@@ -251,10 +251,11 @@ pub(super) async fn run(
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         let _ = actor.publish_recovery();
-        actor.publish_work(&presence.work, pending.is_some()).await;
+        let result = actor.publish_work(&presence.work, pending.is_some()).await;
         let state = actor.activity();
         if let Some(publisher) = &mut publisher {
             if actor.catalogued || actor.assigned_target {
+                publisher.alerts(actor.alert_decisions(), result);
                 publisher.publish(&actor.cwd, actor.catalogued && !actor.temporary, state);
             }
         }
@@ -2609,6 +2610,8 @@ impl Actor {
                         });
                     if matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record)) if matches!(record.fact, e_runtime::agent::TimelineFact::RunFinished))
                     {
+                        self.work.main_run |= !self.tasks.owns_delivery(operation)
+                            && self.native_compaction.is_none();
                         self.work.finish_run(log.run_outcome());
                     }
                     log.link_tool_preview(&mut event);

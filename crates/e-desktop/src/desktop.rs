@@ -19,6 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
+pub(crate) mod alerts;
 mod bots;
 mod notifications;
 mod projects;
@@ -81,6 +82,7 @@ pub struct Desktop {
     pub(crate) update: crate::update::UpdateUi,
     pub commands: Commands,
     pub(crate) activity: e_client::activity::View,
+    pub(crate) alerts: alerts::Alerts,
     pub(crate) bots: std::rc::Rc<e_runtime::bot::Snapshot>,
     pub(crate) bot_ui: crate::ui::BotUi,
     pub models: Vec<Route>,
@@ -357,6 +359,7 @@ impl Desktop {
         cx.observe_window_activation(window, |s, w, cx| {
             if w.is_window_active() {
                 s.branches.invalidate();
+                s.clear_viewed_alert();
             } else {
                 s.cancel();
                 s.cancel_image_drag();
@@ -467,6 +470,11 @@ impl Desktop {
             update: Default::default(),
             commands,
             activity: Default::default(),
+            alerts: alerts::Alerts::new(
+                initial.as_ref().map(|s| s.alerts).unwrap_or_default(),
+                window,
+                cx,
+            ),
             bots: Default::default(),
             bot_ui: Default::default(),
             models: vec![],
@@ -727,6 +735,7 @@ impl Desktop {
                 })
                 .collect(),
             temporary_root: self.temporary_root.clone(),
+            alerts: self.alerts.preferences,
             hidden_projects: self.hidden_projects.keys().cloned().collect(),
             hidden_project_at_ms: self
                 .hidden_projects
@@ -1577,6 +1586,9 @@ impl Desktop {
             }
             self.current = key;
         }
+        if w.is_window_active() {
+            self.clear_viewed_alert();
+        }
         self.layout.open(key, destination);
         if let Some(d) = self.layout.dock(self.layout.focused())
             && let Some(i) = d.tabs.iter().position(|k| *k == key)
@@ -2260,7 +2272,10 @@ impl Desktop {
             }
             SetupScanFailed(token) => self.setup_scan(token, None, None),
             SetupSaved(result) => self.setup_saved(result, w, cx),
-            Activity(view) => self.activity = view.borrow().clone(),
+            Activity(view) => {
+                let next = view.borrow().clone();
+                self.receive_activity(next, w);
+            }
             Synchronized(k, stream) => {
                 if let Some(chat) = self.chats.get_mut(&k) {
                     chat.session.synchronized = Some(stream);

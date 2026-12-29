@@ -1,4 +1,4 @@
-//! Status only. A stream is one generation: sequence zero replaces the entire view.
+//! Read-only activity and reminder facts. Sequence zero replaces the entire view.
 use crate::host_catalog::WorkspaceId;
 use serde::{Deserialize, Serialize};
 
@@ -34,9 +34,30 @@ pub struct Key {
     pub conversation: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    Approval,
+    Question,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alert<T> {
+    pub revision: std::num::NonZeroU64,
+    pub kind: T,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
+    pub decision: Option<Alert<Decision>>,
+    pub outcome: Option<Alert<Outcome>>,
     /// Opaque incarnation, also used by the full subscription.
     pub stream: String,
     pub state: Activity,
