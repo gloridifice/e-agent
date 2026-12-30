@@ -396,6 +396,7 @@ impl Service {
     }
 
     async fn session(&self, target: AttachTarget) -> anyhow::Result<(u64, mpsc::Sender<Command>)> {
+        e_runtime::platform::prepare_search_path().await;
         let (id, new) = match target {
             AttachTarget::Existing { conversation, .. } => {
                 (ConversationId::parse(&conversation)?, None)

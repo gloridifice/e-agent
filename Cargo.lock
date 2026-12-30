@@ -2686,6 +2686,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "aws-lc-rs",
+ "nix 0.29.0",
  "objc2-core-foundation",
  "objc2-security",
  "opaque-ke",

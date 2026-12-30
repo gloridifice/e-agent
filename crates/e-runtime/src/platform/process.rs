@@ -1,3 +1,16 @@
+/// Detach from any controlling terminal and lead a private process group.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(crate) fn new_session(command: &mut tokio::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe; the hook does not allocate or access shared state.
+    unsafe {
+        command
+            .as_std_mut()
+            .pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
+    }
+}
+
 /// None while running; otherwise report success without releasing the group ID.
 #[cfg(unix)]
 pub fn child_exit_success(pid: u32) -> std::io::Result<Option<bool>> {

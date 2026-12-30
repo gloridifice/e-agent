@@ -12,7 +12,9 @@
 
 ## Host discovery and process ownership
 
-Native lookup and child PATH use the same absolute search directories. On macOS and Linux, supplement inherited entries with system and common per-user installation directories so a GUI launch does not require shell initialization. Homebrew and the macOS pnpm directory are Mac-specific; Linux includes the per-user pnpm and Bun bin directories. Do not execute login scripts to discover tools, change the process-wide PATH or implicitly search the workspace. Explicit launch targets remain subject to adapter policy. On Unix, a launcher must be executable, not just a regular file.
+Native agent lookup and child PATH use the same ordered, deduplicated absolute directories: inherited PATH first, recovered shell directories second, then known system and package-manager locations. Do not promote client fallback directories into the service's inherited PATH. Explicit launch targets remain subject to adapter policy. On Unix, a launcher must be executable, not just a regular file.
+
+Before native discovery or session activation, share one bounded asynchronous PATH probe per host process. On macOS and Linux, use the user's interactive login shell. On Windows, supplement inherited entries with the persisted machine and user paths and allow PowerShell profile initialization. Run the probe outside the workspace, import only PATH and never change the process environment. Ignore empty and relative entries. Failure or timeout preserves the other search sources; never retry a native launch to discover dependencies. Synchronous lookups must not run shell initialization.
 
 Pi's offline model discovery reads the installed SDK without running Pi. For managed POSIX launchers, discover the active release from installation metadata and verify that its executable resolves to the Pi package's declared entry. Do not evaluate launcher scripts.
 
