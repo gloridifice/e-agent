@@ -49,6 +49,8 @@ pub enum Event {
     Incompatible,
     #[cfg(feature = "lan")]
     HostFailed,
+    #[cfg(feature = "lan")]
+    BlocklistFailed,
     Failed,
 }
 

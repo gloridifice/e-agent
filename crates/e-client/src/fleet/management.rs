@@ -163,6 +163,7 @@ impl Fleet {
                     };
                 }
                 HostEvent::IssueFailed { request } => return Event::IssueFailed(request),
+                HostEvent::BlocklistFailed => return Event::BlocklistFailed,
                 HostEvent::Failed if self.devices.host.listening.is_none() => {
                     return Event::HostFailed;
                 }

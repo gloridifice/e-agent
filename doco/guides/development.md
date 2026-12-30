@@ -205,13 +205,15 @@ The [picker script](../../tools/prototypes/gpui-picker.py) patches a copy of `gp
 
 Use matching live Debug or Preview Desktop and `e-server` builds on two devices running Windows or Apple Silicon macOS. The Debug and Preview packager variants include LAN; for a raw Cargo build, add `--features e-agent/lan` when building the service. Stable does not provide LAN workspaces. Use separate test state directories and disposable projects. The globe beside Projects opens device management. On the execution host, open **Share this PC**. Review **Shared projects**, check the suggested private IPv4 address and choose a free UDP port before turning on **Allow LAN connections**. If the host has multiple interfaces, enter the address on the intended network. Shared agents can execute commands with the host user's permissions. Only share with devices you trust.
 
-Generate a one-time code or set a custom password under **Share this PC** and share it privately with the visitor. On the visiting desktop, open **Connect**, select a discovered host or enter its address manually, then enter the secret and choose temporary or remembered access. On the host, review the requesting device, requested persistence and execution risk before deciding. On the visitor, expand the admitted host under **Devices** to add a project. Use device details to inspect fingerprints when needed. See [remote workspaces](../specs/interaction-and-sessions.md#remote-workspaces) for control and disconnect behavior.
+Generate a one-time code or set a custom password under **Share this PC** and share it privately with the visitor. On the visiting desktop, open **Connect**, select a discovered host or enter its address manually, then enter the secret and choose temporary or remembered access. On the host, review the device, requested persistence and execution risk in the connection request modal. Choose **Ignore**, **Allow** or **Deny and block**. Manage blocked visitors under **Blocklist**. On the visitor, expand the admitted host under **Devices** to add a project. Use device details to inspect fingerprints when needed. See [remote workspaces](../specs/interaction-and-sessions.md#remote-workspaces) for control and disconnect behavior.
 
 **macOS device identity.** On first LAN use, `e-server` automatically creates or reopens the [identity files](../specs/configuration-and-storage.md#execution-host-bookmarks). It never accesses the LAN Keychain item. Macs that used only Keychain receive a new fingerprint; forget the old device on its peers and pair again. The private key is **unencrypted**. Processes running as you and anyone with access to an unprotected backup may be able to impersonate your device.
 
 Discovery uses UDP broadcast on port 47621. If broadcasts are blocked, use the explicit host address and port. Check the firewall rule for the chosen private network and UDP port. Do not expose the listener to the Internet. Neither hidden fixtures nor loopback verify two-device discovery, routing or firewall behavior.
 
 ### Hidden Windows fixtures
+
+For an offline LAN approval in Debug or Preview, set `devices` to `request` in a fixture object with a `sessions` array. This shows a remembered-access request above the workspace. Use `manage` for a temporary request above Devices. Decisions affect only the running fixture and do not issue system notifications.
 
 Use an interactive Windows desktop with DirectX. Build only the client with `cargo build --locked -p e-desktop --bin e-desktop`. Launch it with redirected stdin and stdout. Pick `--mock` or substitute `--fixture FILE` to load custom sessions. The default [layout](../specs/configuration-and-storage.md#desktop-state) is temporary. Pass `--state-dir DIR` to reuse it.
 
@@ -293,6 +295,8 @@ npm run dev
 ```
 
 Open the local URL Vite prints. Changes to the React components and CSS appear without a manual rebuild. Stop the server with Ctrl+C. Run `npm ci` again after switching to a different lockfile.
+
+Open `/settings-demo.html` on the same server for the [standalone settings reference](../../website/settings-demo.html). It starts in Appearance. Close Settings to see how the choices affect the sample workspace. Reload to discard changes. Service actions, downloads, connection tests and updates are simulated in memory. Local font discovery requires an explicit request and browser permission. The native application does not embed this page.
 
 To check the production build, stay in `website/` and run:
 

@@ -1,0 +1,291 @@
+//! Stateless settings layout. The host owns search, disclosure state and actions.
+use super::{
+    column,
+    form::{description, dialog, dialog_stroke},
+    glyph, row,
+};
+use crate::{Glyph, theme, typography::text};
+use yummy_gpui::kit::{prelude::FluentBuilder, *};
+
+#[derive(Clone, Copy)]
+pub struct SettingsPage {
+    pub compact: bool,
+    pub body_width: Pixels,
+    width: Pixels,
+    height: Pixels,
+    rail_width: Pixels,
+    inset: Pixels,
+}
+
+impl SettingsPage {
+    pub fn new(width: Pixels, height: Pixels, rail_width: Pixels, compact: bool) -> Self {
+        let inset = px(if compact { 14. } else { 24. });
+        Self {
+            width,
+            height,
+            compact,
+            body_width: width - rail_width - inset * 2.,
+            rail_width,
+            inset,
+        }
+    }
+
+    pub fn header(
+        self,
+        parent: &'static str,
+        title: Div,
+        close: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        if self.compact {
+            return title.child(close);
+        }
+        let trail = row()
+            .gap(px(5.))
+            .text_color(rgb(theme::colors(cx).text_secondary))
+            .text_size(text(14.))
+            .child(parent)
+            .child(super::glyph(crate::Glyph::ChevronRight, 12.));
+        column()
+            .flex_none()
+            .gap(px(5.))
+            .child(row().justify_between().child(trail).child(close))
+            .child(title)
+    }
+
+    pub fn surface(
+        self,
+        progress: f32,
+        rail: impl IntoElement,
+        body: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        let c = theme::colors(cx);
+        let rail_bg = if theme::is_light(cx) {
+            c.surface
+        } else {
+            c.background
+        };
+        let radius = px(theme::radius(cx).xl.into());
+        let top = px(16.);
+        dialog(self.width, self.height, progress, cx)
+            .items_start()
+            .bg(rgb(c.panel))
+            .child(
+                column()
+                    .flex_none()
+                    .w(self.rail_width)
+                    .h_full()
+                    .pt(top)
+                    .pb(px(12.))
+                    .px(px(if self.compact { 8. } else { 12. }))
+                    .rounded_l(radius)
+                    .bg(rgb(rail_bg))
+                    .child(rail),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pt(top)
+                    .pb(px(12.))
+                    .px(self.inset)
+                    .child(body),
+            )
+            .child(dialog_stroke(cx))
+    }
+}
+
+const INSET: Pixels = px(16.);
+pub const ICON_SIZE: f32 = 18.;
+const ICON_GAP: Pixels = px(16.);
+pub const BRANCH_INSET: Pixels = px(44.);
+
+pub fn card_fill(cx: &App) -> Rgba {
+    if theme::is_light(cx) {
+        rgb(0xffffff).opacity(0.4)
+    } else {
+        rgb(theme::colors(cx).text).opacity(0.06)
+    }
+}
+
+pub fn list() -> Div {
+    column().flex_none().gap(px(8.)).line_height(relative(1.4))
+}
+
+/// Full-row controls extend 8 px beyond their text. Keep the remaining gutter inside the card.
+pub fn card(cx: &App) -> Div {
+    list()
+        .px(INSET)
+        .py(px(8.))
+        .rounded(px(theme::radius(cx).md.into()))
+        .bg(card_fill(cx))
+}
+
+pub fn leading(icon: impl IntoElement, copy: impl IntoElement) -> Div {
+    row()
+        .min_w_0()
+        .gap(ICON_GAP)
+        .child(
+            row()
+                .size(px(ICON_SIZE))
+                .flex_none()
+                .justify_center()
+                .child(icon),
+        )
+        .child(div().min_w_0().flex_1().child(copy))
+}
+
+pub fn caption(
+    icon: impl IntoElement,
+    title: &'static str,
+    help: Option<impl Into<SharedString>>,
+    cx: &App,
+) -> Div {
+    leading(
+        icon,
+        column()
+            .gap(px(2.5))
+            .child(title)
+            .when_some(help, |d, help| {
+                d.min_h(px(47.)).justify_center().child(
+                    description(help, cx)
+                        .text_size(text(12.))
+                        .line_height(relative(1.45)),
+                )
+            }),
+    )
+}
+
+pub fn parent(
+    id: impl Into<ElementId>,
+    (icon, title): (Glyph, &'static str),
+    help: Option<&'static str>,
+    editor: impl IntoElement,
+    open: bool,
+    stacked: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = theme::colors(cx);
+    let color = rgb(if open { c.accent } else { c.text_secondary });
+    let copy = caption(
+        glyph(icon, ICON_SIZE).when(open, |g| g.text_color(color)),
+        title,
+        help,
+        cx,
+    );
+    card(cx)
+        .id(id)
+        .aria_label(title)
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(c.hover)))
+        .focus_visible(|s| s.bg(rgb(c.hover)))
+        .child(
+            row()
+                .gap(px(12.))
+                .child(property_row(copy, editor, stacked).flex_1())
+                .child(
+                    glyph(
+                        if open {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        },
+                        14.,
+                    )
+                    .text_color(color),
+                ),
+        )
+}
+
+pub fn control(control: impl IntoElement, cx: &App) -> Div {
+    card(cx).child(control)
+}
+
+pub fn property(label: impl IntoElement, editor: impl IntoElement, stacked: bool, cx: &App) -> Div {
+    card(cx).child(property_row(label, editor, stacked))
+}
+
+pub fn property_row(label: impl IntoElement, editor: impl IntoElement, stacked: bool) -> Div {
+    row()
+        .flex_none()
+        .min_w_0()
+        .min_h(px(36.))
+        .py(px(2.))
+        .gap(px(if stacked { 6. } else { 12. }))
+        .when(stacked, |r| r.flex_col().items_start())
+        .child(
+            div()
+                .min_w_0()
+                .when(stacked, |d| d.w_full())
+                .when(!stacked, |d| d.flex_1())
+                .child(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w_full()
+                .when(stacked, |d| d.w_full())
+                .child(editor),
+        )
+}
+
+pub fn branch(content: impl IntoElement, cx: &App) -> Div {
+    branch_row(content, false, cx)
+}
+
+pub fn branches<const N: usize>(items: [impl IntoElement; N], cx: &App) -> Div {
+    list().children(
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, content)| branch_row(content, i + 1 < N, cx)),
+    )
+}
+
+fn branch_row(content: impl IntoElement, continued: bool, cx: &App) -> Div {
+    let c = theme::colors(cx);
+    let line = rgb(c.text).opacity(0.16);
+    let center = INSET + px(ICON_SIZE / 2.);
+    let bend = px(9.);
+    let height = px(34.);
+    let gap = px(8.);
+    row()
+        .items_start()
+        .flex_none()
+        .min_w_0()
+        .when(continued, |r| {
+            r.relative().child(
+                div()
+                    .absolute()
+                    .left(center - px(1.))
+                    .top(height - gap - bend)
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(line),
+            )
+        })
+        .child(
+            div()
+                .flex_none()
+                .ml(center - px(1.))
+                .mr(px(4.))
+                .mt(-gap)
+                .w(BRANCH_INSET - center - px(3.))
+                .h(height)
+                .border_l_2()
+                .border_b_2()
+                .border_color(line)
+                .rounded_bl(bend),
+        )
+        .child(column().flex_1().min_w_0().gap(px(10.)).child(content))
+}
+
+pub fn title(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(text(20.))
+        .line_height(relative(1.4))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
+}

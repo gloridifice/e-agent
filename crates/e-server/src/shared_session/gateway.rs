@@ -159,6 +159,7 @@ impl Gateway {
                 pending: status.pending,
                 incoming: status.incoming,
                 trusted: status.trusted,
+                blocked: status.blocked,
                 projects: projects.clone(),
                 challenge: status.challenge,
             };
@@ -179,6 +180,10 @@ impl Gateway {
                     | HostCommand::Share { .. }
                     | HostCommand::Start { .. }
             );
+            let blocklist = matches!(
+                command,
+                HostCommand::Block { .. } | HostCommand::Unblock { .. }
+            );
             let result = self.command(service, command, &mut hidden).await;
             if refresh {
                 projects = self.catalog.managed_workspaces().await?;
@@ -186,6 +191,7 @@ impl Gateway {
             let response = match result {
                 Ok(Some(event)) => event,
                 Ok(None) => continue,
+                Err(_) if blocklist => HostEvent::BlocklistFailed,
                 Err(_) => HostEvent::Failed,
             };
             timeout(WRITE_TIMEOUT, writer.send(&response)).await??;
@@ -225,6 +231,11 @@ impl Gateway {
                 self.retire().await;
                 revoked?;
             }
+            HostCommand::Block { target } => {
+                self.gate.block(target).await?;
+                self.retire().await;
+            }
+            HostCommand::Unblock { fingerprint } => self.gate.unblock(fingerprint).await?,
             HostCommand::Visibility { hidden, more } => {
                 ensure!(
                     hidden.len() <= e_runtime::remote::VISIBILITY_BATCH

@@ -1,5 +1,5 @@
 use super::{
-    pairing::{address, inline_fingerprint, input},
+    pairing::{address, fingerprint, input},
     *,
 };
 
@@ -32,7 +32,7 @@ pub(super) fn identity(me: &e_runtime::remote::Peer, w: &mut Window, cx: &Cx) ->
                 .flex_grow(1.)
                 .max_w_full()
                 .gap(px(8.))
-                .child(inline_fingerprint(&me.fingerprint, cx))
+                .child(fingerprint(&me.fingerprint, cx).flex_1())
                 .child(copy(
                     "device-copy-pin",
                     tr("复制指纹", "Copy fingerprint"),
@@ -69,7 +69,7 @@ impl Desktop {
         }
     }
 
-    fn toggle_host(&mut self, _: &mut Window, cx: &mut Cx) {
+    fn toggle_host(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.devices.panel.as_mut() else {
             return;
         };
@@ -84,15 +84,27 @@ impl Desktop {
             return;
         }
         let Some(address) = address(&panel.listen, cx) else {
-            panel.error = Some(tr(
-                "请输入本机私有 IPv4 地址和端口。",
-                "Enter this device’s private IPv4 address and port.",
+            panel.share_collapsed = false;
+            panel.error = Some(FieldError::new(
+                &panel.listen,
+                tr(
+                    "请输入本机私有 IPv4 地址和端口。",
+                    "Enter this device’s private IPv4 address and port.",
+                ),
+                cx,
             ));
+            panel.listen.update(cx, |field, cx| field.focus(w, cx));
             return;
         };
         let name = panel.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            panel.error = Some(tr("请输入设备名。", "Enter a device name."));
+            panel.share_collapsed = false;
+            panel.error = Some(FieldError::new(
+                &panel.name,
+                tr("请输入设备名。", "Enter a device name."),
+                cx,
+            ));
+            panel.name.update(cx, |field, cx| field.focus(w, cx));
             return;
         }
         self.device_command(Device::Host(Host::Start { address, name }));
@@ -111,7 +123,12 @@ impl Desktop {
         }
         let password = custom.then(|| panel.custom.read(cx).value().to_string());
         if password.as_ref().is_some_and(String::is_empty) {
-            panel.error = Some(tr("请输入自定义密码。", "Enter a custom password."));
+            panel.error = Some(FieldError::new(
+                &panel.custom,
+                tr("请输入自定义密码。", "Enter a custom password."),
+                cx,
+            ));
+            panel.custom.update(cx, |field, cx| field.focus(w, cx));
             return;
         }
         panel.custom = secret(w, cx);
@@ -122,7 +139,7 @@ impl Desktop {
             request,
             password,
         }))) {
-            self.pairing_issue_failed(request);
+            self.pairing_issue_failed(request, cx);
         }
     }
 
@@ -146,7 +163,7 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn pairing_issue_failed(&mut self, request: u64) {
+    pub(crate) fn pairing_issue_failed(&mut self, request: u64, cx: &mut Cx) {
         if let Some(panel) = self
             .devices
             .panel
@@ -154,9 +171,14 @@ impl Desktop {
             .filter(|p| p.issuing == Some(request))
         {
             panel.issuing = None;
-            panel.error = Some(tr(
-                "无法开启配对。自定义密码需要 8 至 128 个 UTF-8 字节。",
-                "Could not open pairing. A custom password needs 8–128 UTF-8 bytes.",
+            panel.share_collapsed = false;
+            panel.error = Some(FieldError::new(
+                &panel.custom,
+                tr(
+                    "无法开启配对。自定义密码需要 8 至 128 个 UTF-8 字节。",
+                    "Could not open pairing. A custom password needs 8–128 UTF-8 bytes.",
+                ),
+                cx,
             ));
         }
     }
@@ -210,28 +232,49 @@ impl Desktop {
         &self,
         mut body: Stateful<Div>,
         p: &Panel,
+        width: Pixels,
         w: &mut Window,
         cx: &Cx,
     ) -> Stateful<Div> {
         let host = &self.devices.data.host;
         let warning = tr(
-            "开启后，下次启动将自动恢复共享。本地项目默认共享，非沙箱。访客可通过 Agent 在本机执行命令。",
+            "开启后，重启将自动恢复共享。本地项目默认共享，不受沙箱保护。\n访客可通过 Agent 在本机执行命令。",
             "Sharing resumes on startup. Local projects are shared by default, not sandboxed. Visitors can run commands on this PC through agents.",
         );
-        body = body
-            .child(
-                Toggle::new(
-                    "device-host",
-                    tr("允许局域网设备连接", "Allow LAN connections"),
-                    host.listening.is_some(),
-                )
-                .on_toggle(w, cx, click(cx, Self::toggle_host))
-                .tab_index(0),
-            )
-            .child(form::description(warning, cx));
+        let title = tr("允许局域网设备连接", "Allow LAN connections");
+        let enabled = host.listening.is_some();
+        let toggle = Toggle::new("device-host", title, enabled)
+            .outlined()
+            .content(state_label(enabled, cx))
+            .on_toggle(w, cx, click(cx, Self::toggle_host))
+            .tab_index(0)
+            .w(px(68.) + w.rem_size() * 2.);
+        let host_card = surface::parent(
+            "device-share-group",
+            (Glyph::MonitorUp, title),
+            Some(warning),
+            toggle,
+            !p.share_collapsed,
+            width < w.rem_size() * 27.,
+            cx,
+        )
+        .tab_index(0)
+        .on_click(click(cx, |s, w, cx| {
+            if let Some(p) = &mut s.devices.panel {
+                p.share_collapsed = !p.share_collapsed;
+                if !w.last_input_was_keyboard() {
+                    w.focus(&p.focus, cx);
+                }
+            }
+        }));
+        body = body.child(host_card);
+        if p.share_collapsed {
+            return body;
+        }
+        let mut settings = surface::card(cx).py(px(12.)).gap(px(12.));
         if let Some(addr) = host.listening {
             let name = host.identity.as_ref().map_or("", |me| me.name.as_str());
-            body = body.child(
+            settings = settings.child(
                 controls()
                     .child(inline_details(name, addr.to_string(), cx).flex_1())
                     .child(copy(
@@ -246,23 +289,22 @@ impl Desktop {
                 .devices
                 .deadline
                 .filter(|(_, end)| *end > Instant::now());
-            body = body.child(
-                form::setting_row(form::description(tr("一次性配对", "One-time pairing"), cx))
-                    .child(action(
-                        "device-generate",
-                        if active.is_some() {
-                            tr("重新生成配对码", "Regenerate code")
-                        } else {
-                            tr("生成配对码", "Generate code")
-                        },
-                        Variant::Primary,
-                        w,
-                        cx,
-                        |s, w, cx| s.issue(false, w, cx),
-                    )),
+            settings = settings.child(
+                form::setting_row(tr("一次性配对", "One-time pairing")).child(action(
+                    "device-generate",
+                    if active.is_some() {
+                        tr("重新生成配对码", "Regenerate code")
+                    } else {
+                        tr("生成配对码", "Generate code")
+                    },
+                    Variant::Primary,
+                    w,
+                    cx,
+                    |s, w, cx| s.issue(false, w, cx),
+                )),
             );
             if p.issuing.is_some() {
-                body = body.child(form::description(
+                settings = settings.child(form::description(
                     tr("正在开启配对…", "Opening pairing…"),
                     cx,
                 ));
@@ -275,16 +317,19 @@ impl Desktop {
                     left / 60,
                     left % 60
                 );
-                let mut line = controls().child(form::description(countdown, cx));
+                let mut line = form::description(countdown, cx);
                 if let Some((_, code)) = p.code.as_ref().filter(|(id, _)| *id == generation) {
                     let copy_label = tr("复制配对码", "Copy code");
-                    line = controls()
+                    let details = controls()
                         .child(div().font(mono_font(cx)).child(format!(
                             "{} {}",
                             &code[..4],
                             &code[4..]
                         )))
-                        .child(line.flex_1())
+                        .child(line);
+                    let actions = row()
+                        .flex_none()
+                        .gap(px(8.))
                         .child(
                             ghost_button(w, cx, "device-copy-code")
                                 .tab_index(0)
@@ -319,51 +364,65 @@ impl Desktop {
                                 }
                             },
                         ));
+                    line = controls()
+                        .child(details.flex_1().min_w(mono(cx, 72.)).max_w_full())
+                        .child(actions);
                 }
-                body = body.child(line);
+                settings = settings.child(line);
             } else {
-                body = body.child(form::description(
+                settings = settings.child(form::description(
                     tr("未开启新设备配对。", "Not accepting new pairings."),
                     cx,
                 ));
             }
-            body = body.child(
-                controls()
-                    .child(div().flex_1().min_w(px(128.)).child(text_input(
-                        &p.custom,
-                        tr("自定义密码", "Custom password"),
-                        InputSize::Medium,
-                        cx,
-                        |i| i.tab_index(0),
-                    )))
-                    .child(action(
-                        "device-custom",
-                        tr("设置密码", "Set password"),
-                        Variant::Default,
-                        w,
-                        cx,
-                        |s, w, cx| s.issue(true, w, cx),
-                    )),
-            );
+            settings = settings
+                .child(
+                    controls()
+                        .child(div().flex_1().min_w(px(128.)).child(text_input(
+                            &p.custom,
+                            tr("自定义密码", "Custom password"),
+                            InputSize::Medium,
+                            cx,
+                            |i| i.tab_index(0),
+                        )))
+                        .child(action(
+                            "device-custom",
+                            tr("设置密码", "Set password"),
+                            Variant::Default,
+                            w,
+                            cx,
+                            |s, w, cx| s.issue(true, w, cx),
+                        )),
+                )
+                .children(p.feedback(&p.custom, cx));
         } else {
-            body = body
+            settings = settings
                 .child(input(
                     &p.name,
                     tr("设备名称", "Device name"),
                     tr("在局域网中显示的名称", "Name shown on the network"),
                     cx,
                 ))
+                .children(p.feedback(&p.name, cx))
                 .child(input(
                     &p.listen,
                     tr("本机地址与端口", "Local IP:port"),
                     "192.168.1.10:8443",
                     cx,
-                ));
+                ))
+                .children(p.feedback(&p.listen, cx));
         }
-        body = body.child(form::section(tr("共享项目", "Shared projects"),cx))
-            .child(form::description(tr("共享对所有已获准的访客生效。隐藏项目不会停止共享。", "Sharing applies to all authorized visitors. Hiding a project does not stop sharing."),cx));
+        let scope = tr(
+            "共享对所有已获准的访客生效。隐藏项目不会停止共享。",
+            "Sharing applies to all authorized visitors. Hiding a project does not stop sharing.",
+        );
+        let mut projects = surface::card(cx)
+            .py(px(12.))
+            .gap(px(6.))
+            .child(tr("共享项目", "Shared projects"))
+            .child(form::description(scope, cx));
         if host.projects.is_empty() {
-            body = body.child(form::description(
+            projects = projects.child(form::description(
                 tr("暂无可共享的本地项目。", "No local projects to share."),
                 cx,
             ));
@@ -371,13 +430,14 @@ impl Desktop {
         for (project, enabled) in &host.projects {
             let workspace = project.id.clone();
             let shared = *enabled;
-            body = body.child(
-                Toggle::new(
+            projects = projects.child(
+                switch_row(
                     format!("share-{}", workspace.0),
                     project.name.clone(),
+                    cards::project_label(&project.name, &project.path, cx),
                     shared,
+                    cx,
                 )
-                .content(inline_details(&project.name, project.path.clone(), cx))
                 .on_toggle(
                     w,
                     cx,
@@ -391,6 +451,6 @@ impl Desktop {
                 .tab_index(0),
             );
         }
-        body
+        body.child(surface::branches([settings, projects], cx))
     }
 }

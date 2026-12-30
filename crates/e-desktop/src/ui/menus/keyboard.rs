@@ -103,6 +103,9 @@ impl Desktop {
     }
 
     pub(crate) fn shortcut_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Cx) {
+        if self.devices.reviewing() {
+            return self.visitor_review_key(event, w, cx);
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.composing(w, cx) {
             return;
@@ -168,7 +171,7 @@ impl Desktop {
             .get_mut(&self.current)
             .map(|chat| std::mem::take(&mut chat.composer.input_history.navigation));
         if self.active_menu() == Some(Menu::Settings)
-            && self.menu_index == 3
+            && self.menu_index == settings::KEYS
             && let Some(capture) = self.shortcuts.capture
         {
             if !held

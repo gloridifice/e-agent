@@ -340,9 +340,13 @@ fn main() -> anyhow::Result<()> {
         };
         #[cfg(target_os = "macos")]
         macos::configure(&mut options);
+        #[cfg(any(
+            target_os = "linux",
+            all(windows, any(debug_assertions, feature = "device-entry"))
+        ))]
+        cx.set_app_identity("e-desktop", "e Desktop");
         #[cfg(target_os = "linux")]
         {
-            cx.set_app_identity("e-desktop", "e Desktop");
             options.app_id = Some("e-desktop".into());
             options.window_decorations = Some(WindowDecorations::Client);
             options.icon = Some(

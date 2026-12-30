@@ -87,7 +87,7 @@ use crate::i18n::tr;
 pub(crate) use effects::TabMotion;
 pub use gestures::Drag;
 pub use menus::Menu;
-pub(crate) use menus::{ContextMenu, Entry, FontPicker, ModelPicker, ShortcutMenu};
+pub(crate) use menus::{ContextMenu, Entry, FontPicker, ModelPicker, SettingsView, ShortcutMenu};
 pub(crate) use navigation::Navigation;
 use navigation::Track;
 use paging::PageTarget;
@@ -203,6 +203,35 @@ fn click(
         cx.notify();
     })
 }
+
+fn state_label(checked: bool, cx: &App) -> Div {
+    let label = if checked {
+        tr("开", "On")
+    } else {
+        tr("关", "Off")
+    };
+    e_native_ui::components::form::secondary_label(label, cx).flex_none()
+}
+
+fn switch_row(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    copy: Div,
+    checked: bool,
+    cx: &App,
+) -> e_native_ui::components::form::Toggle {
+    e_native_ui::components::form::Toggle::new(id, title, checked)
+        .outlined()
+        .content(
+            row()
+                .min_w_0()
+                .min_h(px(32.))
+                .gap(px(12.))
+                .child(copy.flex_1())
+                .child(state_label(checked, cx)),
+        )
+}
+
 fn disclosure(
     id: impl Into<ElementId>,
     title: impl IntoElement,
@@ -1894,6 +1923,9 @@ impl Render for Desktop {
         });
         let remember_focus = cx.listener(Self::remember_context_focus);
         let wheel = cx.listener(|s, e: &ScrollEvent, w, cx| {
+            if s.devices.reviewing() {
+                return;
+            }
             if !s.citations.peek_at(e.position) && s.citations.dismiss() {
                 cx.notify();
             }
@@ -1927,6 +1959,9 @@ impl Render for Desktop {
             .text_size(type_size(13.))
             .child(self.titlebar(w, cx))
             .capture_any_mouse_down(cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                if s.devices.reviewing() {
+                    return;
+                }
                 if s.citations.press(e.position) {
                     cx.notify();
                 }
@@ -2200,15 +2235,11 @@ impl Render for Desktop {
         if self.viewer.is_none() {
             root = root.child(crate::content::links::overlay(w, cx));
         }
-        if self.devices.open() {
-            root = root.child(self.device_panel(w, cx));
-        } else if !self.devices.data.host.pending.is_empty()
-            && self.menu.is_none()
-            && self.viewer.is_none()
-        {
-            root = root.child(self.device_alert(w, cx));
-        }
+        root = root.children(self.device_panel(w, cx));
         root = root.child(self.toast_stack(feedback_deadline, w, cx));
+        if let Some(review) = self.visitor_review(w, cx) {
+            return root.child(review);
+        }
         if let Some(menu) = self.context_overlay(w, cx) {
             return root.child(menu);
         }

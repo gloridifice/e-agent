@@ -11,7 +11,7 @@ export const modes = ['reference', 'track'] as const
 export const Layout = createContext<{ mode: typeof modes[number]; zh: boolean }>({
   mode: 'track', zh: true,
 })
-const icons = {
+export const activityIcons = {
   read: BookOpen, edit: FilePenLine, thought: Brain, command: Terminal,
   test: TestTubeDiagonal, image: Image, other: Wrench, search: Search,
   view: Image, custom: Wrench,
@@ -123,7 +123,7 @@ function Step({ kind, entries, failures, selected, pick, zoom, showImages }: Ste
   const { root, expanded, toggle } = useDisclosure()
   const first = entries[0]
   const label = describe(entries, zh)
-  const Icon = icons[kind]
+  const Icon = activityIcons[kind]
   const picked = entries.some(c => c.index === selected)
   const running = entries.filter(c => c.value.timing === 'Running')
   const busy = running.length > 0

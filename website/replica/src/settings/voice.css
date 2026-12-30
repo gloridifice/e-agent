@@ -1,0 +1,34 @@
+dialog {
+  & .segments.engines { width: min(42vw, 444px); grid-template-columns: repeat(3, 1fr) }
+  & .segments.engines::before { width: calc((100% - 8px) / 3) }
+  & .segments.engines:has(:nth-child(2)[aria-pressed=true])::before { transform: translateX(100%) }
+  & .segments.engines:has(:last-child[aria-pressed=true])::before { transform: translateX(200%) }
+  & .engine-fields, & .correction-fields { display: grid; gap: 16px; padding: 16px 20px }
+  & .engine-fields > label { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(460px, 1.6fr); align-items: center; gap: 16px; font-size: 17px }
+  & .engine-fields .choices { max-width: none; justify-content: start }
+  & .model-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 16px; color: var(--muted) }
+  & .model-row .choices { margin-right: auto; color: var(--text) }
+  & .model-row .action { gap: 8px }
+  & .model-row svg { width: 17px; height: 17px }
+  & .model-row .installed { display: flex; gap: 6px; align-items: center; color: var(--success) }
+  & .model-row .danger, & .model-row [role=alert] { color: var(--error) }
+  & .model-row progress { flex: 1; min-width: 80px; height: 10px; accent-color: var(--accent) }
+  & .mirror summary { display: flex; align-items: center; gap: 8px; font-size: 16px; width: fit-content; color: var(--muted) }
+  & .mirror summary:hover { background: none; color: var(--text) }
+  & .mirror summary svg { width: 15px; height: 15px }
+  & .mirror[open] summary svg { transform: rotate(90deg) }
+  & .mirror[open] summary span { display: none }
+  & .mirror summary span { font-size: 14px; color: var(--accent) }
+  & .voice-text { display: block; width: 100%; height: 40px; background: var(--field); border: 1px solid var(--line); padding: 7px 12px; border-radius: var(--md); font: inherit; font-size: 16px; color: var(--text) }
+  & .voice-text:hover { border-color: var(--text_muted) }
+  & .voice-text:focus { outline: 2px solid var(--accent); outline-offset: -2px }
+  & .voice-text::placeholder { color: var(--muted) }
+  & .voice-text.vocabulary { width: min(38vw, 560px) }
+  & .mirror input, & .correction-fields textarea { margin: 10px 0 6px }
+  & .select.adapter { width: 232px }
+  & .correction-fields { padding-top: 6px; gap: 8px }
+  & .correction-fields textarea { height: 96px; resize: vertical; min-height: 64px }
+  & .correction-fields label { font-size: 17px }
+  & .property .action kbd { border: none; font-size: 15px; padding: 3px 8px }
+  & .property .action svg { width: 16px; color: var(--muted) }
+}

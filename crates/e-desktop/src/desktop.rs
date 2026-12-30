@@ -103,6 +103,7 @@ pub struct Desktop {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
     pub key_filter: Entity<InputState>,
+    pub(crate) settings_view: crate::ui::SettingsView,
     pub pressed: HashSet<String>,
     pub(crate) navigation: Option<crate::ui::Navigation>,
     pub(crate) paging: Option<crate::ui::Paging>,
@@ -320,6 +321,7 @@ impl Desktop {
             crate::settings::config_dir().map(|dir| dir.join("key_mapping.toml"))
         };
         let shortcuts = crate::shortcuts::Shortcuts::new(key_path);
+        let settings_view = crate::ui::SettingsView::new(window, cx);
         let key_filter = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&key_filter, |_, _, ev, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -514,6 +516,7 @@ impl Desktop {
             citations: Default::default(),
             paste_limit,
             key_filter,
+            settings_view,
             shortcut_menu: None,
             pressed: Default::default(),
             navigation: None,
@@ -2283,6 +2286,7 @@ impl Desktop {
             }
             Devices(state) => {
                 self.update_devices(*state, cx);
+                self.sync_visitor_review(w, cx);
                 let online = self
                     .devices
                     .data
@@ -2363,7 +2367,7 @@ impl Desktop {
                 generation,
                 code,
             } => self.pairing_issued(request, generation, code),
-            PairingIssueFailed(request) => self.pairing_issue_failed(request),
+            PairingIssueFailed(request) => self.pairing_issue_failed(request, cx),
             PairingUnavailable(request) => self.pairing_unavailable(request),
             BotIndex(index) => self.bot_ui.index = std::rc::Rc::new(index),
             Bots(request, result) => self.receive_bots(request, result, w, cx),
