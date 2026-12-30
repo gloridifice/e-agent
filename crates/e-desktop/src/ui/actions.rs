@@ -23,7 +23,14 @@ impl Button {
     }
 }
 
-pub(super) fn toolbar(chat: Key, buttons: &[Button], room: f32, w: &mut Window, cx: &Cx) -> Div {
+pub(super) fn toolbar(
+    chat: Key,
+    buttons: &[Button],
+    room: f32,
+    secondary_opacity: f32,
+    w: &mut Window,
+    cx: &Cx,
+) -> Div {
     let slots = ((room / (TOOL_HEIGHT + 4.)).floor() as usize).max(1);
     let count = if buttons.len() <= slots {
         buttons.len()
@@ -33,12 +40,17 @@ pub(super) fn toolbar(chat: Key, buttons: &[Button], room: f32, w: &mut Window, 
     w.with_element_namespace(("workspace-actions", chat), |w| {
         let mut bar = row().flex_none().gap(px(4.));
         for button in &buttons[..count] {
-            bar = bar.child(action_button(chat, button, w, cx));
+            bar = bar.child(
+                action_button(chat, button, w, cx).when(button.phase == Phase::Idle, |b| {
+                    b.opacity(secondary_opacity)
+                }),
+            );
         }
         if count < buttons.len() {
             let label = tr("更多工作区操作", "More workspace actions");
             bar = bar.child(
                 icon_button(w, cx, ("more-actions", chat))
+                    .opacity(secondary_opacity)
                     .aria_label(label)
                     .tooltip(tooltip(label))
                     .child(glyph(Glyph::Ellipsis, 16.))
