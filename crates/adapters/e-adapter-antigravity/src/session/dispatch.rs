@@ -734,6 +734,7 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
             session.tools.remove(id);
             session.evidence.remove(id);
         }
+        session.detach_daemons();
     }
     if question
         .as_ref()
@@ -917,6 +918,10 @@ fn notice(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sdk::Res
             .into_iter()
             .collect()),
         "tool_call" | "tool_call_update" => {
+            // An older daemon can finish while another prompt is waiting for admission.
+            if session.background_update(update)? {
+                return Ok(effects);
+            }
             let before = session.uncertain;
             let key = fg.as_ref().map(|p| p.key);
             if let Some(fg) = fg {

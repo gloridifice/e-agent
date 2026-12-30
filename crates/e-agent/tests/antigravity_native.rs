@@ -88,6 +88,9 @@ async fn check_shared() {
     tokio::time::timeout(Duration::from_secs(25), shared::sharing())
         .await
         .expect("shared Antigravity scenario timed out");
+    tokio::time::timeout(Duration::from_secs(25), shared::daemon_follow_up())
+        .await
+        .expect("Antigravity daemon follow-up timed out");
     check_mixed_model_routes().await;
 }
 

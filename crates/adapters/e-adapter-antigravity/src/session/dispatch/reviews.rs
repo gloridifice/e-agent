@@ -181,6 +181,12 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
     if session.permission_ids.len() >= 4096 || !session.permission_ids.insert(id.clone()) {
         return Err(uncertain());
     }
+    if params["toolCall"]["toolCallId"]
+        .as_str()
+        .is_some_and(|id| session.background.contains_key(id))
+    {
+        return Ok(vec![reviews.refuse(id.clone(), None, None)?]);
+    }
     let context = session.permission_context(params);
     let request: Permission = match wire::decode(params.clone(), "permission request") {
         Ok(request) => request,
