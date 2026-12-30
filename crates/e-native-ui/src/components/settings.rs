@@ -61,16 +61,16 @@ impl SettingsPage {
         cx: &App,
     ) -> Div {
         let c = theme::colors(cx);
-        let rail_bg = if theme::is_light(cx) {
-            c.surface
-        } else {
-            c.background
+        let (rail_bg, panel_bg) = match theme::selected(cx) {
+            theme::Preset::Ferra => (c.background, c.background),
+            theme::Preset::Dark => (c.background, c.panel),
+            theme::Preset::Light => (c.surface, c.panel),
         };
         let radius = px(theme::radius(cx).xl.into());
         let top = px(16.);
         dialog(self.width, self.height, progress, cx)
             .items_start()
-            .bg(rgb(c.panel))
+            .bg(rgb(panel_bg))
             .child(
                 column()
                     .flex_none()
@@ -103,10 +103,10 @@ const ICON_GAP: Pixels = px(16.);
 pub const BRANCH_INSET: Pixels = px(44.);
 
 pub fn card_fill(cx: &App) -> Rgba {
-    if theme::is_light(cx) {
-        rgb(0xffffff).opacity(0.4)
-    } else {
-        rgb(theme::colors(cx).text).opacity(0.06)
+    match theme::selected(cx) {
+        theme::Preset::Ferra => rgb(0x2f2d31).opacity(0.5),
+        theme::Preset::Dark => rgb(theme::colors(cx).text).opacity(0.06),
+        theme::Preset::Light => rgb(0xffffff).opacity(0.4),
     }
 }
 
@@ -169,12 +169,7 @@ pub fn parent(
 ) -> Stateful<Div> {
     let c = theme::colors(cx);
     let color = rgb(if open { c.accent } else { c.text_secondary });
-    let copy = caption(
-        glyph(icon, ICON_SIZE).when(open, |g| g.text_color(color)),
-        title,
-        help,
-        cx,
-    );
+    let copy = caption(glyph(icon, ICON_SIZE).text_color(color), title, help, cx);
     card(cx)
         .id(id)
         .aria_label(title)

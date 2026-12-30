@@ -12,20 +12,12 @@ impl Desktop {
                     .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
             );
         }
-        let language = explained(
-            Glyph::Globe,
-            tr("界面语言", "Display language"),
-            tr("仅切换桌面端语言。", "Changes the desktop language only."),
-            cx,
-        );
+        let language = label(Glyph::Globe, tr("语言", "Language"));
         let mask = toggle(
             "settings-mask-sensitive-previews",
             Glyph::Lock,
             tr("隐私内容遮蔽", "Mask sensitive previews"),
-            Some(tr(
-                "遮蔽标记为敏感的工具预览。单击可查看，切换预览后重新遮蔽。",
-                "Click a masked tool preview to reveal it. Switching previews hides it again.",
-            )),
+            None,
             self.mask_sensitive_previews,
             cx,
         )
@@ -59,7 +51,7 @@ impl Desktop {
             .child(self.paste_settings(narrow, w, cx))
             .child(self.directory_settings(narrow, w, cx))
             .child(self.permission_settings(narrow, w, cx))
-            .child(self.alert_settings(w, cx))
+            .child(self.alert_settings(narrow, w, cx))
             .child(section(tr("服务", "Service"), cx).mt(px(8.)))
             .child(secondary_label(service, cx))
     }
@@ -92,28 +84,7 @@ impl Desktop {
                 .when(!can_edit, |b| b.opacity(0.5).cursor_default()),
             );
         }
-        let effect = match self.permission_level {
-            Some(PermissionLevel::Full) => {
-                tr("允许无人值守执行工具。", "Allows unattended tool use. ")
-            }
-            Some(PermissionLevel::Automatic) => {
-                tr("优先使用 Agent 原生审查。", "Prefers native agent review. ")
-            }
-            Some(PermissionLevel::Manual) => {
-                tr("由你回答授权请求。", "You answer approval requests. ")
-            }
-            None => "",
-        };
-        let shared = tr(
-            "默认值与终端共用，可按会话更改。已授予的权限不会撤销。",
-            "Shared with the terminal. Override per chat. Existing grants remain in effect.",
-        );
-        let copy = caption(
-            glyph(Glyph::ShieldCheck, surface::ICON_SIZE),
-            tr("默认权限", "Default access"),
-            Some(format!("{effect}{shared}")),
-            cx,
-        );
+        let copy = label(Glyph::ShieldCheck, tr("默认权限", "Default access"));
         property(copy, permissions, narrow, cx)
     }
 
@@ -223,10 +194,6 @@ impl Desktop {
             tr("当前值", "Current")
         };
         let threshold = tr("转为文本文件的阈值（字节）", "Text file threshold (bytes)");
-        let help = tr(
-            "超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。",
-            "Pastes above this UTF-8 byte count become temporary text files. Set to 0 to disable.",
-        );
         let editor = row()
             .flex_wrap()
             .gap(px(8.))
@@ -245,15 +212,10 @@ impl Desktop {
                     .child(tr("应用", "Apply"))
                     .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
             );
-        property(
-            explained(Glyph::FileText, threshold, help, cx),
-            editor,
-            narrow,
-            cx,
-        )
-        .when_some(self.paste_limit_error, |r, error| {
-            r.child(div().text_color(rgb(theme::colors(cx).error)).child(error))
-        })
+        property(label(Glyph::FileText, threshold), editor, narrow, cx)
+            .when_some(self.paste_limit_error, |r, error| {
+                r.child(div().text_color(rgb(theme::colors(cx).error)).child(error))
+            })
     }
 
     pub(super) fn terminal_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
@@ -273,16 +235,7 @@ impl Desktop {
                 )),
             );
         }
-        #[cfg(unix)]
-        let help = tr(
-            "仅对新终端生效。自动检测使用 $SHELL，若不可用则使用 /bin/sh。其他 Shell 需已安装。",
-            "Applies to new terminals only. Auto uses $SHELL or falls back to /bin/sh. Other shells must be installed.",
-        );
-        #[cfg(windows)]
-        let help = tr(
-            "仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。",
-            "Applies to new terminals only. Auto tries PowerShell 7, Windows PowerShell, then CMD.",
-        );
+        let help = tr("新终端生效", "Applies to new terminals");
         let page = surface::list();
         if self.shell.shell != ShellKind::Custom {
             let (icon, title) = Group::Shell.heading();
