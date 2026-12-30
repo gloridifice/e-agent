@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import type { BotFile } from 'desktop:bot-files'
-import { ChevronDown, Ellipsis, Maximize, Minimize, PanelRight } from 'lucide-react'
+import { ChevronDown, Ellipsis, Maximize, Minimize, PanelRight, Square } from 'lucide-react'
 import type { ConversationProps } from '../Conversation'
-import { AgentIcon, Divider, Status, useText } from '../controls'
+import { AgentIcon, Clock, Divider, Status, useText } from '../controls'
 import { defaultPreviewFraction, type Session } from '../simulation'
 import type { Bot, Job } from './demo'
 import './status-panel.css'
 
-export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, width }: ConversationProps & {
-  bot: Bot; peers: Session[]; jobs: Record<string, Job>; open: (id: string) => void; width: number
+export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, width, stopJob }: ConversationProps & {
+  bot: Bot; peers: Session[]; jobs: Record<string, Job>; open: (id: string) => void; width: number; stopJob: (id: string) => void
 }) {
   const t = useText()
+  const zh = t.language === 'zh-CN'
+  const local = import.meta.env.DEV && location.pathname.endsWith('/bot-demo.html')
   const [view, setView] = useState<'Status' | 'Preview'>('Status')
   const [revealError, setRevealError] = useState('')
   const [groups, setGroups] = useState({ sessions: true, attachments: false })
@@ -39,7 +41,7 @@ export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, 
     change({ hidden: !!panel })
   }
   const tabs = (['Preview', 'Status'] as const).map(name => (
-    <button key={name} aria-pressed={view === name} onClick={() => { setView(name); setMenu(false) }}>{name}</button>
+    <button key={name} aria-pressed={view === name} onClick={() => { setView(name); setMenu(false) }}>{name === 'Preview' ? t('preview') : zh ? '状态' : 'Status'}</button>
   ))
   const group = (key: keyof typeof groups, count: number, render: () => React.ReactNode) => (
     <section>
@@ -51,37 +53,42 @@ export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, 
     </section>
   )
   return <>
-    {!expanded && <Divider name="调整侧栏宽度" collapsed={!panel} onToggle={toggle} onDelta={dx => {
+    {!expanded && <Divider name={t('resizePreview')} collapsed={!panel} onToggle={toggle} onDelta={dx => {
       if (!narrow) change({ hidden: panel - dx < 160, fraction: clampWidth(panel - dx) / width })
     }} />}
     {panel > 0 && <section className="preview bot-panel" style={{ width: panel }}>
       {view === 'Status' ? <div className="status-scroll">
         {group('sessions', sessions.length, () => sessions.map(peer => (
-          <button className="target-row" key={peer.id} onClick={() => open(peer.id)}>
-            <AgentIcon agent={peer.agent} />
-            <span className="item-text">
-              <span>{jobs[peer.id]?.title ?? peer.title}</span>
-              <small><span className="model-name">{peer.model ?? peer.agent}</span> · {peer.effort ?? 'default'} / {jobs[peer.id]?.branch ?? 'main'}</small>
-            </span>
-            <Status row={peer} />
-          </button>
+          <div className="assignment" key={peer.id}>
+            <button className="target-row" onClick={() => open(peer.id)} title={peer.title}>
+              <AgentIcon agent={peer.agent} />
+              <span className="item-text">
+                <span>{peer.title}</span>
+                <small><span className="model-name">{peer.model ?? peer.agent}</span> · {peer.effort ?? t('default')} / {jobs[peer.id]?.branch ?? 'main'}</small>
+              </span>
+              {peer.status === 'Working' && <Clock start={peer.started} />}
+              <Status row={peer} />
+            </button>
+            {jobs[peer.id]?.finishAt && <button className="icon stop-job" title={`${t('stop')}: ${peer.title}`} onClick={() => stopJob(peer.id)}><Square /></button>}
+          </div>
         )))}
         {group('attachments', documents.length, () => documents.map(doc => (
-          <button className="file-row" key={doc.revealUrl} onClick={() => reveal(doc)}
-            title={`打开文件所在位置 · ${doc.name}`} aria-label={`打开文件所在位置：${doc.name}`}>
+          <a className="file-row" key={doc.name} href={doc.url} download={doc.name}
+            onClick={event => { if (local) { event.preventDefault(); void reveal(doc) } }}
+            title={`${local ? '打开文件所在位置' : zh ? '下载' : 'Download'} · ${doc.name}`}>
             <span className="sheet-icon" aria-hidden="true" />
             <span className="item-text">{doc.name}</span>
             <small>{doc.size} B</small>
-          </button>
+          </a>
         )))}
-      </div> : <div className="bot-preview-empty">暂无工具输出</div>}
+      </div> : <div className="bot-preview-empty">{zh ? '暂无工具输出' : 'No tool output'}</div>}
       {view === 'Status' && groups.attachments && revealError && <div className="reveal-error" role="alert">{revealError}</div>}
-      <nav className="panel-tabs" aria-label="会话面板" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false) }} onKeyDown={event => { if (event.key === 'Escape') setMenu(false) }}>
+      <nav className="panel-tabs" aria-label={zh ? '会话面板' : 'Session panels'} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false) }} onKeyDown={event => { if (event.key === 'Escape') setMenu(false) }}>
         {panel >= 220 && tabs}<span className="grow" />
-        <button className={panel < 220 ? 'compact-picker' : 'icon'} title="会话面板列表" aria-expanded={menu} onClick={() => setMenu(!menu)}>{panel < 220 && view}<Ellipsis /></button>
+        <button className={panel < 220 ? 'compact-picker' : 'icon'} title={zh ? '会话面板列表' : 'Session panels'} aria-expanded={menu} onClick={() => setMenu(!menu)}>{panel < 220 && view}<Ellipsis /></button>
         {menu && <div className="panel-list">{tabs}</div>}
-        {!narrow && <button className="icon" title={expanded ? '还原面板' : '最大化面板'} onClick={() => setFull(!expanded)}>{expanded ? <Minimize /> : <Maximize />}</button>}
-        <button className="icon" title="折叠侧栏" onClick={toggle}><PanelRight /></button>
+        {!narrow && <button className="icon" title={expanded ? t('restore') : t('maximize')} onClick={() => setFull(!expanded)}>{expanded ? <Minimize /> : <Maximize />}</button>}
+        <button className="icon" title={t('collapse')} onClick={toggle}><PanelRight /></button>
       </nav>
     </section>}
   </>

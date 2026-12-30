@@ -193,10 +193,9 @@ noscript a {
     padding-bottom: env(safe-area-inset-bottom);
     gap: 0;
   }
-  .actions,
-  .actions .next {
-    width: 100%;
-  }
+  .actions { width: 100%; justify-content: center; gap: 8px; align-items: center }
+  .actions .install-link { min-width: 0; padding: 0 12px; height: 40px }
+  .actions .next { min-width: 52px; padding: 0 10px }
   .actions .back {
     position: absolute;
     top: calc(max(6px, env(safe-area-inset-top)) - 4px);
@@ -210,7 +209,7 @@ noscript a {
     height: 28px;
     stroke-width: 1.1;
   }
-  .actions a,
+  .actions .github-link,
   .actions button span {
     display: none;
   }

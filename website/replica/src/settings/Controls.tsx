@@ -1,8 +1,9 @@
 import { useId, useState, type ReactNode } from 'react'
 import { Check, ChevronRight, ChevronsUpDown, Minus, Plus, RotateCcw } from 'lucide-react'
 import { AgentIcon } from '../controls'
-import { themeStyle, type Theme } from '../theme'
-import { changedKeys, presets, typography, type Group, type Parent, type Property } from './catalog'
+import type { Theme } from '../theme'
+import { ThemePicker } from './ThemePicker'
+import { changedKeys, typography, type Group, type Parent, type Property } from './catalog'
 import { ActivityPreview, sampleFont, TypographyPreview } from './Previews'
 import { CorrectionRules, EngineFields } from './Voice'
 import { PromptFields, type PromptDraft } from './Prompts'
@@ -11,22 +12,6 @@ import { DirectoryPicker } from './WorkspaceControls'
 
 type Value = Property['initial']
 type Change = (id: string, value: Value) => void
-
-function ThemePicker({ value, change }: { value: Theme; change: Change }) {
-  return (
-    <div className="themes" role="group" aria-label="主题">
-      {(Object.keys(presets) as (keyof typeof presets)[]).map(theme => (
-        <button key={theme} aria-pressed={value === theme} onClick={() => change('theme', theme)}>
-          <span className="mini" style={themeStyle(theme)} aria-hidden>
-            <span className="mini-tree"><i /><i /><i /></span>
-            <span className="mini-chat"><i /><i /><i /><span /></span>
-          </span>
-          <span className="theme-name">{presets[theme]}<Check /></span>
-        </button>
-      ))}
-    </div>
-  )
-}
 
 function Stepper({ label, value, zoom, update }: {
   label: string; value: number; zoom: boolean; update: (value: number) => void

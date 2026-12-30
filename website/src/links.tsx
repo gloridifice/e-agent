@@ -1,7 +1,8 @@
 import { ArrowUpRight, Download } from 'lucide-react'
+import { useContext } from 'react'
 import type { Translate } from './language'
-
-const repository = 'https://github.com/gloridifice/e-agent'
+import { OpenDownloads } from './Downloads'
+import { repository } from './releases'
 
 export function GitHubLink() {
   return (
@@ -17,10 +18,17 @@ export function GitHubLink() {
 
 export function InstallLink({ t }: { t: Translate }) {
   const label = t('install')
+  const open = useContext(OpenDownloads)
   return (
     <a
       className="install-link"
       href={`${repository}/releases`}
+      aria-haspopup="dialog"
+      onClick={event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        open()
+      }}
       target="_blank"
       rel="noopener noreferrer"
       aria-label={label}

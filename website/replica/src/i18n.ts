@@ -88,7 +88,7 @@ const messages = {
 
 export function translate(language: Language) {
   const column = languages.indexOf(language)
-  return (key: keyof typeof messages) => messages[key][column]
+  return Object.assign((key: keyof typeof messages) => messages[key][column], { language })
 }
 
 export type Translate = ReturnType<typeof translate>

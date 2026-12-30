@@ -6,12 +6,11 @@ import type { Plugin } from 'vite'
 
 const directory = resolve(import.meta.dirname, 'fixtures/bot')
 const chat = ['桌面端测试报告.md', '流式渲染回归清单.md']
-const extra = [
-  '发布检查清单.md', 'export-baseline.csv', '候选版说明.pdf', '回归结果.xlsx',
-  'checksums.txt', 'metrics.json', 'desktop-traces.zip', 'font-fallback.log',
-]
+const english = ['Desktop test report.md', 'Streaming checklist.md']
+const shared = ['export-baseline.csv', 'checksums.txt', 'metrics.json', 'desktop-traces.zip', 'font-fallback.log']
+const extra = ['发布检查清单.md', '候选版说明.pdf', '回归结果.xlsx', ...shared]
 const route = '/__bot-demo/reveal'
-const files = new Map([...chat, ...extra].map(name => ['/' + encodeURIComponent(name), resolve(directory, name)]))
+const files = new Map([...chat, ...english, ...extra].map(name => ['/' + encodeURIComponent(name), resolve(directory, name)]))
 
 function reveal(path: string) {
   if (process.platform === 'win32') return spawn('explorer.exe', ['/select,', path], { stdio: 'ignore' })
@@ -32,10 +31,13 @@ export const botFiles: Plugin = {
     const describe = (name: string) => {
       const path = resolve(directory, name)
       this.addWatchFile(path)
-      return { name, size: statSync(path).size, revealUrl: route + '/' + encodeURIComponent(name) }
+      return { name, size: statSync(path).size, revealUrl: route + '/' + encodeURIComponent(name),
+        url: 'data:application/octet-stream;base64,' + readFileSync(path).toString('base64') }
     }
-    const documents = chat.map(name => ({ ...describe(name), text: readFileSync(resolve(directory, name), 'utf8') }))
-    return `export const documents = ${JSON.stringify(documents)}, statusFiles = ${JSON.stringify(extra.map(describe))}`
+    const document = (name: string) => ({ ...describe(name), text: readFileSync(resolve(directory, name), 'utf8') })
+    const documents = { 'zh-CN': chat.map(document), en: english.map(document) }
+    const statusFiles = { 'zh-CN': extra.map(describe), en: shared.map(describe) }
+    return `export const documents = ${JSON.stringify(documents)}, statusFiles = ${JSON.stringify(statusFiles)}`
   },
   configureServer(server) {
     server.middlewares.use(route, (req, res) => {

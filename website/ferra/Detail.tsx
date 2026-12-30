@@ -3,6 +3,8 @@ import { ArrowRight, ChevronDown } from 'lucide-react'
 import train from '../../crates/e-desktop/assets/gallery/train.jpg'
 import beacon from '../../crates/e-desktop/assets/gallery/beacon.webp'
 import cabin from '../../crates/e-desktop/assets/gallery/cabin.webp'
+import { Character } from '../replica/src/bot/avatars/Character'
+import { colors } from '../replica/src/bot/colors'
 import { groups } from '../replica/src/Activity'
 import type { Language } from '../replica/src/i18n'
 import { fixtures, type Fixture } from '../replica/src/simulation'
@@ -11,12 +13,14 @@ import type { Translate } from '../src/language'
 export const featureNames = {
   speed: 'Native Speed',
   memory: 'Low Memory',
+  bot: 'Workspace Bot',
   gallery: 'Image Preview',
   audit: 'Audit Trail',
   focus: 'Quiet Focus',
 }
 export const features = Object.keys(featureNames) as (keyof typeof featureNames)[]
 const samples = {
+  bot: { session: 'workspace-bot', text: 'botNote', link: 'tryBot' },
   gallery: { session: 'demo-gallery', text: 'galleryNote', link: 'openGallery' },
   audit: { session: 'search', text: 'auditNote', link: 'viewDiff' },
   focus: { session: 'demo-tools', text: 'focusNote', link: 'viewActivity' },
@@ -94,6 +98,7 @@ export function Detail({ name, t, language, onDemo }: Props) {
   const fixture = fixtures[language].find((row) => row.id === session)
   return (
     <div className="spread">
+      {name === 'bot' && <div className="bot-sample"><Character shape="花火原版" color={colors.玫瑰} pose="work" live /></div>}
       {name === 'gallery' && (
         <div className="gallery-sample">
           {[

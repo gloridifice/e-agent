@@ -1,26 +1,16 @@
 .e-replica .bot-chat {
-  & .bot-inline-image {
-    max-width: min(100%, 300px);
-    cursor: zoom-in;
-  }
-  & .bot-inline-image img {
-    max-width: 100%;
-    max-height: 18dvh;
-    border-radius: 6px;
-    outline: 1px solid var(--border);
-    outline-offset: -1px;
-  }
   & .bot-documents {
     display: flex;
     flex-wrap: wrap;
-    gap: 26px 14px;
+    gap: 20px 12px;
     margin-top: 26px;
   }
   & .bot-document {
     position: relative;
     display: flex;
     align-items: start;
-    width: min(308px, 100%);
+    flex: 1 1 232px;
+    max-width: min(308px, 100%);
     padding-right: 8px;
     color: var(--text);
     border-radius: var(--lg);

@@ -1,0 +1,113 @@
+.e-replica.bot-workspace {
+  --stroke: inset 0 0 0 2px color-mix(in srgb, var(--text) 4%, transparent);
+  & .workspace:has(+ .key-hints) { padding-bottom: 4px }
+  & .key-hints { display: flex; padding: 0 14px 4px; align-items: center; gap: 8px; color: var(--activity_detail); font-size: 11px }
+  & .key-hints kbd { color: var(--text_muted) }
+  & .branch, & .session-main, & .bot-row { height: 30px }
+  & .bot-row strong { font-weight: 500 }
+  & .bot-mark { position: relative }
+  & .bot-mark b { position: absolute; top: -3px; right: -5px; min-width: 14px; padding-inline: 3px; text-align: center; font: 700 10px/14px eInter; color: #241914; background: #ff9e57; border-radius: 9px; pointer-events: none }
+  & .session-link { width: fit-content; max-width: 100%; padding: 5px 9px; background: var(--surface); margin-top: 8px; color: var(--text_secondary); cursor: pointer }
+  & .session-link span { overflow: hidden; text-overflow: ellipsis }
+  & .session-link .status { flex: none }
+  & .session-link svg.lucide { width: 13px; height: 13px }
+  & .composer { box-shadow: var(--stroke) }
+  & .bot-head .bot-face { font-size: 46px }
+  & .bot-head .bot-name { border-color: var(--border) }
+  & .bot-chat .transcript { margin-top: 90px }
+  & .bot-chat .flow { padding-top: 12px }
+  & .bot-document-info strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .bot-document-open { padding-left: 62px; gap: 4px }
+  & .bot-document-open svg { margin-right: 0 }
+  & .bot-foot textarea { min-height: 42px }
+  & .bot-sheet { background: var(--surface) }
+  & .download-file { display: block; padding: 7px 10px; text-decoration: none; color: var(--text) }
+  & .download-file:hover { background: var(--hover) }
+  & .file-row { text-decoration: none }
+  & .assignment { position: relative }
+  & .target-row time { font-size: 10px; color: var(--text_secondary) }
+  & .stop-job { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); opacity: 0; background: var(--surface) }
+  & .assignment:is(:hover,:focus-within) .stop-job { opacity: 1 }
+  @media (hover: none) {
+    & .stop-job { opacity: 1 }
+    & .assignment:has(.stop-job) .status { visibility: hidden }
+  }
+  & .assignment:has(.stop-job):is(:hover,:focus-within) .status { visibility: hidden }
+  & .stop-job svg.lucide { width: 12px; height: 12px }
+  @media (max-height: 870px) {
+    & .bot-chat .transcript { margin-top: 75px }
+    & .bot-chat .flow { padding-block: 6px }
+    & .bot-head .bot-face { font-size: 35px }
+    & .bot-chat .bubble { padding-block: 9px }
+    & .bot-foot .composer textarea { min-height: 26px }
+    & .bot-foot .composer { padding-block: 12px 9px }
+    & .bot-chat .bot-documents { margin-top: 18px }
+  }
+  @container chat (max-width: 520px) {
+    & .bot-chat .bubble { padding: 9px 13px; max-width: 100% }
+    & .bot-chat .bot-documents { gap: 12px; margin-top: 16px }
+    & .bot-chat .bot-document-open { min-height: 46px; padding-block: 5px }
+    & .bot-chat .bot-paper { top: -5px; transform: scale(.83) rotate(-8deg) }
+    & .bot-chat .bot-document { max-width: 100% }
+    & .bot-chat .transcript { margin-top: 78px }
+    & .bot-head .bot-face { font-size: 37px }
+  }
+  @media (max-height: 740px) {
+    & .bot-head { flex-direction: row; max-width: 90% }
+    & .bot-chat .transcript { margin-top: 44px }
+  }
+  @container (max-width: 560px) {
+    & .key-hints { display: none }
+    & .bot-foot .toolbar .bot-target { padding-inline: 3px }
+    & .bot-target span { max-width: 52px }
+    & .bot-foot textarea { min-height: 36px }
+  }
+}
+.settings-workspace[data-align=true] .workspace:has(.sidebar) .bot-foot { margin-left: 0 }
+.settings-workspace[data-static=true] .e-replica * { animation: none; transition: none }
+.site-settings.settings-dialog {
+  --rail-width: clamp(152px, 19vw, 208px);
+  --left: 12px;
+  --right: 22px;
+  --gap: 34px;
+  width: min(960px, 94vw);
+  height: min(700px, 90dvh);
+  font-size: 14px;
+  &::backdrop { background: #08070a99 }
+  & h1, & h2 { font-size: 19px; line-height: 30px }
+  & h1 { margin: 0 8px 12px }
+  & aside { padding: 16px 0 }
+  & header { padding: 16px 0 12px }
+  & .trail { font-size: 13px }
+  & .close { top: 10px; right: 14px }
+  & nav button { height: 34px; gap: 10px; padding: 0 12px }
+  & .filter input { height: 32px }
+  & :is(nav, .property) > svg, & nav button svg, & .close svg { width: 17px; height: 17px }
+  & .property { grid-template-columns: 17px minmax(0, 1fr) auto; gap: 12px; padding: 10px 14px; min-height: 54px; margin-bottom: 8px }
+  & .property strong, & .theme-name { font-size: 14px }
+  & .themes { margin-bottom: 12px; gap: 10px }
+  & .toggle { transform: scale(.8); transform-origin: right }
+  & .segments { width: 212px; height: 36px }
+  & .choices button, & .segments button, & .stepper { font-size: 13px }
+  & .choices button, & .stepper { height: 34px }
+  & .stepper { width: 120px }
+  & .mode-group { margin-bottom: 8px; padding-bottom: 8px; border-radius: 10px; background: var(--card) }
+  & .mode-group .property { background: none; margin: 0 }
+  & .mode-group .activity-sample { margin-block: 0 }
+  & .restore-layout { background: var(--field); padding: 6px 12px; color: var(--accent) }
+  & .no-results:not(:only-child) { display: none }
+  @media (max-width: 740px) {
+    &[open] { display: flex; flex-direction: column; padding: 0 12px; gap: 0; background: var(--panel) }
+    & aside { flex: none; padding-bottom: 0 }
+    & h1 { margin: 0 0 12px }
+    & nav { display: flex; margin: 8px 0; gap: 8px }
+    & nav > div { margin: 0 }
+    & nav [aria-current=true]::before, & header :is(.trail, h2), & footer { display: none }
+    & header, & section { padding: 0 }
+    & section { scrollbar-gutter: auto }
+    & .themes { gap: 5px }
+    & .theme-name { padding: 0; font-size: 12px }
+    & .property:has(.segments, .choices) { display: flex; flex-wrap: wrap; gap: 8px }
+    & :is(.segments, .choices) { width: 100%; max-width: none }
+  }
+}

@@ -336,7 +336,7 @@
 }
 .contents button {
   font:
-    400 min(6.32cqw, 12cqh)/1.14 Instrument,
+    400 min(5.76cqw, 10.6cqh)/1.14 Instrument,
     serif;
   letter-spacing: -0.035em;
   color: #b1a9b0;
@@ -362,6 +362,7 @@
   gap: clamp(10px, 2.3cqh, 32px);
   animation: develop 400ms var(--out);
 }
+.ferra .bot-sample .character { width: min(14cqw, 18cqh); height: auto; stroke-width: 0 }
 .measurement h2 {
   margin: 0;
   font: inherit;

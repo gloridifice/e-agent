@@ -38,7 +38,7 @@ import './desktop.css'
 
 export { themeStyle }
 
-interface ReplicaProps extends Pick<ConversationProps, 'galleryAttachments' | 'showKeyHints'> {
+export interface ReplicaProps extends Pick<ConversationProps, 'galleryAttachments' | 'showKeyHints'> {
   theme: Theme
   language: Language
   onThemeChange: (theme: Theme) => void
@@ -64,7 +64,6 @@ export function DesktopReplica(props: ReplicaProps) {
 
 export interface BotView {
   icon: ReactNode
-  tools: ReactNode
   row: (selected: boolean, open: () => void, contextMenu: (event: MouseEvent<HTMLElement>) => void) => ReactNode
   chat: (props: ConversationProps, open: (id: string) => void) => ReactNode
 }
@@ -93,7 +92,9 @@ export function DesktopWindow({
 }: WindowProps) {
   const t = useMemo(() => translate(lang), [lang])
   const current = rows.find((s) => s.id === active)
+  const zh = lang === 'zh-CN'
   const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState(false)
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [sidebar, setSidebar] = useState<boolean>()
   const [sideWidth, setSideWidth] = useState<number>()
@@ -160,6 +161,13 @@ export function DesktopWindow({
   useLayoutEffect(() => {
     if (!launch?.session) return
     const row = rows.find((s) => s.id === launch.session)
+    const project = bots && [...bots.projects].find(([, id]) => id === launch.session)?.[0]
+    if (project) {
+      revealProject(project)
+      open(launch.session)
+      dispatch({ type: 'change', id: launch.session, patch: { hidden: false } })
+      return
+    }
     if (!row) return
     setQuery('')
     setScale(1)
@@ -188,6 +196,7 @@ export function DesktopWindow({
   }
   const focusSearch = () => {
     setSidebar(true)
+    setSearching(true)
     requestAnimationFrame(() => search.current?.focus())
   }
   const toggleSide = () => setSidebar(!show)
@@ -244,13 +253,13 @@ export function DesktopWindow({
           <>
             {botRow && id ? (
               <>
-                {action('打开 Bot', () => open(id))}
-                {action('Bot 资料…', () => bots.profile(id))}
+                {action(zh ? '打开 Bot' : 'Open Bot', () => open(id))}
+                {action(zh ? 'Bot 资料…' : 'Bot profile…', () => bots.profile(id))}
               </>
             ) : action(t('newChat'), () => create(cwd))}
             {id && bots.views.has(id)
-              ? action('隐藏 Bot', () => dispatch({ type: 'settle', id }))
-              : action(id ? '显示 Bot' : '添加 Bot', () => {
+              ? action(zh ? '隐藏 Bot' : 'Hide Bot', () => dispatch({ type: 'settle', id }))
+              : action(id ? (zh ? '显示 Bot' : 'Show Bot') : (zh ? '添加 Bot' : 'Add Bot'), () => {
                   revealProject(cwd)
                   if (id) dispatch({ type: 'open', id })
                   else bots.create(cwd)
@@ -261,7 +270,7 @@ export function DesktopWindow({
       case 'settings':
         return (
           <>
-            {bots && action('Bot 委派模型…', bots.settings)}
+            {bots && action(zh ? 'Bot 委派模型…' : 'Assignment models…', bots.settings)}
             {setLang && languages.map((code) => action(languageNames[code], () => setLang(code), '', lang === code))}
             <hr />
             {action('Ferra', () => setTheme('ferra'), '', theme === 'ferra')}
@@ -374,7 +383,7 @@ export function DesktopWindow({
         {toolbar?.(current, change)}
         <div
           ref={root}
-          className="e-replica"
+          className={bots ? 'e-replica bot-workspace' : 'e-replica'}
           lang={lang}
           data-theme={theme === 'daylight' ? 'light' : theme}
           style={themeStyle(theme)}
@@ -389,6 +398,7 @@ export function DesktopWindow({
               } else if (full) setFull(false)
               else if (e.target === search.current) {
                 setQuery('')
+                setSearching(false)
                 root.current?.focus()
               } else if (compact && show) setSidebar(false)
               else if (current?.status === 'Working') dispatch({ type: 'stop', id: active })
@@ -426,7 +436,7 @@ export function DesktopWindow({
                 {name === 'settings' ? <Settings /> : menus[name]}
               </button>
             ))}
-            <small>{bots && 'Bot 预览 · '}{t('demoData')}</small>
+            <small>{t('demoData')}</small>
             <div className="window-icons" aria-hidden>
               <Minus />
               <Square />
@@ -442,6 +452,7 @@ export function DesktopWindow({
                 <aside className="dock sidebar" style={{ width: side }}>
                   <header>
                     <img src={logo} alt="e" />
+                    <button title={t('searchChats')} onClick={focusSearch}><Search /></button>
                     <button title={t('hideProjects')} onClick={toggleSide}>
                       <PanelLeft />
                     </button>
@@ -449,10 +460,11 @@ export function DesktopWindow({
                       <Ellipsis />
                     </button>
                   </header>
-                  <label className="search">
+                  {(searching || query) && <label className="search">
                     <Search />
                     <input
                       ref={search}
+                      onBlur={() => setSearching(false)}
                       placeholder={t(side < 265 ? 'search' : 'searchChats')}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
@@ -464,7 +476,7 @@ export function DesktopWindow({
                     ) : (
                       <kbd>Ctrl+K</kbd>
                     )}
-                  </label>
+                  </label>}
                   <div className="projects">
                     {t('projects')}
                     <button onClick={menu('project')} title={t('projectActions')}>
@@ -563,15 +575,13 @@ export function DesktopWindow({
                   <Plus />
                 </button>
                 <span className="grow" />
-                {bots?.views.get(active)?.tools ?? (
-                  <button
-                    title={t('preview')}
-                    disabled={!current || current.preview < 0}
-                    onClick={togglePreview}
-                  >
-                    <PanelRight />
-                  </button>
-                )}
+                <button
+                  title={bots?.views.has(active) ? (zh ? '状态' : 'Status') : t('preview')}
+                  disabled={!current || (!bots?.views.has(active) && current.preview < 0)}
+                  onClick={togglePreview}
+                >
+                  <PanelRight />
+                </button>
                 <button title={t('tabs')} disabled={!tabs.length} onClick={menu('tabs')}>
                   <Ellipsis />
                 </button>
@@ -586,6 +596,7 @@ export function DesktopWindow({
               )}
             </main>
           </div>
+          {showKeyHints && <div className="key-hints"><kbd>Ctrl K</kbd>{t('searchChats')}<kbd>Ctrl L</kbd>{t('chooseModel')}<span className="grow" /><kbd>Shift Enter</kbd>{t('newLine')}</div>}
           {popup && (
             <Menu anchor={popup} dismiss={dismiss}>
               {options(popup)}

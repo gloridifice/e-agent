@@ -116,7 +116,7 @@ function Preview() {
         showKeyHints={!!values.hints} galleryAttachments={<SentAttachments values={values} />}
         onOpenSettings={() => setOpen(true)} />
     </WorkspacePreview>
-    {open && <dialog ref={dialog} onClose={() => setOpen(false)} aria-label="设置" style={themeStyle(theme)} data-theme={theme} data-static={reduced}
+    {open && <dialog className="settings-dialog" ref={dialog} onClose={() => setOpen(false)} aria-label="设置" style={themeStyle(theme)} data-theme={theme} data-static={reduced}
       onCancel={e => { e.preventDefault(); if (query) setQuery(''); else close() }}
       onKeyDown={e => {
         if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return

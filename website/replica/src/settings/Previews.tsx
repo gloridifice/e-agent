@@ -12,16 +12,16 @@ import './previews.css'
 
 type Values = typeof defaults
 
-function exampleRows() {
-  const session = fixtures['zh-CN'].find(row => row.id === 'search')!
+function exampleRows(zh: boolean) {
+  const session = fixtures[zh ? 'zh-CN' : 'en'].find(row => row.id === 'search')!
   const tools = session.items!.flatMap(item => 'Tool' in item ? [item.Tool] : [])
   const tests = ['search', 'project_path'].map((name, i) => ({
-    label: `运行 cargo test session::${name}`,
+    label: `${zh ? '运行' : 'Run'} cargo test session::${name}`,
     detail: '',
     timing: { Finished: 600 + i * 200 },
   }))
   const calls = tools.flatMap((tool, i) => {
-    const test = tool.label.startsWith('运行 ')
+    const test = /^(运行|Run) /i.test(tool.label)
     const timing = { Finished: test ? 1300 : 190 + i * 40 }
     return [...(test ? tests : []), { ...tool, timing }]
   })
@@ -54,13 +54,14 @@ export function WorkspacePreview({ values, reduced, children }: { values: Values
   </div>
 }
 
-const rows = exampleRows()
-export function ActivityPreview({ values }: { values: Values }) {
+const samples = { zh: exampleRows(true), en: exampleRows(false) }
+export function ActivityPreview({ values, zh = true }: { values: Values; zh?: boolean }) {
+  const rows = zh ? samples.zh : samples.en
   const [selected, pick] = useState(-1)
   return (
-    <div className="e-replica live-sample activity-sample" role="group" aria-label="条目显示预览">
+    <div className="e-replica live-sample activity-sample" role="group" aria-label={zh ? '条目显示预览' : 'Activity preview'}>
       <div className="sample-pane">
-        <div className="sample-caption"><ListTree />操作记录</div>
+        <div className="sample-caption"><ListTree />{zh ? '操作记录' : 'Activity'}</div>
         <div className="transcript">
           {values.mode === '标准' ? (
             <div className="activities">

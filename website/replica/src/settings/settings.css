@@ -1,6 +1,6 @@
 #root { height: 100dvh; overflow: hidden }
 
-dialog {
+dialog:where(.settings-dialog) {
   --left: clamp(24px, 2.3vw, 40px);
   --right: clamp(52px, 4.92vw, 96px);
   --gap: clamp(28px, 2.8vw, 50px);
@@ -131,7 +131,7 @@ dialog {
   & .property kbd { font: 16px eMono, monospace; padding: 4px 10px; background: var(--background); border: 1px solid var(--border); border-radius: 5px }
 }
 
-dialog {
+dialog:where(.settings-dialog) {
   & .toggle { display: flex; align-items: center; gap: 15px; color: var(--muted) }
   & .toggle i { width: 50px; height: 25px; border-radius: 20px; border: 1px solid currentColor; padding: 4px }
   & .toggle i::before { content: ''; display: block; width: 15px; height: 15px; border-radius: 50%; background: currentColor }

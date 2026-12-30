@@ -109,7 +109,7 @@ export function Composer({ row: s, menu, change, send, stop, placeholder, attach
           }}
         />
         <div className="toolbar">
-          <button className="icon" title={attach ? '添加附件' : t('new')} onClick={attach ?? menu('add')}>
+          <button className="icon" title={attach ? t('attachments') : t('new')} onClick={attach ?? menu('add')}>
             <Plus />
           </button>
           <i />

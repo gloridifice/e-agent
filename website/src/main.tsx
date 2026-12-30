@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import { Tide } from '../ferra/Tide'
 import * as themes from 'desktop:themes'
-import { DesktopReplica } from '../replica/src/DesktopReplica'
+import { SiteWorkspace } from '../replica/src/SiteWorkspace'
+import { Downloads } from './Downloads'
 import { initialLanguage, LanguagePicker, replicaLanguage, siteText, type Language } from './language'
 import { GitHubLink, InstallLink } from './links'
 import './home.css'
@@ -47,7 +48,7 @@ function Home() {
   }
   const picker = <LanguagePicker language={language} change={changeLanguage} />
   const [theme, setTheme] = useState<keyof typeof themes>(() =>
-    preference('theme') === 'light' ? 'light' : 'ferra',
+    preference('theme') === 'light' ? 'daylight' : preference('theme') === 'dark' ? 'dark' : 'ferra',
   )
   const [maskPreviews, setMaskPreviews] = useState(() => preference('maskPreviews') !== 'false')
   const swipe = useRef<React.Touch | null>(null)
@@ -75,13 +76,14 @@ function Home() {
     } else if (scene === 'cover' ? distance > 0 : distance < 0) openDemo()
   }
   const t = siteText(language)
+  const light = theme === 'daylight'
   const c = themes[theme].colors
   const colors = {
-    '--page': theme === 'ferra' ? c.panel : c.surface,
+    '--page': light ? c.surface : c.panel,
     '--ink': c.text,
     '--secondary': c.text_secondary,
     '--primary': c.accent,
-    '--on-primary': theme === 'ferra' ? c.background : c.panel,
+    '--on-primary': light ? c.panel : c.background,
     '--line': c.border,
     '--raised': c.surface,
     '--window': c.background,
@@ -101,6 +103,7 @@ function Home() {
     function navigate(event: WheelEvent) {
       const { deltaMode, deltaX, deltaY, timeStamp } = event
       if (
+        root.querySelector('dialog[open]') ||
         event.target instanceof HTMLSelectElement ||
         event.ctrlKey ||
         event.metaKey ||
@@ -128,12 +131,12 @@ function Home() {
   return (
     <div
       className="home"
-      data-theme={theme}
+      data-theme={light ? 'light' : theme}
       style={colors}
       ref={home}
       onTouchStart={(event) => {
         swipe.current =
-          event.touches.length === 1 && !(event.target as Element).closest('.product')
+          event.touches.length === 1 && !(event.target as Element).closest('.product, dialog')
             ? event.touches[0]
             : null
       }}
@@ -146,10 +149,12 @@ function Home() {
         if (Math.abs(distance) > Math.max(50, Math.abs(start.clientX - end.clientX))) turnPage(distance)
       }}
       onKeyDown={(event) => {
+        if ((event.target as Element).closest('dialog')) return
         if (event.key === 'Escape' && !event.nativeEvent.isComposing && !document.fullscreenElement)
           setScene(scene === 'details' ? previous.current : 'cover')
       }}
     >
+      <Downloads t={t}>
       <Tide
         t={t}
         language={replicaLanguage(language)}
@@ -165,8 +170,7 @@ function Home() {
           {picker}
           <div className="product">
             {launch && (
-              <DesktopReplica
-                showDiff
+              <SiteWorkspace
                 launch={launch}
                 theme={theme}
                 language={replicaLanguage(language)}
@@ -178,7 +182,7 @@ function Home() {
                 }}
                 onThemeChange={(value) => {
                   setTheme(value)
-                  remember('theme', value)
+                  remember('theme', value === 'daylight' ? 'light' : value)
                 }}
               />
             )}
@@ -197,6 +201,7 @@ function Home() {
           </button>
         </div>
       </section>
+      </Downloads>
     </div>
   )
 }
