@@ -866,6 +866,7 @@ impl Actor {
         let allowed = match &action {
             Action::Bot { .. } => self.bot_turn(),
             Action::Capabilities
+            | Action::Svg {}
             | Action::ToolHelp { .. }
             | Action::WorkspaceConfigHelp {}
             | Action::Receipt { .. }
@@ -1061,6 +1062,7 @@ impl Actor {
                 "path": ".eagent/actions.toml",
                 "reference": include_str!("workspace_actions.txt"),
             })),
+            Action::Svg {} => Ok(delegation::svg::guide(self.subscriptions.svg_palette())),
             Action::ToolHelp { name, operation } => {
                 bridge.catalog().help(&name, operation.as_deref())
             }

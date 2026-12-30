@@ -233,6 +233,12 @@ A closed `echart` Markdown fence can contain a small Vega-Lite JSON subset, not 
 
 The desktop draws native charts in the resolved theme. Block copy returns the original JSON body; whole-answer copy and history retain the Markdown fence. Incomplete, invalid, oversized or unsupported input stays code, including transforms, aggregations, multiple series and custom scales. Charts never load external data or execute expressions.
 
+### Static SVG graphs
+
+Desktop and Mobile render a closed Markdown fence with language `svg` and metadata `graph`. Plain `svg` is for showing code. The terminal retains source. Use a standalone SVG with the SVG namespace and a positive `viewBox` or explicit dimensions. The static subset includes groups, basic shapes, paths, text and local gradients. Use presentation attributes rather than stylesheets. Scripts, events, animation, embedded content, external references and DTDs are not supported. Invalid, unsupported, incomplete and over-budget graphs fall back to code. The viewer must not fetch resources or execute content.
+
+For theme-aware paint use `var(--e-accent, #3167CC)` in a fill, stroke, color or stop-color attribute. Resolve supported roles against each viewer's current theme, not the model's color snapshot. Use the literal fallback for unknown roles. Fit the graph to the message width without changing its aspect ratio. Click to enlarge, or use the block controls to switch to code or copy the original SVG body, including variables but without fences. Whole-answer copy and history keep the Markdown. [The authoring tool](runtime-and-adapters.md#parent-prompt-registration) is not required for rendering.
+
 ## Event surfaces
 
 - Desktop and terminal show one live explanation for interruption, model output limits, turn request limits or refusal. Keep ordinary success quiet and do not repeat an error already covered by retry. The raw stop reason travels with the live turn. Cold history shows the saved interruption or failure outcome without guessing a more specific cause.

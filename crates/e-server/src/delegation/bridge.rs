@@ -47,6 +47,7 @@ pub(super) struct Call {
 pub enum Action {
     Capabilities,
     WorkspaceConfigHelp {},
+    Svg {},
     ToolHelp {
         name: String,
         #[serde(default, deserialize_with = "supplied")]
@@ -480,6 +481,7 @@ async fn serve(
                 action:
                     Action::ToolHelp { .. }
                     | Action::WorkspaceConfigHelp {}
+                    | Action::Svg {}
                     | Action::HistorySearch(_)
                     | Action::HistoryRead(_)
                     | Action::SessionList(_)

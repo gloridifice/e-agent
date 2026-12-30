@@ -9,7 +9,8 @@ use anyhow::{ensure, Context};
 use e_runtime::{
     agent::InteractionEvent,
     shared_session::{
-        ChildDecision, ChildReview, Control, Cursor, FrontendPresence, ServerMessage, Update,
+        ChildDecision, ChildReview, Control, Cursor, FrontendPresence, ServerMessage, SvgPalette,
+        Update,
     },
     AgentEvent, ApprovalKey,
 };
@@ -32,6 +33,7 @@ const REPLAY_EVENTS: usize = 2048;
 const REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
 struct Peer {
+    svg: Option<SvgPalette>,
     remote: Option<Remote>,
     frontend: Option<LocalFrontend>,
     out: mpsc::Sender<Wire>,
@@ -193,6 +195,35 @@ impl SubscriptionSet {
                 .get(client)
                 .is_some_and(|peer| !peer.out.is_closed())
         })
+    }
+
+    pub(super) fn set_svg_palette(&mut self, client: u64, palette: SvgPalette) {
+        if let Some(peer) = self.peers.get_mut(&client) {
+            peer.svg = palette
+                .colors
+                .iter()
+                .all(|(role, &rgb)| {
+                    rgb <= 0xffffff
+                        && matches!(
+                            role.as_str(),
+                            "background"
+                                | "surface"
+                                | "border"
+                                | "text"
+                                | "text-secondary"
+                                | "accent"
+                                | "link"
+                                | "success"
+                                | "warning"
+                                | "error"
+                        )
+                })
+                .then_some(palette);
+        }
+    }
+
+    pub(super) fn svg_palette(&self) -> Option<&SvgPalette> {
+        self.peers.get(&self.live_owner()?.0)?.svg.as_ref()
     }
 
     pub(super) fn local_controller_channel(&self) -> Option<mpsc::WeakSender<Wire>> {
@@ -371,6 +402,7 @@ impl SubscriptionSet {
         self.peers.insert(
             client,
             Peer {
+                svg: None,
                 remote,
                 frontend,
                 out,
@@ -678,11 +710,21 @@ fn desktop_guidance_follows_only_the_live_controller() {
         peers.register(client, None, Some(local), out, None);
         assert_eq!(peers.frontend(), Some(Tui));
     }
+    let palette = |rgb| SvgPalette {
+        light: false,
+        colors: [("accent".into(), rgb)].into(),
+    };
+    peers.set_svg_palette(2, palette(0x123456));
+    assert!(peers.svg_palette().is_none());
     peers.take_control(2).unwrap();
     assert_eq!(peers.frontend(), Some(Desktop));
+    assert_eq!(peers.svg_palette().unwrap().colors["accent"], 0x123456);
+    peers.set_svg_palette(2, palette(0x654321));
+    assert_eq!(peers.svg_palette().unwrap().colors["accent"], 0x654321);
     peers.take_control(1).unwrap();
     assert_eq!(peers.frontend(), Some(Tui));
     peers.take_control(2).unwrap();
     drop(desktop_rx);
+    assert!(peers.svg_palette().is_none());
     assert_eq!(peers.frontend(), None);
 }

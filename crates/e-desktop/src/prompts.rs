@@ -12,7 +12,8 @@ pub const IMAGE: &str = "When presenting generated or modified images, use Markd
      To deliver a file already written in the local workspace, put a Markdown link with the title \"attachment\" \
      in its own paragraph, for example `[report.md](output/report.md \"attachment\")`. Use a workspace-relative path. \
      Keep ordinary references as links without that title. This references the file; it does not upload or copy it.";
-pub const CHART: &str = "When a chart helps, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
+pub const CHART: &str = "When a visual would help the user understand better than text alone, proactively call `e_svg` for guidance and draw it in a fenced `svg graph` block. \
+     For simple charts, use a fenced `echart` block with Vega-Lite subset JSON, not Apache ECharts. \
      Use inline data.values and mark bar/line/area with encoding.x.field (unique categories in row order) \
      and y.field (numbers), or arc with color.field and theta.field. Use nonnegative values for area and pie. \
      Provide final single-series data without transforms, aggregation, scales or URLs.";

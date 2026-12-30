@@ -2674,6 +2674,7 @@ dependencies = [
  "resvg 0.46.0",
  "serde",
  "serde_json",
+ "svgtypes 0.16.2",
  "toml 1.1.4+spec-1.1.0",
  "tracy-client",
  "yummy-gpui",

@@ -18,6 +18,7 @@ mod transcript;
 pub use transcript::Chat;
 
 pub struct Open {
+    pub palette: (bool, e_native_ui::theme::Colors),
     pub key: WorkspaceKey,
     pub target: Target,
     pub ui: mpsc::Sender<Signal>,
@@ -181,6 +182,9 @@ impl Open {
             Some(point) => ws.resume(point).await?,
             None => ws.attach(existing.clone(), route.clone()).await?,
         };
+        session
+            .svg_palette(self.palette.0, &self.palette.1.svg_roles())
+            .await?;
         // Only transport recovery needs a new snapshot; foregrounding keeps this stream.
         let mut point = session.resume_point();
         point.require_snapshot();
