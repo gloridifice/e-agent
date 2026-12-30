@@ -145,6 +145,20 @@ pub struct Draft {
 }
 
 impl Draft {
+    pub(crate) fn cards(&self) -> Vec<Card> {
+        self.files
+            .iter()
+            .filter_map(|(&id, file)| {
+                let file = file.as_ref()?;
+                Some(Card {
+                    id,
+                    path: file.path.clone(),
+                    file: Some(file.clone()),
+                })
+            })
+            .collect()
+    }
+
     pub fn message(&self, body: &str) -> Option<String> {
         if self.files.is_empty() {
             return Some(body.to_owned());
@@ -202,17 +216,11 @@ pub fn remember(draft: &Draft, text: &str, receipts: &mut Receipts, history: &mu
     let Some((_, mapping)) = split(text) else {
         return;
     };
-    let mut cards = Vec::new();
-    let mut lines = Vec::new();
-    for (&id, file) in &draft.files {
-        let Some(file) = file else { return };
-        lines.push(file.lines);
-        cards.push(Card {
-            id,
-            path: file.path.clone(),
-            file: Some(file.clone()),
-        });
-    }
+    let cards = draft.cards();
+    let lines = cards
+        .iter()
+        .map(|card| card.file.as_ref().and_then(|file| file.lines))
+        .collect();
     receipts.insert(fingerprint(mapping), lines);
     history.insert(mapping.to_owned(), cards);
 }

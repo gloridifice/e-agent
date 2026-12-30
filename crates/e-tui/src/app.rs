@@ -331,8 +331,12 @@ impl SessionModel {
         self.app_tasks.is_watch(id)
     }
 
-    pub fn remove_session_watch(&mut self, id: &str) {
-        self.app_tasks.remove_watch(id);
+    pub fn remove_app_task(&mut self, id: &str) {
+        self.app_tasks.remove(id);
+    }
+
+    pub fn queue_task_return(&mut self, id: &str, now: Instant) {
+        self.app_tasks.queue_return(id, now);
     }
 
     pub fn settle_app_task(&mut self, id: &str, succeeded: bool, now: Instant) -> Option<usize> {

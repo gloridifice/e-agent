@@ -491,6 +491,12 @@ impl Actor {
                 .context("Missing Record transcript")?
                 .finish_record(operation, owner.error.is_none())
                 .await?;
+            // A local Pi command completes at Record readback, without a model run admission.
+            if self.scheduler.foreground.is_some_and(|key| {
+                key.operation == operation && Some(key.binding) == self.binding()
+            }) {
+                self.scheduler.set_foreground(None);
+            }
         }
         let owner = self.operations.take_record().expect("owned Record");
         self.scheduler.finish_flight();

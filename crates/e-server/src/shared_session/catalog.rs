@@ -43,6 +43,12 @@ impl Service {
     }
 
     async fn catalog_reply(&self, request: Request) -> io::Result<Reply> {
+        if matches!(
+            request,
+            Request::Installed | Request::Models { .. } | Request::Usage { .. }
+        ) {
+            e_runtime::platform::prepare_search_path().await;
+        }
         Ok(match request {
             Request::BotPrompts(request) => Reply::BotPrompts(
                 self.prompts()

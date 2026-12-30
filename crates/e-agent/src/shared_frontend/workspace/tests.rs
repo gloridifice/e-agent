@@ -8,6 +8,23 @@ mod trace {
     include!("../../../tests/support/session_v1.rs");
 }
 
+fn native_attached() -> Update {
+    use e_runtime::agent::{AgentStatus, AttachedSession, SessionEvent};
+    Update::Agent(AgentEvent::Session(SessionEvent::Attached(
+        AttachedSession {
+            id: "new-native-session".into(),
+            status: AgentStatus::Idle,
+            protocol_version: None,
+            max_frame_bytes: None,
+            provider: None,
+            model: None,
+            mode: None,
+            title: None,
+            workspace: None,
+        },
+    )))
+}
+
 #[tokio::test]
 async fn session_trace_v1() -> anyhow::Result<()> {
     use e_tui::display::{CardRole, DisplayItem};
@@ -132,12 +149,42 @@ async fn session_trace_v1() -> anyhow::Result<()> {
             .nodes()
             .iter()
             .any(|node| matches!(&node.item, DisplayItem::Block(b) if b.content == "partial")));
-        Ok::<_, anyhow::Error>(())
+        assert!(state.transcript.nodes().iter().any(|node| {
+            matches!(&node.item, DisplayItem::Block(b) if b.content.contains("2/3"))
+        }));
+        drop(state);
+        Ok::<_, anyhow::Error>(Box::new(pane))
     };
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let (mut peer, mut pane) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::try_join!(Box::pin(server), Box::pin(client))
     })
     .await??;
+    for (sequence, update) in [(13, native_attached()), (14, Update::Binding(None))] {
+        peer.send(&ServerMessage::Update { sequence, update })
+            .await?;
+        Box::pin(apply(&mut pane, &endpoint)).await?;
+        assert_eq!(
+            pane.client
+                .state
+                .lock()
+                .unwrap()
+                .interaction
+                .question
+                .as_deref(),
+            Some("q")
+        );
+    }
+    Box::pin(type_keys(&mut pane, "\x1b")).await?;
+    assert!(matches!(
+        next_action(&mut peer, 1).await?,
+        Action::RespondToChild {
+            task, response: e_runtime::shared_session::ChildResponse::CancelQuestions { request_id }
+        } if task == "child" && request_id == "q"
+    ));
+    assert_eq!(
+        pane.client.state.lock().unwrap().interaction.input.buf,
+        "newer"
+    );
     Ok(())
 }
 
@@ -295,6 +342,173 @@ async fn next_action(peer: &mut Connection, expected: u64) -> anyhow::Result<Act
     };
     assert_eq!(id, expected);
     Ok(action)
+}
+
+#[tokio::test]
+async fn detached_returns_wait_for_discard_or_entry_without_changing_input() -> anyhow::Result<()> {
+    use e_runtime::shared_session::{ObservationReason, ObservationStatus, TaskReturn};
+    use e_tui::display::{CardRole, DisplayItem};
+    let tmp = tempfile::tempdir()?;
+    let endpoint = Endpoint::new(tmp.path().join("state"))?;
+    let mut listener = endpoint.listen()?;
+    let (mut pane, mut peer) = open(&endpoint, &mut listener).await?;
+    let screen = |pane: &mut Pane<'_>| -> anyhow::Result<String> {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36))?;
+        let frame = terminal.draw(|frame| {
+            pane.render(frame, true);
+        })?;
+        Ok(frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect())
+    };
+    for (sequence, update) in [
+        (
+            1,
+            Update::ChildTask(trace::task("Alpha", "Alpha", Some(20))),
+        ),
+        (2, Update::ChildTask(trace::task("Beta", "Beta", None))),
+        (
+            3,
+            Update::Agent(
+                ObservationStatus::Degraded {
+                    reason: ObservationReason::Projection,
+                    count: 1,
+                }
+                .event(),
+            ),
+        ),
+        (
+            4,
+            Update::Agent(ObservationStatus::Reconnecting { attempt: 3, max: 3 }.event()),
+        ),
+        (
+            5,
+            Update::Agent(AgentEvent::Session(
+                e_runtime::agent::SessionEvent::ExtensionStatus {
+                    key: ObservationStatus::KEY.into(),
+                    text: Some("secret-field".into()),
+                },
+            )),
+        ),
+        (
+            6,
+            Update::ChildSettled {
+                task: "Beta".into(),
+                label: "Beta".into(),
+                succeeded: true,
+                first_line: None,
+                finished_unix_ms: Some(20),
+            },
+        ),
+        (7, Update::Failure("Unconfirmed delivery".into())),
+        (8, Update::Agent(RecoveryState::FreshSend.event())),
+        (9, Update::Agent(RecoveryState::FreshSend.event())),
+    ] {
+        peer.send(&ServerMessage::Update { sequence, update })
+            .await?;
+        apply(&mut pane, &endpoint).await?;
+    }
+    let text = screen(&mut pane)?;
+    assert!(
+        text.contains("↩ Alpha") && text.contains("↩ Beta"),
+        "{text}"
+    );
+    assert!(text.contains("3/3") && !text.contains("secret-field"));
+    assert!(text.contains("✗ Unconfirmed delivery"), "{text}");
+    assert!(!text.contains("✓ Unconfirmed delivery"), "{text}");
+    assert!(!text.contains(RecoveryState::KEY), "{text}");
+    assert_eq!(text.matches("Send a new message").count(), 1, "{text}");
+    assert!(!pane
+        .client
+        .state
+        .lock()
+        .unwrap()
+        .session
+        .has_active_delegated_tasks());
+    pane.client.state.lock().unwrap().interaction.queue.push(
+        PromptInput::text("queued before failure"),
+        PromptDelivery::AfterTurn,
+    );
+    pane.flush_startup_queue().await?;
+    type_keys(&mut pane, "/tasks discard Alpha\n").await?;
+    assert!(
+        matches!(next_action(&mut peer, 1).await?, Action::DiscardCallback { task } if task == "Alpha")
+    );
+    peer.send(&ServerMessage::Reply { id: 1, error: None })
+        .await?;
+    apply(&mut pane, &endpoint).await?;
+    type_keys(&mut pane, "Only summarize\nnew draft").await?;
+    assert!(
+        matches!(next_action(&mut peer, 2).await?, Action::Submit { text, .. } if text == "Only summarize")
+    );
+    peer.send(&ServerMessage::Reply { id: 2, error: None })
+        .await?;
+    apply(&mut pane, &endpoint).await?;
+    for (sequence, update) in [
+        (10, Update::CallbackDiscarded(vec!["Alpha".into()])),
+        (
+            11,
+            Update::Binding(Some(Binding {
+                instance: 1,
+                epoch: 2,
+            })),
+        ),
+        (12, native_attached()),
+        (13, Update::Agent(RecoveryState::Ready.event())),
+        (
+            14,
+            Update::SubmissionEcho {
+                submission: 21,
+                record: e_runtime::agent::TimelineRecord {
+                    sequence: None,
+                    time_ms: None,
+                    surface: None,
+                    source_sequences: vec![],
+                    fact: e_runtime::agent::TimelineFact::UserMessage {
+                        text: "Only summarize".into(),
+                        source_kind: Some("user".into()),
+                        content: vec![],
+                        source: Default::default(),
+                    },
+                },
+            },
+        ),
+        (
+            15,
+            Update::CallbackEntered(vec![TaskReturn {
+                task: "Beta".into(),
+                batch: Some("Beta".into()),
+                label: "Beta".into(),
+                succeeded: true,
+                first_line: Some("Result".into()),
+                command_log: None,
+            }]),
+        ),
+    ] {
+        peer.send(&ServerMessage::Update { sequence, update })
+            .await?;
+        apply(&mut pane, &endpoint).await?;
+    }
+    let text = screen(&mut pane)?;
+    assert!(!text.contains("Alpha") && !text.contains("3/3"));
+    assert!(!text.contains("Send a new message"), "{text}");
+    assert_eq!(text.matches("Beta").count(), 1);
+    let state = pane.client.state.lock().unwrap();
+    assert_eq!(state.interaction.input.buf, "new draft");
+    assert!(
+        matches!(state.interaction.queue.entries(), [entry] if entry.prompt.plain_text() == Some("queued before failure"))
+    );
+    let items = state.transcript.nodes();
+    assert!(
+        matches!(&items[items.len()-2].item, DisplayItem::Card(c) if c.role == CardRole::User && c.copy_source == "Only summarize")
+    );
+    assert!(
+        matches!(&items.last().unwrap().item, DisplayItem::Block(b) if b.copy_source.contains("Beta Result"))
+    );
+    Ok(())
 }
 
 #[tokio::test]

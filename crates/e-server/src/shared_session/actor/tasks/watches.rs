@@ -11,28 +11,51 @@ pub(in crate::shared_session::actor) struct Watches(Vec<Waiting>);
 struct Waiting {
     id: TaskId,
     started: Instant,
-    batch: watch::Receiver<Option<End>>,
+    interval: Interval,
+}
+
+enum Interval {
+    Watching(watch::Receiver<Option<End>>),
+    Finished(Option<End>),
 }
 
 impl Watches {
-    pub(in crate::shared_session::actor) async fn next(&mut self) -> (TaskId, End) {
-        if self.0.is_empty() {
+    pub(in crate::shared_session::actor) async fn next(&mut self) -> (TaskId, Option<End>) {
+        let mut waits = Vec::new();
+        for wait in &mut self.0 {
+            let id = &wait.id;
+            let Interval::Watching(batch) = &mut wait.interval else {
+                continue;
+            };
+            waits.push(Box::pin(async move {
+                let end = match batch.wait_for(Option::is_some).await {
+                    Ok(end) => *end,
+                    Err(_) => None,
+                };
+                (id.clone(), end)
+            }));
+        }
+        if waits.is_empty() {
             return std::future::pending().await;
         }
-        let waits = self.0.iter_mut().map(|wait| {
-            Box::pin(async move {
-                let end = match wait.batch.wait_for(Option::is_some).await {
-                    Ok(end) => end.expect("terminal interval"),
-                    Err(_) => End {
-                        outcome: Outcome::Uncertain,
-                        through: None,
-                        at: Instant::now(),
-                    },
-                };
-                (wait.id.clone(), end)
-            })
-        });
         futures_util::future::select_all(waits).await.0
+    }
+
+    pub(in crate::shared_session::actor) fn finish(&mut self, id: TaskId, end: Option<End>) {
+        if let Some(wait) = self.0.iter_mut().find(|w| w.id == id) {
+            // A fired receiver is always ready. Only actor wakeups may retry its local write.
+            wait.interval = Interval::Finished(end);
+        }
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        self.0
+            .iter()
+            .any(|w| matches!(w.interval, Interval::Finished(_)))
+    }
+
+    fn remove(&mut self, id: &TaskId) {
+        self.0.retain(|w| &w.id != id);
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -40,9 +63,10 @@ impl Watches {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.0
-            .iter()
-            .any(|wait| wait.batch.borrow().is_some() || wait.batch.has_changed().is_err())
+        self.0.iter().any(|wait| match &wait.interval {
+            Interval::Watching(batch) => batch.borrow().is_some() || batch.has_changed().is_err(),
+            Interval::Finished(_) => true,
+        })
     }
 }
 
@@ -92,13 +116,9 @@ impl Actor {
             }
         };
         let watching = |id: &TaskId| json!({"status":"watching", "watch_id":id, "conversation_id":target, "next":"Continue independent work or end this turn. Do not poll. The current batch returns once unless cancelled or retired."});
-        if let Some(wait) = self
-            .tasks
-            .watches
-            .0
-            .iter()
-            .find(|wait| wait.batch.same_channel(&batch))
-        {
+        if let Some(wait) = self.tasks.watches.0.iter().find(
+            |wait| matches!(&wait.interval, Interval::Watching(rx) if rx.same_channel(&batch)),
+        ) {
             return Ok(watching(&wait.id));
         }
         let mut title: String = saved["title"]
@@ -114,15 +134,13 @@ impl Actor {
             title = target.as_str().into();
         }
         let id = TaskId::random()?;
-        let registered = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let registered = delegation::unix_ms();
         let metadata = json!({"watch_id":id, "conversation_id":target, "title":title, "purpose":purpose, "started_unix_ms":registered});
         self.lease
             .as_ref()
             .context("No active conversation")?
             .queue_watch(TaskAdmission {
+                callback: self.callback_policy(&title, self.backend, None, None),
                 id: id.clone(),
                 parent_binding: parent.binding.clone(),
                 parent_epoch: parent.epoch as i64,
@@ -149,7 +167,7 @@ impl Actor {
         self.tasks.watches.0.push(Waiting {
             id: id.clone(),
             started,
-            batch,
+            interval: Interval::Watching(batch),
         });
         self.tasks.displays.rows.push(row.clone());
         self.broadcast(Update::ChildTask(row))?;
@@ -186,44 +204,76 @@ impl Actor {
         Ok(json!({"watches":rows, "paused":self.tasks.callbacks_paused}))
     }
 
-    pub(in crate::shared_session::actor) async fn finish_watch(
-        &mut self,
-        id: TaskId,
-        end: End,
-    ) -> anyhow::Result<()> {
-        let parent = self.task_parent()?;
-        let task = self.owned_task(&parent, id.as_str()).await?;
-        let index = self
+    pub(super) async fn reconcile_watches(&mut self) {
+        let finished: Vec<_> = self
             .tasks
             .watches
             .0
             .iter()
-            .position(|w| w.id == id)
-            .context("Watch retired")?;
-        let started = self.tasks.watches.0[index].started;
+            .filter_map(|wait| match wait.interval {
+                Interval::Finished(end) => Some((wait.id.clone(), wait.started, end)),
+                Interval::Watching(_) => None,
+            })
+            .collect();
+        for (id, started, end) in finished {
+            if self.persist_watch(id, started, end).await.is_err() {
+                self.omission(super::super::Omission::History);
+            }
+        }
+    }
+
+    async fn persist_watch(
+        &mut self,
+        id: TaskId,
+        started: Instant,
+        end: Option<End>,
+    ) -> anyhow::Result<()> {
+        let Some(end) = end else {
+            return self.unwatch(id.as_str(), false).await;
+        };
+        let task = delegation::lookup(
+            self.lease.as_ref().context("Missing watch owner")?,
+            id.as_str(),
+        )
+        .await?;
+        ensure!(task.target_agent == WATCH_TARGET, "Watch owner changed");
+        if task.delivery_state != TaskDeliveryState::Pending {
+            self.tasks.watches.remove(&id);
+            return self.settle_child_status(&id, false, None, None);
+        }
         let mut result: Value = serde_json::from_str(&task.prompt_summary)?;
         result["outcome"] = json!(end.outcome);
         result["through"] = json!(end.through);
         result["elapsed_ms"] = json!(end.at.saturating_duration_since(started).as_millis() as u64);
         let success = end.outcome == Outcome::Completed;
-        let lease = self.lease.as_ref().context("Missing watch owner")?;
+        let state = if success {
+            TaskChildState::Completed
+        } else {
+            TaskChildState::Failed
+        };
+        let result = result.to_string();
         // A known notification about uncertain work is deliverable, unlike a lost subscription.
-        lease
-            .transition_task_child(
-                id.clone(),
-                TaskChildState::Running,
-                if success {
-                    TaskChildState::Completed
-                } else {
-                    TaskChildState::Failed
-                },
-                Some(result.to_string()),
-                None,
-            )
-            .await?;
-        self.tasks.watches.0.swap_remove(index);
-        self.tasks.refresh_results(lease, &parent).await?;
-        self.settle_child_status(&id, success, None, true)
+        if task.child_state == TaskChildState::Running {
+            self.lease
+                .as_ref()
+                .context("Missing watch owner")?
+                .transition_task_child(
+                    id.clone(),
+                    TaskChildState::Running,
+                    state,
+                    Some(result),
+                    None,
+                )
+                .await?;
+        } else {
+            ensure!(
+                task.child_state == state && task.result_summary.as_ref() == Some(&result),
+                "Watch outcome changed"
+            );
+        }
+        self.tasks.watches.remove(&id);
+        self.tasks.writes.refresh = true;
+        self.settle_child_status(&id, success, None, Some(delegation::unix_ms()))
     }
 
     pub(super) async fn unwatch(&mut self, id: &str, cancelled: bool) -> anyhow::Result<()> {
@@ -240,13 +290,10 @@ impl Actor {
             .context("No active conversation")?
             .close_watch(id.clone(), cancelled)
             .await?;
-        self.tasks.watches.0.retain(|w| w.id != id);
+        self.tasks.watches.remove(&id);
         let removed = self.tasks.displays.rows.remove(row);
         if removed.returning() {
-            let parent = self.task_parent()?;
-            self.tasks
-                .refresh_results(self.lease.as_ref().unwrap(), &parent)
-                .await?;
+            self.refresh_returns().await?;
         }
         if self.tasks.callbacks_paused
             && !self.tasks.has_callback_work()

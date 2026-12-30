@@ -144,7 +144,8 @@ async function replyFor(ctx, messages, dsh = false) {
     return ctx.kind === 'cancel' ? 'QA_CANCELLED' : question.includes('QA_CHILD_OK') ? 'QA_RECEIVED' : 'NO_CHILD';
   }
   if (question.includes('QA_CHILD_OK') && !question.includes('explicitly delegate')) {
-    await delay(ctx.kind === 'cancel' ? 12000 : ctx.kind === 'late' ? 5000 : 900);
+    if (ctx.kind === 'late') await ctx.hold.promise;
+    else await delay(ctx.kind === 'cancel' ? 12000 : 900);
     return 'QA_CHILD_OK';
   }
   if (question.includes('QA_INDEPENDENT') && !question.includes('e_spawn_session')) return 'QA_INDEPENDENT';

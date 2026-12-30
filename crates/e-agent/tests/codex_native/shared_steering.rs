@@ -155,8 +155,14 @@ pub(super) async fn controller_steering(echo_first: bool) {
     ]
     .map(|state| state as i64);
     assert_eq!(states(), [accepted, uncertain]);
-    let (mut c, role) =
-        attach_snapshot(&endpoint, &conversation, binding, Some(STEER), &[INITIAL]).await;
+    let (mut c, role) = attach_snapshot(
+        &endpoint,
+        &conversation,
+        binding,
+        Some((STEER, SubmissionPhase::Dispatched)),
+        &[INITIAL],
+    )
+    .await;
     assert!(role.controller);
     fs::write(cwd.join("consume-steering"), []).unwrap();
     loop {
@@ -179,16 +185,24 @@ pub(super) async fn controller_steering(echo_first: bool) {
     let (_observer, observed) =
         attach_snapshot(&endpoint, &conversation, binding, None, &[INITIAL, STEER]).await;
     assert!(!observed.controller);
-    let (text, outcome) = if echo_first {
-        (REJECTED, SubmissionPhase::Failed)
+    let (text, outcome, expected_states) = if echo_first {
+        (
+            REJECTED,
+            SubmissionPhase::Failed,
+            [accepted, accepted, DeliveryState::Rejected as i64],
+        )
     } else {
-        (UNKNOWN, SubmissionPhase::Uncertain)
+        (
+            UNKNOWN,
+            SubmissionPhase::Uncertain,
+            [settled, settled, uncertain],
+        )
     };
     act(&mut c, role.generation, 1, Some(binding), steer(text)).await;
     let mut observed_outcome = false;
-    loop {
-        match shared_frame(&mut c).await {
-            ServerMessage::Reply { id: 1, error: None } => {}
+    let mut checked_snapshot = false;
+    while !observed_outcome || !checked_snapshot {
+        let check_snapshot = match shared_frame(&mut c).await {
             ServerMessage::Update {
                 update: Update::Submissions(entries),
                 ..
@@ -196,26 +210,37 @@ pub(super) async fn controller_steering(echo_first: bool) {
                 observed_outcome |= entries
                     .iter()
                     .any(|entry| entry.text == text && entry.phase == outcome);
-                if echo_first && observed_outcome {
-                    break;
-                }
+                echo_first && observed_outcome
+            }
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(!echo_first, "a steering rejection is not a turn end");
+                true
             }
             ServerMessage::Update {
                 update: Update::Binding(None),
                 ..
-            } => break,
-            _ => {}
+            } => panic!("missing steering consumption must not retire a healthy binding"),
+            _ => false,
+        };
+        if check_snapshot {
+            assert_eq!(states(), expected_states);
+            attach_snapshot(
+                &endpoint,
+                &conversation,
+                binding,
+                Some((text, outcome)),
+                &[INITIAL, STEER],
+            )
+            .await;
+            checked_snapshot = true;
         }
-    }
-    assert!(observed_outcome);
-    if echo_first {
-        assert_eq!(
-            states(),
-            [accepted, accepted, DeliveryState::Rejected as i64]
-        );
-        attach_snapshot(&endpoint, &conversation, binding, None, &[INITIAL, STEER]).await;
-    } else {
-        assert_eq!(states(), [settled, settled, uncertain]);
     }
     assert_eq!(
         fs::read_to_string(&log)
@@ -236,7 +261,7 @@ async fn attach_snapshot(
     endpoint: &Endpoint,
     conversation: &str,
     binding: Binding,
-    steering: Option<&str>,
+    steering: Option<(&str, SubmissionPhase)>,
     expected_users: &[&str],
 ) -> (Connection, Control) {
     let mut client = endpoint.connect().await.unwrap();
@@ -289,9 +314,10 @@ async fn attach_snapshot(
     assert_eq!(
         queued
             .iter()
-            .find(|entry| entry.phase == SubmissionPhase::Dispatched)
-            .map(|entry| entry.text.as_str()),
-        steering
+            .filter(|entry| entry.delivery == PromptDelivery::Asap)
+            .map(|entry| (entry.text.as_str(), entry.phase))
+            .collect::<Vec<_>>(),
+        steering.as_slice()
     );
     (client, control)
 }

@@ -181,6 +181,7 @@ impl Desktop {
             );
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let composer = ComposerFrame {
+                hint: self.composer_hints[usize::from(c.follow_up())].clone(),
                 voice: self.voice.preview(k),
                 active: self.composer_activity.is_active(k),
             };
@@ -382,12 +383,7 @@ fn transcript_frame(
         w,
         cx,
     );
-    let flight = content::SendFlight::frame(
-        &mut c.motion.flight,
-        &c.transcript.items,
-        c.composer.pending.is_some(),
-        w,
-    );
+    let flight = content::SendFlight::frame(&mut c.motion.flight, w);
     let read_time = bot
         .then(|| {
             let read = c.motion.read_time.as_ref();
@@ -999,6 +995,7 @@ fn chat_inset(width: f32) -> f32 {
 }
 
 struct ComposerFrame {
+    hint: SharedString,
     voice: Option<VoicePreview>,
     active: bool,
 }
@@ -1110,15 +1107,13 @@ impl ChatFrame {
             .when(footer, |s| {
                 s.pb(px(if compact_trust(c, w) { 8. } else { 16. }))
             })
-            .when(footer && !first && !transcript.responding, |s| {
-                s.pt(px(14.))
-            })
             .gap(px(14.));
         let mut messages = column().flex_shrink_0();
-        if c.transcript.items.is_empty() && deck.bot.is_some() && c.session.connected {
+        let empty = c.transcript.items.is_empty() && c.composer.outbox.entries.is_empty();
+        if empty && deck.bot.is_some() && c.session.connected {
             stack = stack.child(column().flex_1().justify_center().items_center().min_h(px(60.)).text_color(rgb(colors.text_secondary))
                 .child(tr("我可以帮你整理工作区进展，或安排独立会话处理任务。", "I can summarize workspace progress or assign work to independent sessions.")));
-        } else if c.transcript.items.is_empty() {
+        } else if empty {
             stack = stack.child(
                 column()
                     .flex_1()
@@ -1150,7 +1145,7 @@ impl ChatFrame {
                             .child(c.session.info.cwd.display().to_string()),
                     ),
             );
-        } else if !footer || first {
+        } else if !c.transcript.items.is_empty() && (!footer || first) {
             messages = messages.child(content::transcript(transcript, c, row_index, deck, w, cx));
         }
         if !footer {
@@ -1190,8 +1185,11 @@ impl ChatFrame {
                 .flex_shrink_0(),
             );
         }
-        if transcript.responding || (first && !c.transcript.rows.is_empty()) {
-            stack = stack.child(messages);
+        let outgoing = content::outgoing(transcript, c, deck, w, cx);
+        if outgoing.is_some() || transcript.responding || (first && !c.transcript.rows.is_empty()) {
+            stack = stack.child(messages.children(outgoing));
+        } else if !first {
+            stack = stack.pt(px(14.));
         }
         if let Some(recovery) = recovery_bar(k, c, w, cx) {
             stack = stack.child(recovery);
@@ -1209,7 +1207,7 @@ impl ChatFrame {
                     .child(tr("需要处理", "Needs attention")),
             );
         }
-        if !c.transcript.items.is_empty() && row_index.is_none() {
+        if !empty && row_index.is_none() {
             stack = stack.child(div().flex_1());
         }
         stack = stack
@@ -1930,7 +1928,7 @@ fn composer(
                         )
                         .into()
                     } else {
-                        c.composer.composer_hint.clone()
+                        frame.hint.clone()
                     }
                 },
                 |v| v.label.clone(),

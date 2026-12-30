@@ -649,7 +649,9 @@ fn copy_toast_is_a_popup_and_does_not_replace_the_input_draft() {
                 &mut scroll,
                 &theme,
                 RenderOverlays {
-                    toast: Some("已复制 2 行：测试内容..."),
+                    toast: Some(&crate::notice::Toast::Copied(
+                        "已复制 2 行：测试内容...".into(),
+                    )),
                     ..overlays()
                 },
             );

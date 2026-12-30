@@ -450,7 +450,7 @@ pub enum Event {
     Queue(Key, Vec<Arc<Queued>>),
     ConfirmWithdrawal(Key, e_runtime::shared_session::WithdrawalReview),
     Edited(Key, Result<String, String>),
-    Accepted(Key),
+    Accepted(Key, Option<u64>),
     DeliveryUnknown(Key, String, String),
     DecisionUnknown(Key, String),
     DecisionFailed(Key, String),

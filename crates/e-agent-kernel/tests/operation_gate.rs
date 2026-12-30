@@ -146,6 +146,10 @@ fn stop_fences_queued_writes_and_waits_for_linked_receipts() {
     g.prove(t).unwrap();
     g.release(stop, false).unwrap();
     assert!(g.release(prompt, false).is_err());
+    assert!(
+        g.abandon_steer(steer, s).is_err(),
+        "a required receipt cannot be abandoned"
+    );
     g.prove(s).unwrap();
     g.release(steer, false).unwrap();
     assert!(g.release(prompt, false).is_err());

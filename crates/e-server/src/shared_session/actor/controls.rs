@@ -168,6 +168,13 @@ impl Actor {
         watermark: u64,
     ) -> anyhow::Result<()> {
         self.facts().check(Operation::LocalCompact)?;
+        ensure!(
+            !self
+                .log
+                .as_ref()
+                .is_some_and(LiveTranscript::history_incomplete),
+            "Cannot compact across missing conversation history"
+        );
         let lease = self.lease.as_ref().context("No attached conversation")?;
         ensure!(
             !self.tasks.has_callback_work()

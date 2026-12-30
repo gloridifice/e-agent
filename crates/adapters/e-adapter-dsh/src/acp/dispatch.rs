@@ -50,6 +50,7 @@ struct Foreground {
     guidance: bool,
     stop: Option<Attempt>,
     cancelled: bool,
+    pending_end: Option<String>,
 }
 
 struct Setter {
@@ -369,6 +370,7 @@ async fn run(
         stdin,
         mut stdout,
         next_id,
+        exit,
         cleanup,
     } = io.into_live();
     let session: Arc<str> = session.into();
@@ -383,11 +385,13 @@ async fn run(
         reverse: Reverse::default(),
     };
     sdk::Driver::new(BACKEND, ep, features, state)
+        .with_exit(exit)
         .run(
             stdin,
             move |tx| async move {
-                while let Some(frame) = stdout.recv().await {
+                while let Some(frame) = stdout.recv_for(&session).await {
                     let item = match frame? {
+                        Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id, result } => {
                             Incoming::Response(Rpc(session.clone(), id), Message::Reply(result))
                         }
@@ -526,7 +530,6 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     json!({"sessionId":&*s.session,"prompt":[acp::text_block(native)]}),
                     WRITE_LIMIT,
                 )?;
-                s.reverse.seen.clear();
                 s.reverse.prepared.clear();
                 s.foreground = Some(Foreground {
                     key,
@@ -534,6 +537,7 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     guidance,
                     stop: None,
                     cancelled: false,
+                    pending_end: None,
                     prompt: Prompt {
                         id,
                         operation: key.operation,
@@ -661,6 +665,7 @@ fn admit(s: &str, instructed: &mut bool, p: &mut Foreground, out: &mut Effects) 
                 expects_run: true,
             },
         ));
+        out.push(timeline(p.key, TimelineFact::RunStarted));
     }
 }
 
@@ -743,14 +748,28 @@ fn prompt_reply(
             reason,
             "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
         )
-        || !p.prompt.tools.is_empty()
         || !p.prompt.approvals.is_empty()
     {
         return Err(unconfirmed());
     }
+    if !p.prompt.tools.is_empty() {
+        p.pending_end = Some(reason.into());
+        return Ok(out);
+    }
+    finish_prompt(s, step, reason)
+}
+
+fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Effects> {
+    let p = s
+        .foreground
+        .as_mut()
+        .filter(|p| p.key == step.key)
+        .ok_or_else(unconfirmed)?;
+    let mut out = vec![];
     // The candidate collects admission, turn end, settlement and idle in one batch.
     admit(&s.session, &mut s.instructed, p, &mut out);
     out.push(turn_end(p.key, reason));
+    out.push(timeline(p.key, TimelineFact::RunFinished));
     out.push(Effect::Candidate(p.key, Settlement::Run, vec![]));
     out.push(Effect::Prove(step));
     out.push(Effect::Project(p.key, settlement(&s.session, p)));
@@ -793,10 +812,11 @@ fn finalize_prompt(
         .take()
         .filter(|p| p.key == key && p.cancelled)
         .ok_or_else(unconfirmed)?;
-    Ok(vec![
+    let admitted = p.prompt.text.is_none();
+    let mut effects = vec![
         Effect::Candidate(
             key,
-            if p.prompt.text.is_none() {
+            if admitted {
                 Settlement::Run
             } else {
                 Settlement::CancelledBeforeAdmission
@@ -811,8 +831,12 @@ fn finalize_prompt(
             },
         ),
         turn_end(key, "cancelled"),
-        Effect::Terminal(key, settlement(&s.session, &p)),
-    ])
+    ];
+    if admitted {
+        effects.push(timeline(key, TimelineFact::RunFinished));
+    }
+    effects.push(Effect::Terminal(key, settlement(&s.session, &p)));
+    Ok(effects)
 }
 
 fn finalize_stop(_: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sdk::Result<Effects> {
@@ -869,6 +893,15 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
         }
         Some(Message::Update(update)) => {
             if let Some(p) = p.filter(|_| !view.stopping()) {
+                if p.pending_end.is_some()
+                    && !(matches!(
+                        update["sessionUpdate"].as_str(),
+                        Some("tool_call" | "tool_call_update")
+                    ) && identifier(&update["toolCallId"])
+                        .is_some_and(|id| p.prompt.tools.contains_key(id)))
+                {
+                    return Ok(out);
+                }
                 let mut facts = vec![];
                 if let Some(id) = project_update(&mut p.prompt, update, &mut facts)? {
                     out.extend(withdraw(
@@ -881,6 +914,12 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
                 if !facts.is_empty() {
                     admit(&s.session, &mut s.instructed, p, &mut out);
                     out.extend(facts.into_iter().map(|f| timeline(p.key, f)));
+                }
+                if p.prompt.tools.is_empty() && p.prompt.approvals.is_empty() {
+                    if let Some(reason) = p.pending_end.clone() {
+                        let step = view.step(p.key).ok_or_else(unconfirmed)?;
+                        out.extend(finish_prompt(s, step, &reason)?);
+                    }
                 }
             }
         }
@@ -1022,18 +1061,35 @@ fn reverse_call(
         return Err(unconfirmed());
     };
     if method != "session/request_permission" {
+        if s.reverse.seen.contains(id) || s.reverse.refusals.values().any(|n| &n.id == id) {
+            return Ok(vec![]);
+        }
         return Ok(vec![s.reverse.refuse(id.clone(), None, true)?]);
+    }
+    if s.reverse
+        .refusals
+        .values()
+        .any(|n| &n.id == id && n.method_error)
+    {
+        return Ok(vec![]);
     }
     let Some(p) = s.foreground.as_mut().filter(|p| {
         Some(p.key) == view.foreground()
             && view.committed(p.key)
             && !view.stopping()
+            && p.pending_end.is_none()
             && params["sessionId"] == *s.session
     }) else {
+        if s.reverse.seen.contains(id) || s.reverse.refusals.values().any(|n| &n.id == id) {
+            return Ok(vec![]);
+        }
+        if s.reverse.seen.len() < 4096 {
+            s.reverse.seen.insert(id.clone());
+        }
         return Ok(vec![s.reverse.refuse(id.clone(), None, false)?]);
     };
-    if s.reverse.seen.len() >= 4096 {
-        return Err(unconfirmed());
+    if s.reverse.seen.len() >= 4096 && !s.reverse.seen.contains(id) {
+        return Ok(vec![s.reverse.refuse(id.clone(), None, false)?]);
     }
     let mut out = vec![];
     if !s.reverse.seen.insert(id.clone()) {

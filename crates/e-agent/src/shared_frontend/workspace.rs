@@ -415,6 +415,8 @@ impl<'a> Pane<'a> {
             && !client.switching
             && client.pending.is_none()
             && client.queued.is_empty()
+            && client.recovery == RecoveryState::Ready
+            && client.children.pending_reason().is_none()
         {
             let next = client
                 .state
@@ -1082,7 +1084,7 @@ impl Pane<'_> {
                 help_scroll: Some(&mut interaction.help_scroll),
                 toast: interaction
                     .notice
-                    .visible_text(client.config.copy_toast_secs, Instant::now()),
+                    .visible(client.config.copy_toast_secs, Instant::now()),
                 input_page: interaction.input_page.as_mut(),
                 settings: None,
                 approval: interaction

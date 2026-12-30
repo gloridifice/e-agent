@@ -154,16 +154,12 @@ impl State {
         session: &str,
         display_session: &str,
         record: &RpcRecord,
-        shared: bool,
     ) -> Result<Effects> {
         let mut effects = self.expire();
         let Some(request) = extension_ui_request(record)
             .ok()
             .filter(|r| identity(&r.id))
         else {
-            if shared {
-                return Err(uncertain());
-            }
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };
@@ -212,9 +208,6 @@ impl State {
             }),
         };
         let Some(due) = due.filter(|_| valid) else {
-            if shared {
-                return Err(uncertain());
-            }
             effects.extend(self.refuse(record)?);
             return Ok(effects);
         };

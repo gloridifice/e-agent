@@ -56,6 +56,7 @@ pub(super) struct Scheduler {
     withdrawal: Option<Withdrawal>,
     clearing: Option<(OperationId, Vec<u64>)>,
     last_id: u64,
+    await_user: Option<AwaitUser>,
     flight: Option<Flight>,
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
@@ -63,7 +64,7 @@ pub(super) struct Scheduler {
     readiness: Readiness,
     user_policy: SteeringPolicy,
     callback_policy: SteeringPolicy,
-    pub callback_steer: Option<OperationId>,
+    pub callback_steer: Option<Attempt>,
     interrupt: Option<Interrupt>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
@@ -71,6 +72,11 @@ pub(super) struct Scheduler {
     controller_sends: Vec<u64>,
     frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
     declined_trust: Option<u64>,
+}
+
+struct AwaitUser {
+    after: u64,
+    selected: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,19 +103,19 @@ impl Actor {
     ) -> anyhow::Result<Option<OperationId>> {
         let request = mode.request(prompt);
         let sent = match submission {
-            Some(id) => self.dispatch_submission(id, request).await,
-            None => self.dispatch_from(request, true).await,
+            Some(id) => self.dispatch_submission(id, request).await.map(Some),
+            None => self.dispatch_native(request, true, None).await,
         };
         match sent {
-            Ok(operation) => Ok(Some(operation)),
-            // dispatch_from returns success at handoff. Native failures arrive as facts, never here.
+            // Native failures arrive as facts, never here. A lost link before handoff
+            // does not spend the current run's Steering opportunity.
+            Ok(operation) => Ok(operation),
             Err(error) if mode == Delivery::Steer && !error.is::<crate::storage::Error>() => {
                 if submission.is_some() {
                     self.scheduler.defer_steer(None)?;
                     self.publish_queue()?;
                 } else {
                     self.scheduler.defer_callback(None);
-                    self.release_callback().await?;
                 }
                 Ok(None)
             }
@@ -172,7 +178,7 @@ struct SubmissionTiming {
 
 enum Flight {
     Prompt(OperationId),
-    Steer(OperationId),
+    Steer(Attempt),
 }
 
 struct Interrupt {
@@ -228,7 +234,48 @@ impl Scheduler {
         self.queue.first()
     }
 
+    pub fn await_user(&mut self) {
+        self.await_user = Some(AwaitUser {
+            after: self.last_id,
+            selected: None,
+        });
+    }
+
+    pub fn await_handoff(&mut self) {
+        if self.controller_send_at_head() {
+            self.await_user = Some(AwaitUser {
+                after: self.last_id,
+                selected: self.head().map(|s| s.id),
+            });
+        }
+    }
+
+    pub fn awaiting_user(&self) -> bool {
+        self.await_user.is_some()
+    }
+
+    pub fn waiting_for_send(&self) -> bool {
+        self.await_user.as_ref().is_some_and(|gate| {
+            gate.selected.is_none() || gate.selected != self.head().map(|s| s.id)
+        })
+    }
+
+    pub fn admitted_controller_input(&mut self) {
+        if !self.waiting_for_send() && self.controller_send_at_head() {
+            self.await_user = None;
+        }
+    }
+
     pub fn remember_controller_send(&mut self, id: u64) {
+        if let Some(gate) = &mut self.await_user {
+            if gate
+                .selected
+                .is_none_or(|s| !self.queue.iter().any(|entry| entry.id == s))
+                && id > gate.after
+            {
+                gate.selected = Some(id);
+            }
+        }
         self.controller_sends
             .retain(|key| self.queue.iter().any(|entry| entry.id == *key));
         self.controller_sends.push(id);
@@ -348,7 +395,7 @@ impl Scheduler {
     }
 
     pub fn insert(&mut self, entry: Submission, restart: bool) -> anyhow::Result<Undo> {
-        self.insert_ordered(entry, restart, false)
+        self.insert_ordered(entry, restart, false, true)
     }
 
     pub fn insert_ordered(
@@ -356,17 +403,26 @@ impl Scheduler {
         entry: Submission,
         restart: bool,
         answer: bool,
+        direct: bool,
     ) -> anyhow::Result<Undo> {
         ensure!(entry.id == self.next_id(restart)?, "Stale submission");
         let replaced = self
             .replacing(restart)
             .then(|| Box::new(self.queue.remove(0)));
+        let selected = self
+            .await_user
+            .as_ref()
+            .and_then(|g| g.selected)
+            .filter(|id| self.queue.iter().any(|s| s.id == *id));
+        let recovery = direct && self.awaiting_user() && selected.is_none();
         let index = self
             .queue
             .iter()
             .position(|item| {
-                item.editable()
-                    && (answer
+                Some(item.id) != selected
+                    && item.editable()
+                    && (recovery
+                        || answer
                         || (entry.delivery == PromptDelivery::Asap
                             && item.delivery == PromptDelivery::AfterTurn))
             })
@@ -618,6 +674,16 @@ impl Scheduler {
             self.discarded = None;
         }
         self.queue.retain(|entry| entry.id != id);
+        if let Some(gate) = &mut self.await_user {
+            if gate.selected == Some(id) {
+                gate.selected = self.controller_sends.iter().copied().find(|next| {
+                    *next > gate.after && self.queue.iter().any(|s| s.id == *next && s.editable())
+                });
+                if let Some(index) = self.queue.iter().position(|e| Some(e.id) == gate.selected) {
+                    self.queue[..=index].rotate_right(1);
+                }
+            }
+        }
         self.timings.retain(|trace| trace.id != id);
         if self.deferred == Some(id) {
             self.deferred = None;
@@ -700,9 +766,22 @@ impl Scheduler {
     }
 
     pub fn steer(&self) -> Option<OperationId> {
+        self.steer_attempt().map(|key| key.operation)
+    }
+
+    pub fn steer_attempt(&self) -> Option<Attempt> {
         match self.flight {
-            Some(Flight::Steer(id)) => Some(id),
+            Some(Flight::Steer(attempt)) => Some(attempt),
             _ => None,
+        }
+    }
+
+    fn steering_key(&self, operation: OperationId) -> Attempt {
+        Attempt {
+            operation,
+            ..self
+                .foreground
+                .expect("Steering requires a live target run")
         }
     }
 
@@ -734,7 +813,7 @@ impl Scheduler {
 
     pub fn steering_callback(&mut self, operation: OperationId) {
         self.callback_policy.start(&self.readiness);
-        self.callback_steer = Some(operation);
+        self.callback_steer = Some(self.steering_key(operation));
     }
 
     pub fn defer_callback(&mut self, reason: Option<&Refusal>) {
@@ -761,7 +840,7 @@ impl Scheduler {
 
     pub fn steering(&mut self, operation: OperationId) {
         self.user_policy.start(&self.readiness);
-        self.flight = Some(Flight::Steer(operation));
+        self.flight = Some(Flight::Steer(self.steering_key(operation)));
         self.expect_admission();
     }
 

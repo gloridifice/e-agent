@@ -13,6 +13,13 @@ pub(super) struct Route {
     pub target: Option<Selection>,
     pub current: Option<ModelSelection>,
     pub models: Vec<ModelProvider>,
+    pub drifted: bool,
+}
+
+impl Route {
+    pub(super) fn blocks(&self, slot: Slot) -> bool {
+        self.drifted && matches!(slot, Slot::Prompt | Slot::Steer | Slot::Compact)
+    }
 }
 
 pub(super) struct Selection {
@@ -34,7 +41,11 @@ impl sdk::LocalSnapshot<ModelGet> for Codex {
 fn catalog_fact(route: &Route) -> Fact {
     agent(AgentEvent::Catalog(CatalogEvent::Models {
         providers: route.models.clone(),
-        current: route.current.clone(),
+        current: if route.drifted {
+            None
+        } else {
+            route.current.clone()
+        },
     }))
 }
 
@@ -109,32 +120,27 @@ pub(super) fn register_route(h: &mut Hooks) {
     h.response(route_response);
 }
 
+pub(super) fn settings_update(settings: &Value) -> Option<ModelSelection> {
+    let id = |field: &str| {
+        settings[field]
+            .as_str()
+            .filter(|s| protocol::valid_id(s))
+            .map(str::to_owned)
+    };
+    Some(ModelSelection {
+        provider: id("modelProvider")?,
+        model: id("model")?,
+        reasoning_effort: if settings["effort"].is_null() {
+            None
+        } else {
+            Some(id("effort")?)
+        },
+    })
+}
+
 fn settings(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<sdk::Effects> {
-    let (Domain::Route(session, route), Some(Message::Notice(_, params))) = (domain, msg) else {
+    let (Domain::Route(_, route), Some(Message::Settings(observed))) = (domain, msg) else {
         unreachable!()
-    };
-    if params["threadId"] != &*session.thread {
-        return Ok(vec![]);
-    }
-    let settings = &params["threadSettings"];
-    let Some(provider) = settings["modelProvider"]
-        .as_str()
-        .filter(|v| protocol::valid_id(v))
-    else {
-        return Err(fault("Invalid Codex settings provider"));
-    };
-    let Some(model) = settings["model"].as_str().filter(|v| protocol::valid_id(v)) else {
-        return Err(fault("Invalid Codex settings model"));
-    };
-    let effort = match &settings["effort"] {
-        Value::String(effort) if protocol::valid_id(effort) => Some(effort.clone()),
-        Value::Null => None,
-        _ => return Err(fault("Invalid Codex settings effort")),
-    };
-    let observed = ModelSelection {
-        provider: provider.into(),
-        model: model.into(),
-        reasoning_effort: effort,
     };
     if let Some(target) = route
         .target
@@ -151,19 +157,15 @@ fn settings(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Resul
             || target
                 .observed
                 .as_ref()
-                .is_some_and(|before| before != &observed)
+                .is_some_and(|before| before != observed)
         {
-            return Err(uncertain(
-                "Codex settings do not confirm the requested live route",
-            ));
+            return Ok(vec![unconfirmed_route(route)]);
         }
-        target.observed = Some(observed);
+        target.observed = Some(observed.clone());
         return Ok(confirm_route(route));
     }
-    if route.current.as_ref() != Some(&observed) {
-        return Err(uncertain(
-            "Codex changed the confirmed route outside an owned settings write",
-        ));
+    if let Some(current) = &route.current {
+        route.drifted = current != observed;
     }
     Ok(vec![])
 }
@@ -184,23 +186,31 @@ fn route_response(
         .ok_or_else(|| fault("Unowned Codex settings reply"))?;
     let mut effects = vec![Effect::Prove(step)];
     match reply(msg)? {
-        Ok(_) => pending.ack = true,
+        Ok(_) => {
+            pending.ack = true;
+            effects.extend(confirm_route(route));
+        }
         Err(code @ -32602..=-32600) if pending.observed.is_none() => {
             route.target = None;
             effects.push(terminal_error(
                 step.key,
                 rejection("thread/settings/update", *code),
             ));
-            return Ok(effects);
         }
-        Err(_) => {
-            return Err(uncertain(
-                "Codex settings may have changed without verified readback",
-            ))
-        }
+        Err(_) => effects.push(unconfirmed_route(route)),
     }
-    effects.extend(confirm_route(route));
     Ok(effects)
+}
+
+fn unconfirmed_route(route: &mut Route) -> Effect {
+    let target = route.target.take().expect("owned settings write");
+    route.current = None;
+    Effect::Terminal(
+        target.key,
+        Fact::Refused(Refusal::Uncertain(uncertain(
+            "Codex settings do not confirm the requested live route",
+        ))),
+    )
 }
 
 fn confirm_route(route: &mut Route) -> sdk::Effects {
@@ -218,6 +228,7 @@ fn confirm_route(route: &mut Route) -> sdk::Effects {
         .and_then(|p| p.observed)
         .expect("owned observed route");
     route.current = Some(observed.clone());
+    route.drifted = false;
     vec![
         Effect::Project(key, catalog_fact(route)),
         Effect::Terminal(key, Fact::RouteConfirmed(observed)),
@@ -461,36 +472,22 @@ impl Compaction {
         self.complete.and(self.turn.as_deref())
     }
 
-    pub(super) fn notice(&mut self, method: &str, params: &Value) -> Result<()> {
-        match method {
-            "turn/started" | "turn/completed" => {
-                let turn: ScopedTurn = decode_value(params.clone())?;
-                if !protocol::valid_id(&turn.turn.id) {
-                    return Err(fault("Invalid Codex compaction turn identity"));
-                }
-                if method == "turn/started"
-                    && self.turn.is_none()
-                    && turn.turn.status == TurnStatus::InProgress
-                {
-                    self.turn = Some(turn.turn.id);
-                } else if method == "turn/completed"
-                    && self.turn.as_ref() == Some(&turn.turn.id)
-                    && turn.turn.status != TurnStatus::InProgress
-                {
-                    for item in &turn.turn.items {
-                        self.item(item)?;
-                    }
-                    self.complete = Some(turn.turn.status);
-                }
+    pub(super) fn notice(&mut self, notice: &Notice) -> Result<()> {
+        match notice {
+            Notice::Turn(turn) if turn.status == TurnStatus::InProgress => {
+                self.turn.get_or_insert_with(|| turn.id.clone());
             }
-            "item/completed"
-                if self
-                    .turn
-                    .as_deref()
-                    .is_some_and(|turn| params["turnId"] == turn) =>
-            {
-                self.item(&params["item"])?
+            Notice::Turn(turn) if self.turn.as_ref() == Some(&turn.id) => {
+                for item in &turn.items {
+                    self.item(item)?;
+                }
+                self.complete = Some(turn.status);
             }
+            Notice::Item {
+                native,
+                item,
+                completed: true,
+            } if self.turn.as_ref() == Some(native) => self.item(item)?,
             _ => {}
         }
         Ok(())
@@ -594,10 +591,8 @@ fn compact_response(
 }
 
 fn compact_observer(state: &State, view: &View<'_>, msg: &Message) -> Result<sdk::Effects> {
-    let Message::Notice(method, _) = msg else {
-        return Ok(vec![]);
-    };
-    if method != "turn/completed" {
+    if !matches!(msg, Message::Notice(Notice::Turn(turn)) if turn.status != TurnStatus::InProgress)
+    {
         return Ok(vec![]);
     }
     Ok(state

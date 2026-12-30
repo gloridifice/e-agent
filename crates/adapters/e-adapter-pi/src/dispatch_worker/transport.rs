@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 
-use e_agent_adapter::process::{OwnedProcess, ProcessError};
+use e_agent_adapter::{
+    jsonl::gap,
+    process::{OwnedProcess, ProcessError},
+};
 use e_agent_kernel::timing::{startup_budget, startup_stage, StartupStage};
 use e_runtime::{Capabilities, DispatchEndpoint, Support};
 use tokio::{
@@ -11,10 +14,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    adapter::notice::Notices,
-    companion::Assets,
-    framing::{FrameError, JsonlDecoder},
-    process::launch_command,
+    adapter::notice::Notices, companion::Assets, framing::JsonlDecoder, process::launch_command,
 };
 
 pub(super) async fn run(
@@ -69,6 +69,7 @@ pub(super) async fn run(
             })
         },
     };
+    let exit = child.exit_signal();
     let close: Cleanup = Box::pin(async move {
         let (closed, locals) = tokio::join!(child.close(), local.close());
         stderr_task.abort();
@@ -89,6 +90,7 @@ pub(super) async fn run(
     let permission_tag = state.review.tag().map(str::to_owned);
     let deadlines = state.reverse.deadlines();
     Driver::new(BackendId::Pi, endpoint, table, state)
+        .with_exit(exit)
         .run(
             input,
             |incoming| async move {
@@ -121,14 +123,6 @@ async fn extension_deadlines(
             }
         }
     }
-}
-
-fn frame_error(error: FrameError) -> RuntimeError {
-    let message = match error {
-        FrameError::InvalidJson(_) => "Invalid Pi RPC JSON record".into(),
-        error => error.to_string(),
-    };
-    RuntimeError::new(RuntimeErrorKind::Transport, message)
 }
 
 fn startup_error(message: &'static str) -> RuntimeError {
@@ -253,11 +247,15 @@ async fn seed_empty(
     output.flush().await.map_err(|_| transport_error())?;
     let mut events = Vec::new();
     loop {
-        let record = reader.next().await?.ok_or_else(transport_error)?;
+        let record = reader.startup_record().await?;
         if record.kind == "response" {
             if record.string("id") != Some("seed-new")
                 || record.string("command") != Some("new_session")
-                || record.bool("success") != Some(true)
+            {
+                reader.startup_gap = true;
+                continue;
+            }
+            if record.bool("success") != Some(true)
                 || record
                     .field("data")
                     .is_none_or(|data| data["cancelled"] != false)
@@ -271,12 +269,23 @@ async fn seed_empty(
                 reader.startup_notice(&record);
                 continue;
             }
-            Selector::ExtensionRequest => {
+            Selector::ExtensionRequest
+            | Selector::ToolRequest
+            | Selector::BackgroundApproval
+            | Selector::McpUi => {
                 reader.refuse_startup(output, &record).await?;
                 continue;
             }
             Selector::Ignored => continue,
+            Selector::Stream if record.kind == "extension_ui_request" => {
+                reader.early_ui(projector, record, &mut events);
+                continue;
+            }
             Selector::Stream if events.len() < 32 => {}
+            Selector::Stream => {
+                reader.startup_gap = true;
+                continue;
+            }
             _ => return Err(transport_error()),
         }
         let output = projector.record(record);
@@ -342,13 +351,11 @@ async fn initialize(
             .await
             .map_err(|_| startup_error("RPC flush failed"))?;
         let record = loop {
-            let record = reader
-                .next()
-                .await?
-                .ok_or_else(|| startup_error("Pi RPC output closed"))?;
+            let record = reader.startup_record().await?;
             if record.kind == "response" {
                 if record.string("command") != Some(kind) || record.string("id") != Some(id) {
-                    return Err(startup_error("mismatched RPC response"));
+                    reader.startup_gap = true;
+                    continue;
                 }
                 if record.bool("success") != Some(true) {
                     return Err(startup_error("RPC did not report success"));
@@ -368,21 +375,36 @@ async fn initialize(
                     } else {
                         &mut bridge_session
                     };
-                    if session.replace(native.to_owned()).is_some() {
-                        return Err(startup_error("duplicate extension readiness"));
+                    if session
+                        .as_deref()
+                        .is_some_and(|previous| previous != native)
+                    {
+                        return Err(startup_error("conflicting extension readiness"));
                     }
+                    *session = Some(native.to_owned());
                     continue;
                 }
                 Selector::Notice => {
                     reader.startup_notice(&record);
                     continue;
                 }
-                Selector::ExtensionRequest => {
+                Selector::ExtensionRequest
+                | Selector::ToolRequest
+                | Selector::BackgroundApproval
+                | Selector::McpUi => {
                     reader.refuse_startup(output, &record).await?;
                     continue;
                 }
                 Selector::Ignored => continue,
+                Selector::Stream if record.kind == "extension_ui_request" => {
+                    reader.early_ui(&mut projector, record, &mut startup_events);
+                    continue;
+                }
                 Selector::Stream if startup_events.len() < 48 => {}
+                Selector::Stream => {
+                    reader.startup_gap = true;
+                    continue;
+                }
                 _ => return Err(startup_error("unexpected activity before readiness")),
             }
             let projection = projector.record(record);
@@ -586,10 +608,11 @@ async fn initialize(
 struct Reader {
     stdout: ChildStdout,
     decoder: JsonlDecoder,
-    buffered: VecDeque<Result<RpcRecord>>,
+    buffered: VecDeque<Option<RpcRecord>>,
+    startup_gap: bool,
     notices: Notices,
     startup_notices: Vec<Incoming<Pi>>,
-    startup_refusals: std::collections::HashSet<String>,
+    reverse_ids: std::collections::HashSet<String>,
 }
 
 impl Reader {
@@ -600,7 +623,8 @@ impl Reader {
             buffered: VecDeque::new(),
             notices: Notices::default(),
             startup_notices: Vec::new(),
-            startup_refusals: Default::default(),
+            reverse_ids: Default::default(),
+            startup_gap: false,
         }
     }
 
@@ -623,6 +647,7 @@ impl Reader {
 
     fn startup_notice(&mut self, record: &RpcRecord) {
         if self.startup_notices.len() >= 16 {
+            self.startup_gap = true;
             return;
         }
         if let Some(notice) = self.display_notice(record) {
@@ -630,18 +655,51 @@ impl Reader {
         }
     }
 
+    fn early_ui(
+        &mut self,
+        projector: &mut PiAdapter,
+        record: RpcRecord,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        if record.string("method") == Some("notify") {
+            self.startup_notice(&record);
+            return;
+        }
+        for event in projector.record(record).events {
+            let AgentEvent::Session(
+                status @ (SessionEvent::Title(_)
+                | SessionEvent::FastMode(_)
+                | SessionEvent::Delegation { .. }),
+            ) = &event
+            else {
+                continue;
+            };
+            if serialized_bound(&event) >= MAX_RECEIPT {
+                self.startup_gap = true;
+                continue;
+            }
+            if let Some(old) = events.iter_mut().find(|e| matches!(e, AgentEvent::Session(previous) if std::mem::discriminant(previous) == std::mem::discriminant(status))) {
+                *old = event;
+            } else { events.push(event); }
+        }
+    }
+
+    fn claim_request(&mut self, record: &RpcRecord) -> bool {
+        reverse::refusal_id(record).is_ok_and(|id| {
+            self.reverse_ids.len() < 65536 && self.reverse_ids.insert(id.to_owned())
+        })
+    }
+
     async fn refuse_startup(
         &mut self,
         input: &mut tokio::process::ChildStdin,
         record: &RpcRecord,
     ) -> Result<()> {
-        let id = reverse::refusal_id(record)?;
-        if crate::side::is_chooser(record)
-            || self.startup_refusals.len() >= e_runtime::CONTROL_CAPACITY
-            || !self.startup_refusals.insert(id.to_owned())
-        {
-            return Err(transport_error());
+        if !self.claim_request(record) {
+            self.startup_gap = true;
+            return Ok(());
         }
+        let id = reverse::refusal_id(record)?;
         let frame =
             reverse::encode_refusal(id.to_owned(), record.string("method") == Some("confirm"))?;
         input
@@ -651,10 +709,19 @@ impl Reader {
         input.flush().await.map_err(|_| transport_error())
     }
 
+    async fn startup_record(&mut self) -> Result<RpcRecord> {
+        loop {
+            if let Some(record) = self.next().await? {
+                return Ok(record);
+            }
+            self.startup_gap = true;
+        }
+    }
+
     async fn next(&mut self) -> Result<Option<RpcRecord>> {
         loop {
             if let Some(record) = self.buffered.pop_front() {
-                return record.map(Some);
+                return Ok(record);
             }
             let mut chunk = [0; 8192];
             let read = self
@@ -663,16 +730,16 @@ impl Reader {
                 .await
                 .map_err(|_| transport_error())?;
             if read == 0 {
-                if let Some(Err(error)) = self.decoder.finish() {
-                    return Err(frame_error(error));
+                if self.decoder.finish().is_some() {
+                    return Ok(None);
                 }
-                return Ok(None);
+                return Err(transport_error());
             }
             self.buffered
                 .extend(self.decoder.push(&chunk[..read]).into_iter().map(|record| {
-                    record.map_err(frame_error).and_then(|value| {
-                        RpcRecord::from_value(value).map_err(|_| transport_error())
-                    })
+                    record
+                        .ok()
+                        .and_then(|value| RpcRecord::from_value(value).ok())
                 }));
         }
     }
@@ -682,35 +749,23 @@ impl Reader {
         incoming: mpsc::Sender<Incoming<Pi>>,
         permission_tag: Option<String>,
     ) -> Result<()> {
+        if self.startup_gap {
+            incoming.send(gap()).await.map_err(|_| transport_error())?;
+        }
         // Replay only bounded display notices after Ready, never as startup evidence.
         for notice in std::mem::take(&mut self.startup_notices) {
             incoming.send(notice).await.map_err(|_| transport_error())?;
         }
         loop {
-            let record = self.next().await?.ok_or_else(transport_error)?;
+            let Some(record) = self.next().await? else {
+                incoming.send(gap()).await.map_err(|_| transport_error())?;
+                continue;
+            };
             let msg = if record.kind == "response" {
-                let id = record.string("id").ok_or_else(transport_error)?;
-                let mut fields = id
-                    .strip_prefix("e-dispatch/")
-                    .ok_or_else(transport_error)?
-                    .rsplitn(3, '/');
-                let serial = fields.next().and_then(|s| s.parse::<u64>().ok());
-                let method = fields.next();
-                let session = fields.next().filter(|s| !s.is_empty());
-                if serial.is_none()
-                    || method.is_none()
-                    || method != record.string("command")
-                    || record.bool("success").is_none()
-                {
-                    return Err(transport_error());
+                match response_id(&record) {
+                    Some(id) => Incoming::Response(id, record),
+                    None => gap(),
                 }
-                Incoming::Response(
-                    RpcId {
-                        wire_id: id.to_owned(),
-                        session: session.ok_or_else(transport_error)?.to_owned(),
-                    },
-                    record,
-                )
             } else {
                 let key = classify_notice(&record, permission_tag.as_deref());
                 match key {
@@ -724,13 +779,35 @@ impl Reader {
                     Selector::ToolRequest
                     | Selector::BackgroundApproval
                     | Selector::ExtensionRequest
-                    | Selector::McpUi => Incoming::Reverse(vec![key], record),
+                    | Selector::McpUi => {
+                        if self.claim_request(&record) {
+                            Incoming::Reverse(vec![key], record)
+                        } else {
+                            gap()
+                        }
+                    }
                     _ => Incoming::Notification(vec![key], record),
                 }
             };
             incoming.send(msg).await.map_err(|_| transport_error())?;
         }
     }
+}
+
+fn response_id(record: &RpcRecord) -> Option<RpcId> {
+    let id = record.string("id")?.strip_prefix("e-dispatch/")?;
+    let mut fields = id.rsplitn(3, '/');
+    fields.next()?.parse::<u64>().ok()?;
+    let method = fields.next()?;
+    let session = fields.next().filter(|s| !s.is_empty() && s.len() <= 256)?;
+    if method != record.string("command")? || method.len() > 128 {
+        return None;
+    }
+    record.bool("success")?;
+    Some(RpcId {
+        wire_id: record.string("id")?.to_owned(),
+        session: session.to_owned(),
+    })
 }
 
 pub(super) fn classify_notice(record: &RpcRecord, tag: Option<&str>) -> Selector {

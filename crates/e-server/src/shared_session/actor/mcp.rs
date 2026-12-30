@@ -16,7 +16,7 @@ pub(super) struct Operation {
     finished: bool,
     prompt: Option<String>,
     link: Option<String>,
-    pub(super) deadline: Instant,
+    pub(super) deadline: Option<Instant>,
 }
 
 struct Continuation {
@@ -159,7 +159,7 @@ impl Actor {
             finished: false,
             prompt: None,
             link: None,
-            deadline: Instant::now() + Duration::from_secs(timeout),
+            deadline: Some(Instant::now() + Duration::from_secs(timeout)),
         }))?;
         self.broadcast(Update::Agent(AgentEvent::Session(
             SessionEvent::ControlPending(true),

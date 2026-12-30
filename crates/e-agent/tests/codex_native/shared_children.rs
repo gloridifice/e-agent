@@ -59,7 +59,7 @@ pub(super) async fn request(
     }
 }
 
-fn approval(child: &ChildDecision, key: &ApprovalKey) -> Action {
+pub(super) fn approval(child: &ChildDecision, key: &ApprovalKey) -> Action {
     Action::RespondToChild {
         task: child.task.clone(),
         response: ChildResponse::Approval {
@@ -81,12 +81,34 @@ pub(super) fn mcp(
         .unwrap()
         .strip_suffix("/mcp")
         .unwrap();
+    let auth = endpoint["http_headers"]["Authorization"].as_str().unwrap();
+    let body = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
+    post(address, "mcp", auth, body)
+}
+
+pub(super) fn pi_request(session: &std::path::Path, mut body: Value) -> Value {
+    let url = std::env::var("EAGENT_APP_BRIDGE_URL").unwrap();
+    let address = url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/tasks")
+        .unwrap();
+    let auth = format!(
+        "Bearer {}",
+        std::env::var("EAGENT_APP_BRIDGE_TOKEN").unwrap()
+    );
+    body["session_id"] = json!(session);
+    let (code, response) = post(address, "tasks", &auth, body).unwrap();
+    assert_eq!(code, 200, "{response}");
+    response
+}
+
+fn post(address: &str, path: &str, auth: &str, body: Value) -> io::Result<(u16, Value)> {
     let mut socket = TcpStream::connect_timeout(&address.parse().unwrap(), Duration::from_secs(3))?;
     socket.set_read_timeout(Some(Duration::from_secs(4)))?;
     socket.set_write_timeout(Some(Duration::from_secs(4)))?;
-    let auth = endpoint["http_headers"]["Authorization"].as_str().unwrap();
-    let body = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}).to_string();
-    let request = format!("POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let body = body.to_string();
+    let request = format!("POST /{path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     socket.write_all(request.as_bytes())?;
     let mut response = io::BufReader::new(socket);
     let mut line = String::new();
@@ -265,12 +287,23 @@ pub(super) fn callback_entered(bridge: &Value, task: &Value) {
     );
 }
 
+pub(super) const AFTER_UNCONFIRMED: &str = "ordinary send after unconfirmed callback";
+
 pub(super) async fn callback_delegation() {
+    for omit_echo in [false, true] {
+        callback_delivery(omit_echo).await;
+    }
+}
+
+async fn callback_delivery(omit_echo: bool) {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
     for name in ["managed-fixture", "callback-fixture"] {
         fs::write(cwd.join(name), []).unwrap();
+    }
+    if omit_echo {
+        fs::write(cwd.join("omit-callback-echo"), []).unwrap();
     }
     let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
     let log = temp.path().join("server.log");
@@ -302,9 +335,15 @@ pub(super) async fn callback_delegation() {
         None,
     )
     .await;
+    let binding = shared_routes::binding(&mut client).await;
     let mut returned = Vec::new();
-    while returned.len() < 2 {
-        let frame = shared_message(&mut client).await;
+    let (mut settled, mut unconfirmed) = (false, false);
+    while returned.len() < 2 && !(settled && unconfirmed) {
+        let frame = if omit_echo {
+            shared_frame(&mut client).await
+        } else {
+            shared_message(&mut client).await
+        };
         let ServerMessage::Update { update, .. } = frame else {
             continue;
         };
@@ -314,7 +353,13 @@ pub(super) async fn callback_delegation() {
             })) if returned.is_empty() => {
                 fs::write(cwd.join("ordinary-admitted"), []).unwrap();
             }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            })) => settled = true,
+            Update::Failure(_) => unconfirmed = true,
             Update::CallbackEntered(rows) => {
+                assert!(!omit_echo, "an ACK alone cannot admit a callback");
                 let [row] = rows.as_slice() else {
                     panic!("expected one child result");
                 };
@@ -331,6 +376,54 @@ pub(super) async fn callback_delegation() {
         }
     }
     let conversation = ConversationId::parse(&conversation).unwrap();
+    if omit_echo {
+        request(
+            &mut client,
+            control,
+            Some(binding),
+            2,
+            submit(AFTER_UNCONFIRMED, PromptDelivery::Asap),
+            None,
+        )
+        .await;
+        loop {
+            let ServerMessage::Update { update, .. } = shared_message(&mut client).await else {
+                continue;
+            };
+            match update {
+                Update::Binding(_) | Update::CallbackEntered(_) => {
+                    panic!("unexpected binding replacement or callback replay")
+                }
+                Update::Submissions(entries) => assert!(
+                    !entries.iter().any(|s| matches!(
+                        s.phase,
+                        SubmissionPhase::Failed | SubmissionPhase::Uncertain
+                    )),
+                    "next send blocked: {entries:?}"
+                ),
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                    confirmed: true,
+                    ..
+                })) => break,
+                _ => {}
+            }
+        }
+        let tasks = Store::read_task_list(endpoint.state_dir().to_owned(), conversation)
+            .await
+            .unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].child_state, TaskChildState::Completed);
+        assert_eq!(tasks[0].delivery_state, TaskDeliveryState::Unreconciled);
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["spawned", "spawned", "callback-steer", AFTER_UNCONFIRMED]
+        );
+        server.kill().await.unwrap();
+        return;
+    }
     let tasks = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let tasks =

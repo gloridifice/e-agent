@@ -1,5 +1,6 @@
 //! Stage 2 endpoint. Do not feed operation batches to the ordered ingress actor.
 mod controls;
+mod notice;
 mod reverse;
 mod turn;
 
@@ -16,6 +17,7 @@ use e_runtime::{
     operation::{Attempt, Fact, HoldReason, Refusal, Scope, Target},
     DispatchEndpoint,
 };
+use notice::{DeltaKind, Notice};
 use serde::Serialize;
 
 use super::*;
@@ -84,7 +86,10 @@ struct Rpc {
 
 enum Message {
     Reply(ValueOrError),
-    Notice(String, Value),
+    Settings(ModelSelection),
+    Notice(Notice),
+    Resolved(Resolved),
+    Closed,
     Reverse {
         id: Id,
         method: String,
@@ -139,6 +144,11 @@ impl Protocol for Codex {
                 observed_revision: 0,
             });
         }
+        if s.route.blocks(slot) {
+            return Err(Refusal::Failed(blocked(
+                "Confirm the Codex route before sending more input",
+            )));
+        }
         if !allowed(&s.session, slot) {
             return Err(Refusal::Failed(RuntimeError::new(
                 Rejected,
@@ -159,6 +169,7 @@ impl Protocol for Codex {
 
     fn permitted(s: &State, key: Attempt, slot: Slot, _: u64) -> bool {
         allowed(&s.session, slot)
+            && !s.route.blocks(slot)
             && match slot {
                 Slot::Prompt | Slot::Steer | Slot::Interrupt => {
                     s.runs.permitted(&s.session, key, slot)
@@ -173,6 +184,10 @@ impl Protocol for Codex {
 
     fn take_refusal(s: &mut State, token: u64) -> Result<Option<Vec<u8>>> {
         s.runs.reviews.take_refusal(token)
+    }
+
+    fn discard_refusal(s: &mut State, token: u64) -> bool {
+        s.runs.reviews.discard_refusal(token)
     }
 
     fn reply_written(
@@ -416,6 +431,7 @@ async fn run(
             current: startup.current,
             models: startup.models,
             target: None,
+            drifted: false,
         },
         read: controls::Readback::default(),
         runs: turn::Runs::default(),
@@ -425,14 +441,29 @@ async fn run(
     let trace = crate::policy::trace_enabled();
     let binding = launch.binding;
     sdk::Driver::new(BackendId::Codex, endpoint, table, state)
+        .with_exit(e_agent_adapter::process::exit_signal(&process.child))
         .run(
             writer,
             move |tx| async move {
                 loop {
                     let incoming = match reader.read().await? {
+                        Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Response {
                             id: Id::Number(n), ..
                         } if (1..=startup_last_id).contains(&n) => continue,
+                        Frame::Response {
+                            id: Id::Number(_), ..
+                        } => e_agent_adapter::jsonl::gap(),
+                        Frame::Response {
+                            id: Id::Text(ref id),
+                            ..
+                        } if !id.starts_with(LIVE_RPC_PREFIX) => e_agent_adapter::jsonl::gap(),
+                        Frame::Response {
+                            result: Ok(ref value),
+                            ..
+                        } if value.get("threadId").is_some_and(|v| v != &*thread) => {
+                            e_agent_adapter::jsonl::gap()
+                        }
                         Frame::Response { id, result } => Incoming::Response(
                             Rpc {
                                 thread: thread.clone(),
@@ -459,43 +490,12 @@ async fn run(
                                 Message::Reverse { id, method, params },
                             )
                         }
-                        Frame::Notification { method, mut params } => {
-                            match method.as_str() {
-                                "item/started" | "item/completed" => {
-                                    if let Some(item) = params.get_mut("item") {
-                                        protocol::discard_image_result(item);
-                                    }
-                                }
-                                "turn/started" | "turn/completed" => {
-                                    if let Some(items) = params
-                                        .pointer_mut("/turn/items")
-                                        .and_then(Value::as_array_mut)
-                                    {
-                                        for item in items {
-                                            protocol::discard_image_result(item);
-                                        }
-                                    }
-                                }
-                                _ => {}
+                        Frame::Notification { method, params } => {
+                            match notice::decode(&method, params, &thread) {
+                                Ok(Some(incoming)) => incoming,
+                                Ok(None) => continue,
+                                Err(_) => e_agent_adapter::jsonl::gap(),
                             }
-                            let selector = match method.as_str() {
-                                "thread/settings/updated" => Selector::Settings,
-                                "thread/closed" => Selector::Closed,
-                                "turn/started"
-                                | "turn/completed"
-                                | "serverRequest/resolved"
-                                | "item/started"
-                                | "item/completed"
-                                | "error"
-                                | "item/agentMessage/delta"
-                                | "item/reasoning/summaryTextDelta"
-                                | "item/reasoning/textDelta"
-                                | "item/plan/delta"
-                                | "item/commandExecution/outputDelta"
-                                | "item/fileChange/outputDelta" => Selector::Turn,
-                                _ => continue,
-                            };
-                            Incoming::Notification(vec![selector], Message::Notice(method, params))
                         }
                     };
                     tx.send(incoming)
@@ -519,6 +519,8 @@ async fn run(
     Ok(())
 }
 
+const LIVE_RPC_PREFIX: &str = "e-op-";
+
 fn native_frame(
     thread: Arc<str>,
     key: Attempt,
@@ -526,7 +528,7 @@ fn native_frame(
     method: &'static str,
     params: Value,
 ) -> Result<FrameOut> {
-    let id = Id::Text(format!("e-op-{}-{sequence}", key.operation.0));
+    let id = Id::Text(format!("{LIVE_RPC_PREFIX}{}-{sequence}", key.operation.0));
     Ok(FrameOut {
         bytes: super::super::wire::encode(&json!({"id":id,"method":method,"params":params}))?,
         rpc: Some(Rpc { thread, id }),

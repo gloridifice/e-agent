@@ -44,6 +44,12 @@ pub fn session_failure(message: &str) -> std::borrow::Cow<'_, str> {
         dsh::INCOMPATIBLE => "当前 DSH 与 ACP v1 不兼容，请更新到兼容版本：",
         dsh::STARTUP => "DSH 无法以 --profile acp 启动。如果缺少 acp 配置，请更新 DSH：",
         dsh::AUTH => return "DSH 需要身份验证，请检查 DSH 的登录或凭据配置。".into(),
+        dsh::DISCONNECTED => {
+            return "DSH 连接已断开，无法确认上次请求的结果。该请求不会重发。".into();
+        }
+        e_runtime::shared_session::RecoveryState::DISCONNECTED => {
+            return "Agent 连接已断开，未确认的输入不会重发。".into();
+        }
         dsh::TIMEOUT => return "DSH ACP 启动超时，请检查 DSH 命令和网络连接。".into(),
         _ => return message.into(),
     };

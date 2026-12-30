@@ -2,7 +2,7 @@ mod checkpoint;
 #[cfg(test)]
 mod tests;
 
-pub use checkpoint::{Checkpoint, CompactionSource, MAX_SUMMARY_BYTES};
+pub use checkpoint::{Checkpoint, CompactionSource, TurnCoverage, MAX_SUMMARY_BYTES};
 
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};

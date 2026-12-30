@@ -1730,7 +1730,12 @@ fn server() {
                 assert!(text.contains("child answer"));
                 result_turns += 1;
                 assert_eq!(result_turns, 1);
+                mark("callback-steer");
                 reply(id, json!({"turnId":"turn"}));
+                if std::path::Path::new("omit-callback-echo").exists() {
+                    notify("turn/completed", scoped(&thread, "completed"));
+                    continue;
+                }
                 notify(
                     "item/completed",
                     json!({"threadId":thread,"turnId":"turn","item":{
@@ -1929,6 +1934,22 @@ fn server() {
                         -32603
                     };
                     emit(json!({"id":id,"error":{"code":code,"message":"fixture error"}}));
+                    continue;
+                }
+                if callback_fixture && text == shared_children::AFTER_UNCONFIRMED {
+                    mark(text);
+                    let turn = |status| json!({"id":"next","status":status,"items":[]});
+                    reply(id, json!({"turn":turn("inProgress")}));
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":"next","item":{
+                            "id":"next-user","type":"userMessage","clientId":p["clientUserMessageId"],"content":p["input"]
+                        }}),
+                    );
+                    notify(
+                        "turn/completed",
+                        json!({"threadId":thread,"turn":turn("completed")}),
+                    );
                     continue;
                 }
                 if text.contains("<e_task_result>") {
@@ -2201,6 +2222,10 @@ fn server() {
                     continue;
                 }
                 finish_child(&thread);
+            }
+            None if route_fixture && id == 890 => {
+                assert_eq!(msg["result"]["decision"], "decline");
+                fs::write("detached-child-denied", []).unwrap();
             }
             None if id == 107 => {
                 assert_eq!(decision_scope, "first");

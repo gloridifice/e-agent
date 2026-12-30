@@ -537,7 +537,7 @@ async fn remote_history_stays_on_host_across_desktop_takeover_and_restart() -> R
     let rejected = guest
         .until(|event| match event {
             Event::Rejected(1, text, _, _) => Some(text),
-            Event::Accepted(1) => panic!("admitted a prompt without its missing attachment"),
+            Event::Accepted(1, _) => panic!("admitted a prompt without its missing attachment"),
             _ => None,
         })
         .await?;

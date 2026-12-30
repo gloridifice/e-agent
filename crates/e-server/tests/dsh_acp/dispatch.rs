@@ -218,10 +218,11 @@ fn timeline(f: &Fact) -> Option<&TimelineFact> {
     }
 }
 
-async fn observed_answer(runtime: &mut Probe<'_>, id: u64, expected: &str) {
+async fn observed_answer(runtime: &mut Probe<'_>, id: u64, expected: &str, stop: &str) {
     let mut text = String::new();
     let mut admitted = 0;
     let mut ended = false;
+    let mut finished = false;
     loop {
         let batch = next(runtime).await;
         for p in batch
@@ -235,8 +236,12 @@ async fn observed_answer(runtime: &mut Probe<'_>, id: u64, expected: &str) {
             match timeline(&p.fact) {
                 Some(TimelineFact::AssistantMessage { text: part, .. }) => text.push_str(part),
                 Some(TimelineFact::TurnEnd { reason, .. }) => {
-                    assert_eq!(reason.as_deref(), Some("end_turn"));
+                    assert_eq!(reason.as_deref(), Some(stop));
                     ended = true;
+                }
+                Some(TimelineFact::RunFinished) => {
+                    assert!(ended && !finished);
+                    finished = true;
                 }
                 _ => {}
             }
@@ -245,7 +250,7 @@ async fn observed_answer(runtime: &mut Probe<'_>, id: u64, expected: &str) {
                 Some(InteractionEvent::PromptSettlement {
                     confirmed: true, ..
                 }) => {
-                    assert!(ended);
+                    assert!(finished);
                     assert_eq!(admitted, 1);
                     assert_eq!(text, expected);
                     return;
@@ -386,7 +391,7 @@ pub(super) async fn fixture() {
     approvals(&mut runtime).await;
     runtime.phase("fixture follow-up answer", 5);
     input(&runtime, 5, "follow-up");
-    observed_answer(&mut runtime, 5, "answer-follow-up").await;
+    observed_answer(&mut runtime, 5, "answer-follow-up", "end_turn").await;
     runtime.phase("idle approval fixture shutdown", 8);
     runtime.runtime.request_shutdown();
     runtime.join().await.unwrap();
@@ -409,18 +414,33 @@ pub(super) async fn fixture() {
     );
     runtime.phase("routed answer", 5);
     input(&runtime, 2, "route-first");
-    observed_answer(&mut runtime, 2, "route-first").await;
-    runtime.phase("mismatched effort refusal and retirement", 8);
-    route(&runtime, 3, "family/selected", "max");
-    let refusal = route_result(&mut runtime, 3).await;
+    observed_answer(&mut runtime, 2, "route-first", "end_turn").await;
+    input(&runtime, 3, "route-refused");
+    observed_answer(&mut runtime, 3, "route-refused", "refusal").await;
+    runtime.phase(
+        "mismatched effort holds dependent input until explicit shutdown",
+        8,
+    );
+    route(&runtime, 4, "family/selected", "max");
+    let refusal = route_result(&mut runtime, 4).await;
     assert!(
         matches!(refusal, Fact::Refused(Refusal::Uncertain(_))),
         "{refusal:?}"
     );
+    input(&runtime, 5, "must-not-dispatch");
+    assert!(matches!(
+        route_result(&mut runtime, 5).await,
+        Fact::Refused(_)
+    ));
+    runtime.runtime.request_shutdown();
     assert!(runtime.join().await.is_err());
+    assert_eq!(
+        fs::read_to_string(cwd.join("acp-fixture.log")).unwrap(),
+        "launch\nroute-first\nroute-refused\n"
+    );
     while let Some(event) = runtime.recv().await {
         if let RuntimeEventKind::Operations(b) = event.kind {
-            assert!(!keyed(&b, 3, |f| matches!(f, Fact::RouteConfirmed(_))));
+            assert!(!keyed(&b, 4, |f| matches!(f, Fact::RouteConfirmed(_))));
         }
     }
 
@@ -631,6 +651,9 @@ pub(super) async fn native() {
         .env("XDG_CONFIG_HOME", cwd.join("xdg"))
         .env("DEEPSEEK_BASE_URL", base)
         .env("DEEPSEEK_API_KEY", "sk-local-acp-probe")
+        .env("NODE_USE_ENV_PROXY", "1")
+        .env("HTTP_PROXY", base)
+        .env("HTTPS_PROXY", base)
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("DSH_TELEMETRY_DISABLED", "1")
         .env("DSH_PERMISSION_MODE", "workspace-write");
@@ -780,7 +803,7 @@ pub(super) async fn native_worker() {
     println!("approved");
     runtime.phase("installed DSH follow-up answer", 12);
     input(&runtime, 3, "probe-second");
-    observed_answer(&mut runtime, 3, "reply probe-second").await;
+    observed_answer(&mut runtime, 3, "reply probe-second", "end_turn").await;
     println!("follow-up");
     let ticket = input(&runtime, 4, "probe-cancel");
     let signal = tokio::task::spawn_blocking(|| {

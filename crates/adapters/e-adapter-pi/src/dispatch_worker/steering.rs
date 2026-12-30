@@ -5,6 +5,8 @@ use super::*;
 
 pub(super) use crate::protocol::{STEER_COMMAND as COMMAND, STEER_CUSTOM as CUSTOM};
 const LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
+pub(super) const WINDOW: Duration = Duration::from_secs(120);
+const CHECKS: u32 = 3;
 
 pub(super) const STEER: Handler<Pi, Steer> = Handler {
     start: steer,
@@ -25,6 +27,7 @@ struct Pending {
     key: Attempt,
     nonce: String,
     text: String,
+    checks: u32,
     ack: bool,
     proven: bool,
     admission: Option<Admission>,
@@ -97,6 +100,10 @@ fn register_steer(hooks: &mut Hooks<Pi>) {
     hooks.handle(Selector::SteerMessage, notice);
     hooks.response(steer_ack);
     hooks.observe(steer_settlement);
+    hooks.reconcile_steer(SteerReconciliation {
+        timeout,
+        after_skip: |state, view| state.run.after_steer_skip(&state.steering, view),
+    });
     transfer_hooks(hooks);
 }
 
@@ -125,12 +132,17 @@ fn steer(_: Context<Pi>, lease: OpLease<Pi, Steer>, Steer(input): Steer) -> Work
             if !state.available {
                 return Err(stale());
             }
-            let cmd = command(json!({"id": nonce, "text": text}));
-            let frame = d.wire.frame(cmd, LIMIT)?;
+            let expires = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| stale())?
+                + WINDOW * (CHECKS + 1);
+            let cmd = command(json!({"id": nonce, "text": text, "expires": expires.as_millis()}));
+            let frame = d.wire.frame(cmd, WINDOW)?;
             state.pending = Some(Pending {
                 key: lease.key(),
                 nonce,
                 text: text.to_owned(),
+                checks: 0,
                 ack: false,
                 proven: false,
                 admission: None,
@@ -143,6 +155,25 @@ fn steer(_: Context<Pi>, lease: OpLease<Pi, Steer>, Steer(input): Steer) -> Work
             Err(error) => lease.fail(error),
         }
     })
+}
+
+fn timeout(d: super::Domain<'_>, step: Step) -> Result<SteerTimeout<Pi>> {
+    let DomainState::Steering(state) = d.feature else {
+        return Err(uncertain());
+    };
+    let p = state
+        .pending
+        .as_mut()
+        .filter(|p| p.key == step.key)
+        .ok_or_else(uncertain)?;
+    if p.checks < CHECKS {
+        p.checks += 1;
+        let cmd = command(json!({"id": p.nonce, "check": true}));
+        return d.wire.frame(cmd, WINDOW).map(SteerTimeout::Check);
+    }
+    let cmd = command(json!({"id": p.nonce, "skip": true}));
+    state.pending = None;
+    d.wire.frame(cmd, LIMIT).map(SteerTimeout::Quarantine)
 }
 
 fn withdraw(_: Context<Pi>, lease: OpLease<Pi, Withdraw>, req: Withdraw) -> Workflow {
@@ -269,9 +300,7 @@ fn notice(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
-    let Some(p) = state.pending.as_mut() else {
-        return Ok(vec![]);
-    };
+    let pending = state.pending.as_mut().filter(|p| view.committed(p.key));
     if record.kind == "extension_ui_request" {
         let Some((id, status)) = record
             .string("statusText")
@@ -279,8 +308,34 @@ fn notice(
         else {
             return Err(uncertain());
         };
+        if matches!(status, "withdrawn" | "too_late") {
+            if let Some(w) = state
+                .withdrawal
+                .as_mut()
+                .filter(|w| w.nonce == id && view.committed(w.key))
+            {
+                let result = if status == "withdrawn" {
+                    Disposition::Withdrawn
+                } else {
+                    Disposition::TooLate
+                };
+                if w.result.is_some_and(|prior| prior != result)
+                    || result == Disposition::Withdrawn
+                        && pending.is_some_and(|p| {
+                            p.nonce == id && (p.echo || p.admission == Some(Admission::Deferred))
+                        })
+                {
+                    return Err(uncertain());
+                }
+                w.result = Some(result);
+            }
+            return Ok(vec![]);
+        }
+        let Some(p) = pending.filter(|p| p.nonce == id) else {
+            return Ok(vec![]);
+        };
         match status {
-            "sending" | "deferred" if id == p.nonce && view.committed(p.key) => {
+            "sending" | "deferred" => {
                 let disposition = if status == "sending" {
                     Admission::Sending
                 } else {
@@ -293,52 +348,42 @@ fn notice(
                 }
                 p.admission = Some(disposition);
             }
-            "withdrawn" | "too_late" => {
-                if let Some(w) = state
-                    .withdrawal
-                    .as_mut()
-                    .filter(|w| w.nonce == id && view.committed(w.key))
-                {
-                    let result = if status == "withdrawn" {
-                        Disposition::Withdrawn
-                    } else {
-                        Disposition::TooLate
-                    };
-                    if w.result.is_some_and(|prior| prior != result)
-                        || result == Disposition::Withdrawn
-                            && (p.echo || p.admission == Some(Admission::Deferred))
-                    {
-                        return Err(uncertain());
-                    }
-                    w.result = Some(result);
-                }
-            }
-            _ => {}
+            "consumed" if p.checks > 0 => p.finalized(state.withdrawal.as_ref())?,
+            _ => return Ok(vec![]),
         }
-    } else if record.kind == "message_end" && view.committed(p.key) {
-        let msg = record.field("message").ok_or_else(uncertain)?;
-        if msg["details"]["id"] == p.nonce {
-            if msg["details"]["withdrawn"] == true {
-                return Ok(vec![]);
-            }
-            if msg["content"] != p.text
-                || p.admission == Some(Admission::Deferred)
-                || state
-                    .withdrawal
-                    .as_ref()
-                    .is_some_and(|w| w.nonce == p.nonce && w.result == Some(Disposition::Withdrawn))
-            {
-                return Err(uncertain());
-            }
-            p.echo = true;
-        }
+        return p.prove(view);
     }
+    let Some(p) = pending.filter(|_| record.kind == "message_end") else {
+        return Ok(vec![]);
+    };
+    let msg = record.field("message").ok_or_else(uncertain)?;
+    if msg["details"]["id"] != p.nonce || msg["details"]["withdrawn"] == true {
+        return Ok(vec![]);
+    }
+    if msg["content"] != p.text {
+        return Err(uncertain());
+    }
+    p.finalized(state.withdrawal.as_ref())?;
     p.prove(view)
 }
 
 impl Pending {
+    fn finalized(&mut self, withdrawal: Option<&Withdrawal>) -> Result<()> {
+        if self.admission == Some(Admission::Deferred)
+            || withdrawal
+                .is_some_and(|w| w.nonce == self.nonce && w.result == Some(Disposition::Withdrawn))
+        {
+            return Err(uncertain());
+        }
+        self.admission = Some(Admission::Sending);
+        self.echo = true;
+        Ok(())
+    }
     fn prove(&mut self, view: &View<'_, Pi>) -> Result<Effects> {
-        if self.proven || !self.ack || self.admission.is_none() || !view.committed(self.key) {
+        if self.proven
+            || !view.committed(self.key)
+            || !self.echo && (!self.ack || self.admission.is_none())
+        {
             return Ok(vec![]);
         }
         self.proven = true;
@@ -411,10 +456,10 @@ fn withdraw_result(state: &super::State, view: &View<'_, Pi>, _: &RpcRecord) -> 
         {
             Fact::Withdrawn { target: w.target }
         }
-        Some(Disposition::Withdrawn) => return Ok(vec![]),
-        Some(Disposition::TooLate) => Fact::Refused(Refusal::Failed(rejected(
-            "Pi could not withdraw the selected steer",
-        ))),
+        Some(Disposition::Withdrawn) if state.steering.pending.is_some() => return Ok(vec![]),
+        Some(Disposition::Withdrawn | Disposition::TooLate) => Fact::Refused(Refusal::Failed(
+            rejected("Pi could not withdraw the selected steer"),
+        )),
     };
     Ok(vec![
         Effect::Prove(view.step(w.key).ok_or_else(uncertain)?),

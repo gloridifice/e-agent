@@ -344,7 +344,7 @@ async fn queue_image_request(
                 Event::Transcript(1, batch) => {
                     screen.receive(batch);
                 }
-                Event::Accepted(1) => accepted = true,
+                Event::Accepted(1, Some(_)) => accepted = true,
                 Event::Queue(1, rows) => {
                     waiting = rows.into_iter().find(|row| row.entry.editable())
                 }

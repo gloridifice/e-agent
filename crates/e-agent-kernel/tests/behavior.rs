@@ -53,6 +53,13 @@ fn slow_acp_initialize_has_room_without_refilling_later_stages_or_human_review()
 #[test]
 fn stop_uses_an_independent_bounded_fence_without_extending_existing_deadlines() {
     let now = Instant::now();
+    for backend in BackendId::ALL {
+        assert_eq!(
+            PromptClock::new(backend, now).deadline(),
+            None,
+            "{backend:?}"
+        );
+    }
     let mut cursor = PromptClock::new(BackendId::Cursor, now);
     cursor.expedite_settlement(BackendId::Cursor, now + secs(1));
     assert!(cursor.request_stop(BackendId::Cursor, now + secs(6)));
@@ -68,6 +75,56 @@ fn stop_uses_an_independent_bounded_fence_without_extending_existing_deadlines()
     let mut late = StopClock::start(BackendId::Codex, now);
     late.acknowledge(late.deadline());
     assert_eq!(late.deadline(), now + secs(30));
+}
+
+#[test]
+fn exhaustion_does_not_authorize_a_stale_cleanup_or_override_a_late_end() {
+    use e_agent_kernel::recovery::LinkRecovery;
+    use e_runtime::operation::{Attempt, RunKey};
+    let binding = Binding {
+        instance: 7,
+        epoch: 10,
+    };
+    let key = Attempt {
+        binding,
+        operation: OperationId(12),
+        run: Some(RunKey(3)),
+    };
+    let other = Attempt {
+        run: Some(RunKey(4)),
+        ..key
+    };
+    let mut link = LinkRecovery::new(binding);
+    let mut now = Instant::now();
+    let mut probe = link.lost(now, Some(key)).unwrap();
+    for delay in [500, 2000, 5000] {
+        now += Duration::from_millis(delay);
+        assert!(link.start(now - Duration::from_millis(1)).is_none());
+        probe = link.start(now).unwrap();
+        assert!(!link.claim_stop(probe, binding, Some(key), true));
+        now += secs(9);
+        link.failed(probe, now);
+    }
+    assert!(link.deadline().is_none());
+    assert!(!link.claim_stop(
+        probe,
+        Binding {
+            epoch: 11,
+            ..binding
+        },
+        Some(key),
+        true
+    ));
+    assert!(!link.claim_stop(probe, binding, Some(other), true));
+    assert!(!link.claim_stop(probe, binding, Some(key), false));
+    assert!(!link.ended(other));
+    assert!(link.ended(key));
+    assert!(!link.claim_stop(probe, binding, Some(key), true));
+    let fresh = link.lost(now, Some(other)).unwrap();
+    assert_ne!(probe.episode, fresh.episode);
+    link.retire();
+    assert!(link.start(now + secs(30)).is_none());
+    assert!(!link.restored(fresh, binding, Some(other)));
 }
 
 #[test]

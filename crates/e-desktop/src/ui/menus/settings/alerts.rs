@@ -16,7 +16,10 @@ impl Desktop {
             .position(|(mode, _)| *mode == prefs.mode)
             .unwrap_or(modes.len() - 1);
         let options = Segments::new("alert-mode", selected, w);
-        let mut tabs = options.container(cx);
+        let mut tabs = options
+            .container(cx)
+            .w(rems(7.5 * modes.len() as f32))
+            .max_w_full();
         for (i, (mode, name)) in modes.into_iter().enumerate() {
             tabs = tabs.child(
                 options
@@ -24,15 +27,19 @@ impl Desktop {
                     .on_click(click(cx, move |s, _, _| s.alerts.configure(mode))),
             );
         }
-        let mut area = column()
-            .flex_none()
-            .gap(px(10.))
-            .mt(px(10.))
-            .child(section(tr("通知", "Notifications"), cx))
-            .child(tabs);
         if prefs.mode == Mode::Off {
-            return area;
+            let (icon, title) = Group::Alerts.heading();
+            return property(label(icon, title), tabs, narrow, cx);
         }
+        let group =
+            surface::list().child(
+                self.settings_view
+                    .parent(Group::Alerts, None, tabs, narrow, cx),
+            );
+        if !self.settings_view.expanded(Group::Alerts) {
+            return group;
+        }
+        let mut area = card(cx);
         type Switch = fn(&mut Preferences) -> &mut bool;
         let switches: [(&str, Switch); 4] = [
             (tr("任务完成", "Task completed"), |p| &mut p.completed),
@@ -42,7 +49,14 @@ impl Desktop {
         ];
         for (i, (name, field)) in switches.into_iter().enumerate() {
             area = area.child(
-                Toggle::new(("alert-kind", i), name, *field(&mut prefs)).on_toggle(
+                switch_row(
+                    ("alert-kind", i),
+                    name,
+                    div().child(name),
+                    *field(&mut prefs),
+                    cx,
+                )
+                .on_toggle(
                     w,
                     cx,
                     click(cx, move |s, _, _| {
@@ -53,9 +67,17 @@ impl Desktop {
                 ),
             );
         }
+        let test = if prefs.mode == Mode::Sound {
+            tr("试听", "Preview sound")
+        } else {
+            tr("发送测试通知", "Send test notification")
+        };
+        let preview = button(w, cx, "alert-test")
+            .child(test)
+            .on_click(click(cx, |s, _, _| s.alerts.preview()));
         if prefs.mode == Mode::Sound {
             let choices = Segments::new("alert-tone", usize::from(prefs.soft), w);
-            let mut tones = choices.container(cx);
+            let mut tones = choices.container(cx).w(rems(12.)).max_w_full();
             for (i, name) in [tr("清脆", "Bright"), tr("柔和", "Soft")]
                 .into_iter()
                 .enumerate()
@@ -66,14 +88,14 @@ impl Desktop {
                         .on_click(click(cx, move |s, _, _| s.alerts.preferences.soft = i == 1)),
                 );
             }
-            let label = tr("音量", "Volume");
+            let volume_label = tr("音量", "Volume");
             let volume = stepper(
                 StepperIds {
                     value: "alert-volume".into(),
                     decrease: "alert-quieter".into(),
                     increase: "alert-louder".into(),
                 },
-                label,
+                volume_label,
                 StepValue {
                     value: prefs.volume.into(),
                     range: 0..=100,
@@ -89,8 +111,16 @@ impl Desktop {
                 },
             );
             area = area
-                .child(property(tr("提示音", "Tone"), tones, narrow, cx))
-                .child(property(label, volume, narrow, cx));
+                .child(surface::property_row(
+                    label(Glyph::AudioLines, tr("提示音", "Tone")),
+                    choice_buttons().child(tones).child(preview),
+                    narrow,
+                ))
+                .child(surface::property_row(
+                    label(Glyph::SlidersHorizontal, volume_label),
+                    volume,
+                    narrow,
+                ));
         } else {
             let status = match self.alerts.allowed {
                 Some(true) => tr("系统通知已允许", "System notifications allowed"),
@@ -103,19 +133,15 @@ impl Desktop {
                     "Send a test notification to check permission",
                 ),
             };
-            area = area.child(description(status, cx));
+            area = area.child(surface::property_row(
+                column()
+                    .gap(px(2.5))
+                    .child(tr("通知权限", "Notification permission"))
+                    .child(description(status, cx).text_size(type_size(12.))),
+                preview,
+                narrow,
+            ));
         }
-        let test = if prefs.mode == Mode::Sound {
-            tr("试听", "Preview sound")
-        } else {
-            tr("发送测试通知", "Send test notification")
-        };
-        area.child(
-            row().child(
-                button(w, cx, "alert-test")
-                    .child(test)
-                    .on_click(click(cx, |s, _, _| s.alerts.preview())),
-            ),
-        )
+        group.child(branch(area, cx))
     }
 }

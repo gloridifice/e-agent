@@ -161,36 +161,33 @@ impl DetachedTurn {
         event: RuntimeEvent,
     ) -> Result<Vec<e_runtime::operation::Projection>, e_runtime::RuntimeError> {
         use e_runtime::operation::Fact;
-        let invalid = || {
-            e_runtime::RuntimeError::new(
-                e_runtime::RuntimeErrorKind::Uncertain,
-                "Unowned detached worker transition",
-            )
-        };
         if event.binding != self.binding || event.operation.is_some() {
-            return Err(invalid());
+            return Ok(Vec::new());
         }
         let batch = match event.kind {
-            RuntimeEventKind::Operations(batch) => batch,
-            RuntimeEventKind::Error(error) => return Err(error),
-            _ => return Err(invalid()),
-        };
-        let facts = batch.checked(self.binding, &mut self.sequence)?;
-        for p in &facts {
-            if matches!(p.fact, Fact::Reserved) {
-                let key = p.key.ok_or_else(invalid)?;
-                if self.owner.is_some() || key.operation != self.operation || key.run.is_none() {
-                    return Err(invalid());
-                }
-                self.owner = Some(key);
-            }
-            if p.key.is_some_and(|k| k.operation == self.operation)
-                && p.key != self.owner
-                && !(self.owner.is_none() && matches!(p.fact, Fact::Refused(_)))
+            RuntimeEventKind::Operations(batch) if batch.sequence > self.sequence => batch,
+            RuntimeEventKind::Error(error)
+                if error.kind == e_runtime::RuntimeErrorKind::CleanupUnconfirmed =>
             {
-                return Err(invalid());
+                return Err(error)
             }
-        }
+            _ => return Ok(Vec::new()),
+        };
+        let mut facts = batch.checked(self.binding, &mut self.sequence)?;
+        let mut owner = self.owner;
+        facts.retain(|p| {
+            if matches!(p.fact, Fact::Reserved) {
+                let Some(key) = p.key else { return false };
+                if owner.is_some() || key.operation != self.operation || key.run.is_none() {
+                    return false;
+                }
+                owner = Some(key);
+            }
+            p.key.is_none_or(|k| k.operation != self.operation)
+                || p.key == owner
+                || (owner.is_none() && matches!(p.fact, Fact::Refused(_)))
+        });
+        self.owner = owner;
         Ok(facts)
     }
     pub fn owner(&self) -> Option<e_runtime::operation::Attempt> {

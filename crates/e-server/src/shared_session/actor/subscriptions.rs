@@ -92,8 +92,7 @@ pub(super) struct SubscriptionSet {
     replay: VecDeque<(Replay, usize)>,
     replay_bytes: usize,
     transition: Option<Vec<(Option<u64>, Wire)>>,
-    initial_history: Wire,
-    initial_before: Option<Watermark>,
+    initial: Option<(Wire, Option<Watermark>)>,
 }
 
 impl SubscriptionSet {
@@ -114,9 +113,12 @@ impl SubscriptionSet {
             replay: VecDeque::new(),
             replay_bytes: 0,
             transition: None,
-            initial_history,
-            initial_before,
+            initial: Some((initial_history, initial_before)),
         }
+    }
+
+    pub(super) fn require_snapshot(&mut self) {
+        self.initial = None;
     }
 
     pub(super) fn stream(&self) -> &str {
@@ -287,15 +289,17 @@ impl SubscriptionSet {
             self.advance_control(Some(client))?;
         }
         let base = self.replay_base();
-        let (sequence, start) = match cursor {
-            Some(c) if c.stream == self.stream && (base..=self.sequence).contains(&c.sequence) => {
+        let (sequence, start) = match (cursor, &self.initial) {
+            (Some(c), _)
+                if c.stream == self.stream && (base..=self.sequence).contains(&c.sequence) =>
+            {
                 (c.sequence, Start::Resume { before: c.before })
             }
-            None if base == 0 => (
+            (None, Some((history, before))) if base == 0 => (
                 0,
                 Start::Initial {
-                    history: self.initial_history.clone(),
-                    before: self.initial_before,
+                    history: history.clone(),
+                    before: *before,
                 },
             ),
             _ => (self.sequence, Start::Snapshot),

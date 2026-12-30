@@ -927,6 +927,9 @@ pub fn handle_local_command(line: String, context: LocalCommandContext<'_>) -> C
                     [] => app.app_task_action = Some(AppTaskAction::List),
                     ["resume"] => app.app_task_action = Some(AppTaskAction::Resume),
                     ["show", id] => app.app_task_action = Some(AppTaskAction::Show((*id).into())),
+                    ["discard", id] => {
+                        app.app_task_action = Some(AppTaskAction::Discard((*id).into()))
+                    }
                     ["dismiss", id] => {
                         app.app_task_action = Some(AppTaskAction::Dismiss((*id).into()))
                     }

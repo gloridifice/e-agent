@@ -499,6 +499,7 @@ impl Desktop {
                     }
                     draft.session.decision_warning = chat.session.decision_warning;
                     draft.composer = chat.composer;
+                    draft.composer.outbox.leave_controller();
                     draft.composer.queue_edit = None;
                     page.held.push((key, draft));
                 }

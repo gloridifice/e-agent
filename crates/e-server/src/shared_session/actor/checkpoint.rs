@@ -13,6 +13,14 @@ impl Actor {
             return;
         }
         let evidence = self.native_compaction.take().expect("pending compaction");
+        if self
+            .log
+            .as_ref()
+            .is_some_and(LiveTranscript::history_incomplete)
+        {
+            self.omission(Omission::History);
+            return;
+        }
         if let Err(error) = self.native_checkpoint(evidence).await {
             let _ = self.broadcast(Update::Failure(format!(
                 "Native compaction finished, but no conversation checkpoint was saved: {error}. Original history remains available."

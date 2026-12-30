@@ -171,6 +171,21 @@ impl State {
                 && run.stop.as_ref().is_some_and(|s| s.verified)
         })
     }
+    pub fn after_steer_skip(
+        &self,
+        steering: &steering::State,
+        view: &View<'_, Pi>,
+    ) -> Result<Effects> {
+        let mut effects = vec![];
+        if let Some(run) = self
+            .current
+            .as_ref()
+            .filter(|run| Some(run.key) == view.foreground() && run.ended.is_some())
+        {
+            run.terminal(view, steering, &mut effects)?;
+        }
+        Ok(effects)
+    }
     pub fn ended(&self, key: Attempt) -> bool {
         self.current
             .as_ref()
@@ -698,16 +713,18 @@ fn run_notice(
         return Err(uncertain());
     };
     let record = record.ok_or_else(uncertain)?;
-    let run = owned_run(domain.run, view)?;
-    if run.command {
-        return Err(uncertain());
+    let Ok(run) = owned_run(domain.run, view) else {
+        return Ok(vec![]);
+    };
+    if run.command || run.ended.is_some() {
+        return Ok(vec![]);
     }
     let mut effects = vec![];
-    if run.native.is_none() {
-        run.dispatched(&mut effects);
-    }
     match record.kind.as_str() {
-        "agent_start" if run.ended.is_none() && (!run.started || run.burst_ended) => {
+        "agent_start" if !run.started || run.burst_ended => {
+            if run.native.is_none() {
+                run.dispatched(&mut effects);
+            }
             if !run.started {
                 effects.extend(project(domain.projector, run.key, record)?);
             }
@@ -717,11 +734,12 @@ fn run_notice(
                 effects.push(Effect::Ready(run.key, Condition::Steering, true));
             }
         }
-        "message_end" if run.native.is_none() && !run.echo && run.ended.is_none() => {
+        "message_end" if run.native.is_none() && !run.echo => {
             let message = record.field("message").ok_or_else(uncertain)?;
             if !run.matches_echo(message) {
-                return Err(uncertain());
+                return Ok(vec![]);
             }
+            run.dispatched(&mut effects);
             run.echo = true;
             effects.push(Effect::Admit(run.key));
             effects.push(Effect::ForegroundDeadline(
@@ -742,22 +760,19 @@ fn run_notice(
                 effects.push(Effect::Ready(run.key, Condition::Steering, true));
             }
         }
-        "agent_end" if run.started && run.ended.is_none() => {
+        "agent_end" if run.started && !run.burst_ended => {
             run.burst_ended = true;
             effects.push(Effect::Ready(run.key, Condition::Steering, false));
         }
-        "agent_settled" if run.started && run.ended.is_none() => {
-            run.aborted = record.bool("aborted") == Some(true);
-            run.stopping_at_end = view.stopping();
-            if !run.echo && !(run.aborted && run.stop.is_some()) {
-                return Err(uncertain());
+        "agent_settled" if run.started => {
+            let aborted = record.bool("aborted") == Some(true);
+            if !run.echo && !(aborted && run.stop.is_some()) {
+                return Ok(vec![]);
             }
+            run.aborted = aborted;
+            run.stopping_at_end = view.stopping();
             run.burst_ended = true;
             if run.retry {
-                effects.push(Effect::RetryDeadline(
-                    view.step(run.key).ok_or_else(uncertain)?,
-                    None,
-                ));
                 effects.push(Effect::Project(
                     run.key,
                     Fact::evidence(RuntimeEventKind::Retrying(false)),
@@ -780,14 +795,8 @@ fn run_notice(
             end.extend(facts);
             run.ended = Some(end);
         }
-        "message_end"
-            if record
-                .field("message")
-                .is_some_and(|message| run.matches_echo(message)) =>
-        {
-            // A repeated initial echo is not another delivery.
-        }
-        _ => return Err(uncertain()),
+        // A repeated echo/start or an unowned end cannot establish another transition.
+        _ => return Ok(vec![]),
     }
     Ok(effects)
 }
@@ -1028,7 +1037,7 @@ fn stream(
     );
     let Ok(run) = owned_run(domain.run, view) else {
         if !passive {
-            return Err(uncertain());
+            return Ok(vec![]);
         }
         // The ledger accepts only stable binding observations without an owner.
         let output = domain.projector.record(record.clone());
@@ -1057,18 +1066,10 @@ fn stream(
             run.command_failed = true;
             return Ok(vec![]);
         }
-        return if passive {
-            Ok(vec![])
-        } else {
-            Err(uncertain())
-        };
+        return Ok(vec![]);
     }
     if run.ended.is_some() {
-        return if passive {
-            Ok(vec![])
-        } else {
-            Err(uncertain())
-        };
+        return Ok(vec![]);
     }
     let mut effects = Vec::new();
     if record.kind == "tool_execution_end" {
@@ -1076,16 +1077,7 @@ fn stream(
     }
     match record.kind.as_str() {
         "auto_retry_start" => {
-            let ms = record
-                .field("delayMs")
-                .and_then(Value::as_u64)
-                .filter(|ms| *ms <= i32::MAX as u64)
-                .ok_or_else(uncertain)?;
             run.retry = true;
-            effects.push(Effect::RetryDeadline(
-                view.step(run.key).ok_or_else(uncertain)?,
-                Some(Instant::now() + Duration::from_millis(ms) + Duration::from_secs(30)),
-            ));
             effects.push(Effect::Project(
                 run.key,
                 Fact::evidence(RuntimeEventKind::Retrying(true)),
@@ -1093,10 +1085,6 @@ fn stream(
         }
         "turn_start" | "auto_retry_end" if run.retry => {
             run.retry = false;
-            effects.push(Effect::RetryDeadline(
-                view.step(run.key).ok_or_else(uncertain)?,
-                None,
-            ));
             effects.push(Effect::Project(
                 run.key,
                 Fact::evidence(RuntimeEventKind::Retrying(false)),
@@ -1186,11 +1174,7 @@ fn extension_request(
         return Err(uncertain());
     }
     if crate::side::is_chooser(record) {
-        return if shared {
-            Err(uncertain())
-        } else {
-            domain.reverse.refuse(record)
-        };
+        return domain.reverse.refuse(record);
     }
     let Ok(run) = owned_run(domain.run, view) else {
         return domain.reverse.refuse(record);
@@ -1208,13 +1192,9 @@ fn extension_request(
         .tip_availability()
         .attached_session
         .ok_or_else(uncertain)?;
-    domain.reverse.open(
-        run.key,
-        &run.session,
-        &display_session,
-        record,
-        domain.projector.shared_extension_ui,
-    )
+    domain
+        .reverse
+        .open(run.key, &run.session, &display_session, record)
 }
 
 // Pi has one untagged stream for all foreground intents. Normalize it once;
@@ -1229,6 +1209,16 @@ fn routed(
         return Err(uncertain());
     };
     domain.run.routed = None;
+    if let Some(record) =
+        record.filter(|r| r.field("sessionId").is_some_and(|id| id != &d.wire.session))
+    {
+        return if record.kind == "extension_ui_request" && protocol::expects_extension_reply(record)
+        {
+            domain.reverse.refuse(record)
+        } else {
+            Ok(vec![])
+        };
+    }
     let slot = domain
         .run
         .current
@@ -1318,7 +1308,6 @@ fn observe_owned(
                     Effect::ForegroundDeadline(step, due) => {
                         Effect::ForegroundDeadline(*step, *due)
                     }
-                    Effect::RetryDeadline(step, due) => Effect::RetryDeadline(*step, *due),
                     _ => return Err(uncertain()),
                 });
             }

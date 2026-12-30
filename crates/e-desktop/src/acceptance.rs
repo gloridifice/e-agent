@@ -141,6 +141,7 @@ pub async fn inventory(probe: bool) -> Result<()> {
     own_process_tree()?;
     e_server::storage::initialize_environment()?;
     let mut agents = registrations()?;
+    e_runtime::platform::prepare_search_path().await;
     let installed = installed_agents();
     let mut rows = json!({});
     for id in BackendId::ALL {

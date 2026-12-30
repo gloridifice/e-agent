@@ -482,7 +482,7 @@ async fn admitted_streams_cannot_bypass_mount_or_directory_membership() -> Resul
         .request_files(
             &client,
             &id.0,
-            send("/not-an-ordinary-prompt"),
+            send("!not-an-ordinary-prompt"),
             files(),
             || true,
         )

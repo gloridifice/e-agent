@@ -68,7 +68,8 @@ impl Actor {
             RecoveryState::CleanupUnconfirmed | RecoveryState::NeedsEnd
         );
         let pending = split
-            || self.tasks.real_work()
+            || self.tasks.in_progress()
+            || (!self.scheduler.awaiting_user() && self.tasks.real_work())
             || self.assignment.is_some()
             || self.scheduler.foreground.is_some()
             || self.bindings.starting()
@@ -84,7 +85,7 @@ impl Actor {
             || self.live.compacting()
             || (!unknown
                 && !blocked
-                && (head.is_some()
+                && ((head.is_some() && !self.scheduler.waiting_for_send())
                     || self.operations.busy()
                     || (self.bindings.worker().is_some()
                         && !self.verified_idle()

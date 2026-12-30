@@ -63,6 +63,7 @@ pub enum AppTaskAction {
     List,
     Resume,
     Show(String),
+    Discard(String),
     Dismiss(String),
     Cancel(String),
     Delegate { agent: String, prompt: String },
@@ -766,17 +767,43 @@ impl RuntimeState {
         if key.is_empty() || key == "pi-effort-fast" {
             return;
         }
+        use e_runtime::shared_session::{ObservationStatus, RecoveryState};
+        let text = if key == RecoveryState::KEY {
+            let language = self.config.language;
+            match RecoveryState::from_status(text.as_deref()) {
+                RecoveryState::Ready => None,
+                RecoveryState::FreshSend => Some(crate::i18n::tr(language, "recovery.fresh_send")),
+                RecoveryState::NeedsEnd => Some(crate::i18n::tr(language, "recovery.needs_end")),
+                RecoveryState::CleanupUnconfirmed => {
+                    Some(crate::i18n::tr(language, "recovery.cleanup_unconfirmed"))
+                }
+            }
+        } else if key == ObservationStatus::KEY {
+            let Some(status) = ObservationStatus::from_status(text.as_deref()) else {
+                return;
+            };
+            session::observation(self.config.language, status)
+        } else {
+            text.filter(|text| !text.trim().is_empty())
+                .map(|text| format!("[{key}] {text}"))
+        };
         let id = DisplayId::correlated("extension-status", key);
-        let text = text.filter(|text| !text.trim().is_empty());
-        if text.is_none() {
+        let Some(text) = text else {
             if let Some(index) = self.transcript.position(&id) {
                 self.transcript.remove(index);
-                self.extension_statuses.remove(key);
+                self.projector.remove_display_index(index);
                 self.render.transcript_cache.invalidate();
             }
+            self.extension_statuses.remove(key);
+            return;
+        };
+        if self
+            .transcript
+            .get(&id)
+            .is_some_and(|node| matches!(&node.item, DisplayItem::Block(b) if b.content == text))
+        {
             return;
         }
-        let text = format!("[{key}] {}", text.unwrap());
         let block = TranscriptBlock {
             id: id.clone(),
             unit: None,
@@ -1038,6 +1065,7 @@ impl RuntimeState {
     }
 
     pub fn rebind_projection(&mut self, binding: Option<e_runtime::Binding>) {
+        self.update_extension_status(e_runtime::shared_session::ObservationStatus::KEY, None);
         if let Some(identity) = &mut self.identity {
             if identity.scope.bind(binding).is_none() {
                 return;

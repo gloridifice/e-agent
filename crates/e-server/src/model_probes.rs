@@ -114,6 +114,7 @@ impl AgentLifecycle for ModelProbes {
             .filter(|(owner, _)| *owner == id)
             .map(|(_, path)| path.clone());
         let handle = self.jobs.spawn(async move {
+            e_runtime::platform::prepare_search_path().await;
             let result = if desktop {
                 discover_desktop(id, cwd).await
             } else {

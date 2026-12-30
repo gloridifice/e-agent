@@ -216,6 +216,94 @@ async fn pi_transcript(
 }
 
 #[tokio::test]
+async fn transcript_outage_never_replays_or_blocks_the_next_safe_input() -> anyhow::Result<()> {
+    for during_admission in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let (mut log, lease, _) = pi_transcript(&tmp).await?;
+        let binding = log.task_parent().0;
+        let original_coverage = lease.covered(binding.clone()).await?;
+        let mut input = AgentRequest::Input {
+            prompt: "first".into(),
+        };
+        log.before_send(OperationId(1), &mut input, vec![]).await?;
+        let delivery = lease.unsettled(None).await?.remove(0).operation;
+        let artifacts = tmp.path().join("state/artifacts");
+        let offline = tmp.path().join("state/offline");
+        let reply = |text: &str| TimelineFact::AssistantMessage {
+            text: text.into(),
+            reasoning: String::new(),
+            content: vec![],
+            turn: None,
+            step: None,
+            usage: None,
+            saved_sequence: None,
+        };
+        let facts = [
+            TimelineFact::UserMessage {
+                text: "first".into(),
+                source_kind: Some("user".into()),
+                content: vec![],
+                source: Default::default(),
+            },
+            reply("one"),
+            reply("two"),
+            TimelineFact::RunFinished,
+        ];
+        for (index, fact) in facts.into_iter().enumerate() {
+            let outage = index == usize::from(!during_admission);
+            if outage {
+                std::fs::rename(&artifacts, &offline)?;
+            }
+            log.observe(
+                Some(OperationId(1)),
+                &AgentEvent::Timeline(TimelineEvent::Append(TimelineRecord {
+                    sequence: None,
+                    time_ms: None,
+                    surface: None,
+                    source_sequences: vec![],
+                    fact,
+                })),
+                None,
+            )
+            .await?;
+            if outage {
+                std::fs::rename(&offline, &artifacts)?;
+            }
+        }
+        assert_eq!(
+            lease.delivery(delivery).await?.unwrap().state,
+            DeliveryState::Settled
+        );
+        let records = lease
+            .records(lease.watermark().await?, Default::default())
+            .await?;
+        let messages = records
+            .records
+            .into_iter()
+            .filter_map(|(_, r)| match r.content {
+                RecordContent::User { text } | RecordContent::Assistant { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if during_admission {
+            assert_eq!(messages, ["first", "one", "two"]);
+        } else {
+            assert_eq!(messages, ["first", "two"]);
+            assert_eq!(lease.covered(binding.clone()).await?, original_coverage);
+        }
+        assert!(log.switch_ready());
+        let mut next = AgentRequest::Input {
+            prompt: "next".into(),
+        };
+        log.before_send(OperationId(2), &mut next, vec![]).await?;
+        assert!(
+            matches!(next, AgentRequest::Input { prompt } if prompt.plain_text() == Some("next"))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn interrupted_reply_reopens_with_its_own_time_but_is_not_exported() -> anyhow::Result<()> {
     use storage::LocalRecord;
     let tmp = tempfile::tempdir()?;

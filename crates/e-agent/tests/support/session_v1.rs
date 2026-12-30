@@ -85,7 +85,7 @@ async fn open(
         Some(5) => (
             AttachMode::Snapshot {
                 durable_through: 11,
-                state_events: 4,
+                state_events: 5,
             },
             "R",
             12,
@@ -142,6 +142,22 @@ async fn expect_send(peer: &mut Connection, expected: &str) -> anyhow::Result<u6
     assert_eq!(route.backend, BackendId::Pi);
     assert_eq!(text, expected);
     Ok(id)
+}
+
+pub fn task(id: &str, label: &str, finished_unix_ms: Option<u64>) -> ChildTaskStatus {
+    ChildTaskStatus {
+        watch_target: None,
+        task: id.into(),
+        label: label.into(),
+        backend: BackendId::Pi,
+        model: None,
+        started_unix_ms: 10,
+        retrying: false,
+        command: false,
+        finished_unix_ms,
+        command_log: None,
+        worktree_branch: None,
+    }
 }
 
 pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Connection> {
@@ -203,6 +219,15 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
         })
         .await?;
     replacement
+        .send(&ServerMessage::SnapshotEvent {
+            event: e_runtime::shared_session::ObservationStatus::Reconnecting {
+                attempt: 2,
+                max: 3,
+            }
+            .event(),
+        })
+        .await?;
+    replacement
         .send(&ServerMessage::SnapshotChildDecisions {
             decisions: vec![ChildDecision {
                 task: "child".into(),
@@ -223,20 +248,11 @@ pub async fn serve(mut listener: Listener, charts: bool) -> anyhow::Result<Conne
         .await?;
     replacement
         .send(&ServerMessage::SnapshotChildTasks {
-            callbacks_paused: false,
-            tasks: vec![ChildTaskStatus {
-                watch_target: None,
-                task: "child".into(),
-                label: "task".into(),
-                backend: BackendId::Pi,
-                model: None,
-                started_unix_ms: 10,
-                retrying: false,
-                command: false,
-                finished_unix_ms: None,
-                command_log: None,
-                worktree_branch: None,
-            }],
+            callbacks_paused: true,
+            tasks: vec![
+                task("child", "task", None),
+                task("queued", "waiting result", Some(20)),
+            ],
         })
         .await?;
     replacement

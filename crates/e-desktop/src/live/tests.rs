@@ -92,7 +92,7 @@ async fn session_trace_v1() -> Result<()> {
                         commands.send(send("first")).await?;
                     }
                 }
-                Event::Accepted(1) => accepted += 1,
+                Event::Accepted(1, _) => accepted += 1,
                 Event::DeliveryUnknown(1, text, _) => rejected.push(text),
                 Event::Title(1, title) => {
                     titles.push(title);
@@ -101,7 +101,8 @@ async fn session_trace_v1() -> Result<()> {
                 Event::Control(1, true) if attached == 1 && !titles.is_empty() => takeover = true,
                 Event::Children(1, rows) if attached == 2 => {
                     assert!(
-                        matches!(rows.as_slice(), [row] if row.waiting && row.task.task == "child")
+                        matches!(rows.as_slice(), [row, queued] if row.waiting && row.task.task == "child"
+                            && queued.task.task == "queued" && queued.task.returning() && !queued.waiting)
                     );
                     tasks = true;
                 }
@@ -153,13 +154,38 @@ async fn session_trace_v1() -> Result<()> {
         assert_eq!(rejected, ["unknown"]);
         assert_eq!(titles, ["resumed"]);
         assert!(takeover && tasks && replaced);
-        question.context("missing structured child question")
+        Ok::<_, anyhow::Error>((
+            question.context("missing structured child question")?,
+            screen,
+        ))
     };
     tokio::time::timeout(Duration::from_secs(12), async {
         tokio::select! {
             result = driver => panic!("subscription stopped: {result:?}"),
             result = async {
-                let (mut peer, nonce) = tokio::try_join!(server, client)?;
+                use e_runtime::shared_session::ObservationStatus;
+                let (mut peer, (nonce, mut screen)) = tokio::try_join!(server, client)?;
+                let notices = |screen: &Screen, marker: &str| screen.items.iter().filter(|item|
+                    matches!(item, Item::Notice(s) if s.contains(marker))).count();
+                assert_eq!(notices(&screen, "2/3"), 1);
+                for (sequence, update, restored) in [
+                    (13, Update::Agent(ObservationStatus::Restored { omitted: 7 }.event()), 1),
+                    (14, Update::Binding(None), 0),
+                ] {
+                    peer.send(&ServerMessage::Update { sequence, update }).await?;
+                    loop {
+                        match next(&events).await {
+                            Event::Questions(_, None) => panic!("retiring the parent withdrew the child's question"),
+                            Event::CallbacksPaused(_, false) => panic!("retiring the parent resumed callbacks"),
+                            Event::Transcript(1, batch) => {
+                                screen.receive(batch);
+                                if notices(&screen, "7") == restored { break; }
+                            }
+                            _ => ()
+                        }
+                    }
+                    assert_eq!(notices(&screen, "2/3"), 0);
+                }
                 let answers = vec![e_runtime::QuestionAnswer {
                     id: "one".into(), selected: vec![], custom: Some("Child answer".into()),
                 }];
@@ -170,7 +196,7 @@ async fn session_trace_v1() -> Result<()> {
                             peer.send(&ServerMessage::History { before: None, entries: vec![] }).await?;
                         }
                         Some(ClientMessage::Act {
-                            id, generation: 10, binding: Some(_),
+                            id, generation: 10, binding: None,
                             action: Action::RespondToChild {
                                 task, response: e_runtime::shared_session::ChildResponse::Answers { request_id, answers: sent },
                             },
@@ -180,7 +206,7 @@ async fn session_trace_v1() -> Result<()> {
                 };
                 assert_eq!((task.as_str(), request_id.as_str(), sent), ("child", "q", answers));
                 peer.send(&ServerMessage::Reply { id, error: None }).await?;
-                peer.send(&ServerMessage::Update { sequence: 13, update: Update::ChildDecisions(vec![]) }).await?;
+                peer.send(&ServerMessage::Update { sequence: 15, update: Update::ChildDecisions(vec![]) }).await?;
                 while !matches!(next(&events).await, Event::Questions(1, None)) {}
                 Ok::<_, anyhow::Error>(())
             } => result,
@@ -216,6 +242,92 @@ async fn next(events: &Events) -> Event {
         Event::Disconnected(_, error) => panic!("{error}"),
         event => event,
     }
+}
+
+#[tokio::test]
+async fn accepted_send_identifies_the_projected_message_even_if_startup_fails() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("state");
+    let endpoint = Endpoint::new(&root)?;
+    let mut listener = endpoint.listen()?;
+    let service = Service::new(Store::open(Some(root)).await?);
+    let handler = async {
+        service
+            .serve(listener.accept().await?.negotiate().await?)
+            .await
+    };
+    let (commands, rx) = bounded(1);
+    let (out, events) = bounded(16);
+    let (models, _updates) = bounded(1);
+    let host = local_host(endpoint);
+    let driver = subscribe(
+        &host,
+        AttachTarget::NewCodex {
+            executable: Some(tmp.path().join("missing-agent.exe")),
+            cwd: Some(tmp.path().to_owned()),
+            route: None,
+        },
+        1,
+        &rx,
+        &out,
+        models,
+        OpenOptions::default(),
+    );
+    let client = async {
+        let mut screen = Screen::default();
+        let mut accepted = None;
+        while !matches!(next(&events).await, Event::Control(1, true)) {}
+        commands
+            .try_send(Command::Send(
+                1,
+                "first".into(),
+                Route {
+                    backend: BackendId::Codex,
+                    model: None,
+                },
+                PromptDelivery::Asap,
+            ))
+            .unwrap();
+        loop {
+            match next(&events).await {
+                Event::Rejected(_, _, reason, _) => panic!("queue refused: {reason}"),
+                Event::Accepted(1, id) => accepted = Some(id.expect("missing queue identity")),
+                Event::Transcript(1, batch) => {
+                    screen.receive(batch);
+                    let rows: Vec<_> = screen
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, item)| {
+                            matches!(item, Item::User(body) if body == "first").then_some(i)
+                        })
+                        .collect();
+                    if !rows.is_empty() {
+                        let id = accepted.expect("preview and actor row must not overlap");
+                        assert_eq!(rows.len(), 1);
+                        assert!(matches!(&screen.index.stamp(rows[0]).unwrap().key,
+                            e_runtime::transcript_key::RowKey::Submission { id: row, .. } if *row == id));
+                    }
+                    if screen
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, Item::Failure { .. }))
+                    {
+                        assert_eq!(rows.len(), 1, "startup failure must retain the message");
+                        break;
+                    }
+                }
+                _ => (),
+            }
+        }
+    };
+    tokio::select! {
+        result = handler => panic!("service disconnected before projection: {result:?}"),
+        result = driver => panic!("driver disconnected before projection: {result:?}"),
+        () = client => (),
+    }
+    service.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -1322,7 +1434,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
         };
         assert_eq!(received, delivery);
         ipc.send(&ServerMessage::Reply { id, error: None }).await?;
-        assert!(matches!(next(&events).await, Event::Accepted(1)));
+        assert!(matches!(next(&events).await, Event::Accepted(1, None)));
     }
     for input in ["/unknown", "/skill:missing"] {
         commands
@@ -1380,7 +1492,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
                 matches!(action, Action::SubmitRecord { text, delivery:PromptDelivery::AfterTurn, restore_route: false, .. } if text == input)
             );
             ipc.send(&ServerMessage::Reply { id, error: None }).await?;
-            assert!(matches!(next(&events).await, Event::Accepted(1)));
+            assert!(matches!(next(&events).await, Event::Accepted(1, None)));
         }
     }
     commands
@@ -1564,7 +1676,7 @@ async fn native_commands_use_the_advertising_pi_binding_and_acknowledge_only_on_
     loop {
         match next(&events).await {
             Event::DeliveryUnknown(1, text, _) => rejected.push(text),
-            Event::Accepted(1) | Event::Rejected(..) => panic!("lost reply was settled"),
+            Event::Accepted(1, _) | Event::Rejected(..) => panic!("lost reply was settled"),
             Event::Control(1, true) => break,
             _ => {}
         }

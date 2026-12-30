@@ -102,9 +102,21 @@ impl AppTaskStrip {
             .any(|entry| entry.id == id && entry.watch.is_some())
     }
 
-    pub(crate) fn remove_watch(&mut self, id: &str) {
-        self.entries
-            .retain(|entry| entry.id != id || entry.watch.is_none());
+    pub(crate) fn remove(&mut self, id: &str) {
+        self.entries.retain(|entry| entry.id != id);
+        self.stop_retry_clock_if_idle();
+    }
+
+    pub(crate) fn queue_return(&mut self, id: &str, now: Instant) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            if let Some(watch) = &mut entry.watch {
+                entry.task.label = watch.label(now);
+                watch.next = None;
+            }
+            entry.task.status = DelegatedStatus::WatchQueued;
+            entry.expires = None;
+            self.stop_retry_clock_if_idle();
+        }
     }
 
     pub(crate) fn set_retrying(&mut self, id: &str, retrying: bool, next_frame: Instant) {
@@ -129,11 +141,9 @@ impl AppTaskStrip {
             .entries
             .iter_mut()
             .find(|entry| entry.id == id && entry.expires.is_none())?;
-        if let Some(watch) = entry.watch.as_mut() {
-            watch.next = None;
-            entry.task.label = watch.label(now);
-            entry.task.status = DelegatedStatus::WatchQueued;
-            return Some(entry.task.slot);
+        if entry.watch.is_some() {
+            self.remove(id);
+            return None;
         }
         entry.task.status = if succeeded {
             DelegatedStatus::Done

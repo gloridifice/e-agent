@@ -9,8 +9,8 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use super::{
-    protocol::{self, Model, Page},
-    wire::{decode_value, fault, Wire},
+    protocol::{self, fault, Model, Page},
+    wire::{decode_value, Wire},
 };
 
 const MAX_PROVIDERS: usize = 32;

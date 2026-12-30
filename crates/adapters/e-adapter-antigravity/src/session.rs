@@ -114,12 +114,19 @@ struct Session {
     uncertain: bool,
     prompt: Option<Prompt>,
     next_turn: u32,
-    tools: HashMap<String, (ToolInvocation, ToolResult)>,
+    tools: HashMap<String, OpenTool>,
+    background: HashMap<String, e_agent_acp::tool::Evidence>,
     evidence: HashMap<String, e_agent_acp::tool::Evidence>,
     settled: HashSet<String>,
     permissions: VecDeque<PendingPermission>,
     permission_ids: std::collections::HashSet<Value>,
     next_permission: u64,
+}
+
+struct OpenTool {
+    invocation: ToolInvocation,
+    result: ToolResult,
+    daemon: bool,
 }
 
 struct Prompt {
@@ -216,6 +223,26 @@ impl PendingQuestion {
         }
         Some(echo)
     }
+}
+
+fn native_daemon(update: &Value) -> bool {
+    let input = &update["rawInput"];
+    update["sessionUpdate"] == "tool_call"
+        && update["name"] == "run_command"
+        && update["kind"] == "execute"
+        && update["_meta"].is_null()
+        && matches!(update["status"].as_str(), Some("in_progress" | "pending"))
+        && input["IsDaemon"] == true
+        && input["CommandLine"]
+            .as_str()
+            .is_some_and(|line| !line.trim().is_empty())
+}
+
+fn daemon_update(update: &Value) -> bool {
+    update["sessionUpdate"] == "tool_call_update"
+        && update["_meta"].is_null()
+        && (update["kind"].is_null() || update["kind"] == "execute")
+        && (update["name"].is_null() || update["name"] == "run_command")
 }
 
 fn native_question_entries(update: &Value) -> Option<&[Value]> {
@@ -482,6 +509,7 @@ async fn setup(
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
+        background: HashMap::new(),
         evidence: HashMap::new(),
         settled: HashSet::new(),
         permissions: VecDeque::new(),
@@ -807,6 +835,52 @@ impl Session {
         self.catalog.apply_mutation(field, method, target, &value)
     }
 
+    fn detach_daemons(&mut self) {
+        if self.uncertain
+            || self.background.len() + self.tools.len() > MAX_OPEN_TOOLS
+            || !self
+                .tools
+                .values()
+                .all(|tool| tool.daemon && tool.invocation.state == ActivityState::Running)
+        {
+            return;
+        }
+        // Keep only correlation evidence, not the command output or the prompt's authority.
+        for (id, _) in self.tools.drain() {
+            let evidence = self.evidence.remove(&id).expect("open tool evidence");
+            self.background.insert(id, evidence);
+        }
+    }
+
+    fn background_update(&mut self, update: &Value) -> Result<bool, RuntimeError> {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return Ok(false);
+        };
+        let Some(evidence) = self.background.get_mut(id) else {
+            return Ok(false);
+        };
+        if !daemon_update(update) || !evidence.observe(update) || update["status"] == "pending" {
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Conflicting Antigravity background command update",
+            ));
+        }
+        if matches!(
+            update["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        ) {
+            if self.settled.len() == MAX_SETTLED_TOOLS {
+                return Err(error(
+                    RuntimeErrorKind::Uncertain,
+                    "Antigravity exceeded the tool identity limit for this turn",
+                ));
+            }
+            self.background.remove(id);
+            self.settled.insert(id.into());
+        }
+        Ok(true)
+    }
+
     fn project_tool<'a>(
         &mut self,
         foreground: bool,
@@ -825,9 +899,34 @@ impl Session {
         if self.settled.contains(id) {
             return Ok(None);
         }
-        self.uncertain |= !foreground || update["rawInput"]["IsDaemon"] == true;
-        let mut facts = Vec::new();
         let status = update["status"].as_str();
+        let terminal = match status {
+            Some("completed") => Some(ActivityState::Success),
+            Some("failed") => Some(ActivityState::Failure),
+            Some("cancelled") => Some(ActivityState::Cancelled),
+            _ => None,
+        };
+        if !self.tools.contains_key(id) {
+            if !foreground && !matches!(status, Some("in_progress" | "pending")) {
+                return Ok(None);
+            }
+            if terminal.is_none() && self.tools.len() >= MAX_OPEN_TOOLS {
+                self.uncertain = true;
+                return Err(error(
+                    RuntimeErrorKind::Uncertain,
+                    "Too many unresolved Antigravity tool calls to track safely",
+                ));
+            }
+        }
+        if terminal.is_some() && self.settled.len() >= MAX_SETTLED_TOOLS {
+            self.uncertain = true;
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Antigravity exceeded the tool identity limit for this turn",
+            ));
+        }
+        self.uncertain |= !foreground;
+        let mut facts = Vec::new();
         if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
             match status {
                 Some("in_progress") if update["name"] == "ask_question" => {
@@ -840,7 +939,7 @@ impl Session {
                         }
                     } else if update["name"] == "ask_question" {
                         let phase = match self.tools.get(id) {
-                            Some((call, _)) if call.state == ActivityState::Running => {
+                            Some(tool) if tool.invocation.state == ActivityState::Running => {
                                 Some(QuestionPhase::Pending)
                             }
                             None if prompt.question.is_none()
@@ -863,34 +962,24 @@ impl Session {
                 _ => (),
             }
         }
-        let terminal = match status {
-            Some("completed") => Some(ActivityState::Success),
-            Some("failed") => Some(ActivityState::Failure),
-            Some("cancelled") => Some(ActivityState::Cancelled),
-            _ => None,
-        };
         let conflict = !self.evidence.entry(id.into()).or_default().observe(update);
         if terminal.is_some() {
             self.evidence.remove(id);
         }
         let withdraw = (terminal.is_some() || conflict).then_some(id);
-        let (previous, mut result) = self
-            .tools
-            .remove(id)
-            .map(|(call, result)| (Some(call), result))
+        let prior = self.tools.remove(id);
+        let daemon = prior.as_ref().map_or_else(
+            || native_daemon(update),
+            |tool| tool.daemon && daemon_update(update),
+        ) && !conflict;
+        if !daemon
+            && (update["rawInput"]["IsDaemon"] == true || prior.as_ref().is_some_and(|t| t.daemon))
+        {
+            self.uncertain = true;
+        }
+        let (previous, mut result) = prior
+            .map(|tool| (Some(tool.invocation), tool.result))
             .unwrap_or_default();
-        if previous.is_none() && terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
-            return Err(error(
-                RuntimeErrorKind::Uncertain,
-                "Too many unresolved Antigravity tool calls to track safely",
-            ));
-        }
-        if terminal.is_some() && self.settled.len() == MAX_SETTLED_TOOLS {
-            return Err(error(
-                RuntimeErrorKind::Uncertain,
-                "Antigravity exceeded the tool identity limit for this turn",
-            ));
-        }
         if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
             prompt.text_question = if previous.is_some() && update["sessionUpdate"] == "tool_call" {
                 None
@@ -908,7 +997,7 @@ impl Session {
             Some("in_progress") => ActivityState::Running,
             _ => previous
                 .as_ref()
-                .map_or(ActivityState::Running, |p| p.state),
+                .map_or(ActivityState::Waiting, |p| p.state),
         };
         let mut call = e_agent_acp::tool::call(
             update,
@@ -951,7 +1040,14 @@ impl Session {
                     .or_else(|| update.get("content")),
             ));
         } else {
-            self.tools.insert(id.into(), (invocation, result));
+            self.tools.insert(
+                id.into(),
+                OpenTool {
+                    invocation,
+                    result,
+                    daemon,
+                },
+            );
         }
         Ok(Some(ToolProjection { withdraw, facts }))
     }
@@ -1048,7 +1144,7 @@ impl Session {
             && !self
                 .tools
                 .get(&tool.tool_call_id)
-                .is_some_and(|(t, _)| matches!(t.call, ToolCall::Custom { .. }))
+                .is_some_and(|tool| matches!(tool.invocation.call, ToolCall::Custom { .. }))
             && input.is_some_and(|v| {
                 working_directory(v).flatten().is_some()
                     && v.as_object().is_some_and(|args| {

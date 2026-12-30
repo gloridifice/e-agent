@@ -46,6 +46,7 @@ pub struct SessionState {
     pub responding: bool,
     pub model_progress: Option<e_runtime::agent::progress::Progress>,
     pub connected: bool,
+    pub(super) opening_new: bool,
     pub controller: bool,
     pub(crate) assignment_input: Option<(tokio::sync::watch::Sender<bool>, Option<bool>)>,
     pub(crate) takeover: Takeover,
@@ -72,11 +73,10 @@ pub(super) enum Checkpoint {
 #[derive(Default)]
 pub struct Composer {
     pub selection: Option<Route>,
-    pub pending: Option<String>,
-    pub(super) pending_message: bool,
+    pub(super) pending_command: Option<String>,
+    pub(crate) outbox: outbox::Outbox,
     pub(crate) delivery_warning: Option<String>,
     pub(crate) feedback: Option<crate::notifications::Feedback>,
-    pub(super) pending_upload: Option<Vec<(u64, std::sync::Arc<attachments::File>)>>,
     pub(super) cleared_send: bool,
     pub(super) checkpoint: std::cell::Cell<Checkpoint>,
     pub(super) clear_generation: u64,
@@ -84,7 +84,6 @@ pub struct Composer {
     pub attachments: attachments::Draft,
     pub input_history: crate::ui::InputHistory,
     pub editor: Option<Entity<TextareaState>>,
-    pub composer_hint: SharedString,
 }
 
 #[derive(Default)]
@@ -163,6 +162,7 @@ impl Chat {
                 responding: false,
                 model_progress: None,
                 connected: false,
+                opening_new: false,
                 controller: false,
                 assignment_input: None,
                 takeover: Takeover::Idle,
@@ -217,7 +217,7 @@ impl Chat {
             || !self.session.children.is_empty()
             || !self.session.waiting.is_empty()
             || self.session.decision.is_some()
-            || self.composer.pending.is_some()
+            || self.composer.submitting()
     }
 
     pub(super) fn retired(self) -> Self {
@@ -256,25 +256,29 @@ impl Chat {
 
     pub(super) fn submission_accepted(
         &mut self,
+        submission: Option<u64>,
         reminders: &mut Reminders,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
-        if std::mem::take(&mut self.composer.pending_message) && self.composer.pending.is_some() {
+        if let Some(token) = self.composer.outbox.accepted(submission) {
+            self.composer.cleared_send = true;
             self.set_reminder(reminders, false);
+            if let Some(flight) = &mut self.motion.flight {
+                flight.accept(token, submission);
+            }
+            self.refresh_footer();
+        } else {
+            self.composer.accepted_command(&self.session.info.id, w, cx);
         }
         self.session.decision_warning = None;
         self.session.decision_error = None;
-        self.composer.accepted(&self.session.info.id, w, cx);
     }
 
     pub(crate) fn set_feedback(&mut self, feedback: Option<crate::notifications::Feedback>) {
         if feedback.is_some() || self.composer.feedback.is_some() {
             self.composer.feedback = feedback;
-            if let Some(list) = &self.viewport.list {
-                let footer = self.transcript.rows.len();
-                list.remeasure_items(footer..footer + 1);
-            }
+            self.refresh_footer();
         }
     }
 
@@ -307,7 +311,7 @@ impl Chat {
 
 impl SessionState {
     pub(crate) fn observing(&self) -> bool {
-        self.connected && !self.controller
+        self.connected && !self.controller && !self.opening_new
     }
 
     pub(super) fn set_status(&mut self, status: Status) {
@@ -356,6 +360,7 @@ impl SessionState {
         self.assignment_input = None;
         self.takeover = Takeover::Idle;
         self.connected = false;
+        self.opening_new = false;
         self.synchronized = None;
         self.responding = false;
         self.model_progress = None;
@@ -404,7 +409,7 @@ impl Composer {
         ) {
             return;
         }
-        let pending = self.pending.as_ref().is_some_and(|text| {
+        let pending = self.pending_command.as_ref().is_some_and(|text| {
             crate::ui::citations::submitted(&field.content(), id)
                 .as_deref()
                 .and_then(|body| self.attachments.message(body))
@@ -423,43 +428,29 @@ impl Composer {
         drafts.save(id, draft);
     }
 
-    pub(super) fn pending_reason(&self) -> Option<&'static str> {
-        self.pending.as_ref().map(|_| {
-            tr(
-                "请等待上次发送确认",
-                "Wait for the previous submission to be acknowledged.",
-            )
-        })
+    pub(crate) fn submitting(&self) -> bool {
+        self.pending_command.is_some() || self.outbox.active()
+    }
+
+    pub(crate) fn pending(&self) -> Option<&str> {
+        self.pending_command
+            .as_deref()
+            .or_else(|| self.outbox.sending().map(|entry| entry.text.as_str()))
     }
 
     pub(super) fn rejected(&mut self, text: &str) -> bool {
-        if self.pending.as_deref() != Some(text) {
+        if self.pending() != Some(text) {
             return false;
         }
-        self.pending = None;
-        self.pending_upload = None;
+        self.pending_command = None;
         true
     }
 
-    pub(super) fn accepted(&mut self, id: &str, w: &mut Window, cx: &mut Context<Desktop>) {
-        let remote = self.pending_upload.take();
-        if let Some(text) = self.pending.take()
+    fn accepted_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Desktop>) {
+        if let Some(text) = self.pending_command.take()
             && let Some(edit) = &self.editor
             && let Some(body) = crate::ui::citations::submitted(&edit.read(cx).content(), id)
-            && match remote {
-                Some(files) => {
-                    body == text
-                        && files.len() == self.attachments.files.len()
-                        && files.iter().all(|(id, file)| {
-                            self.attachments
-                                .files
-                                .get(id)
-                                .and_then(Option::as_ref)
-                                .is_some_and(|f| std::sync::Arc::ptr_eq(f, file))
-                        })
-                }
-                None => self.attachments.message(&body).as_ref() == Some(&text),
-            }
+            && self.attachments.message(&body).as_ref() == Some(&text)
         {
             self.cleared_send = true;
             self.attachments = Default::default();
@@ -483,6 +474,10 @@ impl Transcript {
             e_runtime::transcript_key::RowKey::Submission { id, .. } => Some(*id),
             _ => None,
         }
+    }
+
+    pub(crate) fn in_waiting_strip(&self, entry: &e_runtime::shared_session::Submission) -> bool {
+        !(self.inline.is_some() && entry.delivery == PromptDelivery::Asap && entry.record.is_none())
     }
 
     pub fn steering(&self, index: usize) -> Option<u64> {
@@ -812,8 +807,26 @@ impl Chat {
             self.reveal_panels();
         }
     }
+    pub(crate) fn follow_up(&self) -> bool {
+        self.session.status == Status::Working
+            || !self.session.waiting.is_empty()
+            || self.composer.outbox.active()
+    }
+
     pub(crate) fn send_blocker(&self) -> Option<&'static str> {
-        if !self.session.connected {
+        if self.composer.outbox.full() {
+            Some(tr(
+                "待发送消息已满，请稍候",
+                "Too many pending messages. Please wait.",
+            ))
+        } else if self.session.stopping {
+            Some(tr(
+                "请等待停止操作完成",
+                "Wait for the stop request to finish.",
+            ))
+        } else if self.session.opening_new {
+            None
+        } else if !self.session.connected {
             Some(tr(
                 "请等待会话重新连接",
                 "Wait for the session to reconnect.",
@@ -830,8 +843,13 @@ impl Chat {
                 "请先完成上方问题回答",
                 "Answer the pending questions first.",
             ))
+        } else if self.composer.pending_command.is_some() {
+            Some(tr(
+                "请等待上次发送确认",
+                "Wait for the previous submission to be acknowledged.",
+            ))
         } else {
-            self.composer.pending_reason()
+            None
         }
     }
 
@@ -859,12 +877,13 @@ impl Chat {
         (self.session.status == Status::Working || !self.session.waiting.is_empty())
             && self.session.connected
             && self.session.controller
-            && (self.composer.pending.is_none()
-                || self
-                    .composer
-                    .pending_upload
-                    .as_ref()
-                    .is_some_and(|files| !files.is_empty()))
+            && (self.composer.pending().is_none()
+                || (self.remote.is_some()
+                    && self
+                        .composer
+                        .outbox
+                        .sending()
+                        .is_some_and(|e| !e.cards.is_empty())))
     }
     pub(crate) fn pages_preview(&self, focused: bool) -> bool {
         self.panels.active == PanelTab::Preview

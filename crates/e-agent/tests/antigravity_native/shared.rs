@@ -597,6 +597,74 @@ pub(super) async fn sharing() {
         .any(|(_, row)| matches!(row.content, RecordContent::RunOutcome { .. })));
 }
 
+pub(super) async fn daemon_follow_up() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, mut server, mut client) = open_shared(temp.path(), "shared-acp").await;
+    let ServerMessage::Attached { control, .. } = next(&mut client).await else {
+        panic!("missing attachment")
+    };
+    let mut binding = None;
+    for (id, input, expected) in [
+        (1, "start daemons", true),
+        (2, "continue with daemon", true),
+        (3, "unverified daemon", false),
+    ] {
+        act(
+            &mut client,
+            control.generation,
+            id,
+            binding,
+            submission(input),
+        )
+        .await;
+        loop {
+            match next(&mut client).await {
+                ServerMessage::Update {
+                    update: Update::Binding(current),
+                    ..
+                } => {
+                    assert!(current.is_some() && binding.is_none_or(|b| Some(b) == current));
+                    binding = current;
+                }
+                ServerMessage::Update {
+                    update: Update::Agent(event),
+                    ..
+                } => match event {
+                    AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed,
+                        ..
+                    }) => {
+                        assert_eq!(confirmed, expected, "{input}");
+                        assert!(binding.is_some());
+                        break;
+                    }
+                    AgentEvent::Session(SessionEvent::ExtensionStatus { key, text: Some(_) })
+                        if expected && key == "antigravity-settlement" =>
+                    {
+                        panic!("unexpected hold: {input}")
+                    }
+                    AgentEvent::Timeline(TimelineEvent::Append(record)) if id == 2 => {
+                        assert!(
+                            !matches!(
+                                record.fact,
+                                TimelineFact::ToolSnapshot { .. }
+                                    | TimelineFact::ToolCall(_)
+                                    | TimelineFact::ToolResult { .. }
+                            ),
+                            "old daemon leaked into the follow-up"
+                        );
+                    }
+                    _ => (),
+                },
+                ServerMessage::Reply { error, .. } => assert_eq!(error, None),
+                _ => (),
+            }
+        }
+    }
+    client.send(&ClientMessage::Detach).await.unwrap();
+    server.kill().await.unwrap();
+}
+
 const STOP_OPEN: &str = "stop with open tool";
 const STOP_TIMEOUT: &str = "stop without a prompt reply";
 const TOOL_CLOSE: &str = "complete open tool";
@@ -1084,6 +1152,39 @@ pub(super) fn fixture(cwd: &str) {
                 assert_eq!(params["sessionId"], NATIVE);
                 let chunk = |text| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
                 let input = params["prompt"][0]["text"].as_str().unwrap();
+                if matches!(input, "start daemons" | "unverified daemon") {
+                    for tool in ["timer", "server"] {
+                        let mut call = json!({"sessionUpdate":"tool_call", "toolCallId":format!("{input}-{tool}"),
+                            "kind":"execute", "name":"run_command", "status":"in_progress",
+                            "rawInput":{"CommandLine":"Start-Sleep -Seconds 12", "IsDaemon":true, "WaitMsBeforeAsync":500}});
+                        if input == "unverified daemon" && tool == "server" {
+                            call["_meta"] = json!({"is_mcp_tool_call":true});
+                        }
+                        super::update(call.clone());
+                        call["sessionUpdate"] = json!("tool_call_update");
+                        call["status"] = json!("pending");
+                        super::update(call.clone());
+                        call["status"] = json!("in_progress");
+                        super::update(call);
+                    }
+                    super::update(chunk("Launched"));
+                    super::reply(id, json!({"stopReason":"end_turn"}));
+                    if input == "start daemons" {
+                        super::update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"start daemons-timer","status":"completed"}),
+                        );
+                    }
+                    continue;
+                }
+                if input == "continue with daemon" {
+                    super::update(chunk("Still "));
+                    super::update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"start daemons-server","status":"failed"}),
+                    );
+                    super::update(chunk("here"));
+                    super::reply(id, json!({"stopReason":"end_turn"}));
+                    continue;
+                }
                 if input.starts_with("fixture-question-") || input == "fixture-ordinary-replacement"
                 {
                     if input == "fixture-question-answer" {

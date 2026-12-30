@@ -701,6 +701,7 @@ async fn task_reservation_and_delivery_are_conditional_across_connections_and_re
         },
         None,
         true,
+        vec![],
     )
     .await?;
     assert!(b.bot_task_for(target.clone()).await?.unwrap().delivered);
@@ -978,7 +979,7 @@ async fn legacy_delivery_preserves_the_summary_without_guessing_an_outcome() -> 
          ALTER TABLE bot_tasks DROP COLUMN user_cancelled;
          ALTER TABLE bot_tasks DROP COLUMN delivered;
                        UPDATE bot_tasks SET state='delivered', summary='Failed: untrusted text';
-                       PRAGMA user_version=26;",
+                       DROP TABLE app_returns; PRAGMA user_version=26;",
     )?;
     drop(sql);
     let inspection = Inspection::new(Some(state.clone()));
@@ -1038,7 +1039,7 @@ async fn v27_keeps_the_target_without_inventing_positions_or_user_cancellation()
     sql.execute_batch(
         "DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work;
          DROP INDEX bot_legacy; ALTER TABLE bot_tasks DROP COLUMN legacy;
-                       ALTER TABLE bot_tasks DROP COLUMN user_cancelled; PRAGMA user_version=27;",
+                       ALTER TABLE bot_tasks DROP COLUMN user_cancelled; DROP TABLE app_returns; PRAGMA user_version=27;",
     )?;
     drop(sql);
     let reopened = Store::open(Some(state.clone())).await?;
@@ -1088,7 +1089,7 @@ async fn v28_continues_the_same_session_without_inventing_a_responsibility() -> 
     );
     drop(store);
     rusqlite::Connection::open(root.join("history.sqlite3"))?.execute_batch(
-        "DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1; DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work; PRAGMA user_version=28;"
+        "DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1; DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work; DROP TABLE app_returns; PRAGMA user_version=28;"
     )?;
     let store = Store::open(Some(root.clone())).await?;
     let old = store

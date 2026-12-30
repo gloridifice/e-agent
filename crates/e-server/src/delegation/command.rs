@@ -14,8 +14,8 @@ pub(super) struct Running {
 }
 
 impl Running {
-    pub(super) fn native_pi(&self) -> bool {
-        self.pi.is_some()
+    pub(super) fn detach(&mut self) {
+        self.pi.take();
     }
 }
 
@@ -33,6 +33,7 @@ impl Delegation {
         lease: &Conversation,
         parent: &Parent,
         spec: Spec,
+        callback: crate::storage::CallbackPolicy,
     ) -> anyhow::Result<(Value, bool)> {
         let id = spec.id.clone();
         ensure!(
@@ -63,6 +64,7 @@ impl Delegation {
         .await??;
         if let Err(error) = lease
             .queue_command(TaskAdmission {
+                callback,
                 id: id.clone(),
                 parent_binding: parent.binding.clone(),
                 parent_epoch: parent.epoch as i64,
@@ -97,9 +99,16 @@ impl Delegation {
         Ok((result, true))
     }
 
-    pub(crate) fn watch_command(&self, id: &TaskId) -> anyhow::Result<watch::Receiver<bool>> {
+    pub(crate) fn watch_command(
+        &self,
+        id: &TaskId,
+        epoch: u64,
+    ) -> anyhow::Result<watch::Receiver<bool>> {
         let job = self.commands.get(id).context("Command is not running")?;
-        ensure!(job.pi.is_some(), "Not a Pi command");
+        ensure!(
+            job.epoch == epoch && job.pi.is_some(),
+            "Not a Pi command on this binding"
+        );
         Ok(job.cancel.subscribe())
     }
 
@@ -174,12 +183,19 @@ async fn run(
         .await?;
     let status = tokio::select! {
         biased;
+        status = &mut pi => Ok(status),
         _ = cancel.wait_for(|v| *v) => Err((State::Cancelled, "Cancelled".to_string())),
         _ = tokio::time::sleep(Duration::from_secs(spec.timeout)) => Err((State::Failed, "Timed out".to_string())),
-        status = &mut pi => Ok(status),
     };
     let interrupted = status.is_err();
-    let mut result = status.and_then(|s| s.map_err(|e| (State::Failed, e.to_string())));
+    let mut result = status.and_then(|s| {
+        s.map_err(|_| {
+            (
+                State::Uncertain,
+                "Pi command channel closed before exit confirmation".into(),
+            )
+        })
+    });
     if interrupted {
         signal.send_replace(true);
         if !matches!(
@@ -197,6 +213,7 @@ async fn run(
         Ok(code) => (State::Failed, code, None),
         Err((state, error)) => (state, None, Some(truncate(&error, 1800).to_string())),
     };
+    let finished_unix_ms = super::unix_ms();
     if state == State::Completed {
         lease
             .store()
@@ -209,14 +226,17 @@ async fn run(
         summary["output"] = json!("Output exceeds callback limit; read the log");
     }
     let preview = preview(state, code, elapsed, &spec.log);
-    delivery::SessionCallback {
+    let pending_write = delivery::SessionCallback {
         state,
         result: Some(summary.to_string()),
         reason,
     }
     .enqueue(lease, spec.id, State::Running)
-    .await?;
+    .await;
     Ok(ChildOutcome {
+        cleanup_verified: state != State::Uncertain,
+        finished_unix_ms,
+        pending_write,
         dispatch_failure: None,
         state,
         first_line: Some(preview),

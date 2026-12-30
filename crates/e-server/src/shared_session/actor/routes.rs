@@ -133,12 +133,15 @@ impl Actor {
             worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
             "Saved workspace is unavailable or changed"
         );
-        // A simultaneously ready source event must not be hidden by candidate readiness.
-        if let Some(source_event) = self.bindings.pending_source_event()? {
-            if let Err(error) = self.native(source_event).await {
-                self.retire(&error.to_string()).await;
+        // Drain the bounded source suffix, then recheck ownership and actual barriers.
+        for _ in 0..e_runtime::EVENT_CAPACITY {
+            let Some(source_event) = self.bindings.pending_source_event()? else {
+                break;
+            };
+            if self.native(source_event).await.is_err() {
+                self.omission(Omission::Delivery);
+                anyhow::bail!("Source activity could not be reconciled before handoff");
             }
-            anyhow::bail!("Source emitted native activity while preparing the route");
         }
         ensure!(
             self.owns_switch(),
@@ -165,14 +168,7 @@ impl Actor {
             }
             return Ok(());
         }
-        match self
-            .bindings
-            .commit_preparation(
-                self.lease.as_ref().expect("source lease"),
-                &self.scheduler.head().expect("owned candidate").text,
-            )
-            .await
-        {
+        match self.commit_prepared_input().await {
             Err(error) if error.is::<pi::StaleContinuation>() => {
                 let head = self.scheduler.head().expect("owned candidate");
                 let (route, submission) = (head.route.clone(), head.id);
@@ -194,6 +190,44 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) async fn commit_prepared_input(&mut self) -> anyhow::Result<bindings::Ready> {
+        use crate::live_transcript::{ordinary_provider_text, ReturnContext};
+        let head = self.scheduler.head().context("Missing submission")?;
+        let returns = match self.return_context(true).await {
+            Ok(returns) => returns,
+            Err(error) => {
+                self.bindings.end_preparation(true).await?;
+                return Err(error);
+            }
+        };
+        let provider = ordinary_provider_text(&head.text);
+        let combined = returns
+            .as_ref()
+            .map(|bundle| bundle.provider_text(&provider));
+        let result = self
+            .bindings
+            .commit_preparation(
+                self.lease.as_ref().context("Missing route lease")?,
+                combined.as_deref().unwrap_or(&provider),
+            )
+            .await;
+        result.map_err(|error| {
+            if combined.is_some()
+                && matches!(
+                    error.downcast_ref::<crate::storage::Error>(),
+                    Some(
+                        crate::storage::Error::ContextModelBudget
+                            | crate::storage::Error::ContextTransportCapacity
+                    )
+                )
+            {
+                error.context(ReturnContext::TOO_LARGE)
+            } else {
+                error
+            }
+        })
+    }
+
     pub(super) async fn install_binding(&mut self, ready: bindings::Ready) -> anyhow::Result<()> {
         self.retire_bot_scope(crate::storage::BotRetirement::BindingEnded)
             .await?;
@@ -207,11 +241,21 @@ impl Actor {
         }
         self.resolve_follow_up("retired")?;
         self.reset_dispatch();
-        self.close_watches(false).await?;
+        if switching {
+            let ordinary = self.bot.is_none() && self.assignment.is_none();
+            if !ordinary {
+                self.close_watches(false).await?;
+                self.set_callbacks_paused(false)?;
+            }
+            self.retire_returns().await?;
+            if ordinary && self.tasks.has_callback_work() {
+                self.scheduler.await_handoff();
+            }
+        }
         self.log = Some(ready.log);
-        self.discard_returning()?;
         self.tasks
             .replace_parent(binding, ready.bridge, ready.aliases);
+        self.refresh_returns().await?;
         self.pi_decision_ids.clear();
         self.steering = ready.steering;
         self.native_children_unverified = ready.collaboration;

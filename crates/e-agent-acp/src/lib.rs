@@ -4,7 +4,7 @@ pub mod permission;
 pub mod session;
 pub mod tool;
 
-use std::{io, process::Stdio, time::Duration};
+use std::{collections::HashSet, io, process::Stdio, time::Duration};
 
 use e_runtime::{RuntimeError, RuntimeErrorKind};
 use serde::Deserialize;
@@ -32,6 +32,7 @@ fn error(kind: RuntimeErrorKind, message: impl Into<String>) -> RuntimeError {
 }
 
 pub enum Frame {
+    Gap,
     Reply {
         id: u64,
         result: Result<Value, RpcError>,
@@ -76,12 +77,29 @@ impl Frame {
             let Value::String(method) = method else {
                 return Err(malformed());
             };
+            if method.trim().is_empty() || method.len() > 1024 {
+                return Err(malformed());
+            }
             let params = value.remove("params").unwrap_or(Value::Null);
+            if method == session::UPDATE
+                && (params["sessionId"].as_str().is_none()
+                    || params["update"]["sessionUpdate"].as_str().is_none())
+            {
+                return Err(malformed());
+            }
+            // These are one-way ACP methods, even when a vendor adds a trace ID.
+            if matches!(method.as_str(), session::UPDATE | "$/cancelRequest") {
+                return Ok(Self::Notification { method, params });
+            }
             return match id {
                 Some(id)
                     if id.as_i64().is_some()
                         || id.as_u64().is_some()
-                        || id.as_str().is_some_and(|s| s.len() <= 1024) =>
+                        || id.as_str().is_some_and(|s| {
+                            !s.trim().is_empty()
+                                && s.len() <= 1024
+                                && !s.chars().any(char::is_control)
+                        }) =>
                 {
                     Ok(Self::Call { id, method, params })
                 }
@@ -109,6 +127,8 @@ pub struct Transport {
     stdout: mpsc::Receiver<Result<Frame, RuntimeError>>,
     pumps: Pumps,
     next_id: u64,
+    startup_gap: bool,
+    refused: HashSet<Value>,
 }
 
 struct Pumps {
@@ -119,9 +139,49 @@ struct Pumps {
 /// Consuming handoff after the last startup exchange. No second decoder or writer.
 pub struct LiveTransport {
     pub stdin: ChildStdin,
-    pub stdout: mpsc::Receiver<Result<Frame, RuntimeError>>,
+    pub stdout: LiveFrames,
     pub next_id: u64,
+    pub exit: e_agent_adapter::process::ExitSignal,
     pub cleanup: e_agent_adapter::dispatch::Cleanup,
+}
+
+pub struct LiveFrames {
+    rx: mpsc::Receiver<Result<Frame, RuntimeError>>,
+    startup_gap: bool,
+    first_live_id: u64,
+    refused: HashSet<Value>,
+}
+
+impl LiveFrames {
+    pub async fn recv(&mut self) -> Option<Result<Frame, RuntimeError>> {
+        if std::mem::take(&mut self.startup_gap) {
+            return Some(Ok(Frame::Gap));
+        }
+        loop {
+            match self.rx.recv().await? {
+                Ok(Frame::Reply { id, .. }) if id < self.first_live_id => continue,
+                Ok(Frame::Call { id, .. }) if self.refused.contains(&id) => {
+                    return Some(Ok(Frame::Gap))
+                }
+                item => return Some(item),
+            }
+        }
+    }
+
+    pub async fn recv_for(&mut self, session: &str) -> Option<Result<Frame, RuntimeError>> {
+        let frame = self.recv().await?;
+        let scoped = match &frame {
+            Ok(Frame::Reply {
+                result: Ok(result), ..
+            }) => Some(result),
+            Ok(Frame::Notification { params, .. }) => Some(params),
+            _ => None,
+        };
+        if scoped.is_some_and(|p| p.get("sessionId").is_some_and(|s| s != session)) {
+            return Some(Ok(Frame::Gap));
+        }
+        Some(frame)
+    }
 }
 
 impl Pumps {
@@ -167,6 +227,8 @@ impl Transport {
             stdout: stdout_rx,
             pumps: Pumps { reader, stderr },
             next_id: 1,
+            startup_gap: false,
+            refused: HashSet::new(),
         })
     }
 
@@ -212,14 +274,13 @@ impl Transport {
             loop {
                 match self.recv().await? {
                     Frame::Reply { id, result } if id == expected => return Ok(result),
-                    Frame::Reply { .. } => {
-                        return Err(error(
-                            RuntimeErrorKind::Transport,
-                            "Unexpected ACP reply ID",
-                        ));
-                    }
+                    Frame::Reply { .. } | Frame::Gap => self.startup_gap = true,
                     Frame::Notification { method, params } => on_notification(&method, params)?,
                     Frame::Call { id, method, params } => {
+                        if self.refused.len() >= 4096 || !self.refused.insert(id.clone()) {
+                            self.startup_gap = true;
+                            continue;
+                        }
                         self.send(&on_call(id, &method, params)).await?;
                     }
                 }
@@ -243,11 +304,19 @@ impl Transport {
             stdout,
             pumps,
             next_id,
+            startup_gap,
+            refused,
         } = self;
         LiveTransport {
             stdin: stdin.expect("open transport"),
-            stdout,
+            stdout: LiveFrames {
+                rx: stdout,
+                startup_gap,
+                first_live_id: next_id,
+                refused,
+            },
             next_id,
+            exit: process.exit_signal(),
             cleanup: Box::pin(async move {
                 pumps.stop().await;
                 process.close().await.map_err(|_| {
@@ -282,23 +351,15 @@ async fn read_frame(
     limit: usize,
 ) -> Result<Frame, RuntimeError> {
     let mut bytes = Vec::new();
-    jsonl::read_frame(reader, &mut bytes, limit)
-        .await
-        .map_err(|failure| {
-            use RuntimeErrorKind::Transport;
-            match failure {
-                ReadError::Io(_) => error(Transport, "Cannot read ACP stdout"),
-                ReadError::Eof => error(Transport, "ACP stdout closed"),
-                ReadError::Unterminated => error(Transport, "Unterminated ACP frame"),
-                ReadError::Oversized { observed } => error(
-                    Transport,
-                    format!(
-                "{source} ACP inbound frame: at least {observed} bytes (limit {limit} bytes)"
-            ),
-                ),
-            }
-        })?;
-    Frame::decode(&bytes)
+    match jsonl::read_frame(reader, &mut bytes, limit).await {
+        Ok(()) => Ok(Frame::decode(&bytes).unwrap_or(Frame::Gap)),
+        Err(ReadError::Unterminated | ReadError::Oversized { .. }) => Ok(Frame::Gap),
+        Err(ReadError::Io(_)) => Err(error(
+            RuntimeErrorKind::Transport,
+            format!("Cannot read {source} ACP stdout"),
+        )),
+        Err(ReadError::Eof) => Err(error(RuntimeErrorKind::Transport, "ACP stdout closed")),
+    }
 }
 
 pub fn stdio_mcp(name: &str, helper: e_agent_adapter::mcp::StdioHelper) -> Value {

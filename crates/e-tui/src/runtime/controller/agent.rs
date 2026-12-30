@@ -258,7 +258,9 @@ pub(super) fn apply_session(
                     app.mcp = None;
                     app.mcp_available = false;
                     app.mcp_reload_required = false;
-                    app.interaction.question = None;
+                    if !app.application_conversation {
+                        app.interaction.question = None;
+                    }
                 }
                 app.render.status_flashes = Default::default();
                 app.session.session_id = Some(attached.id.clone());
@@ -296,30 +298,26 @@ pub(super) fn apply_session(
                 switched
             };
             if switched {
-                let (preserve, preserve_queue) = {
-                    let app = state.lock().unwrap();
-                    (
-                        app.application_conversation || app.pending_backend.is_some(),
-                        app.side_session_opening,
-                    )
-                };
-                if !preserve {
-                    *ui.scroll = ScrollState::default();
-                }
-                if ui
-                    .input_page
-                    .as_ref()
-                    .is_some_and(|page| page.question_rpc_id().is_some())
-                {
-                    *ui.input_page = None;
-                }
-                *ui.approval = None;
-                *ui.question = None;
-                if !preserve_queue {
-                    ui.queue.clear();
-                }
                 let catalogs = {
                     let mut app = state.lock().unwrap();
+                    // Shared decisions and queued input belong to the conversation, not this native id.
+                    if !app.application_conversation {
+                        if app.pending_backend.is_none() {
+                            *ui.scroll = ScrollState::default();
+                        }
+                        if ui
+                            .input_page
+                            .as_ref()
+                            .is_some_and(|page| page.question_rpc_id().is_some())
+                        {
+                            *ui.input_page = None;
+                        }
+                        *ui.approval = None;
+                        *ui.question = None;
+                        if !app.side_session_opening {
+                            ui.queue.clear();
+                        }
+                    }
                     app.catalogs.integrated_commands.clear();
                     app.catalogs.skills.clear();
                     app.catalogs.clone()

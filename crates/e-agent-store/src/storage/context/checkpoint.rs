@@ -5,6 +5,13 @@ use crate::storage::{ConversationId, DeliveryState, OperationId};
 
 pub const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TurnCoverage {
+    Incomplete,
+    Complete,
+    CompleteBoundary,
+}
+
 #[derive(Clone)]
 pub struct Checkpoint {
     pub covered: Watermark,
@@ -251,7 +258,8 @@ impl Conversation {
         &self,
         binding: BindingId,
         operation: OperationId,
-        boundary: bool,
+        coverage: TurnCoverage,
+        successful: bool,
         usage: Option<(
             e_runtime::usage_stats::Turn,
             Vec<e_runtime::usage_stats::Call>,
@@ -268,9 +276,11 @@ impl Conversation {
             }
             tx.execute(
                 "UPDATE bindings SET covered_seq = max(covered_seq, ?1), context_seal = NULL WHERE conversation = ?2 AND id = ?3",
-                params![mark.0, id, binding],
+                params![if coverage == TurnCoverage::Incomplete { 0 } else { mark.0 }, id, binding],
             )?;
-            if boundary {
+            use crate::storage::ReturnEvidence;
+            super::super::tasks::finish_input(&tx, id, &operation, if successful { ReturnEvidence::Consumed } else { ReturnEvidence::Unknown })?;
+            if coverage == TurnCoverage::CompleteBoundary {
                 tx.execute("INSERT INTO conversation_turn_ends (conversation, through_seq) VALUES (?1, ?2)", params![id, mark.0])?;
             }
             if let Some((turn, calls)) = usage {

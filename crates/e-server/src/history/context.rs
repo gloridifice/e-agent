@@ -415,7 +415,7 @@ impl Context {
     }
 }
 
-fn text_limit(backend: BackendId) -> usize {
+pub(crate) fn text_limit(backend: BackendId) -> usize {
     match backend {
         BackendId::Pi => crate::backends::pi::framing::DEFAULT_MAX_RECORD_BYTES,
         BackendId::Codex => crate::backends::codex::MAX_CONTEXT_FRAME / 2,
@@ -424,6 +424,21 @@ fn text_limit(backend: BackendId) -> usize {
         BackendId::Cursor => crate::backends::cursor::MAX_PROMPT_TEXT,
         BackendId::Dsh => crate::backends::dsh::MAX_TEXT,
     }
+}
+
+pub(crate) fn validate_input(
+    backend: BackendId,
+    text: &str,
+    catalog: Option<&CatalogEvent>,
+) -> Result<()> {
+    validate_transport(backend, text)?;
+    if Input::new(text, catalog)
+        .token_budget
+        .is_some_and(|budget| estimated_tokens(text) > budget)
+    {
+        return Err(Error::ContextModelBudget);
+    }
+    Ok(())
 }
 
 fn validate_transport(backend: BackendId, text: &str) -> Result<()> {

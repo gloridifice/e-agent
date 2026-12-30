@@ -136,6 +136,9 @@ impl Outcome {
 }
 
 pub struct ChildOutcome {
+    pub(crate) cleanup_verified: bool,
+    pub(crate) finished_unix_ms: u64,
+    pub(crate) pending_write: Option<Box<super::TerminalWrite>>,
     pub dispatch_failure: Option<e_runtime::operation::DispatchFailure>,
     pub state: State,
     pub first_line: Option<String>,
@@ -164,6 +167,7 @@ pub(super) async fn run(
     };
     let mut phase = State::Queued;
     let mut dispatch_failure = None;
+    let mut cleanup_verified = true;
     let outcome = if *ports.cancel.borrow() {
         Outcome(State::Cancelled, None, None)
     } else {
@@ -182,6 +186,7 @@ pub(super) async fn run(
                 .await;
                 activity.set_retry(false);
                 let cleanup = child.shutdown().await;
+                cleanup_verified = !matches!(&cleanup, Err(error) if error.kind == e_runtime::RuntimeErrorKind::CleanupUnconfirmed);
                 dispatch_failure = child.dispatch_diagnostics().get().copied();
                 let outcome = outcome?;
                 match (outcome.0, cleanup) {
@@ -194,6 +199,7 @@ pub(super) async fn run(
             Err(error) => Outcome::failed(error.to_string()),
         }
     };
+    let finished_unix_ms = super::unix_ms();
     let Outcome(state, result, reason) = outcome;
     let recorded = match state {
         State::Completed => Some(RunOutcome::Completed),
@@ -207,14 +213,17 @@ pub(super) async fn run(
             .await;
     }
     let first_line = super::delivery::first_line(result.as_deref());
-    super::delivery::SessionCallback {
+    let pending_write = super::delivery::SessionCallback {
         state,
         result,
         reason,
     }
     .enqueue(&lease, task, phase)
-    .await?;
+    .await;
     Ok(ChildOutcome {
+        cleanup_verified,
+        finished_unix_ms,
+        pending_write,
         state,
         first_line,
         dispatch_failure,
@@ -508,15 +517,24 @@ async fn execute(
     let mut pending: Option<(DecisionKey, InteractionEvent)> = None;
     let mut answer_grant: Option<(OperationId, Arc<Revoker>, bool)> = None;
     let mut waiting_for_follow_up = false;
+    let mut health = child.observation_health();
     enum InputEvent {
         Native(Option<e_runtime::RuntimeEvent>),
         Reply(AgentRequest, bool),
         Cancel,
     }
     loop {
+        let link = *health.borrow_and_update();
+        let writable = !link.write_closed
+            && !link.quarantined
+            && matches!(
+                link.link,
+                e_runtime::ObservationLink::Connected | e_runtime::ObservationLink::Restored
+            );
         let event = tokio::select! {
             event = child.recv() => InputEvent::Native(event),
-            Some((reply,automatic)) = replies.recv(), if *phase==State::Running => InputEvent::Reply(reply,automatic),
+            Ok(()) = health.changed() => continue,
+            Some((reply,automatic)) = replies.recv(), if writable && *phase==State::Running => InputEvent::Reply(reply,automatic),
             _ = async { let _ = cancel.wait_for(|value| *value).await; }, if *phase == State::Running => InputEvent::Cancel,
             _ = e_runtime::wait_for_deadline(cancellation_deadline) => {
                 return Ok(Outcome::uncertain("Worker did not confirm child settlement after interruption"));
@@ -542,9 +560,7 @@ async fn execute(
                         continue;
                     };
                     let kind = match p.fact {
-                        Fact::Refused(Refusal::Uncertain(e)) => {
-                            return Ok(Outcome::uncertain(e.message))
-                        }
+                        Fact::Refused(Refusal::Uncertain(_)) => continue,
                         Fact::Refused(_)
                             if key.operation == prompt_operation && !turn.dispatched() =>
                         {
@@ -590,11 +606,7 @@ async fn execute(
                         Settlement::LocalInput => return Ok(Outcome::failed(
                             "Pi handled the delegated prompt locally without starting a model turn",
                         )),
-                        Settlement::Held => {
-                            return Ok(Outcome::uncertain(
-                                "The native runtime did not confirm child settlement",
-                            ))
-                        }
+                        Settlement::Held => continue,
                         Settlement::Pending => {}
                     }
                     if first_dispatch && turn.dispatched() {
@@ -646,7 +658,7 @@ async fn execute(
                         };
                         if let Some((kind, id)) = decision {
                             if turn.owner() != Some(key) || pending.is_some() {
-                                return Ok(Outcome::uncertain("Unowned child decision"));
+                                continue;
                             }
                             pending = Some((
                                 DecisionKey {
@@ -659,9 +671,7 @@ async fn execute(
                         }
                     }
                     match kind {
-                        RuntimeEventKind::Error(error) => {
-                            return Ok(Outcome::uncertain(error.message))
-                        }
+                        RuntimeEventKind::Error(_) => continue,
                         RuntimeEventKind::Retrying(active)
                             if operation == Some(prompt_operation) && *phase == State::Running =>
                         {
@@ -684,7 +694,8 @@ async fn execute(
                         )) if shared_pi => {
                             if pi_decision_ids.len() >= 4096 || !pi_decision_ids.insert(id.clone())
                             {
-                                return Ok(Outcome::uncertain("Repeated Pi child confirmation"));
+                                pending = None;
+                                continue;
                             }
                             let key = e_runtime::ApprovalKey {
                                 binding,
@@ -693,7 +704,8 @@ async fn execute(
                             let Some(review) =
                                 crate::backends::pi::child_review(key, &label, &reason)
                             else {
-                                return Ok(Outcome::uncertain("Invalid Pi child confirmation"));
+                                pending = None;
+                                continue;
                             };
                             let interaction = InteractionEvent::Approval {
                                 id,
@@ -716,16 +728,13 @@ async fn execute(
                             && code
                                 == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION =>
                         {
-                            return Ok(Outcome::uncertain(
-                                "Pi requested an unsupported child interaction; no answer was sent",
-                            ));
+                            continue;
                         }
                         RuntimeEventKind::Agent(AgentEvent::Interaction(
                             InteractionEvent::Approval { review: None, .. },
                         )) if !pi => {
-                            return Ok(Outcome::uncertain(
-                                "The native runtime sent an approval without a review",
-                            ));
+                            pending = None;
+                            continue;
                         }
                         RuntimeEventKind::Agent(AgentEvent::Interaction(
                             interaction @ InteractionEvent::Error { .. },
@@ -756,7 +765,8 @@ async fn execute(
                                     && (pi_decision_ids.len() >= 4096
                                         || !pi_decision_ids.insert(request_id.clone()))
                                 {
-                                    return Ok(Outcome::uncertain("Pi sent a repeated or excessive child decision; no answer was sent"));
+                                    pending = None;
+                                    continue;
                                 }
                             }
                             if events

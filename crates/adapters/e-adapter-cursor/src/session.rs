@@ -2,7 +2,7 @@ pub(super) mod live;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, PromptClock, StartupStage};
+use e_agent_kernel::timing::{startup_budget, startup_stage, Budget, StartupStage};
 use e_runtime::{
     agent::{
         ActivityState, AgentStatus, AttachedSession, InteractionEvent, MessageSource,
@@ -55,8 +55,11 @@ pub(super) async fn run<T>(
         profile = Profile::prepare() => profile?,
     };
     let mut transport = spawn(launcher.command(&launch.cwd, false, &profile))?;
-    let workspace = launch.cwd.to_str().expect("validated workspace");
-    let wire_workspace = trust::native_path(workspace);
+    // Ask about the same canonical directory that a trust refusal must name.
+    let wire_workspace = target.as_ref().map_or_else(
+        || trust::native_path(launch.cwd.to_str().expect("validated workspace")),
+        trust::Target::workspace,
+    );
     let result = tokio::select! {
         biased;
         _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
@@ -296,7 +299,9 @@ struct Session {
 
 struct Prompt {
     id: u64,
-    clock: PromptClock,
+    stopping: bool,
+    detached: bool,
+    pending_end: Option<String>,
     diagnostic: Option<&'static str>,
     original: Option<String>,
     text: String,
@@ -416,7 +421,9 @@ impl Prompt {
     fn new(id: u64, text: String) -> Self {
         Self {
             id,
-            clock: PromptClock::new(BACKEND, Instant::now().into_std()),
+            stopping: false,
+            detached: false,
+            pending_end: None,
             diagnostic: None,
             original: Some(text),
             text: String::new(),
@@ -426,6 +433,12 @@ impl Prompt {
             tools: HashMap::new(),
             evidence: HashMap::new(),
         }
+    }
+
+    fn unresolved_tools(&self) -> bool {
+        self.tools
+            .values()
+            .any(|(tool, _)| matches!(tool.state, ActivityState::Running | ActivityState::Waiting))
     }
 
     fn closed(&self, id: &str) -> bool {
@@ -504,12 +517,6 @@ impl Prompt {
                 "Cursor returned an invalid tool call identity",
             )
         })?;
-        if update["rawOutput"]["isBackground"] == true || update["status"] == "disconnected" {
-            return Err(error(
-                Kind::Uncertain,
-                "Cursor reported detached tool work; settlement cannot be confirmed",
-            ));
-        }
         let previous = self.tools.get(native_id);
         let exit_code = e_agent_acp::tool::exit_code(update, previous.and_then(|(_, code)| *code));
         let state = match update["status"].as_str() {
@@ -519,13 +526,7 @@ impl Prompt {
             Some("cancelled") => ActivityState::Cancelled,
             Some("pending") => ActivityState::Waiting,
             Some("in_progress") => ActivityState::Running,
-            None => previous.map_or(ActivityState::Waiting, |(tool, _)| tool.state),
-            Some(_) => {
-                return Err(error(
-                    Kind::Uncertain,
-                    "Cursor returned an unrecognized tool state",
-                ))
-            }
+            _ => previous.map_or(ActivityState::Waiting, |(tool, _)| tool.state),
         };
         let in_flight = |state| matches!(state, ActivityState::Running | ActivityState::Waiting);
         if let Some((tool, code)) = self.tools.get_mut(native_id) {
@@ -567,7 +568,7 @@ impl Prompt {
             .insert(native_id.into(), (tool.clone(), exit_code));
         self.close_segment(facts);
         if !in_flight(state) {
-            tool.state = ActivityState::Running;
+            tool.state = ActivityState::Waiting;
         }
         facts.push(tool.fact());
         if !in_flight(state) {

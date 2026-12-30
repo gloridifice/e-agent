@@ -30,16 +30,7 @@ fn chord(key: &Keystroke) -> Option<Chord> {
 
 impl Desktop {
     pub(crate) fn refresh_key_hints(&mut self) {
-        for chat in self
-            .chats
-            .values_mut()
-            .filter(|c| c.composer.editor.is_some())
-        {
-            chat.composer.composer_hint = self
-                .shortcuts
-                .composer_hint(chat.session.status == Status::Working)
-                .into();
-        }
+        self.composer_hints = self.shortcuts.composer_hints();
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -94,7 +85,7 @@ impl Desktop {
         if self
             .chats
             .get(&self.current)
-            .is_some_and(|chat| chat.session.status == Status::Working)
+            .is_some_and(|chat| chat.follow_up())
         {
             Scope::MessageWorking
         } else {

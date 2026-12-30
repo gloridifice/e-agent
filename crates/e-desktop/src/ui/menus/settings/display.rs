@@ -123,32 +123,21 @@ impl Desktop {
                     })),
             );
         }
-        let help = if self.compact_tool_calls {
-            tr(
-                "按顺序合并相邻的同类操作，显示累计耗时。点击条目查看明细。",
-                "Group consecutive actions of the same kind and show their total time. Click a step for details.",
-            )
-        } else {
-            tr(
-                "显示全部条目，长分组结束后折叠中间部分。",
-                "Show all activity, then fold the middle of long groups.",
-            )
-        };
         surface::list()
             .child(
                 self.settings_view
-                    .parent(Group::Activity, Some(help), modes, narrow, cx),
+                    .parent(Group::Activity, None, modes, narrow, cx),
             )
             .when(self.settings_view.expanded(Group::Activity), |group| {
                 let child = card(cx).child(self.activity_preview(cx)).when(
                     !self.compact_tool_calls,
                     |child| {
+                        let title = tr("显示操作图标", "Show activity icons");
                         child.child(
-                            toggle(
+                            switch_row(
                                 "settings-activity-icons",
-                                Glyph::Wrench,
-                                tr("显示操作图标", "Show activity icons"),
-                                None,
+                                title,
+                                div().child(title),
                                 self.show_activity_icons,
                                 cx,
                             )
@@ -289,7 +278,7 @@ impl Desktop {
             "settings-thumbnails",
             Glyph::Image,
             tr("显示图片缩略图", "Image thumbnails"),
-            Some(tr("仅桌面端", "Desktop only")),
+            None,
             style.thumbnails,
             cx,
         )

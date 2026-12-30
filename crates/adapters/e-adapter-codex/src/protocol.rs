@@ -9,7 +9,9 @@ use e_runtime::RuntimeError;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::wire::fault;
+pub(crate) fn fault(message: &'static str) -> RuntimeError {
+    RuntimeError::new(e_runtime::RuntimeErrorKind::Transport, message)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +160,7 @@ impl TurnStatus {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
     pub id: String,
@@ -168,17 +170,9 @@ pub(crate) struct Turn {
     pub error: Option<TurnError>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct TurnError {
     pub message: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ScopedTurn {
-    #[serde(rename = "threadId")]
-    _thread_id: String,
-    pub turn: Turn,
 }
 
 #[derive(Deserialize)]
@@ -189,10 +183,7 @@ pub(crate) struct TurnReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Delta {
-    #[serde(rename = "threadId")]
-    _thread_id: String,
-    #[serde(rename = "turnId")]
-    _turn_id: String,
+    pub turn_id: String,
     pub item_id: String,
     pub delta: String,
 }
@@ -456,14 +447,9 @@ pub(crate) fn tool_call(
     )
 }
 
-pub(crate) fn tool_result(
-    item: &Value,
-    activity_id: String,
-    tail: &str,
-    streaming_truncated: bool,
-) -> Option<TimelineFact> {
-    if !matches!(
-        item["type"].as_str()?,
+pub(crate) fn tool_item(kind: &str) -> bool {
+    matches!(
+        kind,
         "commandExecution"
             | "fileChange"
             | "imageGeneration"
@@ -472,7 +458,16 @@ pub(crate) fn tool_result(
             | "mcpToolCall"
             | "dynamicToolCall"
             | "collabAgentToolCall"
-    ) {
+    )
+}
+
+pub(crate) fn tool_result(
+    item: &Value,
+    activity_id: String,
+    tail: &str,
+    streaming_truncated: bool,
+) -> Option<TimelineFact> {
+    if !tool_item(item["type"].as_str()?) {
         return None;
     }
     let state = match item.get("status").and_then(Value::as_str) {

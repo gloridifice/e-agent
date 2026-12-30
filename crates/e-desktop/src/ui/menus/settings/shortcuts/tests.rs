@@ -748,6 +748,17 @@ fn hidden_workspace_bot_keeps_its_subscription_and_draft_through_catalog_refresh
         .unwrap();
     app.tx.try_send(Event::Control(k, true)).unwrap();
     app.tx.try_send(Event::State(k, Status::Working)).unwrap();
+    // GPUI can park while the draft worker is still reading the initial checkpoint.
+    let loaded = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .drafts
+            .as_ref()
+            .unwrap()
+            .flush(&id)
+            .unwrap()
+    });
+    assert!(loaded.blocking_recv().unwrap());
     cx.run_until_parked();
     cx.update_window(app.handle, |_, w, cx| {
         let editor = app.view.read(cx).chats[&k].composer.editor.clone().unwrap();
@@ -864,6 +875,7 @@ fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppC
     assert!(
         matches!(app.rx.try_recv(), Ok(Command::Send(key, text, ..)) if key == k && text == "new draft")
     );
+    cx.simulate_input(app.handle, "next draft");
     app.tx
         .try_send(Event::Decision(
             k,
@@ -884,7 +896,7 @@ fn session_recovery_keeps_draft_and_tab_exit_without_answering(cx: &mut TestAppC
                 .unwrap()
                 .read(cx)
                 .value(),
-            "new draft"
+            "next draft"
         );
         assert!(s.chats[&k].session.decision.is_some());
     });
@@ -989,6 +1001,219 @@ fn disconnected_tab_reopens_in_place_without_paging_or_replacing_its_draft(
     assert!(
         matches!(app.rx.try_recv(), Ok(Command::Attach { key, existing: Some(id), restore: false, .. }) if key == k && id == "test")
     );
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn new_chat_captures_each_send_before_attach_and_drains_in_order(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let (k, editor, mut info) = cx
+        .update_window(app.handle, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                s.create(s.cwd(), None, w, cx);
+                let c = &s.chats[&s.current];
+                let editor = c.input_editor().unwrap().clone();
+                cx.focus_view(&editor, w);
+                (s.current, editor, c.session.info.clone())
+            })
+        })
+        .unwrap();
+    assert!(matches!(
+        app.rx.try_recv(),
+        Ok(Command::Attach { existing: None, .. })
+    ));
+    let type_text = |cx: &mut TestAppContext| {
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |e, cx| e.set_value("same", w, cx))
+        })
+        .unwrap();
+    };
+    let visible_bubbles = |cx: &mut TestAppContext| {
+        cx.update_window(app.handle, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            let bounds = app.view.read(cx).chats[&k].viewport.scroll.bounds();
+            let mut previous = false;
+            let mut count = 0;
+            for y in (0..f32::from(bounds.size.height) as usize).step_by(8) {
+                let width = f32::from(bounds.size.width) as usize;
+                let hit = (width / 2..width).step_by(22).any(|x| {
+                    let p = bounds.origin + gpui::point(px(x as f32), px(y as f32));
+                    w.simulate_mouse_move(p, cx);
+                    kit::base::TextSelection::is_selectable_at(p, w, cx)
+                });
+                count += usize::from(hit && !previous);
+                previous = hit;
+            }
+            count
+        })
+        .unwrap()
+    };
+    let first = info.route.clone();
+    let second = Route {
+        backend: BackendId::Codex,
+        model: None,
+    };
+    for (route, key) in [(&first, "enter"), (&second, "secondary-enter")] {
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.chats.get_mut(&k).unwrap().composer.selection = Some(route.clone())
+            })
+        });
+        type_text(cx);
+        press(app.handle, cx, key, false);
+        cx.update(|cx| {
+            assert!(
+                editor.read(cx).value().is_empty(),
+                "send should free the composer before attachment"
+            )
+        });
+        assert!(app.rx.is_empty());
+    }
+    assert_eq!(
+        visible_bubbles(cx),
+        1,
+        "a bubble and a waiting row, before attachment"
+    );
+    info.id = "fresh".into();
+    app.tx.try_send(Event::Attached(k, info)).unwrap();
+    cx.run_until_parked();
+    assert!(app.rx.is_empty());
+    app.tx.try_send(Event::Control(k, true)).unwrap();
+    cx.run_until_parked();
+    type_text(cx);
+    for (id, route, expected) in [
+        (17, first, PromptDelivery::Asap),
+        (19, second, PromptDelivery::AfterTurn),
+    ] {
+        assert!(
+            matches!(app.rx.try_recv(), Ok(Command::Send(key, text, target, delivery)) if key == k && text == "same" && target == route && delivery == expected)
+        );
+        assert!(app.rx.is_empty());
+        app.tx.try_send(Event::Accepted(k, Some(id))).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                editor.read(cx).value(),
+                "same",
+                "a new identical draft is still a new draft"
+            )
+        });
+    }
+    assert!(app.rx.is_empty());
+    assert_eq!(
+        visible_bubbles(cx),
+        1,
+        "an acknowledgement is not a visible row"
+    );
+    let scope = e_runtime::transcript_key::Scope::default();
+    let mut publisher = crate::port::transcript::Publisher::default();
+    let keys = [23, 17, 19].map(|id| scope.submission(id));
+    for (len, expected) in [(1, 2), (2, 2), (3, 3)] {
+        let item = Item::User("same".into());
+        let batch = publisher.publish(
+            scope.view(),
+            keys[..len].iter().map(|key| (key, 1, &item)),
+            TranscriptOrigin::Live,
+            false,
+            None,
+            false,
+        );
+        app.tx.try_send(Event::Transcript(k, batch)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            visible_bubbles(cx),
+            expected,
+            "only the matching submission may replace its local preview"
+        );
+    }
+}
+
+#[gpui::test]
+fn losing_a_reply_never_replays_buffered_sends_or_overwrites_a_newer_draft(
+    cx: &mut TestAppContext,
+) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let editor = cx.update(|cx| app.view.read(cx).chats[&k].input_editor().unwrap().clone());
+    for text in ["unknown", "buffered", "new draft"] {
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(text, w, cx);
+                e.focus(w, cx);
+            })
+        })
+        .unwrap();
+        if text != "new draft" {
+            press(app.handle, cx, "enter", false);
+        }
+    }
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "unknown"));
+    assert!(app.rx.is_empty());
+    for event in [
+        Event::DeliveryUnknown(k, "unknown".into(), "Check delivery".into()),
+        Event::Control(k, false),
+        Event::Control(k, true),
+    ] {
+        app.tx.try_send(event).unwrap();
+    }
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(editor.read(cx).value(), "new draft");
+        assert_eq!(
+            app.view.read(cx).chats[&k]
+                .composer
+                .delivery_warning
+                .as_deref(),
+            Some("Check delivery")
+        );
+    });
+    assert!(app.rx.is_empty());
+    cx.update_window(app.handle, |_, w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx))
+    })
+    .unwrap();
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "new draft"));
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
+fn fresh_send_hold_does_not_promote_a_buffered_message(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let editor = cx.update(|cx| app.view.read(cx).chats[&k].input_editor().unwrap().clone());
+    for text in ["pending", "buffered", "new draft"] {
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(text, w, cx);
+                e.focus(w, cx);
+            })
+        })
+        .unwrap();
+        if text != "new draft" {
+            press(app.handle, cx, "enter", false);
+        }
+    }
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "pending"));
+    app.tx
+        .try_send(Event::Recovery(
+            k,
+            e_runtime::shared_session::RecoveryState::FreshSend,
+            None,
+        ))
+        .unwrap();
+    app.tx.try_send(Event::Accepted(k, Some(7))).unwrap();
+    cx.run_until_parked();
+    assert!(
+        app.rx.is_empty(),
+        "a buffered send cannot resume failed work"
+    );
+    cx.update(|cx| assert_eq!(editor.read(cx).value(), "new draft"));
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "new draft"));
+    press(app.handle, cx, "up", false);
+    press(app.handle, cx, "up", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value(), "buffered"));
     assert!(app.rx.is_empty());
 }
 
@@ -3065,7 +3290,7 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
     let Command::Send(_, submitted, ..) = rx.try_recv().unwrap() else {
         panic!("expected a send")
     };
-    tx.try_send(Event::Accepted(k)).unwrap();
+    tx.try_send(Event::Accepted(k, None)).unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert!(editor.read(cx).value().is_empty()));
     let workspace = format!("C:\\庭園\\{}\\最后目录", "道路 with spaces\\".repeat(24));
@@ -3106,7 +3331,7 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
             });
             press(handle, cx, "enter", false);
             assert!(matches!(rx.try_recv(), Ok(Command::Send(..))));
-            tx.try_send(Event::Accepted(k)).unwrap();
+            tx.try_send(Event::Accepted(k, None)).unwrap();
             cx.run_until_parked();
             cx.update(|cx| assert!(view.read(cx).chats[&k].session.decision_warning.is_none()));
             cx.update_window(handle, |_, w, cx| {
@@ -3166,7 +3391,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
-    tx.try_send(Event::Accepted(k)).unwrap();
+    tx.try_send(Event::Accepted(k, None)).unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));
@@ -3208,7 +3433,7 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
         rx.try_recv(),
         Ok(Command::Send(_, _, _, PromptDelivery::Asap))
     ));
-    tx.try_send(Event::Accepted(k)).unwrap();
+    tx.try_send(Event::Accepted(k, None)).unwrap();
     cx.run_until_parked();
     press(handle, cx, "secondary-,", false);
     for _ in 3..crate::ui::menus::settings::pages().len() {

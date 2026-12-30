@@ -4,7 +4,7 @@ use std::path::Path;
 use tokio::time::timeout;
 
 struct Peer {
-    commands: mpsc::Receiver<RuntimeCommand>,
+    commands: mpsc::Receiver<e_runtime::CommandEnvelope>,
     events: e_runtime::RuntimeEventSender,
 }
 
@@ -76,7 +76,7 @@ async fn install(actor: &mut Actor, cleanup: Result<(), RuntimeError>) -> anyhow
                 Some(command) = endpoint.ports.stop.recv() => command,
             };
             observed
-                .try_send(command.envelope.command)
+                .try_send(command.envelope)
                 .expect("test observes dispatch");
         }
     });
@@ -105,6 +105,10 @@ async fn submit(actor: &mut Actor, text: &str) -> anyhow::Result<()> {
 }
 
 async fn dispatched(received: &mut Peer) -> RuntimeCommand {
+    envelope(received).await.command
+}
+
+async fn envelope(received: &mut Peer) -> e_runtime::CommandEnvelope {
     timeout(Duration::from_secs(5), received.commands.recv())
         .await
         .expect("native command deadline")
@@ -252,7 +256,11 @@ async fn mcp_history_waits_only_for_its_dispatched_prompt() -> anyhow::Result<()
 }
 
 async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
-    let (mut actor, mut received) = conversation(root, BackendId::Cursor, Ok(())).await?;
+    queued_for(root, BackendId::Cursor).await
+}
+
+async fn queued_for(root: &Path, backend: BackendId) -> anyhow::Result<(Actor, Peer)> {
+    let (mut actor, mut received) = conversation(root, backend, Ok(())).await?;
     // This fixture installs the worker without its native readiness event.
     actor.steering = true;
     submit(&mut actor, "first").await?;
@@ -275,11 +283,17 @@ async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
                 ),
                 (
                     prompt,
-                    interaction(InteractionEvent::PromptAdmission {
-                        session_id: "native".into(),
-                        request_id: "first".into(),
-                        expects_run: true,
-                    }),
+                    if backend == BackendId::Pi {
+                        Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+                            TimelineEvent::Append(user_message("first")),
+                        )))
+                    } else {
+                        interaction(InteractionEvent::PromptAdmission {
+                            session_id: "native".into(),
+                            request_id: "first".into(),
+                            expects_run: true,
+                        })
+                    },
                 ),
                 (prompt, status(AgentStatus::Running)),
             ],
@@ -298,6 +312,428 @@ async fn queued_steer(root: &Path) -> anyhow::Result<(Actor, Peer)> {
         .await?;
     submit(&mut actor, "last").await?;
     Ok((actor, received))
+}
+
+#[tokio::test]
+async fn skipped_pi_steer_survives_a_write_lock_without_fencing_the_next_input(
+) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_for(root.path(), BackendId::Pi).await?;
+    let binding = actor.binding().unwrap();
+    let lease = actor.lease.clone().unwrap();
+    let before = lease.unsettled(None).await?;
+    actor.dispatch_queued().await?;
+    assert!(matches!(
+        dispatched(&mut peer).await,
+        RuntimeCommand::Agent(AgentRequest::Steer { .. })
+    ));
+    let steer = actor.scheduler.steer().unwrap();
+    let pending = lease
+        .unsettled(None)
+        .await?
+        .into_iter()
+        .find(|d| !before.contains(d))
+        .unwrap();
+    actor
+        .submit_ordinary(
+            None,
+            "successor".into(),
+            Route {
+                backend: BackendId::Pi,
+                model: None,
+            },
+            PromptDelivery::Asap,
+        )
+        .await?;
+    let skip = || Fact::evidence(RuntimeEventKind::SteerSkipped);
+    let db = rusqlite::Connection::open(actor.store.root.join("history.sqlite3"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    actor
+        .native(run_batch(binding, 2, vec![(steer, skip())]))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    assert!(lease.unsettled(None).await?.contains(&pending));
+    db.execute_batch("ROLLBACK")?;
+    submit(&mut actor, "tail").await?;
+    assert_eq!(lease.unsettled(None).await?, before);
+    assert_eq!(
+        lease.delivery(pending.operation).await?.unwrap().state,
+        crate::storage::DeliveryState::Uncertain
+    );
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut peer).await, RuntimeCommand::Agent(AgentRequest::Steer { prompt }) if prompt.plain_text() == Some("successor"))
+    );
+    let next = actor.scheduler.steer().unwrap();
+    assert_ne!(next, steer);
+    actor
+        .native(run_batch(binding, 3, vec![(steer, skip())]))
+        .await?;
+    assert_eq!(actor.scheduler.steer(), Some(next));
+    assert_eq!(actor.binding(), Some(binding));
+    Ok(())
+}
+
+fn timeline(fact: e_runtime::agent::TimelineFact) -> e_runtime::agent::TimelineRecord {
+    e_runtime::agent::TimelineRecord {
+        sequence: None,
+        source_sequences: vec![],
+        surface: None,
+        time_ms: None,
+        fact,
+    }
+}
+
+fn user_message(text: &str) -> e_runtime::agent::TimelineRecord {
+    timeline(e_runtime::agent::TimelineFact::UserMessage {
+        text: text.into(),
+        content: vec![],
+        source_kind: Some("user".into()),
+        source: Default::default(),
+    })
+}
+
+fn first_settled() -> Fact {
+    interaction(InteractionEvent::PromptSettlement {
+        session_id: "native".into(),
+        request_id: "first".into(),
+        confirmed: true,
+    })
+}
+
+async fn failing_steer_write(
+    actor: &mut Actor,
+    peer: &mut Peer,
+) -> anyhow::Result<(OperationId, crate::storage::Delivery, rusqlite::Connection)> {
+    let lease = actor.lease.clone().unwrap();
+    let before = lease.unsettled(None).await?;
+    actor.dispatch_queued().await?;
+    let sent = envelope(peer).await;
+    assert!(
+        matches!(sent.command, RuntimeCommand::Agent(AgentRequest::Steer { prompt }) if prompt.plain_text() == Some("next"))
+    );
+    let delivery = lease
+        .unsettled(None)
+        .await?
+        .into_iter()
+        .find(|d| !before.contains(d))
+        .unwrap();
+    let db = rusqlite::Connection::open(actor.store.root.join("history.sqlite3"))?;
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fail_steer BEFORE UPDATE OF state ON deliveries WHEN OLD.operation='{}'
+         BEGIN SELECT RAISE(ABORT,'offline'); END;",
+        delivery.operation.as_str()
+    ))?;
+    Ok((sent.operation, delivery, db))
+}
+
+#[tokio::test]
+async fn consumed_steer_write_recovers_before_later_history_and_turn_settlement(
+) -> anyhow::Result<()> {
+    use crate::storage::DeliveryState;
+    use e_runtime::agent::TimelineFact;
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_for(root.path(), BackendId::Codex).await?;
+    let lease = actor.lease.clone().unwrap();
+    let binding = actor.binding().unwrap();
+    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let (out, mut updates) = mpsc::channel(32);
+    actor.subscriptions.register(7, None, None, out, None);
+    let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
+    let consumed = Fact::evidence(RuntimeEventKind::SteerConsumed(user_message("next")));
+    let reply = Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+        TimelineEvent::Append(timeline(TimelineFact::AssistantMessage {
+            text: "reply".into(),
+            reasoning: String::new(),
+            content: vec![],
+            turn: None,
+            step: None,
+            usage: None,
+            saved_sequence: None,
+        })),
+    )));
+    actor
+        .native(run_batch(
+            binding,
+            2,
+            vec![
+                (steer, consumed.clone()),
+                (steer, consumed),
+                (prompt, reply),
+                (prompt, first_settled()),
+            ],
+        ))
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    assert_eq!(
+        lease.delivery(delivery.operation.clone()).await?.unwrap(),
+        delivery
+    );
+    db.execute_batch("DROP TRIGGER fail_steer")?;
+    submit(&mut actor, "tail").await?;
+    assert_eq!(
+        lease.delivery(delivery.operation).await?.unwrap().state,
+        DeliveryState::Settled
+    );
+    assert!(lease.unsettled(None).await?.is_empty());
+    let records = lease
+        .records(lease.watermark().await?, Default::default())
+        .await?;
+    let texts = records
+        .records
+        .into_iter()
+        .filter_map(|(_, r)| match r.content {
+            RecordContent::User { text } | RecordContent::Assistant { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["first", "next", "reply"]);
+    assert_eq!(
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .filter(|msg| matches!(
+                msg.as_ref(),
+                ServerMessage::Update {
+                    update: Update::SubmissionEcho { .. },
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut peer).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("last"))
+    );
+    actor.stop_worker().await;
+    assert!(peer.commands.recv().await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_steer_survives_parent_exit_during_history_outage() -> anyhow::Result<()> {
+    use crate::storage::{DeliveryKind, DeliveryState};
+    for settled in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut actor, mut peer) = queued_for(root.path(), BackendId::Codex).await?;
+        actor
+            .cancel_submission(actor.submission_projection()[1].id)
+            .await?;
+        let lease = actor.lease.clone().unwrap();
+        let binding = actor.binding().unwrap();
+        let prompt = actor.scheduler.foreground.unwrap().operation;
+        let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
+        let consumed = Fact::evidence(RuntimeEventKind::SteerConsumed(user_message("next")));
+        let mut facts = vec![(steer, consumed.clone())];
+        if settled {
+            facts.push((prompt, first_settled()));
+        }
+        actor.native(run_batch(binding, 2, facts)).await?;
+        actor.retire("parent exited").await;
+        assert!(peer.commands.recv().await.is_none());
+        assert_eq!(
+            lease.delivery(delivery.operation.clone()).await?,
+            Some(delivery.clone())
+        );
+        assert!(!actor.shutdown_idle());
+        assert!(submit(&mut actor, "blocked").await.is_err());
+        assert!(actor.submission_projection().is_empty());
+        if !settled {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(
+                actor.shutdown_idle(),
+                "persistent write errors must allow shutdown"
+            );
+            tokio::time::resume();
+        }
+        db.execute_batch("DROP TRIGGER fail_steer")?;
+        if settled {
+            actor.reconcile_history().await?;
+            assert!(actor.shutdown_idle());
+            assert!(lease.requires_fresh_binding().await?);
+        }
+        submit(&mut actor, "fresh").await?;
+        let saved = lease.delivery(delivery.operation).await?.unwrap();
+        assert_eq!(
+            saved.state,
+            if settled {
+                DeliveryState::Settled
+            } else {
+                DeliveryState::Accepted
+            }
+        );
+        let mut replacement = attach(&mut actor, Ok(())).await?;
+        actor
+            .native(run_batch(binding, 3, vec![(steer, consumed)]))
+            .await?;
+        actor.dispatch_queued().await?;
+        assert!(
+            matches!(dispatched(&mut replacement).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("fresh"))
+        );
+        actor.stop_worker().await;
+        assert!(replacement.commands.recv().await.is_none());
+        let records = lease
+            .records(lease.watermark().await?, Default::default())
+            .await?;
+        let users = records
+            .records
+            .into_iter()
+            .filter_map(|(_, r)| match r.content {
+                RecordContent::User { text } => Some((text, r.binding, r.run)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let DeliveryKind::Input { run } = delivery.kind else {
+            unreachable!()
+        };
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[1], ("next".into(), delivery.binding, Some(run)));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_unwritten_steer_write_preserves_the_original_submission_after_run_end(
+) -> anyhow::Result<()> {
+    use e_runtime::agent::TimelineFact;
+    for backend in [BackendId::Codex, BackendId::Pi] {
+        let root = tempfile::tempdir()?;
+        let (mut actor, mut peer) = queued_for(root.path(), backend).await?;
+        let binding = actor.binding().unwrap();
+        let prompt = actor.scheduler.foreground.unwrap().operation;
+        let id = actor.submission_projection()[0].id;
+        let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
+        let end = Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+            TimelineEvent::Append(timeline(TimelineFact::RunFinished)),
+        )));
+        actor
+            .native(run_batch(
+                binding,
+                2,
+                vec![
+                    (prompt, end),
+                    (prompt, status(AgentStatus::Idle)),
+                    (prompt, first_settled()),
+                ],
+            ))
+            .await?;
+        let refusal = || {
+            Fact::Refused(Refusal::Unavailable {
+                reason: HoldReason::NoForeground,
+                observed_revision: 0,
+            })
+        };
+        actor
+            .native(batch(
+                binding,
+                3,
+                Some(RunKey(99)),
+                vec![(steer, refusal())],
+            ))
+            .await?;
+        // The operation alone is not a run identity, even after the foreground retired.
+        let unscoped = Fact::evidence(RuntimeEventKind::SteerConsumed(user_message("next")));
+        actor
+            .native(batch(binding, 4, None, vec![(steer, unscoped)]))
+            .await?;
+        actor.dispatch_queued().await?;
+        assert_eq!(
+            actor.submission_projection()[0].phase,
+            SubmissionPhase::Steering
+        );
+        actor
+            .native(run_batch(binding, 5, vec![(steer, refusal())]))
+            .await?;
+        actor.dispatch_queued().await?;
+        assert!(peer.commands.is_empty());
+        db.execute_batch("DROP TRIGGER fail_steer")?;
+        submit(&mut actor, "tail").await?;
+        assert_eq!(
+            actor
+                .lease
+                .as_ref()
+                .unwrap()
+                .delivery(delivery.operation)
+                .await?
+                .unwrap()
+                .state,
+            crate::storage::DeliveryState::Rejected
+        );
+        actor.dispatch_queued().await?;
+        assert!(
+            matches!(dispatched(&mut peer).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("next"))
+        );
+        assert_eq!(actor.submission_projection()[0].id, id);
+        actor.stop_worker().await;
+        assert!(peer.commands.recv().await.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn steer_write_repair_never_revives_withdrawn_or_stopped_input() -> anyhow::Result<()> {
+    for stop in [true, false] {
+        let root = tempfile::tempdir()?;
+        let (mut actor, mut peer) = queued_for(root.path(), BackendId::Pi).await?;
+        let binding = actor.binding().unwrap();
+        let (out, _updates) = mpsc::channel(32);
+        actor.subscriptions.register(7, None, None, out, None);
+        actor.subscriptions.take_control(7)?;
+        let (target, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
+        let receipt = if stop {
+            control(&mut actor, 8, Action::StopMain).await;
+            assert!(matches!(
+                dispatched(&mut peer).await,
+                RuntimeCommand::Agent(AgentRequest::Interrupt)
+            ));
+            (target, Fact::evidence(RuntimeEventKind::SteerDeferred))
+        } else {
+            let submission = actor.submission_projection()[0].id;
+            control(
+                &mut actor,
+                8,
+                Action::WithdrawAsap {
+                    submission,
+                    confirmation: None,
+                },
+            )
+            .await;
+            let withdrawal = envelope(&mut peer).await;
+            assert!(
+                matches!(withdrawal.command, RuntimeCommand::CancelSteer {target: op} if op == target)
+            );
+            (withdrawal.operation, Fact::Withdrawn { target })
+        };
+        actor.native(run_batch(binding, 2, vec![receipt])).await?;
+        db.execute_batch("DROP TRIGGER fail_steer")?;
+        submit(&mut actor, "tail").await?;
+        assert_eq!(
+            actor
+                .lease
+                .as_ref()
+                .unwrap()
+                .delivery(delivery.operation)
+                .await?
+                .unwrap()
+                .state,
+            crate::storage::DeliveryState::Rejected
+        );
+        let queued = actor.submission_projection();
+        let expected = if stop {
+            vec!["tail"]
+        } else {
+            vec!["last", "tail"]
+        };
+        assert_eq!(
+            queued.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        actor.stop_worker().await;
+        assert!(peer.commands.recv().await.is_none());
+    }
+    Ok(())
 }
 
 async fn control(actor: &mut Actor, id: u64, action: Action) {
@@ -547,6 +983,313 @@ async fn stop_overtakes_withdrawal_before_the_initial_reply() -> anyhow::Result<
         2
     );
     actor.stop_worker().await;
+    Ok(())
+}
+
+async fn completed_command(actor: &Actor, epoch: i64) -> anyhow::Result<TaskId> {
+    use crate::storage::{
+        CallbackIdentity, CallbackPolicy, RunId, TaskAdmission, TaskChildState::*,
+    };
+    let lease = actor.lease.as_ref().unwrap();
+    let id = TaskId::random()?;
+    lease
+        .queue_command(TaskAdmission {
+            id: id.clone(),
+            parent_binding: actor.log.as_ref().unwrap().task_parent().0,
+            parent_epoch: epoch,
+            parent_run: Some(RunId::random()?),
+            target_agent: "command".into(),
+            workspace: actor.cwd.clone(),
+            prompt_summary: "fixture".into(),
+            callback: CallbackPolicy::Portable(CallbackIdentity {
+                label: "command".into(),
+                backend: "pi".into(),
+                model: None,
+                branch: None,
+            }),
+        })
+        .await?;
+    lease
+        .transition_task_child(id.clone(), Queued, Running, None, None)
+        .await?;
+    lease
+        .transition_task_child(id.clone(), Running, Completed, Some("marker".into()), None)
+        .await?;
+    Ok(id)
+}
+
+fn successful_turn_end() -> Fact {
+    let end = timeline(e_runtime::agent::TimelineFact::TurnEnd {
+        reason: Some("completed".into()),
+        error_message: None,
+        error_code: None,
+    });
+    Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+        TimelineEvent::Append(end),
+    )))
+}
+
+#[tokio::test]
+async fn bundled_input_write_survives_parent_exit_without_reclaiming_old_results(
+) -> anyhow::Result<()> {
+    use crate::storage::{DeliveryState, TaskDeliveryState};
+    for retired_claim in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut actor, mut peer) = conversation(root.path(), BackendId::Codex, Ok(())).await?;
+        let lease = actor.lease.clone().unwrap();
+        let task = completed_command(&actor, 1).await?;
+        actor.restore_returns().await?;
+        submit(&mut actor, "first").await?;
+        actor.dispatch_queued().await?;
+        let sent = envelope(&mut peer).await;
+        assert!(
+            matches!(sent.command, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text().unwrap().contains("marker"))
+        );
+        let op = sent.operation;
+        let input = lease.unsettled(None).await?.remove(0);
+        let db = rusqlite::Connection::open(actor.store.root.join("history.sqlite3"))?;
+        db.execute_batch("CREATE TRIGGER fail_input BEFORE UPDATE OF state ON deliveries BEGIN SELECT RAISE(ABORT,'offline'); END;")?;
+        actor
+            .native(run_batch(
+                actor.binding().unwrap(),
+                1,
+                vec![
+                    (op, Fact::Reserved),
+                    (
+                        op,
+                        interaction(InteractionEvent::PromptDispatched {
+                            session_id: "native".into(),
+                            request_id: "first".into(),
+                            record_id: None,
+                        }),
+                    ),
+                    (
+                        op,
+                        interaction(InteractionEvent::PromptAdmission {
+                            session_id: "native".into(),
+                            request_id: "first".into(),
+                            expects_run: true,
+                        }),
+                    ),
+                    (op, successful_turn_end()),
+                    (op, first_settled()),
+                ],
+            ))
+            .await?;
+        if retired_claim {
+            lease.retire_return_endpoint(vec![]).await?;
+        }
+        actor.retire("exit after settlement").await;
+        db.execute_batch("DROP TRIGGER fail_input")?;
+        submit(&mut actor, "fresh").await?;
+        let saved = lease.delivery(input.operation).await?.unwrap();
+        assert_eq!(
+            saved.state,
+            if retired_claim {
+                DeliveryState::Accepted
+            } else {
+                DeliveryState::Settled
+            }
+        );
+        assert_eq!(
+            lease.task(task.clone()).await?.unwrap().delivery_state,
+            if retired_claim {
+                TaskDeliveryState::Unreconciled
+            } else {
+                TaskDeliveryState::Consumed
+            }
+        );
+        let history = lease.recent_records(None).await?;
+        let [(_, LocalRecord::Captured(user)), (_, LocalRecord::Captured(batch))] =
+            history.entries.as_slice()
+        else {
+            panic!("expected only the original input and its callback group");
+        };
+        assert!(matches!(&user.content, RecordContent::User { text } if text == "first"));
+        assert!(
+            matches!(&batch.content, RecordContent::CallbackBatch { rows } if rows.len() == 1 && rows[0].task == task.as_str())
+        );
+        let mut replacement = attach(&mut actor, Ok(())).await?;
+        actor.dispatch_queued().await?;
+        assert!(
+            matches!(dispatched(&mut replacement).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("fresh"))
+        );
+        actor.stop_worker().await;
+        assert!(replacement.commands.recv().await.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_local_settlement_outage_does_not_invalidate_a_confirmed_callback() -> anyhow::Result<()>
+{
+    use crate::storage::TaskDeliveryState;
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = conversation(root.path(), BackendId::Codex, Ok(())).await?;
+    let binding = actor.binding().unwrap();
+    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Codex, false).await?;
+    let lease = actor.lease.clone().unwrap();
+    let id = completed_command(&actor, bridge.task_epoch() as i64).await?;
+    actor.tasks.bridge = Some((binding, bridge));
+    actor.refresh_returns().await?;
+    actor.offer_task_result().await?;
+    let delivery = envelope(&mut peer).await;
+    assert!(
+        matches!(delivery.command, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text().unwrap().contains("marker"))
+    );
+    let op = delivery.operation;
+    actor
+        .native(run_batch(
+            binding,
+            1,
+            vec![
+                (op, Fact::Reserved),
+                (
+                    op,
+                    interaction(InteractionEvent::PromptDispatched {
+                        session_id: "native".into(),
+                        request_id: "callback".into(),
+                        record_id: None,
+                    }),
+                ),
+                (
+                    op,
+                    interaction(InteractionEvent::PromptAdmission {
+                        session_id: "native".into(),
+                        request_id: "callback".into(),
+                        expects_run: true,
+                    }),
+                ),
+            ],
+        ))
+        .await?;
+    let db = rusqlite::Connection::open(root.path().join("state/history.sqlite3"))?;
+    db.execute_batch("CREATE TRIGGER fail_final BEFORE UPDATE OF state ON deliveries WHEN NEW.state=4 BEGIN SELECT RAISE(ABORT, 'offline'); END;")?;
+    actor
+        .native(run_batch(
+            binding,
+            2,
+            vec![
+                (op, successful_turn_end()),
+                (
+                    op,
+                    interaction(InteractionEvent::PromptSettlement {
+                        session_id: "native".into(),
+                        request_id: "callback".into(),
+                        confirmed: true,
+                    }),
+                ),
+            ],
+        ))
+        .await?;
+    assert!(actor.log.as_ref().unwrap().persistence_pending());
+    db.execute_batch("DROP TRIGGER fail_final")?;
+    assert_eq!(
+        lease.task(id).await?.unwrap().delivery_state,
+        TaskDeliveryState::Consumed
+    );
+    submit(&mut actor, "next").await?;
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut peer).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("next"))
+    );
+    actor.stop_worker().await;
+    assert!(peer.commands.recv().await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_matching_receipt_repairs_a_missing_display_end() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut received) = queued_steer(root.path()).await?;
+    let binding = actor.binding().unwrap();
+    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let receipt = |sequence, request_id: &str| {
+        run_batch(
+            binding,
+            sequence,
+            vec![(
+                prompt,
+                interaction(InteractionEvent::PromptSettlement {
+                    session_id: "native".into(),
+                    request_id: request_id.into(),
+                    confirmed: true,
+                }),
+            )],
+        )
+    };
+    actor.native(receipt(2, "another-request")).await?;
+    assert_eq!(
+        actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+        1
+    );
+    actor.native(receipt(3, "first")).await?;
+    actor.native(receipt(3, "first")).await?;
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut received).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("next"))
+    );
+    assert_eq!(
+        actor.lease.as_ref().unwrap().unsettled(None).await?.len(),
+        1
+    );
+    actor.stop_worker().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_observer_ack_during_link_repair_never_repeats_the_next_input() -> anyhow::Result<()> {
+    use e_runtime::{shared_session::ObservationStatus, ObservationLink};
+    let root = tempfile::tempdir()?;
+    let (mut actor, mut peer) = queued_steer(root.path()).await?;
+    let binding = actor.binding().unwrap();
+    let queued = actor.submission_projection()[0].id;
+    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let receipt = run_batch(
+        binding,
+        2,
+        vec![(
+            prompt,
+            interaction(InteractionEvent::PromptSettlement {
+                session_id: "native".into(),
+                request_id: "first".into(),
+                confirmed: true,
+            }),
+        )],
+    );
+    peer.events.report_link(ObservationLink::Recovering {
+        episode: 1,
+        attempt: 2,
+        limit: 3,
+    });
+    assert!(matches!(actor.bindings.next(false).await, Event::Health));
+    assert_eq!(
+        actor.observation_status(),
+        ObservationStatus::Reconnecting { attempt: 2, max: 3 }
+    );
+    peer.events.send(None, receipt.kind).await?;
+    let Event::Native(Some(event)) = actor.bindings.next(true).await else {
+        panic!("lost receipt")
+    };
+    // Replace just the consumer after delivery but before the service acknowledges it.
+    drop(actor.bindings.worker().unwrap().observe(None).unwrap());
+    actor.native(event).await?;
+    let Event::Native(Some(event)) = actor.bindings.next(true).await else {
+        panic!("lost unacknowledged suffix")
+    };
+    actor.native(event).await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    assert_eq!(actor.submission_projection()[0].id, queued);
+    peer.events.report_link(ObservationLink::Restored);
+    assert!(matches!(actor.bindings.next(false).await, Event::Health));
+    actor.dispatch_queued().await?;
+    actor.dispatch_queued().await?;
+    assert!(
+        matches!(dispatched(&mut peer).await, RuntimeCommand::Agent(AgentRequest::Input { prompt }) if prompt.plain_text() == Some("next"))
+    );
+    actor.stop_worker().await;
+    assert!(peer.commands.recv().await.is_none());
     Ok(())
 }
 
@@ -937,6 +1680,242 @@ async fn lost_control_disposition_neither_replies_twice_nor_releases_input() -> 
 }
 
 #[tokio::test]
+async fn pi_loss_preserves_confirmed_exit_but_never_reports_a_channel_close_as_cancellation(
+) -> anyhow::Result<()> {
+    use crate::delegation::{command, Parent};
+    use crate::storage::{
+        CallbackIdentity, CallbackPolicy, TaskChildState, TaskDeliveryState, TaskId,
+    };
+    let root = tempfile::tempdir()?;
+    let (mut actor, _peer) = conversation(root.path(), BackendId::Pi, Ok(())).await?;
+    let lease = actor.lease.clone().unwrap();
+    let parent = Parent {
+        binding: actor.log.as_ref().unwrap().task_parent().0,
+        epoch: 1,
+        run: None,
+    };
+    let finished = TaskId::random()?;
+    let lost = TaskId::random()?;
+    for id in [&finished, &lost] {
+        let spec = command::Spec {
+            id: id.clone(),
+            cwd: actor.cwd.clone(),
+            command: "fixture".into(),
+            timeout: 30,
+            log: command::log_path(&actor.store.root, &actor.id, id),
+        };
+        let policy = CallbackPolicy::Portable(CallbackIdentity {
+            label: "Probe".into(),
+            backend: "pi".into(),
+            model: None,
+            branch: None,
+        });
+        actor
+            .tasks
+            .coordinator
+            .start_command(&lease, &parent, spec, policy)
+            .await?;
+        let done = id == &finished;
+        actor
+            .tasks
+            .coordinator
+            .pi_output(id, "log tail".into(), true, done, done.then_some(7))
+            .await?;
+    }
+    actor.retire("Pi worker exited").await;
+    while actor.tasks.coordinator.has_live_children() {
+        let progress = timeout(Duration::from_secs(3), actor.tasks.coordinator.next(None)).await?;
+        actor.task_progress(progress).await?;
+    }
+    let row = lease.task(lost).await?.unwrap();
+    assert_eq!(
+        (row.child_state, row.delivery_state),
+        (TaskChildState::Uncertain, TaskDeliveryState::Unreconciled)
+    );
+    let page = lease.ready_returns(None, true, 0, None, 4).await?;
+    assert!(
+        matches!(page.rows.as_slice(),[r] if r.task.id==finished && r.task.child_state==TaskChildState::Failed)
+    );
+    let data: serde_json::Value =
+        serde_json::from_str(page.rows[0].task.result_summary.as_ref().unwrap())?;
+    assert_eq!(data["exit_code"], 7);
+    assert_eq!(data["output"], "log tail");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_dsh_send_keeps_queue_and_watch_private_until_the_complete_bundle_fits(
+) -> anyhow::Result<()> {
+    use crate::storage::{
+        CallbackIdentity, CallbackPolicy, TaskAdmission, TaskChildState::*, TaskDeliveryState,
+        TaskId, WATCH_TARGET,
+    };
+    use e_runtime::agent::{ModelDescriptor, ModelProvider};
+    let root = tempfile::tempdir()?;
+    let (mut original, _) = conversation(root.path(), BackendId::Dsh, Ok(())).await?;
+    let lease = original.lease.clone().unwrap();
+    let binding = original.log.as_ref().unwrap().task_parent().0;
+    let entry = |id: TaskId, kind: &str| TaskAdmission {
+        id,
+        parent_binding: binding.clone(),
+        parent_epoch: 1,
+        parent_run: None,
+        target_agent: kind.into(),
+        workspace: original.cwd.clone(),
+        prompt_summary: serde_json::json!({"conversation_id":"private target"}).to_string(),
+        callback: CallbackPolicy::Portable(CallbackIdentity {
+            label: "fixture".into(),
+            backend: "pi".into(),
+            model: None,
+            branch: None,
+        }),
+    };
+    let watch = TaskId::random()?;
+    lease
+        .queue_watch(entry(watch.clone(), WATCH_TARGET))
+        .await?;
+    lease
+        .transition_task_child(
+            watch.clone(),
+            Running,
+            Completed,
+            Some("private notification".into()),
+            None,
+        )
+        .await?;
+    let oversized = TaskId::random()?;
+    let command = TaskId::random()?;
+    for (id, body) in [
+        (&oversized, "x".repeat(5000)),
+        (&command, "failed </e_command_result>".into()),
+    ] {
+        lease.queue_command(entry(id.clone(), "command")).await?;
+        lease
+            .transition_task_child(id.clone(), Queued, Running, None, None)
+            .await?;
+        lease
+            .transition_task_child(id.clone(), Running, Failed, Some(body), None)
+            .await?;
+    }
+    let (store, id) = (original.store.clone(), original.id.clone());
+    original.stop_worker().await;
+    drop(lease);
+    drop(original);
+    let mut actor = Actor::open(store, id, 2, None, BranchLaunch::default(), Weak::new()).await?;
+    let lease = actor.lease.clone().unwrap();
+    let (out, _updates) = mpsc::channel(16);
+    let cold = actor.join(1, None, None, None, out).await?;
+    let restored: Vec<_> = cold
+        .initial
+        .iter()
+        .flat_map(|frame| match frame.as_ref() {
+            ServerMessage::SnapshotChildTasks { tasks, .. } => tasks.as_slice(),
+            ServerMessage::Update {
+                update: Update::ChildTask(task),
+                ..
+            } => std::slice::from_ref(task),
+            _ => &[],
+        })
+        .map(|task| task.task.as_str())
+        .collect();
+    assert_eq!(
+        restored,
+        [watch.as_str(), oversized.as_str(), command.as_str()]
+    );
+    actor.subscriptions.leave(1, true);
+    let mut peer = attach(&mut actor, Ok(())).await?;
+    actor.models = vec![ModelProvider {
+        id: "test".into(),
+        name: "test".into(),
+        models: vec![ModelDescriptor {
+            id: "small".into(),
+            name: "small".into(),
+            description: None,
+            context_window: Some(1024),
+            reasoning: None,
+        }],
+    }];
+    actor.live_model = Some(ModelSelection {
+        provider: "test".into(),
+        model: "small".into(),
+        reasoning_effort: None,
+    });
+    actor
+        .submit_ordinary(
+            None,
+            "automatic".into(),
+            Route {
+                backend: BackendId::Dsh,
+                model: None,
+            },
+            PromptDelivery::Asap,
+        )
+        .await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    submit(&mut actor, "withdraw me").await?;
+    let first = actor.scheduler.head().unwrap().id;
+    actor.cancel_submission(first).await?;
+    actor.dispatch_queued().await?;
+    assert!(peer.commands.is_empty());
+    submit(&mut actor, "Only summarize").await?;
+    actor.dispatch_queued().await?;
+    assert_eq!(
+        actor.scheduler.head().unwrap().phase,
+        SubmissionPhase::Failed
+    );
+    assert!(peer.commands.is_empty() && lease.unsettled(None).await?.is_empty());
+    assert_eq!(
+        lease
+            .ready_returns(None, true, 0, None, 10)
+            .await?
+            .rows
+            .len(),
+        3
+    );
+    actor.discard_queued_callback(oversized.as_str()).await?;
+    submit(&mut actor, "short").await?;
+    let selected = actor.scheduler.head().unwrap().id;
+    actor
+        .edit_submission(7, selected, "short".into(), "Only summarize".into())
+        .await?;
+    actor.dispatch_queued().await?;
+    let RuntimeCommand::Agent(AgentRequest::Input { prompt }) = dispatched(&mut peer).await else {
+        panic!("expected ordinary input")
+    };
+    let wire = prompt.plain_text().unwrap();
+    assert!(
+        wire.starts_with("Only summarize")
+            && !wire.contains("private")
+            && !wire.contains("automatic")
+    );
+    assert_eq!(wire.matches(command.as_str()).count(), 1);
+    assert_eq!(wire.matches("</e_command_result>").count(), 1);
+    assert_eq!(
+        actor
+            .submission_projection()
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Only summarize", "automatic"]
+    );
+    assert_eq!(
+        lease.task(watch).await?.unwrap().delivery_state,
+        TaskDeliveryState::Pending
+    );
+    assert_eq!(
+        lease.task(command.clone()).await?.unwrap().delivery_state,
+        TaskDeliveryState::Delivered
+    );
+    actor.retire("lost after dispatch").await;
+    assert_eq!(
+        lease.task(command).await?.unwrap().delivery_state,
+        TaskDeliveryState::Unreconciled
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn cold_unknown_delivery_survives_failure_and_another_controller_send() -> anyhow::Result<()>
 {
     let root = tempfile::tempdir()?;
@@ -956,6 +1935,7 @@ async fn cold_unknown_delivery_survives_failure_and_another_controller_send() ->
     let lease = actor.lease.as_ref().unwrap();
     lease
         .queue_command(TaskAdmission {
+            callback: crate::storage::CallbackPolicy::Endpoint,
             id: task.clone(),
             parent_binding: old.binding.clone(),
             parent_epoch: 1,

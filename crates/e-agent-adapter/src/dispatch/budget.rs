@@ -3,13 +3,74 @@ use e_runtime::agent::{
     AgentEvent, ContentBlock, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     ToolActivity,
 };
-use e_runtime::tool_observation::OperandAvailability;
+use e_runtime::{agent::InteractionEvent, tool_observation::OperandAvailability, ObservationGap};
+
+pub(super) fn optional(fact: &Fact) -> bool {
+    match fact.as_evidence() {
+        Some(
+            RuntimeEventKind::Retrying(_)
+            | RuntimeEventKind::Agent(
+                AgentEvent::Session(SessionEvent::Title(_) | SessionEvent::ExtensionStatus { .. })
+                | AgentEvent::Interaction(InteractionEvent::Heartbeat),
+            ),
+        ) => true,
+        Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) => {
+            matches!(
+                record.fact,
+                TimelineFact::AssistantChunk { usage: None, .. }
+                    | TimelineFact::AwaitingModel
+                    | TimelineFact::ToolPreparation { .. }
+                    | TimelineFact::Custom { .. }
+                    | TimelineFact::SessionTitle { .. }
+                    | TimelineFact::RetryProgress { .. }
+            )
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn essential(fact: &Fact) -> bool {
+    match fact.as_evidence() {
+        None => true,
+        Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) => {
+            matches!(
+                record.fact,
+                TimelineFact::AssistantMessage { .. }
+                    | TimelineFact::UserMessage { .. }
+                    | TimelineFact::RunStarted
+                    | TimelineFact::RunFinished
+                    | TimelineFact::TurnEnd { .. }
+                    | TimelineFact::UsageCost { .. }
+                    | TimelineFact::ResponseMetrics { .. }
+                    | TimelineFact::AssistantChunk { usage: Some(_), .. }
+            )
+        }
+        Some(
+            RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Heartbeat))
+            | RuntimeEventKind::Retrying(_),
+        ) => false,
+        Some(
+            RuntimeEventKind::Agent(AgentEvent::Interaction(_) | AgentEvent::Mcp(_))
+            | RuntimeEventKind::CallbackInput { .. }
+            | RuntimeEventKind::NativeCollaboration
+            | RuntimeEventKind::NativeCompaction(_)
+            | RuntimeEventKind::PromptCancelled { .. }
+            | RuntimeEventKind::HostTool(_),
+        ) => true,
+        _ => false,
+    }
+}
 
 // Apply the same policy before holding settlement evidence and before publication.
-pub(super) fn prepare<P: Protocol>(facts: &mut Vec<Projection>, mut i: usize) -> Result<usize> {
+pub(super) fn prepare<P: Protocol>(
+    facts: &mut Vec<Projection>,
+    mut i: usize,
+    limit: usize,
+    gap: &mut Option<ObservationGap>,
+) -> Result<usize> {
     let mut total = 0usize;
     while i < facts.len() {
-        if facts.len() > e_runtime::EVENT_CAPACITY {
+        if facts.len() > limit {
             return Err(uncertain());
         }
         let p = &mut facts[i];
@@ -22,6 +83,7 @@ pub(super) fn prepare<P: Protocol>(facts: &mut Vec<Projection>, mut i: usize) ->
                 p.fact.as_evidence(),
                 Some(RuntimeEventKind::CapturedTool { .. })
             ) {
+                gap.get_or_insert(ObservationGap::Display);
                 let Projection { key, fact } = facts.remove(i);
                 let Fact::Evidence(event) = fact else {
                     unreachable!()
@@ -38,13 +100,26 @@ pub(super) fn prepare<P: Protocol>(facts: &mut Vec<Projection>, mut i: usize) ->
                 );
                 continue;
             }
-            match reduce::<P>(p)? {
-                Reduced::Retry => continue,
+            let optional = optional(&p.fact);
+            let reduced = match reduce::<P>(p, gap) {
+                Err(_) if optional => Reduced::Skip,
+                result => result?,
+            };
+            match reduced {
+                Reduced::Retry => {
+                    gap.get_or_insert(ObservationGap::Display);
+                    continue;
+                }
                 Reduced::Skip => {
+                    gap.get_or_insert(ObservationGap::Display);
                     facts.remove(i);
                     continue;
                 }
                 Reduced::Prefix(prefix) => {
+                    if facts.len() == limit {
+                        gap.get_or_insert(ObservationGap::Display);
+                        continue;
+                    }
                     facts.insert(i, prefix);
                     continue;
                 }
@@ -90,7 +165,7 @@ fn append(record: TimelineRecord) -> Fact {
     )))
 }
 
-fn reduce<P: Protocol>(p: &mut Projection) -> Result<Reduced> {
+fn reduce<P: Protocol>(p: &mut Projection, gap: &mut Option<ObservationGap>) -> Result<Reduced> {
     let Fact::Evidence(event) = &mut p.fact else {
         return Err(uncertain());
     };
@@ -178,6 +253,13 @@ fn reduce<P: Protocol>(p: &mut Projection) -> Result<Reduced> {
         } => {
             // A final reply replaces the stream. Charge its retained allocations against
             // the whole batch, never publish multiple finals or duplicate history rows.
+            if !reasoning.is_empty()
+                || content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Reasoning(_)))
+            {
+                gap.get_or_insert(ObservationGap::Display);
+            }
             *reasoning = String::new();
             content.retain(|block| !matches!(block, ContentBlock::Reasoning(_)));
             content.shrink_to_fit();
@@ -201,6 +283,7 @@ fn reduce<P: Protocol>(p: &mut Projection) -> Result<Reduced> {
         }
         _ => return Err(uncertain()),
     }
+    gap.get_or_insert(ObservationGap::Display);
     let bytes = P::bytes(&p.fact).max(size_of::<Projection>());
     if bytes > P::MAX_RECEIPT {
         return Err(uncertain());

@@ -382,7 +382,7 @@ impl Desktop {
                 .join(" / ")
         };
         if chat.send_blocker().is_none() {
-            if chat.session.status == Status::Working {
+            if chat.follow_up() {
                 let asap = label(Scope::MessageWorking, SendAsap);
                 let after = label(Scope::MessageWorking, SendAfterTurn);
                 if chat.session.compacting {

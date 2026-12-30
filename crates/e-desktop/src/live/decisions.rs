@@ -77,6 +77,14 @@ impl Decisions {
         };
     }
 
+    pub fn retire_parent(&mut self) {
+        self.session = None;
+        self.changed |= self.approval.take().is_some() || self.workspace_trust.is_some();
+        self.workspace_trust = None;
+        self.questions_changed |= self.question.take().is_some();
+        self.question_reopened = false;
+    }
+
     pub fn control_changed(&mut self) {
         self.workspace_trust = None;
         self.shown_question = None;

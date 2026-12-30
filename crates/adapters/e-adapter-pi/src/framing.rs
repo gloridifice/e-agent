@@ -33,85 +33,68 @@ impl std::error::Error for FrameError {}
 #[derive(Debug)]
 pub struct JsonlDecoder {
     buffer: Vec<u8>,
-    scanned_bytes: usize,
     max_record_bytes: usize,
-    failed: bool,
+    discarding: bool,
 }
 
 impl JsonlDecoder {
     pub fn new(max_record_bytes: usize) -> Self {
         Self {
             buffer: Vec::new(),
-            scanned_bytes: 0,
             max_record_bytes,
-            failed: false,
+            discarding: false,
         }
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Vec<Result<Value, FrameError>> {
-        if self.failed {
-            return Vec::new();
-        }
-        self.buffer.extend_from_slice(bytes);
         let mut records = Vec::new();
-        loop {
-            let Some(newline) = self.buffer[self.scanned_bytes..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map(|offset| self.scanned_bytes + offset)
-            else {
-                self.scanned_bytes = self.buffer.len();
-                if self.buffer.len() > self.max_record_bytes {
-                    self.failed = true;
-                    records.push(Err(FrameError::Oversized {
-                        observed: self.buffer.len(),
-                        limit: self.max_record_bytes,
-                    }));
-                }
-                break;
-            };
-            if newline > self.max_record_bytes {
-                self.failed = true;
-                records.push(Err(FrameError::Oversized {
-                    observed: newline,
-                    limit: self.max_record_bytes,
-                }));
-                break;
-            }
-            let mut line = self.buffer.drain(..=newline).collect::<Vec<_>>();
-            self.scanned_bytes = 0;
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if line.is_empty() {
+        for chunk in bytes.split_inclusive(|b| *b == b'\n') {
+            let part = chunk.strip_suffix(b"\n");
+            if self.discarding {
+                self.discarding = part.is_none();
                 continue;
             }
-            let text = match std::str::from_utf8(&line) {
-                Ok(text) => text,
-                Err(_) => {
-                    self.failed = true;
-                    records.push(Err(FrameError::InvalidUtf8));
-                    break;
-                }
-            };
-            match serde_json::from_str(text) {
-                Ok(value) => records.push(Ok(value)),
-                Err(error) => {
-                    self.failed = true;
-                    records.push(Err(FrameError::InvalidJson(error.to_string())));
-                    break;
-                }
+            let observed = self
+                .buffer
+                .len()
+                .saturating_add(part.unwrap_or(chunk).len());
+            if observed > self.max_record_bytes {
+                self.discarding = part.is_none();
+                self.buffer = Vec::new();
+                records.push(Err(FrameError::Oversized {
+                    observed,
+                    limit: self.max_record_bytes,
+                }));
+                continue;
+            }
+            self.buffer.extend_from_slice(part.unwrap_or(chunk));
+            if part.is_none() {
+                continue;
+            }
+            let line = self.buffer.strip_suffix(b"\r").unwrap_or(&self.buffer);
+            if !line.is_empty() {
+                records.push(
+                    std::str::from_utf8(line)
+                        .map_err(|_| FrameError::InvalidUtf8)
+                        .and_then(|text| {
+                            serde_json::from_str(text)
+                                .map_err(|e| FrameError::InvalidJson(e.to_string()))
+                        }),
+                );
+            }
+            self.buffer.clear();
+            if self.buffer.capacity() > 1024 * 1024 {
+                self.buffer = Vec::new();
             }
         }
         records
     }
 
     pub fn finish(&mut self) -> Option<Result<Value, FrameError>> {
-        if self.failed || self.buffer.is_empty() {
+        if self.buffer.is_empty() {
             return None;
         }
-        self.failed = true;
+        self.buffer.clear();
         Some(Err(FrameError::UnterminatedRecord))
     }
 }
@@ -201,19 +184,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_and_unterminated_records() {
-        for input in [b"false".as_slice(), b"false\nnull\n"] {
-            let mut decoder = JsonlDecoder::new(4);
-            assert!(matches!(
-                decoder.push(input).as_slice(),
-                [Err(FrameError::Oversized {
+    fn rejects_only_the_bad_record_and_never_decodes_an_unterminated_tail() {
+        let mut decoder = JsonlDecoder::new(4);
+        let mut records = decoder.push(b"false");
+        records.extend(decoder.push(b"true\n\xff\n{\nfalse\nnull\n"));
+        assert!(matches!(
+            records.as_slice(),
+            [
+                Err(FrameError::Oversized { limit: 4, .. }),
+                Err(FrameError::InvalidUtf8),
+                Err(FrameError::InvalidJson(_)),
+                Err(FrameError::Oversized {
                     observed: 5,
                     limit: 4
-                })]
-            ));
-            assert!(decoder.push(b"null\n").is_empty());
-            assert!(decoder.finish().is_none());
-        }
+                }),
+                Ok(Value::Null)
+            ]
+        ));
+        assert!(decoder.finish().is_none());
 
         let mut decoder = JsonlDecoder::new(32);
         decoder.push(b"{\"a\":1}");

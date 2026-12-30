@@ -460,6 +460,7 @@ struct Message {
 struct Tool {
     name: String,
     authorization: ToolAuthorization,
+    ambiguous: bool,
     reviewed: bool,
     finished: bool,
 }
@@ -532,9 +533,6 @@ impl Active {
             return Err(invalid());
         }
         if self.message.as_ref().is_none_or(|m| m.id != id) {
-            if self.message.as_ref().is_some_and(|m| !m.stopped) {
-                return Err(invalid());
-            }
             self.step_base = self.step_base.checked_add(MAX_BLOCKS).ok_or_else(invalid)?;
             self.message = Some(Message {
                 id: id.into(),
@@ -547,14 +545,19 @@ impl Active {
     }
 
     fn count_text(&mut self, text: &str, replaced: usize) -> Result<()> {
-        self.received_bytes = self.received_bytes.saturating_add(text.len());
-        self.display_bytes = (self.display_bytes - replaced).saturating_add(text.len());
-        if self.display_bytes > MAX_TURN_TEXT || self.received_bytes > 2 * MAX_TURN_TEXT {
+        let received = self.received_bytes.saturating_add(text.len());
+        let display = self
+            .display_bytes
+            .saturating_sub(replaced)
+            .saturating_add(text.len());
+        if display > MAX_TURN_TEXT || received > 2 * MAX_TURN_TEXT {
             return Err(error(
                 RuntimeErrorKind::Uncertain,
                 "Claude Code turn output exceeded the display bound; native work was not retried",
             ));
         }
+        self.display_bytes = display;
+        self.received_bytes = received;
         Ok(())
     }
 }
@@ -590,20 +593,19 @@ impl Stream {
         if kind == "system" {
             return self.system(frame, workspace, model);
         }
-        if kind == "command_lifecycle" && has_sdk_catalog(self.version) {
-            let active = self
+        if kind == "command_lifecycle" {
+            if !has_sdk_catalog(self.version) {
+                return Ok(());
+            }
+            let Some(active) = self
                 .active
                 .as_mut()
                 .filter(|turn| text(frame, "command_uuid") == Some(&turn.input_id))
-                .ok_or_else(invalid)?;
+            else {
+                return Ok(());
+            };
             let lifecycle = match text(frame, "state") {
-                Some("queued" | "started")
-                    if !active.admitted
-                        && active.lifecycle.is_none()
-                        && active.terminal.is_none() =>
-                {
-                    return Ok(())
-                }
+                Some("queued" | "started") => return Ok(()),
                 Some("completed") => LifecycleEnd::Complete,
                 Some("cancelled") => LifecycleEnd::Cancelled,
                 _ => return Err(invalid()),
@@ -611,7 +613,7 @@ impl Stream {
             if active.lifecycle.is_some()
                 || active.terminal.is_some_and(|end| !lifecycle.agrees(end))
             {
-                return Err(invalid());
+                return Ok(());
             }
             active.lifecycle = Some(lifecycle);
             active.lifecycle_due = active
@@ -620,11 +622,17 @@ impl Stream {
                 .then(|| Instant::now() + CONTROL_LIMIT);
             return Ok(());
         }
-        let active = self
-            .active
-            .as_mut()
-            .filter(|a| a.initialized && a.terminal.is_none())
-            .ok_or_else(invalid)?;
+        let active = self.active.as_mut().ok_or_else(invalid)?;
+        if !active.initialized || (active.terminal.is_some() && kind != "user") {
+            return Ok(());
+        }
+        if matches!(kind, "assistant" | "user")
+            && frame["message"]
+                .get("role")
+                .is_some_and(|role| role != kind)
+        {
+            return Ok(());
+        }
         if !frame["parent_tool_use_id"].is_null() {
             let parent = text(frame, "parent_tool_use_id").ok_or_else(invalid)?;
             if self.allowed != "default"
@@ -646,17 +654,14 @@ impl Stream {
         }
         match kind {
             "tool_progress" | "tool_use_summary" if self.allowed == "default" => Ok(()),
-            "rate_limit_event" => match text(&frame["rate_limit_info"], "status") {
-                Some("allowed" | "allowed_warning" | "rejected") => Ok(()),
-                _ => Err(invalid()),
-            },
+            "rate_limit_event" => Ok(()),
             "user" if frame.get("isReplay").and_then(Value::as_bool) == Some(true) => {
                 if text(frame, "uuid") != Some(&active.input_id)
                     || active.admitted
                     || text(&frame["message"], "role") != Some("user")
                     || text(&frame["message"], "content") != Some(&active.input)
                 {
-                    return Err(invalid());
+                    return Ok(());
                 }
                 active.admitted = true;
                 effects.push(NativeEffect::event(timeline_event(
@@ -687,12 +692,12 @@ impl Stream {
                 &self.cwd,
             ),
             "result" => {
-                if has_sdk_catalog(self.version)
-                    && frame
-                        .get("user_message_uuid")
-                        .is_some_and(|id| id != &active.input_id)
+                if frame
+                    .get("user_message_uuid")
+                    .is_some_and(|id| id != &active.input_id)
+                    || (!active.admitted && frame.get("user_message_uuid").is_none())
                 {
-                    return Err(invalid());
+                    return Ok(());
                 }
                 let end = match (
                     text(frame, "subtype"),
@@ -717,16 +722,16 @@ impl Stream {
                     ) => End::Error,
                     _ => return Err(invalid()),
                 };
+                if active
+                    .lifecycle
+                    .is_some_and(|lifecycle| !lifecycle.agrees(end))
+                {
+                    return Ok(());
+                }
                 active.auth_error |= matches!(frame["api_error_status"].as_u64(), Some(401 | 403));
                 active.rate_limited |= frame["api_error_status"].as_u64() == Some(429);
                 active.terminal = Some(end);
                 if has_sdk_catalog(self.version) {
-                    if active
-                        .lifecycle
-                        .is_some_and(|lifecycle| !lifecycle.agrees(end))
-                    {
-                        return Err(invalid());
-                    }
                     active.lifecycle_due = active
                         .lifecycle
                         .is_none()
@@ -746,11 +751,7 @@ impl Stream {
     ) -> Result<()> {
         match text(frame, "subtype") {
             Some("init") => {
-                let active = self
-                    .active
-                    .as_mut()
-                    .filter(|a| !a.initialized)
-                    .ok_or_else(invalid)?;
+                let active = self.active.as_mut().ok_or_else(invalid)?;
                 let tools = frame["tools"].as_array().ok_or_else(invalid)?;
                 if text(frame, "model") != Some(model)
                     || text(frame, "claude_code_version") != Some(self.version)
@@ -816,12 +817,12 @@ impl Stream {
                 continue;
             }
             let active = self.active.as_mut().ok_or_else(invalid)?;
-            let id = text(block, "tool_use_id").ok_or_else(invalid)?;
-            let tool = active
-                .tools
-                .get_mut(id)
-                .filter(|tool| !tool.finished)
-                .ok_or_else(invalid)?;
+            let Some(id) = text(block, "tool_use_id") else {
+                continue;
+            };
+            let Some(tool) = active.tools.get_mut(id).filter(|tool| !tool.finished) else {
+                continue;
+            };
             active
                 .activity
                 .observe(Instant::now().into_std(), Some(Phase::Waiting));
@@ -849,12 +850,12 @@ impl Stream {
                 tool.finished = true;
                 continue;
             }
-            tool.finished = true;
             let state = match block.get("is_error").map(Value::as_bool) {
                 Some(Some(true)) => ActivityState::Failure,
                 None | Some(Some(false)) => ActivityState::Success,
-                _ => return Err(invalid()),
+                _ => continue,
             };
+            tool.finished = true;
             effects.push(NativeEffect {
                 event: timeline_event(tool_result(id, state)),
                 closed_tool: Some(id.into()),
@@ -890,7 +891,7 @@ impl Stream {
                 let tool = active
                     .tools
                     .get_mut(tool_id)
-                    .filter(|tool| !tool.finished && !tool.reviewed)
+                    .filter(|tool| !tool.finished && !tool.ambiguous && !tool.reviewed)
                     .ok_or(
                         "Claude Code requested an unknown, expired or already reviewed tool call",
                     )?;
@@ -995,7 +996,9 @@ fn stream(effects: &mut Vec<NativeEffect>, active: &mut Active, event: &Value) -
                 .observe(Instant::now().into_std(), Some(Phase::Waiting));
         }
         Some("message_stop") => {
-            active.message.as_mut().ok_or_else(invalid)?.stopped = true;
+            if let Some(message) = active.message.as_mut() {
+                message.stopped = true;
+            }
         }
         Some("content_block_delta") if text(&event["delta"], "type") == Some("text_delta") => {
             if active.interrupted.is_some() {
@@ -1005,17 +1008,22 @@ fn stream(effects: &mut Vec<NativeEffect>, active: &mut Active, event: &Value) -
                 .as_u64()
                 .filter(|i| *i < MAX_BLOCKS)
                 .ok_or_else(invalid)?;
-            let message = active
+            if active
                 .message
-                .as_mut()
-                .filter(|m| !m.stopped)
-                .ok_or_else(invalid)?;
-            if index < message.next_final {
-                return Err(invalid());
+                .as_ref()
+                .is_none_or(|m| m.stopped || index < m.next_final)
+            {
+                return Ok(());
             }
             let value = text(&event["delta"], "text").ok_or_else(invalid)?;
-            *message.streamed.entry(index).or_default() += value.len();
             active.count_text(value, 0)?;
+            *active
+                .message
+                .as_mut()
+                .expect("stream owner")
+                .streamed
+                .entry(index)
+                .or_default() += value.len();
             active.activity.observe(Instant::now().into_std(), None);
             effects.push(NativeEffect::event(timeline_event(
                 TimelineFact::AssistantChunk {
@@ -1081,7 +1089,9 @@ fn assistant(
             Some("text")
                 if active.interrupted.is_none() && frame["aborted"].as_bool() != Some(true) =>
             {
-                let value = text(block, "text").ok_or_else(invalid)?;
+                let Some(value) = text(block, "text") else {
+                    continue;
+                };
                 active.count_text(value, streamed)?;
                 effects.push(NativeEffect::event(timeline_event(
                     TimelineFact::AssistantMessage {
@@ -1110,6 +1120,18 @@ fn assistant(
                 let available = allowed == "default"
                     || allowed.split(',').any(|tool| tool == name)
                     || application.contains(name);
+                if let Some(old) = active.tools.get_mut(id) {
+                    if !old.finished {
+                        old.ambiguous |= old.name != name
+                            || match &old.authorization {
+                                ToolAuthorization::Available(expected) => {
+                                    expected.verify(cwd, name, input).is_err()
+                                }
+                                ToolAuthorization::AwaitingNonExecution(_) => false,
+                            };
+                    }
+                    continue;
+                }
                 let authorization = if available {
                     ToolAuthorization::Available(
                         tools::ToolInput::capture(cwd, name, input).ok_or_else(invalid)?,
@@ -1117,22 +1139,19 @@ fn assistant(
                 } else {
                     ToolAuthorization::AwaitingNonExecution(Instant::now() + CONTROL_LIMIT)
                 };
-                if active.tools.len() >= MAX_TOOLS
-                    || active
-                        .tools
-                        .insert(
-                            id.into(),
-                            Tool {
-                                name: name.into(),
-                                authorization,
-                                reviewed: false,
-                                finished: false,
-                            },
-                        )
-                        .is_some()
-                {
+                if active.tools.len() >= MAX_TOOLS {
                     return Err(invalid());
                 }
+                active.tools.insert(
+                    id.into(),
+                    Tool {
+                        name: name.into(),
+                        authorization,
+                        ambiguous: false,
+                        reviewed: false,
+                        finished: false,
+                    },
+                );
                 if available {
                     let activity = tools::activity(id.into(), name, input).ok_or_else(invalid)?;
                     effects.push(NativeEffect::event(timeline_event(TimelineFact::ToolCall(
@@ -1140,11 +1159,76 @@ fn assistant(
                     ))));
                 }
             }
-            Some(kind) if !kind.trim().is_empty() => {}
-            _ => return Err(invalid()),
+            _ => {}
         }
     }
     Ok(())
+}
+
+#[test]
+fn late_replay_and_tool_receipt_stay_scoped_to_the_owned_claude_input() {
+    let mut stream = Stream {
+        allowed: "default",
+        application: HashSet::new(),
+        cwd: PathBuf::new(),
+        session: "owned".into(),
+        version: "2.1.354",
+        turn: 1,
+        active: Some(Active::new(1, "input".into(), "hello".into())),
+        approvals: HashSet::new(),
+    };
+    let mut events = vec![];
+    let mut receive = |stream: &mut Stream, mut frame: Value| {
+        frame["session_id"] = json!("owned");
+        stream
+            .reduce_native(&frame, Some(std::path::Path::new("")), "model", &mut events)
+            .unwrap();
+    };
+    receive(
+        &mut stream,
+        json!({"type":"system","subtype":"init","claude_code_version":"2.1.354","model":"model","tools":[],"mcp_servers":[]}),
+    );
+    receive(
+        &mut stream,
+        json!({"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"future","private":"hidden"},{"type":"tool_use","id":"one","name":"custom","input":{}}]}}),
+    );
+    receive(
+        &mut stream,
+        json!({"type":"result","user_message_uuid":"prior","subtype":"success","is_error":false,"terminal_reason":"completed"}),
+    );
+    assert!(stream.active.as_ref().unwrap().terminal.is_none());
+    receive(
+        &mut stream,
+        json!({"type":"result","user_message_uuid":"input","subtype":"success","is_error":false,"terminal_reason":"completed"}),
+    );
+    receive(
+        &mut stream,
+        json!({"type":"command_lifecycle","command_uuid":"input","state":"completed"}),
+    );
+    receive(
+        &mut stream,
+        json!({"type":"user","isReplay":true,"uuid":"prior","message":{"role":"user","content":"hello"}}),
+    );
+    let turn = stream.active.as_ref().unwrap();
+    assert!(!turn.admitted && !turn.tools["one"].finished);
+    receive(
+        &mut stream,
+        json!({"type":"user","isReplay":true,"uuid":"input","message":{"role":"user","content":"hello"}}),
+    );
+    receive(
+        &mut stream,
+        json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"other"},{"type":"tool_result","tool_use_id":"one","is_error":true}]}}),
+    );
+    let turn = stream.active.as_ref().unwrap();
+    assert!(turn.admitted && turn.tools["one"].finished && turn.lifecycle_due.is_none());
+    assert!(matches!(turn.terminal, Some(End::Complete)));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.closed_tool.as_deref() == Some("one"))
+            .count(),
+        1
+    );
 }
 
 fn tool_result(id: &str, state: ActivityState) -> TimelineFact {

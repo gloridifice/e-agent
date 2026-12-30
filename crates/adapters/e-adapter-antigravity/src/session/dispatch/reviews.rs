@@ -166,6 +166,11 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
     };
     let session = &mut s.session;
     let reviews = &mut s.reviews;
+    if session.permission_ids.contains(id)
+        || reviews.refusals.values().any(|n| &n.message["id"] == id)
+    {
+        return Ok(vec![]);
+    }
     if method != "session/request_permission" {
         return Ok(vec![reviews.refuse(
             id.clone(),
@@ -173,15 +178,24 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
             Some(refusal(id.clone(), method)),
         )?]);
     }
+    let tracked = session.permission_ids.len() < 4096 && session.permission_ids.insert(id.clone());
     let Some(fg) = live_foreground(session, &mut s.foreground, view).filter(|_| {
         session.permission_review && !view.stopping() && params["sessionId"] == session.id
     }) else {
         return Ok(vec![reviews.refuse(id.clone(), None, None)?]);
     };
-    if session.permission_ids.len() >= 4096 || !session.permission_ids.insert(id.clone()) {
-        return Err(uncertain());
+    if !tracked {
+        return Ok(vec![
+            reviews.refuse(id.clone(), None, None)?,
+            decline(session, fg.key, "the permission ledger is full"),
+        ]);
     }
-    let context = session.permission_context(params);
+    if params["toolCall"]["toolCallId"]
+        .as_str()
+        .is_some_and(|id| session.background.contains_key(id))
+    {
+        return Ok(vec![reviews.refuse(id.clone(), None, None)?]);
+    }
     let request: Permission = match wire::decode(params.clone(), "permission request") {
         Ok(request) => request,
         Err(_) => {
@@ -199,7 +213,12 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
             ])
         }
     };
-    if session.uncertain && !session.tools.contains_key(&request.tool_call.tool_call_id) {
+    let tool_id = &request.tool_call.tool_call_id;
+    if !wire::valid_id(tool_id)
+        || session.settled.contains(tool_id)
+        || (!session.evidence.contains_key(tool_id) && session.evidence.len() >= MAX_OPEN_TOOLS)
+        || (session.uncertain && !session.tools.contains_key(tool_id))
+    {
         return Ok(vec![
             reviews.refuse(id.clone(), None, None)?,
             decline(
@@ -209,6 +228,7 @@ pub(super) fn call(d: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk
             ),
         ]);
     }
+    let context = session.permission_context(params);
     let mut effects = vec![];
     if context.conflict && !session.standalone_full_access {
         effects.extend(withdraw(

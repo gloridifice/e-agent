@@ -4,16 +4,12 @@ use std::{
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::Stdio,
 };
 
-use rustix::{
-    fs::OFlags,
-    process::{geteuid, setsid},
-};
+use rustix::{fs::OFlags, process::geteuid};
 use sha2::{Digest, Sha256};
 use tokio::net::{unix::UCred, UnixListener, UnixStream};
 
@@ -164,9 +160,9 @@ impl Drop for Listener {
     }
 }
 
-#[allow(unsafe_code)]
 pub(super) fn spawn(executable: &Path, state_dir: &Path) -> io::Result<Child> {
-    let mut command = crate::background_process::async_command(executable);
+    // The service must not inherit client fallback directories as first choices.
+    let mut command = tokio::process::Command::new(executable);
     command
         .arg("--state-dir")
         .arg(state_dir)
@@ -174,12 +170,6 @@ pub(super) fn spawn(executable: &Path, state_dir: &Path) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: setsid is an async-signal-safe OS operation and this closure
-    // performs no allocation and accesses no shared state after fork.
-    unsafe {
-        command
-            .as_std_mut()
-            .pre_exec(|| setsid().map(|_| ()).map_err(Into::into));
-    }
+    crate::platform::process::new_session(&mut command);
     command.spawn()
 }

@@ -11,7 +11,7 @@ autobins = false
 
 [features]
 default = ["local"]
-local = ["tokio/process", "dep:rand"]
+local = ["tokio/process", "dep:rand", "dep:nix"]
 lan = [
     "dep:anyhow", "dep:argon2", "dep:aws-lc-rs", "dep:opaque-ke", "dep:quinn", "dep:rand", "dep:rustls",
     "dep:objc2-core-foundation", "dep:objc2-security",
@@ -43,13 +43,16 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", default-features = false, features = ["user"], optional = true }
 rustix = { version = "1", features = ["fs", "process", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }

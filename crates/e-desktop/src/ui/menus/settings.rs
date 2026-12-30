@@ -54,11 +54,13 @@ enum Group {
     Engine,
     Correction,
     Shell,
+    Alerts,
 }
 
 impl Group {
     fn heading(self) -> (Glyph, &'static str) {
         match self {
+            Self::Alerts => (Glyph::Radar, tr("通知", "Notifications")),
             Self::Fonts => (Glyph::Type, tr("字体与缩放", "Fonts and zoom")),
             Self::Activity => (Glyph::ListCollapse, tr("条目显示模式", "Activity display")),
             Self::Prompts => (
@@ -150,12 +152,16 @@ impl SettingsView {
     }
 }
 
+fn setting_icon(icon: Glyph) -> impl IntoElement {
+    glyph(icon, surface::ICON_SIZE).opacity(0.7)
+}
+
 fn label(icon: Glyph, title: &'static str) -> Div {
-    surface::leading(glyph(icon, surface::ICON_SIZE), title)
+    surface::leading(setting_icon(icon), title)
 }
 
 fn explained(icon: Glyph, title: &'static str, help: &'static str, cx: &App) -> Div {
-    caption(glyph(icon, surface::ICON_SIZE), title, Some(help), cx)
+    caption(setting_icon(icon), title, Some(help), cx)
 }
 
 fn toggle(
@@ -166,7 +172,7 @@ fn toggle(
     checked: bool,
     cx: &App,
 ) -> Toggle {
-    let copy = caption(glyph(icon, surface::ICON_SIZE), title, help, cx);
+    let copy = caption(setting_icon(icon), title, help, cx);
     switch_row(id, title, copy, checked, cx)
 }
 

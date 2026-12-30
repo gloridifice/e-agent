@@ -3,8 +3,8 @@ use e_runtime::{
     operation::{
         Attempt, DecisionKey, DecisionKind, Fact, HoldReason, Refusal, Revoker, Scope, Target,
     },
-    AgentRequest as A, CommandEnvelope, LaunchRequest, OperationId as Id, PromptInput,
-    RuntimeCommand, RuntimeEventKind as E, RuntimeHandle,
+    AgentRequest as A, CommandEnvelope, LaunchRequest, ObservationLink, OperationId as Id,
+    PromptInput, RuntimeCommand, RuntimeErrorKind, RuntimeEventKind as E, RuntimeHandle,
 };
 use e_server::composition::claude::ClaudeFactory;
 use serde_json::{json, Value};
@@ -199,6 +199,8 @@ fn route() -> A {
     }
 }
 
+const UNSETTLED: [&str; 3] = ["wrong-uuid", "open-tool", "missing-lifecycle"];
+
 async fn fixture() {
     let root = env::current_dir().unwrap();
     let cwd = root.join("dispatch-sdk");
@@ -297,30 +299,67 @@ async fn fixture() {
     assert!(!cwd.join("wire-prompts").exists());
     assert!(w.shutdown().await.is_err());
 
-    for (scenario, wait) in [
-        ("wrong-uuid", WAIT),
-        ("open-tool", WAIT),
-        // Missing evidence retires the binding only after the 60s control deadline.
-        ("missing-lifecycle", Duration::from_secs(75)),
-    ] {
+    for scenario in UNSETTLED {
         let cwd = root.join(format!("dispatch-sdk-{scenario}"));
         fs::create_dir(&cwd).unwrap();
         let mut w = worker(cwd.clone(), exe.clone());
         ready(&mut w).await;
         text_input(&w, 1, scenario);
-        loop {
-            let Some(ev) = timeout(wait, w.recv()).await.expect(scenario) else {
-                break;
+        // The denial round trip fences the result before we try a dependent send.
+        file(&cwd.join("post-result-denied")).await;
+        text_input(&w, 2, "must not follow an unsettled turn");
+        let mut admissions = 0;
+        let mut refused = false;
+        while let Some(ev) = timeout(WAIT, w.recv()).await.expect(scenario) {
+            let E::Operations(batch) = ev.kind else {
+                continue;
             };
-            if let E::Operations(batch) = ev.kind {
-                assert!(batch.facts.iter().all(|p| !is_settlement(&p.fact)));
+            for p in batch.facts {
+                assert!(!is_settlement(&p.fact), "{scenario}");
+                match p.fact.as_evidence() {
+                    Some(E::Agent(AgentEvent::Interaction(
+                        InteractionEvent::PromptAdmission { .. },
+                    ))) => admissions += 1,
+                    Some(E::Agent(AgentEvent::Session(SessionEvent::Status(
+                        AgentStatus::Idle,
+                    )))) => panic!("{scenario}: premature idle"),
+                    _ => {}
+                }
+                if p.key.is_some_and(|k| k.operation == Id(2)) {
+                    let Fact::Refused(Refusal::Unavailable {
+                        reason: HoldReason::Busy,
+                        ..
+                    }) = p.fact
+                    else {
+                        panic!("{scenario}: expected a busy refusal, got {:?}", p.fact);
+                    };
+                    assert!(!refused, "{scenario}: duplicate refusal");
+                    refused = true;
+                    w.request_shutdown();
+                }
             }
         }
+        assert!(
+            refused,
+            "{scenario}: worker exited before explicit shutdown"
+        );
+        assert_eq!(
+            admissions,
+            usize::from(scenario != "wrong-uuid"),
+            "{scenario}"
+        );
+        assert_eq!(
+            w.join().await.unwrap_err().kind,
+            RuntimeErrorKind::Uncertain
+        );
+        assert_eq!(
+            w.observation_health().borrow().link,
+            ObservationLink::Stopped
+        );
         assert_eq!(
             fs::read_to_string(cwd.join("wire-prompts")).unwrap(),
             format!("{scenario}\n")
         );
-        assert!(w.shutdown().await.is_err());
     }
     println!("Claude dispatch peer: exact route, in-flight refusal, keyed grants, SDK lifecycle, pre-replay stop and recovery");
 }
@@ -529,6 +568,15 @@ pub(super) fn peer(session: &str, cwd: &Path) {
                     }
                     _ => panic!("unapproved write {text}"),
                 }
+                if UNSETTLED.contains(&text) {
+                    emit(
+                        json!({"type":"control_request","request_id":"post-result","request":{"subtype":"authentication"}}),
+                    );
+                }
+            }
+            ("control_response", _) if msg["response"]["request_id"] == "post-result" => {
+                assert_eq!(msg["response"]["response"]["behavior"], "deny");
+                fs::write(cwd.join("post-result-denied"), []).unwrap();
             }
             ("control_response", _) => {
                 let received = &msg["response"]["response"];

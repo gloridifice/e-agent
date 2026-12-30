@@ -128,9 +128,7 @@ impl Harness {
         let mut i = std::mem::take(&mut state.interaction);
         let theme = state.theme();
         let mut candidate = None;
-        let toast = i
-            .notice
-            .visible_text(state.config.copy_toast_secs, self.now);
+        let toast = i.notice.visible(state.config.copy_toast_secs, self.now);
         self.terminal
             .draw(|frame| {
                 candidate = Some(

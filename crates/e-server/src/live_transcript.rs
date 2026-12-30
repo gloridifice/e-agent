@@ -12,6 +12,10 @@ use e_runtime::{
     AgentRequest, BackendId, OperationId, RuntimeErrorKind,
 };
 
+mod persistence;
+mod returns;
+use e_runtime::shared_session::TaskReturn;
+pub(crate) use returns::{ReturnContext, ReturnWithdrawal};
 #[cfg(test)]
 mod tests;
 mod tool_activity;
@@ -36,6 +40,7 @@ pub struct LiveTranscript {
     session: String,
     backend: BackendId,
     native_input: Option<Input>,
+    discarded_returns: Vec<storage::TaskId>,
     pending_steer: Option<SteeringInput>,
     saved_assistant: Option<u64>,
     partial_replies: Vec<PartialReply>,
@@ -47,7 +52,7 @@ pub struct LiveTranscript {
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     last_run_failed: bool,
-    failed: bool,
+    history_gap: bool,
 }
 
 struct PartialReply {
@@ -69,11 +74,33 @@ struct SteeringInput {
     op: OperationId,
     delivery: storage::OperationId,
     run: RunId,
+    record: RecordId,
     text: String,
+    receipt: Option<SteerReceipt>,
+}
+
+#[derive(Clone, Copy)]
+enum SteerReceipt {
+    Consumed,
+    Skipped,
+    Rejected,
+}
+
+enum Purpose<'a> {
+    Ordinary,
+    Callback,
+    Recovery(
+        ReturnContext,
+        storage::ReturnDestination,
+        &'a e_runtime::agent::CatalogEvent,
+    ),
+    Bot(&'a str, Option<storage::BotOffer>),
 }
 
 struct Input {
     op: OperationId,
+    returns: Option<Vec<TaskReturn>>,
+    outcome: Option<RunOutcome>,
     record: bool,
     context_excluded: bool,
     skill_seen: bool,
@@ -84,6 +111,8 @@ struct Input {
     native_anchor: Option<String>,
     text: String,
     state: DeliveryState,
+    admission: Option<persistence::Admission>,
+    settlement: Option<persistence::SettlementWrite>,
     buffered: Vec<(RecordContent, Option<String>)>,
     usage: Option<usage::Capture>,
     wire_text: String,
@@ -200,6 +229,7 @@ impl LiveTranscript {
             session: attached.id.clone(),
             backend,
             native_input: None,
+            discarded_returns: Vec::new(),
             pending_steer: None,
             saved_assistant: None,
             partial_replies: Vec::new(),
@@ -211,7 +241,7 @@ impl LiveTranscript {
             pi_run: None,
             outcome: None,
             last_run_failed: false,
-            failed: false,
+            history_gap: false,
         };
         Ok((log, notice))
     }
@@ -259,19 +289,18 @@ impl LiveTranscript {
         self.outcome
     }
 
+    pub(crate) fn foreground_retired(&self) -> bool {
+        self.native_input.is_none() && self.pi_inputs.is_empty() && self.pi_run.is_none()
+    }
+
     pub fn switch_ready(&self) -> bool {
-        !self.failed
-            && self.native_input.is_none()
-            && self.pending_steer.is_none()
-            && self.consumed_steers.is_empty()
-            && self.pi_inputs.is_empty()
-            && self.pi_run.is_none()
+        self.foreground_retired() && self.pending_steer.is_none() && self.consumed_steers.is_empty()
     }
 
     pub fn admitted(&self) -> bool {
-        self.native_input
-            .as_ref()
-            .is_some_and(|input| input.state == DeliveryState::Accepted)
+        self.native_input.as_ref().is_some_and(|input| {
+            input.state == DeliveryState::Accepted && input.settlement.is_none()
+        })
     }
 
     pub(crate) fn ordinary_admitted(&self) -> bool {
@@ -287,7 +316,7 @@ impl LiveTranscript {
     pub(crate) fn admitted_prompt(&self) -> Option<OperationId> {
         self.native_input
             .as_ref()
-            .filter(|input| !input.context_excluded && input.state == DeliveryState::Accepted)
+            .filter(|input| !input.context_excluded && self.admitted())
             .map(|input| input.op)
     }
 
@@ -399,18 +428,6 @@ impl LiveTranscript {
         request: &mut AgentRequest,
         artifacts: Vec<storage::ArtifactId>,
     ) -> storage::Result<Option<String>> {
-        if self.failed
-            && matches!(
-                request.unwrapped(),
-                AgentRequest::Input { .. }
-                    | AgentRequest::Steer { .. }
-                    | AgentRequest::NewInput { .. }
-            )
-        {
-            return Err(storage::Error::Conflict(
-                "transcript write failed; recover before submitting more input",
-            ));
-        }
         if self.context.is_some()
             && matches!(
                 request.unwrapped(),
@@ -430,7 +447,7 @@ impl LiveTranscript {
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
         {
-            self.prepare_native_input(op, request, artifacts, false, None, None)
+            self.prepare_native_input(op, request, artifacts, Purpose::Ordinary)
                 .await?;
         } else if self.backend == BackendId::Pi {
             // This is attribution for observed finalized messages, not admission.
@@ -447,7 +464,7 @@ impl LiveTranscript {
     }
 
     pub(crate) fn can_steer(&self) -> bool {
-        !self.failed
+        !self.persistence_pending()
             && self.admitted()
             && self.pending_steer.is_none()
             && self.consumed_steers.len() < 32
@@ -467,6 +484,8 @@ impl LiveTranscript {
             op,
             delivery: storage::OperationId::random()?,
             run: RunId::random()?,
+            record: RecordId::random()?,
+            receipt: None,
             text: prompt
                 .plain_text()
                 .ok_or(storage::Error::Invalid("Steering requires text"))?
@@ -493,30 +512,34 @@ impl LiveTranscript {
         Ok(())
     }
 
+    pub(crate) async fn skip_steer(&mut self, op: OperationId) -> storage::Result<()> {
+        self.steer_receipt(op, SteerReceipt::Skipped).await
+    }
+
     pub(crate) fn leave_steer_uncertain(&mut self, op: OperationId) -> storage::Result<()> {
         self.pending_steer
-            .take_if(|input| input.op == op)
+            .take_if(|input| input.op == op && input.receipt.is_none())
             .ok_or(storage::Error::Conflict("Unowned steering settlement"))?;
         Ok(())
     }
 
     pub(crate) async fn consume_steer(&mut self, op: OperationId) -> storage::Result<()> {
+        self.steer_receipt(op, SteerReceipt::Consumed).await
+    }
+
+    async fn steer_receipt(
+        &mut self,
+        op: OperationId,
+        receipt: SteerReceipt,
+    ) -> storage::Result<()> {
         let input = self
             .pending_steer
-            .as_ref()
-            .filter(|input| input.op == op)
-            .ok_or(storage::Error::Conflict("Unowned steering consumption"))?;
-        let user = self.record(
-            Some(input.run.clone()),
-            RecordContent::User {
-                text: input.text.clone(),
-            },
-        )?;
-        self.conversation
-            .accept_input(input.delivery.clone(), user)
-            .await?;
-        self.consumed_steers
-            .push(self.pending_steer.take().expect("owned steering").delivery);
+            .as_mut()
+            .filter(|input| input.op == op && input.receipt.is_none())
+            .ok_or(storage::Error::Conflict("Unowned steering receipt"))?;
+        // The actor reduces the native outcome once. Only this local write may be retried.
+        input.receipt = Some(receipt);
+        let _ = self.persist_steer(false).await;
         Ok(())
     }
 
@@ -527,15 +550,8 @@ impl LiveTranscript {
         reference: &str,
         offer: Option<storage::BotOffer>,
     ) -> storage::Result<Option<storage::BotClaim>> {
-        self.prepare_native_input(
-            op,
-            request,
-            Vec::new(),
-            offer.is_some(),
-            Some(reference),
-            offer,
-        )
-        .await
+        self.prepare_native_input(op, request, Vec::new(), Purpose::Bot(reference, offer))
+            .await
     }
 
     pub(crate) async fn withdraw_bot_input(
@@ -562,10 +578,9 @@ impl LiveTranscript {
         op: OperationId,
         request: &mut AgentRequest,
         artifacts: Vec<storage::ArtifactId>,
-        context_excluded: bool,
-        reference: Option<&str>,
-        offer: Option<storage::BotOffer>,
+        purpose: Purpose<'_>,
     ) -> storage::Result<Option<storage::BotClaim>> {
+        let context_excluded = matches!(purpose, Purpose::Callback | Purpose::Bot(_, Some(_)));
         let record = matches!(request, AgentRequest::Record { .. });
         let body = match request {
             AgentRequest::Record { request, .. } => request.as_mut(),
@@ -600,9 +615,14 @@ impl LiveTranscript {
         } else {
             ordinary_provider_text(&text)
         };
-        let provider = match reference {
-            Some(data) => std::borrow::Cow::Owned(format!("{data}\n\n{provider}")),
-            None => provider,
+        let provider = match &purpose {
+            Purpose::Bot(data, _) => std::borrow::Cow::Owned(format!("{data}\n\n{provider}")),
+            Purpose::Recovery(bundle, _, catalog) => {
+                let combined = bundle.provider_text(&provider);
+                crate::history::context::validate_input(self.backend, &combined, Some(catalog))?;
+                std::borrow::Cow::Owned(combined)
+            }
+            _ => provider,
         };
         let (context, wire_text) = if let Some(context) = &mut self.context {
             let wire_text = context.context.prompt(self.backend, &provider)?;
@@ -611,20 +631,22 @@ impl LiveTranscript {
                 None => context.prepare(&self.conversation, &self.binding).await?,
             };
             let operation = storage::OperationId::random()?;
-            self.conversation
-                .prepare_delivery(Delivery {
-                    operation: operation.clone(),
+            (
+                Some(Delivery {
+                    operation,
                     binding: self.binding.clone(),
                     kind: DeliveryKind::Context { handoff },
                     state: DeliveryState::Prepared,
-                })
-                .await?;
-            (Some(operation), wire_text)
+                }),
+                wire_text,
+            )
         } else {
             (None, provider.into_owned())
         };
-        let input = Input {
+        let mut input = Input {
             op,
+            returns: None,
+            outcome: None,
             record,
             context_excluded,
             skill_seen: false,
@@ -635,11 +657,13 @@ impl LiveTranscript {
             native_anchor: None,
             text,
             state: DeliveryState::Uncertain,
+            admission: None,
+            settlement: None,
             buffered: Vec::new(),
             usage: None,
             wire_text: wire_text.clone(),
             artifacts,
-            context,
+            context: context.as_ref().map(|d| d.operation.clone()),
         };
         let prepared = Delivery {
             operation: input.delivery.clone(),
@@ -649,13 +673,33 @@ impl LiveTranscript {
             },
             state: DeliveryState::Prepared,
         };
-        let claim = match offer {
-            Some(offer) => Some(
+        if let Purpose::Recovery(bundle, destination, _) = purpose {
+            let ids = bundle
+                .rows
+                .iter()
+                .map(|r| storage::TaskId::parse(&r.task))
+                .collect::<storage::Result<Vec<_>>>()?;
+            self.conversation
+                .prepare_return_delivery(prepared, context, ids, destination, bundle.through)
+                .await?;
+            input.returns = Some(bundle.rows);
+            self.partial_replies.clear();
+            self.native_input = Some(input);
+            if let AgentRequest::Input { prompt } = body {
+                *prompt = e_runtime::PromptInput::text(wire_text);
+            }
+            return Ok(None);
+        }
+        if let Some(delivery) = context {
+            self.conversation.prepare_delivery(delivery).await?;
+        }
+        let claim = match purpose {
+            Purpose::Bot(_, Some(offer)) => Some(
                 self.conversation
                     .prepare_bot_delivery(prepared, offer)
                     .await?,
             ),
-            None => {
+            _ => {
                 self.conversation.prepare_delivery(prepared).await?;
                 None
             }
@@ -700,12 +744,12 @@ impl LiveTranscript {
         op: OperationId,
         request: &mut AgentRequest,
     ) -> storage::Result<()> {
-        if self.context.is_some() || self.failed {
+        if self.context.is_some() || self.persistence_pending() {
             return Err(storage::Error::Conflict(
                 "Task results cannot carry pending conversation context",
             ));
         }
-        self.prepare_native_input(op, request, Vec::new(), true, None, None)
+        self.prepare_native_input(op, request, Vec::new(), Purpose::Callback)
             .await
             .map(|_| ())
     }
@@ -743,7 +787,7 @@ impl LiveTranscript {
                 )
                 .await?;
         }
-        self.native_input = None;
+        self.discard_unadmitted();
         Ok(true)
     }
 
@@ -759,21 +803,18 @@ impl LiveTranscript {
         op: Option<OperationId>,
         kind: RuntimeErrorKind,
     ) -> storage::Result<Option<String>> {
-        if let Some(steer) = self.pending_steer.as_ref().filter(|steer| {
+        if let Some(steer) = self.pending_steer.as_mut().filter(|steer| {
             Some(steer.op) == op
+                && steer.receipt.is_none()
                 && matches!(
                     kind,
                     RuntimeErrorKind::Rejected | RuntimeErrorKind::Unsupported
                 )
         }) {
-            self.conversation
-                .transition_delivery(
-                    steer.delivery.clone(),
-                    DeliveryState::Uncertain,
-                    DeliveryState::Rejected,
-                )
-                .await?;
-            return Ok(self.pending_steer.take().map(|input| input.text));
+            let op = steer.op;
+            let text = std::mem::take(&mut steer.text);
+            self.steer_receipt(op, SteerReceipt::Rejected).await?;
+            return Ok(Some(text));
         }
         if self.owns(op)
             && self.native_input.as_ref().is_some_and(|input| {
@@ -800,7 +841,7 @@ impl LiveTranscript {
                     )
                     .await?;
             }
-            return Ok(self.native_input.take().map(|input| input.text));
+            return Ok(self.discard_unadmitted());
         }
         Ok(None)
     }
@@ -811,20 +852,12 @@ impl LiveTranscript {
         event: &AgentEvent,
         model: Option<storage::UsedModel>,
     ) -> storage::Result<()> {
-        if self.failed {
-            return Ok(());
+        if matches!(
+            event,
+            AgentEvent::Session(SessionEvent::Status(e_runtime::agent::AgentStatus::Idle))
+        ) {
+            let _ = self.reconcile_history().await;
         }
-        let result = self.capture(op, event, model).await;
-        self.failed |= result.is_err();
-        result
-    }
-
-    async fn capture(
-        &mut self,
-        op: Option<OperationId>,
-        event: &AgentEvent,
-        model: Option<storage::UsedModel>,
-    ) -> storage::Result<()> {
         if self.tracks_native_admission() && !self.owns(op) {
             return Ok(());
         }
@@ -928,11 +961,15 @@ impl LiveTranscript {
                     self.fact(&record.fact, record.time_ms).await?;
                     if self.backend == BackendId::Pi
                         && self.context.is_none()
+                        && !self.history_gap
                         && matches!(record.fact, TimelineFact::RunFinished)
-                    {
-                        self.conversation
+                        && self
+                            .conversation
                             .cover_current(self.binding.clone())
-                            .await?;
+                            .await
+                            .is_err()
+                    {
+                        self.mark_history_gap();
                     }
                 }
             }
@@ -983,81 +1020,45 @@ impl LiveTranscript {
     }
 
     async fn accept(&mut self, model: Option<storage::UsedModel>) -> storage::Result<()> {
-        let mut input = self.native_input.take().expect("matched input");
-        if input.state == DeliveryState::Uncertain {
-            if self.backend == BackendId::Dsh && !input.context_excluded {
-                input.usage = Some(usage::Capture::new(self.backend, model.as_ref()));
-            }
-            let mut user = self.record(
-                Some(input.run.clone()),
-                RecordContent::User {
-                    text: input.text.clone(),
-                },
-            )?;
-            user.native_item = input.native_anchor.take();
-            user.attachments = std::mem::take(&mut input.artifacts);
-            self.conversation
-                .accept_input_with_model(
-                    input.delivery.clone(),
-                    user,
-                    model,
-                    input.context_excluded,
-                )
-                .await?;
-            if let Some(context) = &input.context {
-                self.conversation
-                    .transition_delivery(
-                        context.clone(),
-                        DeliveryState::Uncertain,
-                        DeliveryState::Consumed,
-                    )
-                    .await?;
-                self.context = None;
-            }
-            input.state = DeliveryState::Accepted;
-            input.turn.observe(TurnEvidence::Admission);
-            if self.backend == BackendId::Pi {
-                use sha2::{Digest, Sha256};
-                self.pi_wire_hash = (!input.record && !input.context_excluded)
-                    .then(|| Sha256::digest(input.wire_text.as_bytes()).into());
-            }
-            for (record, full) in std::mem::take(&mut input.buffered) {
-                self.append_context(Some(input.run.clone()), record, full)
-                    .await?;
-            }
+        let input = self.native_input.as_mut().expect("matched input");
+        if input.state != DeliveryState::Uncertain {
+            return Ok(());
         }
-        self.native_input = Some(input);
+        if self.backend == BackendId::Dsh && !input.context_excluded {
+            input.usage = Some(usage::Capture::new(self.backend, model.as_ref()));
+        }
+        input.admission = Some(persistence::Admission {
+            id: RecordId::random()?,
+            model,
+            returns: input.returns.clone().unwrap_or_default(),
+        });
+        input.state = DeliveryState::Accepted;
+        input.turn.observe(TurnEvidence::Admission);
+        if self.backend == BackendId::Pi && !self.history_gap {
+            use sha2::{Digest, Sha256};
+            self.pi_wire_hash = (!input.record && !input.context_excluded)
+                .then(|| Sha256::digest(input.wire_text.as_bytes()).into());
+        }
+        // A local write error leaves the admission pending, not the native prompt.
+        let _ = self.persist_input(false).await;
         Ok(())
     }
 
     async fn settle(&mut self) -> storage::Result<()> {
-        let Some(input) = &mut self.native_input else {
-            return Ok(());
-        };
-        if input.state == DeliveryState::Accepted {
-            for delivery in self.consumed_steers.drain(..) {
-                self.conversation
-                    .transition_delivery(delivery, DeliveryState::Accepted, DeliveryState::Settled)
-                    .await?;
+        let retry = self.persistence_pending();
+        if let Some(input) = self
+            .native_input
+            .as_mut()
+            .filter(|i| i.state == DeliveryState::Accepted)
+        {
+            if input.settlement.is_none() {
+                input.settlement = Some(persistence::SettlementWrite {
+                    usage: input.usage.take().map(usage::Capture::finish),
+                });
             }
-            if let Some(context) = &input.context {
-                self.conversation
-                    .transition_delivery(
-                        context.clone(),
-                        DeliveryState::Consumed,
-                        DeliveryState::Settled,
-                    )
-                    .await?;
+            if !self.steer_write_pending() {
+                let _ = self.persist_input(retry).await;
             }
-            self.conversation
-                .settle_context_turn(
-                    self.binding.clone(),
-                    input.delivery.clone(),
-                    !input.context_excluded && !input.record,
-                    input.usage.take().map(usage::Capture::finish),
-                )
-                .await?;
-            self.native_input = None;
         }
         Ok(())
     }
@@ -1226,6 +1227,9 @@ impl LiveTranscript {
                         _ => None,
                     },
                 };
+                if let Some(input) = &mut self.native_input {
+                    input.outcome = self.outcome;
+                }
                 let replies = std::mem::take(&mut self.partial_replies);
                 if let (Some(RunOutcome::Interrupted), Some(interrupted_unix_ms)) =
                     (self.outcome, time_ms)
@@ -1284,14 +1288,15 @@ impl LiveTranscript {
         content: RecordContent,
         full: Option<String>,
     ) -> storage::Result<()> {
+        let behind_steer = self.steer_write_pending();
         if let Some(input) = &mut self.native_input {
-            if input.state == DeliveryState::Uncertain {
+            if input.state == DeliveryState::Uncertain || input.admission.is_some() || behind_steer
+            {
                 if input.buffered.len() >= 32 {
-                    return Err(storage::Error::Limit(
-                        "too many finalized records before native admission",
-                    ));
+                    self.mark_history_gap();
+                } else {
+                    input.buffered.push((content, full));
                 }
-                input.buffered.push((content, full));
                 return Ok(());
             }
         }
@@ -1302,9 +1307,9 @@ impl LiveTranscript {
             .or_else(|| self.pi_run.clone())
         {
             let assistant = matches!(content, RecordContent::Assistant { .. });
-            let sequence = self.append_context(Some(run), content, full).await?;
+            let sequence = self.save_content(Some(run), content, full).await;
             if assistant {
-                self.saved_assistant = Some(sequence.sequence());
+                self.saved_assistant = sequence.map(storage::Watermark::sequence);
             }
         }
         Ok(())
@@ -1321,8 +1326,9 @@ impl LiveTranscript {
         })
     }
 
-    async fn append(&self, run: Option<RunId>, content: RecordContent) -> storage::Result<()> {
-        self.append_context(run, content, None).await.map(|_| ())
+    async fn append(&mut self, run: Option<RunId>, content: RecordContent) -> storage::Result<()> {
+        self.save_content(run, content, None).await;
+        Ok(())
     }
 
     async fn append_context(

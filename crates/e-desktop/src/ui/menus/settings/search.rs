@@ -30,19 +30,8 @@ impl Desktop {
             }
         }
         for (page, group, zh, en) in [
-            (
-                GENERAL,
-                None,
-                "界面语言 · 初始设置",
-                "Display language · Initial setup",
-            ),
+            (GENERAL, None, "语言 · 初始设置", "Language · Initial setup"),
             (GENERAL, None, "隐私内容遮蔽", "Mask sensitive previews"),
-            (
-                GENERAL,
-                None,
-                "通知 · 提示音 · 音量",
-                "Notifications · Tone · Volume",
-            ),
             (
                 GENERAL,
                 None,
@@ -55,6 +44,12 @@ impl Desktop {
                 None,
                 "工具权限 · 默认权限 · 审批",
                 "Tool permissions · Default access · Approval",
+            ),
+            (
+                GENERAL,
+                Some(Group::Alerts),
+                "通知 · 系统提示 · 声音 · 提示音 · 音量",
+                "Notifications · System · Sound · Tone · Volume",
             ),
             (GENERAL, None, "服务", "Service"),
             (
@@ -231,7 +226,7 @@ impl Desktop {
                     .hover(|s| s.bg(rgb(colors.hover)))
                     .child(
                         surface::leading(
-                            glyph(icon, surface::ICON_SIZE),
+                            setting_icon(icon),
                             column()
                                 .gap(px(3.))
                                 .child(hit.label.clone())
