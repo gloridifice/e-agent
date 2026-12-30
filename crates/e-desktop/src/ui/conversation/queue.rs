@@ -14,45 +14,49 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
         .gap(px(6.))
         .text_size(type_size(13.))
         .text_color(rgb(colors.text_secondary));
+    let outbox = &c.composer.outbox;
+    let local_key = |token: usize| ("outgoing-queued", token as u64);
     let shown = c
         .session
         .waiting
         .iter()
-        .filter(|q| {
-            !(c.transcript.inline.is_some()
-                && q.entry.delivery == PromptDelivery::Asap
-                && q.entry.record.is_none())
-        })
+        .filter(|q| c.transcript.in_waiting_strip(&q.entry))
         .map(|q| {
             let entry = &q.entry;
             (
-                entry.id,
+                outbox
+                    .waiting_token(entry.id)
+                    .map_or(("queued-exit", entry.id), local_key),
                 (
+                    Some(entry.id),
                     entry.delivery,
                     entry.agent_transition.then_some(entry.route.backend),
-                    q.preview.clone(),
+                    SharedString::from(q.preview.clone()),
                 ),
             )
         });
-    let slots = effects::slots(("waiting-motion", k), shown, true, w, cx);
+    let pending = outbox.entries.iter().filter_map(|entry| {
+        let preview = entry.waiting_preview.clone()?;
+        Some((
+            local_key(entry.token),
+            (None, entry.delivery, None, preview),
+        ))
+    });
+    let mut slots = effects::slots(("waiting-motion", k), shown.chain(pending), true, w, cx);
+    slots.retain(|slot| slot.active || slot.data.0.is_some());
     let has_rows = !slots.is_empty();
     if has_rows {
         let mut rows = column()
             .id(("waiting", k))
             .max_h(type_size(STRIP_ROW_HEIGHT) * 4.)
             .overflow_y_scroll();
-        for effects::SlotFrame {
-            key: id,
-            data: (delivery, transition, preview),
-            opacity,
-            extent,
-            active,
-        } in slots
-        {
-            let (line, hover) = if active {
+        for slot in slots {
+            let (submission, delivery, transition, preview) = slot.data;
+            let target = submission.filter(|_| slot.active);
+            let (line, hover) = if let Some(id) = target {
                 w.with_element_namespace(k, |w| interactive(("queued", id), w, cx))
             } else {
-                (row().id(("queued-exit", id)), 0.)
+                (row().id(slot.key), 0.)
             };
             let mut line = line
                 .w_full()
@@ -84,15 +88,17 @@ pub(super) fn strip(k: Key, c: &Chat, w: &mut Window, cx: &Cx) -> Option<Div> {
                 );
             }
             line = line.child(div().min_w_0().flex_1().truncate().child(preview));
-            if active && let Some(actions) = actions(k, c, id, hover, w, cx) {
+            if let Some(id) = target
+                && let Some(actions) = actions(k, c, id, hover, w, cx)
+            {
                 line = line.child(actions.ml(px(8.)));
             }
             rows = rows.child(
                 div()
                     .flex_none()
                     .overflow_hidden()
-                    .opacity(opacity)
-                    .h(type_size(STRIP_ROW_HEIGHT) * extent)
+                    .opacity(slot.opacity)
+                    .h(type_size(STRIP_ROW_HEIGHT) * slot.extent)
                     .child(line),
             );
         }

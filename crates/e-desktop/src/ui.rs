@@ -288,7 +288,7 @@ fn drafted(c: &crate::desktop::Chat, cx: &App) -> bool {
     c.session.status == Status::Idle
         && c.session.connection_error.is_none()
         && c.session.decision.is_none()
-        && c.composer.pending.is_none()
+        && !c.composer.submitting()
         && c.session.waiting.is_empty()
         && (!c.composer.attachments.files.is_empty()
             || c.composer

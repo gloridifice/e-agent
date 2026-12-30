@@ -25,8 +25,7 @@ mod send;
 mod status;
 pub(crate) use reveal::Reveal;
 pub(crate) use rich::{MarkdownWorkspace, ReplyBlocks, reveal_line};
-pub(crate) use send::BubbleFrame;
-pub(crate) use send::SendFlight;
+pub(crate) use send::{BubbleFrame, SendFlight, outgoing};
 
 use std::{borrow::Cow, path::Path, rc::Rc, sync::Arc, time::Duration};
 
@@ -590,85 +589,20 @@ pub fn transcript(
                 } else {
                     None
                 };
-                let message = files.map_or(message.as_str(), |(body, _)| body);
-                let body = window.with_element_namespace(("message-body", key), |window| {
-                    shared_body(token, message, window)
-                });
-                let mut bubble = v_flex()
-                    .id(("bubble", token))
-                    .max_w(relative(crate::ui::Deck::BUBBLE_FRACTION))
-                    .min_w_0()
-                    .when_some(flight.filter(|frame| frame.index == i), |el, frame| {
-                        el.relative()
-                            .top(px(32. * (1. - frame.progress)))
-                            .opacity(frame.progress)
-                    });
-                if let Some((_, cards)) = files.filter(|(_, cards)| !cards.is_empty()) {
-                    bubble =
-                        bubble.child(window.with_element_namespace(
-                            format!("sent-files:{key}:{token}"),
-                            |window| deck.sent_cards(cards, window, cx),
-                        ));
+                let bubble = send::Bubble {
+                    key,
+                    token,
+                    order: i,
+                    message: files.map_or(message.as_str(), |(body, _)| body),
+                    cards: files.map_or(&[], |(_, cards)| cards.as_slice()),
+                    kind: match item {
+                        Item::Btw(_) => send::Kind::Aside,
+                        Item::Skill { name, .. } => send::Kind::Skill(name, &preview),
+                        _ => send::Kind::User,
+                    },
+                    flight: flight.filter(|frame| frame.matches(chat.transcript.submission(i))),
                 }
-                let sent = matches!(item, Item::User(_))
-                    .then(|| {
-                        crate::ui::citations::sent(key, token, message, &chat.session.info.id, cx)
-                    })
-                    .flatten();
-                let copy_body: SharedString = if sent.is_some() {
-                    e_runtime::reply_citations::visible_text(&body)
-                        .into_owned()
-                        .into()
-                } else {
-                    body.clone()
-                };
-                let surface = div()
-                    .on_mouse_up(
-                        MouseButton::Right,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            if !copy_body.is_empty() {
-                                s.message_context(
-                                    key,
-                                    tr("复制消息", "Copy message"),
-                                    copy_body.clone(),
-                                    w,
-                                    cx,
-                                );
-                            }
-                        }),
-                    )
-                    .min_w_0()
-                    .px(px(18.))
-                    .py(px(13.))
-                    .map(|surface| {
-                        if matches!(item, Item::Btw(_)) {
-                            surface.aside_bubble(false, cx)
-                        } else {
-                            surface.bubble(cx)
-                        }
-                    })
-                    .when_some(
-                        match item {
-                            Item::Skill { name, .. } => Some(name),
-                            _ => None,
-                        },
-                        |el, name| {
-                            el.child(target(token, &preview).text_size(type_size(13.)).child(
-                                skill_identity(name, None, colors, rgb(colors.activity_detail)),
-                            ))
-                        },
-                    )
-                    .when(!message.is_empty(), |el| {
-                        el.child(
-                            div().cursor_text().child(match sent {
-                                Some(view) => view.into_any_element(),
-                                None => base::SelectableText::new("message", body)
-                                    .document_order(i as u64)
-                                    .into_any_element(),
-                            }),
-                        )
-                    });
+                .render(chat, deck, window, cx);
                 let receipt = |label: SharedString, opacity: f32| {
                     div()
                         .absolute()
@@ -681,7 +615,6 @@ pub fn transcript(
                         .opacity(0.72 * opacity)
                         .child(label)
                 };
-                let bubble = bubble.child(surface);
                 if deck.bot.is_some()
                     && let Some(id) = chat.transcript.steering(i)
                 {

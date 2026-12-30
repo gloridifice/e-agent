@@ -1261,7 +1261,7 @@ fn remote_workspace_keeps_colliding_local_session_and_never_expands_upload_paths
     app.tx
         .try_send(Event::Devices(Box::new(devices.clone())))
         .unwrap();
-    app.tx.try_send(Event::Accepted(key)).unwrap();
+    app.tx.try_send(Event::Accepted(key, None)).unwrap();
     app.tx.try_send(Event::Devices(Box::new(online))).unwrap();
     cx.run_until_parked();
     cx.update(|cx| {

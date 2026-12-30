@@ -186,7 +186,10 @@ impl Shortcuts {
         self.active = self.draft.clone();
         self.error = None;
     }
-    pub fn composer_hint(&self, working: bool) -> String {
+    pub fn composer_hints(&self) -> [yummy_gpui::kit::SharedString; 2] {
+        [false, true].map(|working| self.composer_hint(working).into())
+    }
+    fn composer_hint(&self, working: bool) -> String {
         use crate::i18n::action_name;
         let send = if working {
             (Scope::MessageWorking, Action::SendAsap)

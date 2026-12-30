@@ -29,14 +29,14 @@ pub(crate) fn token_editor(w: &mut Window, cx: &mut Context<TextareaState>) -> T
 pub(crate) mod activity;
 
 #[derive(Clone)]
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     pub content: InputContent,
     pub selection: Range<usize>,
     pub attachments: Draft,
 }
 
 impl Snapshot {
-    pub(super) fn capture(editor: &TextareaState, attachments: &Draft) -> Self {
+    pub(crate) fn capture(editor: &TextareaState, attachments: &Draft) -> Self {
         let mut attachments = attachments.clone();
         attachments.hover = None;
         Self {
@@ -46,7 +46,7 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn restore(self, chat: &mut Chat, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn restore(self, chat: &mut Chat, w: &mut Window, cx: &mut Cx) {
         chat.composer.attachments = self.attachments;
         if let Some(editor) = &chat.composer.editor {
             editor.update(cx, |field, cx| {
@@ -131,7 +131,7 @@ impl InputHistory {
 
 impl Chat {
     pub(crate) fn restore_unsent(&mut self, text: &str, w: &mut Window, cx: &mut Cx) {
-        if self.composer.pending.is_none()
+        if !self.composer.submitting()
             && self.composer.attachments.files.is_empty()
             && self
                 .composer

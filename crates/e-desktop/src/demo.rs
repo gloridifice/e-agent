@@ -941,7 +941,7 @@ impl Demo {
                     state: BtwState::Pending,
                 }));
                 batch.extend([
-                    Event::Accepted(key),
+                    Event::Accepted(key, None),
                     self.views.get_mut(&key).unwrap().publish(
                         key,
                         r,
@@ -978,7 +978,7 @@ impl Demo {
                             tr("模拟执行完成", "Demo completed")
                         )));
                         batch.extend([
-                            Event::Accepted(key),
+                            Event::Accepted(key, None),
                             directory(key),
                             self.views.get_mut(&key).unwrap().publish(
                                 key,
@@ -1013,20 +1013,20 @@ impl Demo {
                         .into(),
                         crate::notifications::Source::Service,
                     ));
-                } else if r.gallery {
-                    r.info.route = route;
+                    return batch;
+                }
+                let view = self.views.get_mut(&key).unwrap();
+                let id = view.rows.len() as u64 + 1;
+                view.rows.push(transcript::Stamp {
+                    key: view.scope.submission(id),
+                    revision: 1,
+                });
+                r.info.route = route;
+                if r.gallery {
                     self.samples.reply(&mut r.items, &text);
-                    batch.extend([
-                        Event::Accepted(key),
-                        self.views.get_mut(&key).unwrap().publish(
-                            key,
-                            r,
-                            TranscriptOrigin::Live,
-                            false,
-                        ),
-                    ]);
+                    batch.push(Event::Accepted(key, Some(id)));
+                    batch.push(view.publish(key, r, TranscriptOrigin::Live, false));
                 } else {
-                    r.info.route = route;
                     r.recovery = Default::default();
                     batch.push(Event::Recovery(key, r.recovery, None));
                     r.status = Status::Working;
@@ -1036,14 +1036,9 @@ impl Demo {
                     ]);
                     self.pending.insert(i, 0);
                     batch.extend([
-                        Event::Accepted(key),
+                        Event::Accepted(key, Some(id)),
                         Event::Responding(key, true),
-                        self.views.get_mut(&key).unwrap().publish(
-                            key,
-                            r,
-                            TranscriptOrigin::Live,
-                            false,
-                        ),
+                        view.publish(key, r, TranscriptOrigin::Live, false),
                         Event::State(key, r.status),
                     ]);
                 }

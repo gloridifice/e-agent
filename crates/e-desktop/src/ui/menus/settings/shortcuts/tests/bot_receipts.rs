@@ -387,7 +387,7 @@ fn workspace_bot_attachment_waits_through_ordinary_fallback(cx: &mut TestAppCont
     let Command::Send(_, text, route, delivery) = app.rx.try_recv().unwrap() else {
         panic!("missing send")
     };
-    app.tx.try_send(Event::Accepted(k)).unwrap();
+    app.tx.try_send(Event::Accepted(k, Some(1))).unwrap();
     let mut message = Submission {
         id: 1,
         route,
@@ -411,6 +411,7 @@ fn workspace_bot_attachment_waits_through_ordinary_fallback(cx: &mut TestAppCont
             let [Item::User(body)] = chat.transcript.items.as_slice() else {
                 panic!("expected one attachment bubble")
             };
+            assert!(chat.composer.outbox.entries.is_empty());
             let (body, mapping) = crate::attachments::split(body).unwrap();
             assert!(body.is_empty());
             assert_eq!(chat.transcript.sent_files[mapping][0].path, path);

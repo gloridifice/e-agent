@@ -22,6 +22,7 @@ use yummy_gpui::kit::{
 pub(crate) mod alerts;
 mod bots;
 mod notifications;
+mod outbox;
 mod projects;
 mod read_time;
 mod remote;
@@ -101,6 +102,7 @@ pub struct Desktop {
     pub prompts: crate::prompts::Editor,
     pub paste_limit: Entity<InputState>,
     pub shortcuts: crate::shortcuts::Shortcuts,
+    pub(crate) composer_hints: [SharedString; 2],
     pub shortcut_menu: Option<crate::ui::ShortcutMenu>,
     pub key_filter: Entity<InputState>,
     pub(crate) settings_view: crate::ui::SettingsView,
@@ -214,7 +216,6 @@ impl Desktop {
                 || chat.session.compacting
                 || matches!(chat.session.takeover, Takeover::Pending)
                 || chat.composer.queue_edit.is_some()
-                || chat.composer.pending_upload.is_some()
                 || !chat.composer.attachments.imports.is_empty()
                 || self.voice.active(key)
                 || self.composer_activity.is_composing(key)
@@ -525,6 +526,7 @@ impl Desktop {
             preview_focus: None,
             selection_owner: None,
             selecting_text: false,
+            composer_hints: shortcuts.composer_hints(),
             shortcuts,
             fonts: Self::font_pickers(fonts, window, cx),
             zoom_delta: 0.,
@@ -897,10 +899,8 @@ impl Desktop {
         if let Err(e) = self.commands.try_send(cmd) {
             let msg = format!("{}: {e}", tr("命令未发送", "Command not sent"));
             match e.into_inner() {
-                Command::Send(key, ..)
-                | Command::RemoteSend(key, ..)
-                | Command::Btw(key, ..)
-                | Command::Native(key, ..) => self.input_error(key, msg),
+                Command::Send(..) | Command::RemoteSend(..) => (),
+                Command::Btw(key, ..) | Command::Native(key, ..) => self.input_error(key, msg),
                 Command::ApplySetup(_) => {
                     if let Some(setup) = &mut self.setup {
                         setup.error = Some(msg);
@@ -927,6 +927,8 @@ impl Desktop {
         } else {
             if let Some(chat) = stop.and_then(|k| self.chats.get_mut(&k)) {
                 chat.motion.read_time = None;
+                chat.composer.outbox.cancel_buffered();
+                chat.refresh_footer();
             }
             if let Some(key) = decision
                 && let Some(chat) = self.chats.get_mut(&key)
@@ -1215,7 +1217,7 @@ impl Desktop {
             || self.voice.active(k)
             || !matches!(chat.session.status, Status::Idle | Status::Unread)
             || chat.session.decision.is_some()
-            || chat.composer.pending.is_some()
+            || chat.composer.submitting()
             || chat.composer.queue_edit.is_some()
             || !chat.session.connected
         {
@@ -1400,10 +1402,6 @@ impl Desktop {
         .detach();
         let c = self.chats.get_mut(&key).unwrap();
         c.composer.editor = Some(edit.clone());
-        c.composer.composer_hint = self
-            .shortcuts
-            .composer_hint(c.session.status == Status::Working)
-            .into();
         c.session.connection_error = None;
         let id = c.session.info.id.clone();
         if c.remote.is_none()
@@ -1424,7 +1422,7 @@ impl Desktop {
                         return;
                     }
                     let untouched = composer.checkpoint.get() == Checkpoint::Loading
-                        && composer.pending.is_none()
+                        && !composer.submitting()
                         && !composer.has_draft(cx)
                         && !this.composer_activity.is_composing(key);
                     composer.checkpoint.set(Checkpoint::Protected);
@@ -1485,6 +1483,7 @@ impl Desktop {
         let s = &self.chats[&key].session.info;
         let route = s.route.clone();
         let existing = (!s.id.is_empty()).then(|| s.id.clone());
+        let new = existing.is_none();
         let cmd = if let Some(workspace) = self.remote_workspace(key) {
             Command::RemoteAttach {
                 key,
@@ -1502,7 +1501,9 @@ impl Desktop {
                 existing,
             }
         };
-        if !self.dispatch(cmd) {
+        if self.dispatch(cmd) {
+            self.chats.get_mut(&key).unwrap().session.opening_new = new;
+        } else {
             let c = self.chats.get_mut(&key).unwrap();
             if c.session.settled.is_some() {
                 c.composer.editor = None;
@@ -2110,7 +2111,10 @@ impl Desktop {
             return;
         }
         let Some(c) = self.chats.get(&k) else { return };
-        if c.send_blocker().is_some() {
+        if let Some(reason) = c.send_blocker() {
+            if c.composer.outbox.full() {
+                self.input_error(k, reason);
+            }
             return;
         }
         let Some(editor) = c.input_editor().cloned() else {
@@ -2128,16 +2132,22 @@ impl Desktop {
         if body.trim().is_empty() && c.composer.attachments.files.is_empty() {
             return;
         }
-        if let Some(reason) = c.composer.pending_reason() {
-            self.input_error(k, reason);
-            return;
-        }
         let line = raw.trim_start();
         let name = line.split_whitespace().next().unwrap_or_default();
         let slash = !literal
             && name
                 .strip_prefix('/')
                 .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'));
+        if slash && (c.session.opening_new || c.composer.pending().is_some()) {
+            self.input_error(
+                k,
+                tr(
+                    "请等待当前请求完成",
+                    "Wait for the current request to finish.",
+                ),
+            );
+            return;
+        }
         if slash && !self.known_command(k, line, name) {
             self.popup(Menu::ConfirmText(k, delivery), w, cx);
             return;
@@ -2162,19 +2172,13 @@ impl Desktop {
             );
             return;
         }
-        let remote = c.remote.is_some();
         let draft = &c.composer.attachments;
-        let message = if remote {
-            draft
-                .files
-                .iter()
-                .map(|(&id, f)| Some((id, f.clone()?)))
-                .collect::<Option<Vec<_>>>()
-                .map(|files| (body, Some(files)))
+        let message = if c.remote.is_some() {
+            draft.files.values().all(Option::is_some).then_some(body)
         } else {
-            draft.message(&body).map(|text| (text, None))
+            draft.message(&body)
         };
-        let Some((text, upload)) = message else {
+        let Some(text) = message else {
             self.input_error(
                 k,
                 tr(
@@ -2203,13 +2207,27 @@ impl Desktop {
             self.input_error(k, tr("主机没有可用的 Agent", "No agents available on host"));
             return;
         }
+        if !slash {
+            if text.len() > e_agent_store::offline::MAX_TEXT_BYTES {
+                self.input_error(
+                    k,
+                    tr(
+                        "消息超过服务允许的长度，未发送",
+                        "Message exceeds server length limit. Not sent.",
+                    ),
+                );
+                return;
+            }
+            self.capture_message(k, text, delivery, w, cx);
+            return;
+        }
         let command = if btw {
             if text.split_whitespace().nth(1).is_none() {
                 self.input_error(k, tr("用法：/btw <问题>", "Usage: /btw <question>"));
                 return;
             }
             Command::Btw(k, text.clone())
-        } else if slash {
+        } else {
             let Some(directory) = c.session.directory.clone() else {
                 self.input_error(
                     k,
@@ -2221,33 +2239,16 @@ impl Desktop {
                 return;
             };
             Command::Native(k, text.clone(), directory, delivery)
-        } else if let Some(files) = upload.as_ref().filter(|f| !f.is_empty()) {
-            Command::RemoteSend(k, text.clone(), files.clone(), c.route().clone(), delivery)
-        } else {
-            Command::Send(k, text.clone(), c.route().clone(), delivery)
         };
         if self.dispatch(command) {
             let c = self.chats.get_mut(&k).unwrap();
             c.set_feedback(None);
-            c.composer.delivery_warning = None;
-            c.motion.flight = (!slash && !cx.reduce_motion() && c.viewport.at_end())
-                .then(|| crate::content::SendFlight::new(&text, &c.transcript.items));
-            c.composer.pending_upload = upload;
-            if !remote {
-                attachments::remember(
-                    &c.composer.attachments,
-                    &text,
-                    &mut self.receipts,
-                    &mut c.transcript.sent_files,
-                );
-            }
             c.composer
                 .input_history
                 .record(editor.read(cx), &c.composer.attachments);
             c.composer.cleared_send = false;
             c.composer.edited();
-            c.composer.pending = Some(text);
-            c.composer.pending_message = !slash;
+            c.composer.pending_command = Some(text);
         }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
@@ -2308,8 +2309,17 @@ impl Desktop {
                 self.search_remote(cx);
             }
             Control(k, controller) => {
+                if let Some(c) = self.attachment_owner(k) {
+                    c.session.opening_new = false;
+                    if !controller {
+                        c.composer.outbox.leave_controller();
+                        c.refresh_footer();
+                    }
+                }
                 self.update_control(k, controller, w, cx);
-                if !controller {
+                if controller {
+                    self.drain_outbox(k, w, cx);
+                } else {
                     self.cancel_force_end_confirmation(k, w, cx);
                 }
             }
@@ -2333,6 +2343,7 @@ impl Desktop {
                 if let Some(c) = self.attachment_owner(k)
                     && c.composer.rejected(&text)
                 {
+                    c.fail_outbox(None, w, cx);
                     c.composer.delivery_warning = Some(warning);
                     c.motion.flight = None;
                     c.motion.read_time = None;
@@ -2503,7 +2514,7 @@ impl Desktop {
                     {
                         info.title.clone_from(&c.session.info.title);
                     }
-                    if !c.session.connected {
+                    if !c.session.connected && !c.session.opening_new {
                         c.motion.flight = None;
                     }
                     info.temporary = c.session.info.temporary;
@@ -2553,7 +2564,7 @@ impl Desktop {
                     | Disconnected(k, _)
                     | Queue(k, _)
                     | Edited(k, _)
-                    | Accepted(k)
+                    | Accepted(k, _)
                     | TrustCanceled(k, _)
                     | Rejected(k, ..) => *k,
                     _ => unreachable!(),
@@ -2563,21 +2574,26 @@ impl Desktop {
                 let Some(c) = self.chats.get_mut(&k) else {
                     if let Some(held) = self.remote.values_mut().find_map(|p| p.held_chat(k)) {
                         match other {
-                            Accepted(_) => held.submission_accepted(&mut self.reminders, w, cx),
+                            Accepted(_, _) => {
+                                held.submission_accepted(None, &mut self.reminders, w, cx)
+                            }
                             Rejected(_, text, err, source) => {
                                 if held.composer.rejected(&text) {
-                                    self.report(crate::notifications::Notification::new(
-                                        source,
-                                        Kind::Input,
-                                        Level::Error,
-                                        Some(k),
-                                        err,
-                                    ));
+                                    if held.composer.outbox.sending().is_some() {
+                                        held.fail_outbox(Some(&err), w, cx);
+                                    } else {
+                                        self.report(crate::notifications::Notification::new(
+                                            source,
+                                            Kind::Input,
+                                            Level::Error,
+                                            Some(k),
+                                            err,
+                                        ));
+                                    }
                                 }
                             }
                             Disconnected(_, error) => {
-                                held.composer.pending = None;
-                                held.composer.pending_upload = None;
+                                held.disconnect_input(w, cx);
                                 held.session.disconnected(error);
                             }
                             _ => (),
@@ -2604,13 +2620,17 @@ impl Desktop {
                 } else {
                     other
                 };
+                let drain = matches!(
+                    other,
+                    Accepted(..) | Decision(_, None) | Questions(_, None) | State(_, Status::Idle)
+                );
                 let watching = c.session.settled == Some(Settlement::Watching);
                 let blocked = matches!(
                     other,
                     State(_, Status::Blocked | Status::Failed) | Rejected(..) | Disconnected(..)
                 );
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
-                    && c.composer.pending.is_none();
+                    && !c.composer.submitting();
                 let mut feedback = None;
                 match other {
                     Children(_, rows) => c.session.children = rows,
@@ -2634,10 +2654,6 @@ impl Desktop {
                         c.session.force_end = fence;
                     }
                     State(_, s) => {
-                        if (s == Status::Working) != (c.session.status == Status::Working) {
-                            c.composer.composer_hint =
-                                self.shortcuts.composer_hint(s == Status::Working).into();
-                        }
                         if s == Status::Failed {
                             c.motion.read_time = None;
                         }
@@ -2692,6 +2708,13 @@ impl Desktop {
                             #[cfg(feature = "tracy")]
                             crate::profile::switch::snapshot(k);
                         }
+                        c.composer.outbox.projected(|id| {
+                            inserted
+                                .iter()
+                                .cloned()
+                                .flatten()
+                                .any(|i| c.transcript.submission(i) == Some(id))
+                        });
                         if bot_transcript {
                             c.update_read_time(k, origin, reset, &inserted, cx);
                         }
@@ -2818,7 +2841,15 @@ impl Desktop {
                             list.remeasure_items(footer..footer + 1);
                         }
                     }
-                    Queue(_, rows) => c.session.waiting = rows,
+                    Queue(_, rows) => {
+                        c.composer.outbox.projected_waiting(|id| {
+                            rows.iter().any(|q| {
+                                q.entry.id == id && c.transcript.in_waiting_strip(&q.entry)
+                            })
+                        });
+                        c.session.waiting = rows;
+                        c.refresh_footer();
+                    }
                     Edited(_, result) => {
                         if let Some(edit) = &mut c.composer.queue_edit {
                             edit.saving = false;
@@ -2847,8 +2878,8 @@ impl Desktop {
                             }
                         }
                     }
-                    Accepted(_) => {
-                        c.submission_accepted(&mut self.reminders, w, cx);
+                    Accepted(_, submission) => {
+                        c.submission_accepted(submission, &mut self.reminders, w, cx);
                         if c.remote.is_none()
                             && let Some(drafts) = &self.drafts
                         {
@@ -2864,15 +2895,19 @@ impl Desktop {
                         if !c.composer.rejected(&text) {
                             return;
                         }
+                        if c.composer.outbox.sending().is_some() {
+                            c.fail_outbox(Some(&err), w, cx);
+                        } else {
+                            feedback = Some(crate::notifications::Notification::new(
+                                source,
+                                Kind::Input,
+                                Level::Error,
+                                Some(k),
+                                err,
+                            ));
+                        }
                         c.motion.flight = None;
                         c.motion.read_time = None;
-                        feedback = Some(crate::notifications::Notification::new(
-                            source,
-                            Kind::Input,
-                            Level::Error,
-                            Some(k),
-                            err,
-                        ));
                     }
                     Disconnected(_, err) => {
                         c.motion.callbacks.cancel();
@@ -2884,8 +2919,7 @@ impl Desktop {
                             edit.saving = false;
                         }
                         c.motion.flight = None;
-                        c.composer.pending = None;
-                        c.composer.pending_upload = None;
+                        c.disconnect_input(w, cx);
                     }
                     _ => unreachable!(),
                 }
@@ -2894,6 +2928,9 @@ impl Desktop {
                 }
                 if let Some(feedback) = feedback {
                     self.report(feedback);
+                }
+                if drain {
+                    self.drain_outbox(k, w, cx);
                 }
                 if watching && (blocked || finished) {
                     if blocked {

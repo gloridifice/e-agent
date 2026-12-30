@@ -35,7 +35,7 @@ impl Desktop {
             }
             let editing = composer.has_draft(cx)
                 || composer.queue_edit.is_some()
-                || composer.pending.is_some()
+                || composer.submitting()
                 || composer.delivery_warning.is_some()
                 || !composer.attachments.imports.is_empty()
                 || self.voice.active(key)

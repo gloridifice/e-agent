@@ -459,7 +459,7 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
     let confirmed_id = ui_until(cx, "acknowledged queue entry on a healthy link", |cx| {
         cx.update(|cx| {
             let c = &view.read(cx).chats[&chat];
-            if c.composer.pending.is_some()
+            if c.composer.pending().is_some()
                 || !c.composer.editor.as_ref()?.read(cx).value().is_empty()
             {
                 return None;
@@ -477,7 +477,7 @@ fn live_proxy_unknown_delivery_recovers_without_resending(cx: &mut TestAppContex
     cx.update(|cx| {
         let c = &view.read(cx).chats[&chat];
         assert_eq!(
-            c.composer.pending.as_deref(),
+            c.composer.pending(),
             Some(QUEUED),
             "Desktop declined the queue action: {:?}",
             c.composer.delivery_warning

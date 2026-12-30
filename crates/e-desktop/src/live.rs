@@ -29,7 +29,8 @@ use e_runtime::{
         self, Attachment, Intent, PendingWrite, RequestKey, SendError, SessionClient,
     },
     shared_session::{
-        Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage, Update,
+        Action, AttachTarget, ChildTaskStatus, Control, RecoveryState, Route, ServerMessage,
+        Submission, SubmissionPhase, Update,
     },
 };
 #[cfg(test)]
@@ -1073,6 +1074,7 @@ async fn drive(
                 .await?;
         }
         drop(subscription);
+        client.publish_enqueue().await?;
         if client.transcript.deadline.is_some() {
             client.flush().await?;
         }
@@ -1140,6 +1142,8 @@ async fn drive(
 }
 
 struct Request {
+    ordinary: bool,
+    enqueue: Option<(u64, Vec<Submission>)>,
     cancel_trust: Option<u64>,
     key: RequestKey,
     text: Option<String>,
@@ -1873,6 +1877,7 @@ impl Client {
             Some(Action::DecideWorkspaceTrust { key, trust: false }) => Some(key.submission),
             _ => None,
         };
+        let ordinary = matches!(action, Some(Action::Submit { .. }));
         let intent = action.map_or(Intent::TakeControl, Intent::Act);
         if let Origin::Visitor(mount) = &self.origin
             && !uploads.is_empty()
@@ -1928,6 +1933,8 @@ impl Client {
             &mut self.pending
         };
         *slot = Some(Request {
+            ordinary,
+            enqueue: None,
             cancel_trust,
             key,
             deciding,
@@ -1978,6 +1985,8 @@ impl Client {
             }
         };
         self.pending = Some(Request {
+            ordinary: true,
+            enqueue: None,
             key,
             text: Some(text),
             deciding: false,
@@ -2141,10 +2150,23 @@ impl Client {
                         self.out.send(Event::TrustCanceled(self.key, text)).await?;
                     }
                 } else if request.text.is_some() {
-                    self.out.send(Event::Accepted(self.key)).await?;
+                    let submission = request.enqueue.as_ref().map(|(id, _)| *id);
+                    self.out.send(Event::Accepted(self.key, submission)).await?;
+                }
+                if let Some((_, entries)) = request.enqueue {
+                    self.transcript.submissions(entries);
+                    self.publish_queue().await?;
                 }
             }
             _ => bail!(tr("意外的会话消息", "Unexpected session message")),
+        }
+        Ok(())
+    }
+
+    async fn publish_enqueue(&mut self) -> Result<()> {
+        if let Some((_, entries)) = self.pending.as_mut().and_then(|r| r.enqueue.take()) {
+            self.transcript.submissions(entries);
+            self.publish_queue().await?;
         }
         Ok(())
     }
@@ -2216,11 +2238,25 @@ impl Client {
             Update::Btw { sequence, exchange } => self.transcript.btw(sequence, exchange),
             Update::Agent(event) => self.agent_event(event).await?,
             Update::SubmissionEcho { submission, record } => {
+                self.publish_enqueue().await?;
                 self.transcript.echo(submission, record)
             }
             Update::Submissions(entries) => {
-                self.transcript.submissions(entries);
-                self.publish_queue().await?;
+                self.publish_enqueue().await?;
+                // The actor broadcasts the insertion before replying, without scheduling
+                // another submission in between. Bind only on the private success reply.
+                if let Some(request) = self.pending.as_mut().filter(|r| r.ordinary)
+                    && let Some(entry) = entries.iter().find(|e| {
+                        e.phase == SubmissionPhase::Queued
+                            && e.record.is_none()
+                            && !self.transcript.queue.iter().any(|old| old.id == e.id)
+                    })
+                {
+                    request.enqueue = Some((entry.id, entries));
+                } else {
+                    self.transcript.submissions(entries);
+                    self.publish_queue().await?;
+                }
             }
             Update::SessionCreated(_) => (),
             Update::Notice(message)

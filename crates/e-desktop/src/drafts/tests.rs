@@ -173,7 +173,7 @@ fn desktop_release_reopens_an_unsent_draft_and_acceptance_removes_it(cx: &mut Te
                 })
                 .unwrap();
             }
-            tx.try_send(Event::Accepted(key)).unwrap();
+            tx.try_send(Event::Accepted(key, None)).unwrap();
             cx.run_until_parked();
             cx.update(|cx| assert_eq!(editor.read(cx).value().is_empty(), restart == 2));
         }
