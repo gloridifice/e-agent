@@ -416,6 +416,10 @@ impl Mobile {
         self.reader.catalog_changes = Some(changes);
         let sent = self.try_send(
             Command::Open(Box::new(Open {
+                palette: (
+                    e_native_ui::theme::is_light(cx),
+                    e_native_ui::theme::colors(cx),
+                ),
                 key: project.key.clone(),
                 catalog_changes,
                 target,

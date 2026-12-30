@@ -1472,6 +1472,9 @@ impl Actor {
                     }),
                 );
             }
+            ClientMessage::SvgPalette { palette } => {
+                self.subscriptions.set_svg_palette(client, palette);
+            }
             ClientMessage::AssignmentInput {
                 generation,
                 pending,

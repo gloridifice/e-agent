@@ -121,6 +121,23 @@ pub struct Colors {
     pub diff_removed: u32,
 }
 
+impl Colors {
+    pub fn svg_roles(self) -> [(&'static str, u32); 10] {
+        [
+            ("background", self.panel),
+            ("surface", self.surface),
+            ("border", self.border),
+            ("text", self.message),
+            ("text-secondary", self.message_secondary),
+            ("accent", self.accent),
+            ("link", self.link),
+            ("success", self.success),
+            ("warning", self.warning),
+            ("error", self.error),
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 pub struct Radius {
     pub xs: u8,

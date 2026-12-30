@@ -35,7 +35,7 @@ static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     options
 });
 
-pub(super) fn raster(
+pub(in crate::content) fn mermaid(
     source: &str,
     scale: f32,
     colors: crate::theme::Colors,
@@ -69,7 +69,22 @@ pub(super) fn raster(
     if svg.len() > 1024 * 1024 {
         return None;
     }
-    let tree = usvg::Tree::from_str(&svg, &OPTIONS).ok()?;
+    paint(usvg::Tree::from_str(&svg, &OPTIONS).ok()?, scale)
+}
+
+pub(super) fn render(svg: &str, scale: f32) -> Option<Arc<RenderImage>> {
+    let tree = usvg::Tree::from_str(svg, &OPTIONS).ok()?;
+    if tree.root().children().is_empty() {
+        return None;
+    }
+    let size = tree.size();
+    if !super::static_svg::bounded(size.width().into(), size.height().into()) {
+        return None;
+    }
+    paint(tree, scale)
+}
+
+fn paint(tree: usvg::Tree, scale: f32) -> Option<Arc<RenderImage>> {
     let size = tree.size();
     let scale = scale
         .min(3072. / size.width())

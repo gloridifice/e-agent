@@ -325,6 +325,9 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default()
             .install(&fonts, cx);
         theme::install(preset, themes, cx);
+        if !demo {
+            theme::publish_svg(cx);
+        }
         #[cfg(target_os = "windows")]
         yummy_gpui::sync_system_preference(cx);
         cx.on_window_closed(|cx, _| {

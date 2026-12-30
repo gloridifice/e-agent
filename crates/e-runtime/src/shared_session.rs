@@ -29,6 +29,14 @@ use crate::{
     AgentEvent, ApprovalDecision, ApprovalKey, ApprovalReview, BackendId, Binding, QuestionAnswer,
 };
 
+/// Presentation metadata only. A subscription can replace its own palette.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SvgPalette {
+    pub light: bool,
+    pub colors: std::collections::BTreeMap<String, u32>,
+}
+
 /// Private to one local subscription. Never part of a replay cursor or visitor request.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +85,9 @@ pub enum ClientMessage {
     TakeControl {
         generation: u64,
         id: u64,
+    },
+    SvgPalette {
+        palette: SvgPalette,
     },
     AssignmentInput {
         generation: u64,

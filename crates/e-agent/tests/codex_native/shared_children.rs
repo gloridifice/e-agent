@@ -604,6 +604,14 @@ pub(super) async fn background() {
     )
     .await;
     assert!(fs::read_to_string(&config).unwrap().contains("full"));
+    a.send(&ClientMessage::SvgPalette {
+        palette: e_runtime::shared_session::SvgPalette {
+            light: true,
+            colors: [("accent".into(), 0x0123ab)].into(),
+        },
+    })
+    .await
+    .unwrap();
     request(
         &mut a,
         control,
@@ -622,6 +630,14 @@ pub(super) async fn background() {
             .unwrap(),
         e_runtime::PermissionLevel::Manual
     );
+    let (ok, guide) = tool(&bridge, 18, "e_svg", json!({}));
+    assert!(ok && guide["theme"] == "light", "{guide}");
+    assert_eq!(guide["colors"]["accent"], "#0123AB");
+    assert!(guide["example"]
+        .as_str()
+        .unwrap()
+        .starts_with("```svg graph\n"));
+    assert!(!tool(&bridge, 19, "e_svg", json!({"source":"<svg/>"})).0);
     assert!(!tool(&bridge, 20, "e_command", json!({"command":"echo disabled"})).0);
     request(
         &mut a,

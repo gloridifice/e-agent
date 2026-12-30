@@ -46,6 +46,7 @@ pub(super) struct Call {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Capabilities,
+    Svg {},
     ToolHelp {
         name: String,
         #[serde(default, deserialize_with = "supplied")]
@@ -478,6 +479,7 @@ async fn serve(
             Ok(Call {
                 action:
                     Action::ToolHelp { .. }
+                    | Action::Svg {}
                     | Action::HistorySearch(_)
                     | Action::HistoryRead(_)
                     | Action::SessionList(_)

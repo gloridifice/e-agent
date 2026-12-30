@@ -31,6 +31,9 @@ fn main() {
                 copy_formula: || "Copy formula",
                 copy_chart: || "Copy chart",
                 copy_mermaid: || "Copy diagram",
+                copy_svg: || "Copy SVG source",
+                show_source: || "Show source",
+                show_graph: || "Show graph",
                 truncated: || "Truncated",
                 image_unavailable: || "Image unavailable",
             });

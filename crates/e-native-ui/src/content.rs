@@ -7,7 +7,7 @@ pub mod rich;
 mod chart;
 mod fence;
 mod graphics;
-mod mermaid;
+mod svg;
 
 use crate::typography::{mono, mono_font, text as type_size};
 use crate::{Glyph, components::copy as controls};
@@ -26,6 +26,9 @@ pub struct Labels {
     pub copy_formula: fn() -> &'static str,
     pub copy_chart: fn() -> &'static str,
     pub copy_mermaid: fn() -> &'static str,
+    pub copy_svg: fn() -> &'static str,
+    pub show_source: fn() -> &'static str,
+    pub show_graph: fn() -> &'static str,
     pub truncated: fn() -> &'static str,
     pub image_unavailable: fn() -> &'static str,
 }

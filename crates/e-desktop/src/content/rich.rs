@@ -101,6 +101,18 @@ struct Resources {
 }
 
 impl rich::Host for Resources {
+    fn open_svg(&self, image: Arc<RenderImage>, w: &mut Window, cx: &mut App) -> bool {
+        let Ok(desktop) = base::Root::read(w, cx)
+            .view()
+            .clone()
+            .downcast::<crate::desktop::Desktop>()
+        else {
+            return false;
+        };
+        desktop.update(cx, |desktop, cx| desktop.open_svg(image, w, cx));
+        true
+    }
+
     fn links(&self, view: base::TextView) -> base::TextView {
         let cwd = self.cwd.clone();
         view.link_tooltip(links::tooltip)

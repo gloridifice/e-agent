@@ -211,6 +211,7 @@ pub(crate) struct Viewer {
     remote: Option<remote::Origin>,
     name: String,
     picture: Entity<Picture>,
+    canvas: Option<u32>,
     zoom: Option<f32>,
     animate_zoom: bool,
     // Offset from the viewport center in unscaled image units.
@@ -466,6 +467,12 @@ impl Desktop {
         self.open_context(rows, w, cx);
     }
 
+    pub(crate) fn open_svg(&mut self, image: Arc<RenderImage>, w: &mut Window, cx: &mut Cx) {
+        let picture = cx.new(|_| Picture::Ready(image));
+        self.show_picture("SVG".into(), picture, w, cx).canvas =
+            Some(crate::theme::colors(cx).panel);
+    }
+
     pub(crate) fn open_image(&mut self, path: PathBuf, w: &mut Window, cx: &mut Cx) {
         let name = path
             .file_name()
@@ -483,9 +490,13 @@ impl Desktop {
         picture: Entity<Picture>,
         w: &mut Window,
         cx: &mut Cx,
-    ) {
+    ) -> &mut Viewer {
         cx.observe(&picture, |_, _, cx| cx.notify()).detach();
-        self.viewer = Some(Viewer {
+        let previous = w.focused(cx);
+        w.focus(&self.focus, cx);
+        cx.notify();
+        self.viewer.insert(Viewer {
+            canvas: None,
             remote: None,
             name,
             picture,
@@ -493,10 +504,8 @@ impl Desktop {
             animate_zoom: false,
             pan: Point::default(),
             drag_at: None,
-            previous: w.focused(cx),
-        });
-        w.focus(&self.focus, cx);
-        cx.notify();
+            previous,
+        })
     }
 
     pub(super) fn close_image(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -686,6 +695,7 @@ impl Desktop {
             body.child(
                 div()
                     .id("viewer-picture")
+                    .when_some(viewer.canvas, |v, bg| v.bg(rgb(bg)))
                     .absolute()
                     .left((view.viewport.width - displayed.width) / 2. + pan.x)
                     .top((view.viewport.height - displayed.height) / 2. + pan.y)

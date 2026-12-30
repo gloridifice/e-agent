@@ -32,6 +32,18 @@ fn window_style(cx: &mut App) {
     });
 }
 
+pub(crate) static SVG_THEME: std::sync::LazyLock<
+    tokio::sync::watch::Sender<Option<(bool, Colors)>>,
+> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(None).0);
+
+pub fn publish_svg(cx: &mut App) {
+    fn publish(cx: &mut App) {
+        SVG_THEME.send_replace(Some((is_light(cx), colors(cx))));
+    }
+    publish(cx);
+    cx.observe_global::<Themes>(publish).detach();
+}
+
 #[cfg(target_os = "linux")]
 pub fn apply(preset: Preset, cx: &mut App) {
     e_native_ui::theme::apply(preset, cx);
