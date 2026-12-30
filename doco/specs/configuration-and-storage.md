@@ -122,6 +122,33 @@ The host service atomically replaces `lan-trust-v1.json` in its private state di
 
 The execution host stores authorized immutable publications and accepted uploads under `remote-resources` by conversation. For visitor messages with attachment syntax, the optional `prompt_bodies` map in the host resource index records the UTF-8 body length by SHA-256 digest of the complete prompt. A length equal to the full prompt means the appendix is literal text. The index does not store the body itself. Local and older messages without a receipt retain legacy attachment redaction. While sharing is active, the host captures eligible images at successful Read or View completion in a shared workspace, even if no visitor has opened the conversation. For an absolute operand outside the workspace, the host never opens the file. It can publish only a single typed image already present in the correlated, successful result capture, after checking the public display projection. It re-encodes the pixels under the same limits as workspace images. Both live and history requests use the publication for that call. A missing publication stays unavailable; neither request rereads a source path. Verify size and digest before admission, reject workspace escapes and discard unclaimed uploads. History deletion includes those resources. A remote display path or history operand is never authority to open an arbitrary file.
 
+### Desktop workspace actions
+
+A local conversation uses `.eagent/actions.toml` in its execution directory, including a Git worktree. This optional UTF-8 file can be checked into the project. Desktop never creates it on discovery. Keep secrets out of project settings. A file may contain up to 256 KiB of TOML. Define buttons in display order:
+
+```toml
+[[actions]]
+name = "Build"
+type = "command"
+command = "cargo build"
+icon = "hammer"
+
+[[actions]]
+name = "Frontend"
+type = "process"
+command = "pnpm dev"
+cwd = "frontend"
+env = { PORT = "3000" }
+icon = "play"
+running_icon = "activity"
+running_animation = "pulse"
+stop_icon = "circle-stop"
+```
+
+Each entry requires a unique `name`, a `type` (`command` or `process`) and a shell `command`. The optional `cwd` is a relative directory below the workspace, defaulting to the workspace itself. `env` is a table of string overrides. Desktop runs PowerShell without a profile on Windows or the platform default shell with `-c` on Unix. Keep managed services in the foreground.
+
+Use bundled Lucide names. Missing or unknown icons fall back to `terminal` for commands, `play` for processes, `loader-circle` while running and `square` for Stop. `running_animation` accepts `spin` (default), `pulse` or `none`. A malformed file produces a diagnostic; in a parseable file an invalid entry does not suppress valid siblings. See [running actions](interaction-and-sessions.md#desktop-workspace-actions).
+
 ### Desktop terminal
 
 Settings → Terminal chooses the shell for new [terminal tabs](interaction-and-sessions.md#desktop-terminals). On Windows, Auto tries PowerShell 7, Windows PowerShell and CMD in that order. Explicit options also include Git Bash, WSL and a custom executable with one argument per line. On Unix, Auto uses an executable absolute `SHELL` or falls back to `/bin/sh`. Choose zsh, bash, fish, sh or a custom executable by absolute path or program name. Missing programs produce a launch error rather than silently switching shells. These preferences belong to the desktop state, not the agent execution environment. Do not save terminal tabs, scrollback or command input in the desktop layout or transcript store. Shell programs may keep their own history.

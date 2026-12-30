@@ -194,6 +194,132 @@ fn await_condition(
 }
 
 #[gpui::test]
+fn workspace_action_review_cannot_approve_a_replacement(cx: &mut TestAppContext) {
+    let app = Fixture::open(cx, "");
+    let chat = app.first;
+    let root = app.root.path();
+    let dir = root.join(".eagent");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("actions.toml");
+    let config = |value: &str| {
+        format!(
+            r#"
+        [[actions]]
+        name = 'Outside'
+        type = 'process'
+        command = 'exit 1'
+        cwd = '..'
+
+        [[actions]]
+        name = 'Build'
+        type = 'command'
+        command = 'Set-Content -Path result -Value $env:BUILD'
+        env = {{ BUILD = '{value}' }}
+    "#
+        )
+    };
+    std::fs::write(&file, config("first")).unwrap();
+    app.update(cx, |s, w, cx| s.activate(chat, None, w, cx));
+    let buttons = |cx: &mut TestAppContext| cx.update(|cx| app.view.read(cx).actions.buttons(root));
+    await_condition(cx, |cx| buttons(cx).len() == 1);
+    let first = buttons(cx)[0].id;
+    app.update(cx, |s, w, cx| {
+        s.invoke_action(chat, first, false, w, cx);
+        assert!(
+            s.action_confirmation(chat, first)
+                .unwrap()
+                .contains("first")
+        );
+    });
+    std::fs::write(&file, config("second")).unwrap();
+    await_condition(cx, |cx| buttons(cx).first().is_some_and(|b| b.id != first));
+    app.press(cx, "down");
+    app.press(cx, "enter");
+    let second = buttons(cx)[0].id;
+    app.update(cx, |s, w, cx| {
+        assert!(!s.actions.busy());
+        s.invoke_action(chat, second, false, w, cx);
+        assert!(matches!(s.menu, Some((Menu::ConfirmAction(_, id), _)) if id == second));
+    });
+    app.press(cx, "down");
+    app.press(cx, "enter");
+    await_condition(cx, |cx| !cx.update(|cx| app.view.read(cx).actions.busy()));
+    assert_eq!(
+        std::fs::read_to_string(root.join("result")).unwrap().trim(),
+        "second"
+    );
+    std::fs::write(file, config("third")).unwrap();
+    await_condition(cx, |cx| {
+        buttons(cx)
+            .first()
+            .is_some_and(|b| b.action.env["BUILD"] == "third")
+    });
+    app.update(cx, |s, w, cx| {
+        let id = s.actions.buttons(root)[0].id;
+        s.invoke_action(chat, id, false, w, cx);
+        assert!(matches!(s.menu, Some((Menu::ConfirmAction(..), _))));
+    });
+    assert!(app.commands.is_empty());
+}
+
+#[gpui::test]
+fn removed_workspace_process_can_still_be_stopped_after_closing_its_panel(cx: &mut TestAppContext) {
+    let app = Fixture::open(cx, "");
+    let (chat, other) = (app.first, app.second);
+    let root = app.root.path();
+    let dir = root.join(".eagent");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("actions.toml");
+    std::fs::write(
+        &file,
+        r#"
+        [[actions]]
+        name = 'Service'
+        type = 'process'
+        command = '$lock = [IO.File]::Create((Join-Path $PWD ready)); Start-Sleep -Seconds 30'
+    "#,
+    )
+    .unwrap();
+    app.update(cx, |s, w, cx| s.activate(chat, None, w, cx));
+    let buttons = |cx: &mut TestAppContext| cx.update(|cx| app.view.read(cx).actions.buttons(root));
+    await_condition(cx, |cx| !buttons(cx).is_empty());
+    let start = buttons(cx)[0].id;
+    app.update(cx, |s, w, cx| s.invoke_action(chat, start, false, w, cx));
+    app.press(cx, "down");
+    app.press(cx, "enter");
+    let ready = root.join("ready");
+    await_condition(cx, |cx| ready.exists() && buttons(cx)[0].can_stop());
+    let running = buttons(cx)[0].clone();
+    let panel = running.output.unwrap();
+    app.update(cx, |s, w, cx| {
+        s.show_action_output(chat, panel, w, cx);
+        assert_eq!(s.panel_place(panel), Some(PanelPlace::Conversation(chat)));
+        s.request_close(panel, w, cx);
+        assert!(s.panel_place(panel).is_none());
+        s.activate(other, None, w, cx);
+        assert!(
+            s.actions
+                .buttons(&s.chats[&other].session.info.cwd)
+                .is_empty()
+        );
+    });
+    std::fs::remove_file(file).unwrap();
+    app.update(cx, |s, w, cx| s.activate(chat, None, w, cx));
+    cx.background_executor.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(buttons(cx)[0].can_stop());
+    assert_eq!(
+        std::fs::File::open(&ready).unwrap_err().raw_os_error(),
+        Some(32)
+    );
+    app.update(cx, |s, w, cx| {
+        s.invoke_action(chat, running.id, false, w, cx)
+    });
+    await_condition(cx, |cx| buttons(cx).is_empty());
+    std::fs::File::open(&ready).unwrap();
+}
+
+#[gpui::test]
 fn shell_exit_closes_only_its_current_tab(cx: &mut TestAppContext) {
     let app = Fixture::open(cx, "");
     let chat = app.first;

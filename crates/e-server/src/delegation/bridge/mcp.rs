@@ -100,7 +100,7 @@ fn tool_result(text: impl AsRef<str>, is_error: bool) -> Value {
 fn declarations(catalog: &Catalog) -> Vec<Value> {
     catalog.tools().iter().map(|tool| {
         let mut value = json!({"name":tool.name, "description":tool.summary, "inputSchema":tool.input_schema()});
-        if tool.name.starts_with("e_session_") || tool.name == "e_tool_help" {
+        if tool.name.starts_with("e_session_") || matches!(tool.name, "e_tool_help" | "e_workspace_config_help") {
             let query = !matches!(tool.name, "e_session_watch" | "e_session_unwatch");
             value["annotations"] = json!({"readOnlyHint":query,"destructiveHint":false,"idempotentHint":query,"openWorldHint":false});
         }
@@ -143,6 +143,7 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
         "history_search" => "Invalid history search arguments",
         "history_read" => "Invalid history read arguments",
         "tool_help" => "Provide a tool name and optionally an operation",
+        "workspace_config_help" => "e_workspace_config_help takes no arguments",
         _ => "Invalid session observation arguments",
     };
     if matches!(action, "bot" | "delegate" | "spawn_session") {

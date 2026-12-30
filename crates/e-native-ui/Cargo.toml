@@ -9,6 +9,7 @@ license.workspace = true
 disallowed_types = "deny"
 
 [features]
+lucide-catalog = []
 tracy = ["dep:tracy-client"]
 
 [dependencies]

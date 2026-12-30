@@ -167,6 +167,21 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert!(ok && nested["fields"]["read"]["fields"]["id"]["required"] == true);
     assert!(!help(json!({"name":"e_command"})).0);
     assert!(!help(json!({"name":"e_delegate","operation":"launch"})).0);
+    let (ok, config) = tool(endpoint, 42, "e_workspace_config_help", json!({}));
+    assert!(ok && config["path"] == ".eagent/actions.toml", "{config}");
+    assert!(config["reference"]
+        .as_str()
+        .unwrap()
+        .contains("[[actions]]"));
+    assert!(
+        !tool(
+            endpoint,
+            43,
+            "e_workspace_config_help",
+            json!({"command":"echo fixture"})
+        )
+        .0
+    );
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
     assert!(caps.get("commands").is_none());

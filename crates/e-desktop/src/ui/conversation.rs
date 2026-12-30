@@ -182,6 +182,11 @@ impl Desktop {
             let held = matches!(&self.drag, Some(Drag::Thumb(d)) if d.key == k);
             let composer = ComposerFrame {
                 hint: self.composer_hints[usize::from(c.follow_up())].clone(),
+                actions: if c.remote.is_none() {
+                    self.actions.buttons(&c.session.info.cwd)
+                } else {
+                    Vec::new()
+                },
                 voice: self.voice.preview(k),
                 active: self.composer_activity.is_active(k),
             };
@@ -996,6 +1001,7 @@ fn chat_inset(width: f32) -> f32 {
 
 struct ComposerFrame {
     hint: SharedString,
+    actions: Vec<crate::desktop::actions::Button>,
     voice: Option<VoicePreview>,
     active: bool,
 }
@@ -1667,7 +1673,8 @@ fn composer(
     let attach_label = tr("添加附件", "Attach files");
     let size = InputSize::default();
     let emphasis = toolbar_emphasis(k, frame.active, w, cx);
-    let secondary = |group: Div| group.opacity(0.65 + 0.35 * emphasis);
+    let secondary_opacity = 0.65 + 0.35 * emphasis;
+    let secondary = |group: Div| group.opacity(secondary_opacity);
     let mut controls = row()
         .min_w_0()
         .gap(px(4.))
@@ -1771,6 +1778,19 @@ fn composer(
             }),
         )
         .child(div().flex_1())
+        .when(!frame.actions.is_empty(), |tools| {
+            let reserve = if route.model.is_some() { 540. } else { 370. };
+            let reserve = reserve * (f32::from(w.rem_size()) / 16.).max(1.)
+                + if c.session.context.is_some() { 65. } else { 0. };
+            tools.child(actions::toolbar(
+                k,
+                &frame.actions,
+                width - reserve,
+                secondary_opacity,
+                w,
+                cx,
+            ))
+        })
         .child(
             div()
                 .size(px(TOOL_HEIGHT))

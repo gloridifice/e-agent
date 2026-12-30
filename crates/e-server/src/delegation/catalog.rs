@@ -231,6 +231,11 @@ impl Catalog {
             tools.extend(delegation());
         }
         if shared {
+            tools.push(tool(
+                "e_workspace_config_help",
+                "Look up .eagent/actions.toml for local Desktop command and process buttons.",
+                vec![],
+            ));
             tools.extend(history::tools(bot));
             if !bot {
                 if pi {

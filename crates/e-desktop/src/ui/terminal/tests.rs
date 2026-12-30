@@ -58,6 +58,7 @@ fn terminal_only_receives_keys_not_owned_by_the_desktop(cx: &mut TestAppContext)
                     desktop.panels.insert(
                         key,
                         MovablePanel::Terminal(TerminalTab {
+                            managed: false,
                             view,
                             title: key.to_string(),
                             cwd: cwd.clone(),
