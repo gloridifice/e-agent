@@ -98,13 +98,8 @@ async fn main() -> anyhow::Result<()> {
                 true,
             )
             .await?;
-            uncertain(fixture.clone()).await?;
-            for (input, failure) in [
-                ("background tool", "reported detached tool work"),
-                ("native diagnostic", "reported a native request failure"),
-            ] {
-                prompt_failure(&fixture, input, failure).await?;
-            }
+            uncertain(&fixture).await?;
+            diagnostic(&fixture).await?;
             println!("ok: auth, incompatible ACP, rejected model, missing CLI, open and detached tools, diagnostic redaction, direct continuation without replay");
             let root = tempfile::tempdir()?;
             let help = packaged_command(env!("CARGO_BIN_EXE_e"), root.path())?;
@@ -1334,12 +1329,12 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
     Ok(())
 }
 
-async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
+async fn uncertain(executable: &Path) -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let (id, cwd) = WorkspaceMaintenance::new(Some(temp.path().join("state")))
         .create_temporary(None, route(None))
         .await?;
-    let mut service = Service::start(temp.path(), &executable)?;
+    let mut service = Service::start(temp.path(), executable)?;
     let mut peer = service.connect(existing(id.as_str())).await?;
     let req = peer.submit("unsettled tool", None).await;
     peer.ack(req, true).await;
@@ -1353,26 +1348,68 @@ async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
         )
     })
     .await;
-    let failed = peer.binding;
-    peer.until(|m| matches!(m, ServerMessage::Update { update: Update::Failure(text), .. } if text.contains("did not confirm prompt, cancellation or tool settlement") && text.contains("input was not replayed"))).await;
-    assert_cleanup(&cwd).await;
+    let original = peer.binding.unwrap();
+    // The peer sends end_turn before the final tool update.
     peer.until(|m| {
-        matches!(
-            m,
-            ServerMessage::Update {
-                update: Update::Binding(None),
-                ..
+        let ServerMessage::Update {
+            update: Update::Agent(event),
+            ..
+        } = m
+        else {
+            return false;
+        };
+        match event {
+            AgentEvent::Timeline(TimelineEvent::Append(row)) => {
+                let fact = match &row.fact {
+                    TimelineFact::ToolSnapshot { fact, .. } => fact.as_ref(),
+                    fact => fact,
+                };
+                assert!(!matches!(fact, TimelineFact::TurnEnd { .. }));
+                matches!(fact, TimelineFact::ToolResult { .. })
             }
-        )
+            AgentEvent::Interaction(InteractionEvent::PromptSettlement { .. }) => {
+                panic!("settled before tool completion")
+            }
+            _ => false,
+        }
     })
     .await;
+    peer.finish("end_turn").await;
+    assert_eq!(peer.binding, Some(original));
+
+    let req = peer.submit("background tool", None).await;
+    peer.ack(req, true).await;
+    peer.until(|m| matches!(m, ServerMessage::Update {
+        update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Error { code, message })), ..
+    } if code == "detached_tool" && message.contains("reported detached tool work"))).await;
+    assert_eq!(peer.binding, Some(original));
+    let stop = peer.act(Action::ForceEnd).await;
+    loop {
+        match peer.next().await {
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    })),
+                ..
+            } => panic!("detached work was treated as settled"),
+            ServerMessage::Reply { id, error } if id == stop => {
+                assert_eq!(error, None);
+                break;
+            }
+            _ => (),
+        }
+    }
+    assert!(peer.binding.is_none());
+    assert_cleanup(&cwd).await;
     let next = peer.submit("new message", None).await;
     peer.ack(next, true).await;
     peer.finish("end_turn").await;
-    assert_ne!(peer.binding, failed);
+    assert_ne!(peer.binding.unwrap(), original);
     assert_eq!(
         fs::read_to_string(cwd.join("prompts"))?,
-        "unsettled tool\nnew message\n"
+        "unsettled tool\nbackground tool\nnew message\n"
     );
     peer.connection.send(&ClientMessage::Detach).await?;
     drop(peer);
@@ -1381,7 +1418,7 @@ async fn uncertain(executable: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow::Result<()> {
+async fn diagnostic(executable: &Path) -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let cwd = tmp.path().join("workspace");
     fs::create_dir(&cwd)?;
@@ -1393,7 +1430,7 @@ async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow:
             route: None,
         })
         .await?;
-    let request = peer.submit(text, None).await;
+    let request = peer.submit("native diagnostic", None).await;
     peer.ack(request, true).await;
     let mut failed_turn = false;
     loop {
@@ -1417,21 +1454,17 @@ async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow:
                 {
                     assert_eq!(reason.as_deref(), Some("error"));
                     let message = error_message.unwrap();
-                    assert!(message.contains(failure) && !message.contains("private diagnostic"));
+                    assert!(
+                        message.contains("reported a native request failure")
+                            && !message.contains("private diagnostic")
+                    );
                     failed_turn = true;
                 }
             }
             ServerMessage::Update {
                 update: Update::Failure(message),
                 ..
-            } => {
-                assert_ne!(
-                    text, "native diagnostic",
-                    "a settled diagnostic retired the binding: {message}"
-                );
-                assert!(message.contains(failure) && !message.contains("private diagnostic"));
-                break;
-            }
+            } => panic!("a settled diagnostic retired the binding: {message}"),
             ServerMessage::Update {
                 update:
                     Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
@@ -1439,15 +1472,13 @@ async fn prompt_failure(executable: &Path, text: &str, failure: &str) -> anyhow:
                         ..
                     })),
                 ..
-            } if text == "native diagnostic" => {
+            } => {
                 assert!(failed_turn);
-                service.process.kill().await?;
-                return Ok(());
+                break;
             }
             _ => (),
         }
     }
-    assert_cleanup(&cwd).await;
     service.process.kill().await?;
     Ok(())
 }
@@ -1773,11 +1804,12 @@ fn fixture(trust: bool) {
                         chunk("Pending stop");
                     }
                     "unsettled tool" => {
-                        chunk("Before loss");
                         tool("tool_call", "pending");
                         end(id, "end_turn");
+                        tool("tool_call_update", "completed");
                     }
                     "background tool" => {
+                        chunk("Before loss");
                         tool("tool_call", "pending");
                         update(
                             json!({"sessionUpdate":"tool_call_update","toolCallId":TOOL,"status":"completed","rawOutput":{"isBackground":true}}),

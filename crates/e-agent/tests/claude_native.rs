@@ -18,8 +18,8 @@ use e_runtime::{
     local_ipc::{Connection, Endpoint},
     prompt_queue::{PromptDelivery, SubmissionPhase},
     shared_session::{
-        Action, AttachTarget, ClientMessage, Cursor, HistoryFact, Route, ServerMessage, ToolStatus,
-        Update,
+        Action, AttachTarget, ClientMessage, Cursor, HistoryFact, ObservationReason,
+        ObservationStatus, RecoveryState, Route, ServerMessage, ToolStatus, Update,
     },
     AgentEvent, ApprovalDecision, ApprovalReview, BackendId, Binding,
 };
@@ -106,43 +106,67 @@ async fn read_only() {
             .unwrap();
         loop {
             match worker.recv().await.unwrap().kind {
-                RuntimeEventKind::Ready(_) => worker
-                    .command_sender()
-                    .try_send(CommandEnvelope {
-                        operation: OperationId(1),
-                        command: RuntimeCommand::Agent(AgentRequest::Input {
-                            prompt: PromptInput::text("inspect"),
-                        }),
-                    })
-                    .unwrap(),
-                RuntimeEventKind::Operations(batch)
-                    if batch.facts.iter().any(|item| {
-                        item.key.is_some_and(|k| k.operation == OperationId(1))
-                            && matches!(
-                                item.fact.as_evidence(),
-                                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                                    InteractionEvent::PromptSettlement {
-                                        confirmed: true,
-                                        ..
-                                    }
-                                )))
-                            )
-                    }) =>
-                {
-                    assert_eq!(scenario, "read-only");
-                    worker.shutdown().await.unwrap();
-                    break;
+                RuntimeEventKind::Ready(_) => break,
+                RuntimeEventKind::Error(error) => panic!("{scenario}: {error}"),
+                _ => (),
+            }
+        }
+        worker
+            .command_sender()
+            .try_send(CommandEnvelope {
+                operation: OperationId(1),
+                command: RuntimeCommand::Agent(AgentRequest::Input {
+                    prompt: PromptInput::text("inspect"),
+                }),
+            })
+            .unwrap();
+        if scenario == "wider-tools" {
+            let mut health = worker.observation_health();
+            timeout(WAIT, health.wait_for(|h| h.quarantined))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(health.borrow().link, e_runtime::ObservationLink::Connected);
+            assert_eq!(
+                worker.shutdown().await.unwrap_err().kind,
+                e_runtime::RuntimeErrorKind::Uncertain
+            );
+        }
+        // Drain committed evidence even if the health notification arrived first.
+        'events: loop {
+            match worker.recv().await.unwrap().kind {
+                RuntimeEventKind::Operations(batch) => {
+                    for item in batch.facts {
+                        let Some(RuntimeEventKind::Agent(AgentEvent::Interaction(event))) =
+                            item.fact.as_evidence()
+                        else {
+                            continue;
+                        };
+                        match event {
+                            InteractionEvent::Approval { .. } => {
+                                panic!("unexpected read-only review")
+                            }
+                            InteractionEvent::PromptAdmission { .. } => {
+                                assert_eq!(scenario, "read-only")
+                            }
+                            InteractionEvent::PromptSettlement {
+                                confirmed: true, ..
+                            } => {
+                                assert_eq!(scenario, "read-only");
+                                assert_eq!(item.key.unwrap().operation, OperationId(1));
+                                worker.shutdown().await.unwrap();
+                                break 'events;
+                            }
+                            _ => (),
+                        }
+                    }
                 }
                 RuntimeEventKind::Error(error) => {
                     assert_eq!(scenario, "wider-tools", "{error}");
-                    assert!(
-                        error.message.contains("outside the requested profile"),
-                        "{error}"
-                    );
-                    assert!(worker.shutdown().await.is_err());
+                    assert_eq!(error.kind, e_runtime::RuntimeErrorKind::Uncertain);
                     break;
                 }
-                _ => {}
+                _ => (),
             }
         }
     }
@@ -1137,6 +1161,111 @@ async fn owned_turns() {
     );
 }
 
+async fn check_live_fault(client: &mut Client, case: &str) {
+    client.bind().await;
+    let recoverable = matches!(case, "foreign-thinking" | "bad-frame");
+    let mut gap = false;
+    let mut settled = false;
+    let mut answer = false;
+    find(&mut client.connection, |m| {
+        assert!(!serde_json::to_string(&m)
+            .unwrap()
+            .contains("foreign provider payload"));
+        let ServerMessage::Update { update, .. } = m else {
+            return None;
+        };
+        match update {
+            Update::Failure(message) => {
+                assert_eq!(case, "process-loss", "{message}");
+                assert_eq!(message, RecoveryState::DISCONNECTED);
+                return Some(());
+            }
+            Update::Binding(_) => panic!("unexpected binding change during {case}"),
+            Update::Notice(message)
+                if matches!(case, "wrong-echo" | "foreign-tool-result")
+                    && message.contains("automatically declined") =>
+            {
+                return Some(())
+            }
+            Update::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }))
+                if key == ObservationStatus::KEY =>
+            {
+                if let Some(ObservationStatus::Degraded { reason, .. }) =
+                    ObservationStatus::from_status(text.as_deref())
+                {
+                    match case {
+                        "version-mismatch" | "auth" => {
+                            assert_eq!(reason, ObservationReason::MissingEvidence);
+                            return Some(());
+                        }
+                        "foreign-thinking" | "bad-frame" => {
+                            assert_eq!(reason, ObservationReason::InvalidRecord);
+                            gap = true;
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptAdmission {
+                ..
+            })) => {
+                assert!(!matches!(
+                    case,
+                    "wrong-echo" | "version-mismatch" | "process-loss"
+                ));
+            }
+            Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => match record.fact
+            {
+                TimelineFact::AssistantMessage { text, .. } if recoverable => {
+                    assert_eq!(text, "progress 1 and final");
+                    answer = true;
+                }
+                TimelineFact::TurnEnd { .. } => assert!(recoverable, "false turn end: {case}"),
+                _ => (),
+            },
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            })) => {
+                assert!(recoverable, "false settlement: {case}");
+                settled = true;
+            }
+            _ => (),
+        }
+        (gap && answer && settled).then_some(())
+    })
+    .await;
+    if recoverable {
+        return;
+    }
+    let stop = if case == "process-loss" {
+        None
+    } else {
+        Some(client.action(Action::ForceEnd).await)
+    };
+    find(&mut client.connection, |m| match m {
+        ServerMessage::Update {
+            update: Update::Binding(None),
+            ..
+        } => Some(()),
+        ServerMessage::Update {
+            update:
+                Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                    confirmed: true,
+                    ..
+                })),
+            ..
+        } => panic!("cleanup certified an unknown outcome: {case}"),
+        ServerMessage::Reply { error, .. } => panic!("stop did not retire the binding: {error:?}"),
+        _ => None,
+    })
+    .await;
+    client.binding = None;
+    if let Some(id) = stop {
+        assert_eq!(client.reply(id).await, None);
+    }
+}
+
 async fn failure_cases() {
     let temp = tempfile::tempdir().unwrap();
     for case in [
@@ -1198,23 +1327,25 @@ async fn failure_cases() {
             })
             .await;
         assert_eq!(client.reply(id).await, None);
-        find(&mut client.connection, |m| {
-            let wire = serde_json::to_string(&m).unwrap();
-            assert!(!wire.contains("foreign provider payload"));
-            let needle = match case {
-                "missing" => "executable not found",
-                "model" | "wrong-effort" => "did not confirm the exact model and effort",
-                "unqualified-version" => "Unsupported Claude Code CLI",
-                "refused-mcp" | "extra-mcp" => {
-                    "did not confirm the isolated application tool server"
-                }
-                "auth" => "authentication failed",
-                "process-loss" => "closed or stopped responding",
-                _ => "unexpected streaming message",
-            };
-            wire.contains(needle).then_some(())
-        })
-        .await;
+        let rejection = match case {
+            "missing" => Some("executable not found"),
+            "model" | "wrong-effort" => Some("did not confirm the exact model and effort"),
+            "unqualified-version" => Some("Unsupported Claude Code CLI"),
+            "refused-mcp" | "extra-mcp" => {
+                Some("did not confirm the isolated application tool server")
+            }
+            _ => None,
+        };
+        if let Some(needle) = rejection {
+            find(&mut client.connection, |m| {
+                let wire = serde_json::to_string(&m).unwrap();
+                assert!(!wire.contains("foreign provider payload"));
+                wire.contains(needle).then_some(())
+            })
+            .await;
+        } else {
+            check_live_fault(&mut client, case).await;
+        }
         if case == "unqualified-version" {
             assert!(!cwd.join("starts").exists());
         } else if case == "wrong-effort" {
@@ -1225,38 +1356,9 @@ async fn failure_cases() {
                 .unwrap_or_default()
                 .lines()
                 .count(),
-            if matches!(
-                case,
-                "missing"
-                    | "model"
-                    | "unqualified-version"
-                    | "wrong-effort"
-                    | "refused-mcp"
-                    | "extra-mcp"
-            ) {
-                0
-            } else {
-                1
-            }
+            usize::from(rejection.is_none())
         );
-        if matches!(
-            case,
-            "version-mismatch"
-                | "wrong-echo"
-                | "foreign-tool-result"
-                | "foreign-thinking"
-                | "bad-frame"
-                | "process-loss"
-        ) {
-            let _ = find(&mut client.connection, |m| match m {
-                ServerMessage::Update {
-                    update: Update::Binding(None),
-                    ..
-                } => Some(()),
-                _ => None,
-            })
-            .await;
-            client.binding = None;
+        if rejection.is_none() && client.binding.is_none() {
             let inspection = Inspection::new(Some(endpoint.state_dir().into()));
             assert!(!inspection
                 .pending(ConversationId::parse(&client.conversation).unwrap(), None)

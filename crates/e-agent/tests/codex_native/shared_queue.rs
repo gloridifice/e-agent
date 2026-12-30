@@ -248,7 +248,7 @@ pub(super) async fn after_turn() {
         }
     ));
     let mut retained = Vec::new();
-    let mut conflict = false;
+    let mut disconnected = false;
     loop {
         match shared_frame(&mut rejoined).await {
             ServerMessage::Update {
@@ -259,7 +259,7 @@ pub(super) async fn after_turn() {
                 update: Update::Failure(message),
                 ..
             } => {
-                conflict |= message.contains("conflicting native turn identities");
+                disconnected |= message == e_runtime::shared_session::RecoveryState::DISCONNECTED;
             }
             ServerMessage::Update {
                 update: Update::Binding(None),
@@ -269,8 +269,8 @@ pub(super) async fn after_turn() {
         }
     }
     assert!(
-        conflict,
-        "binding retired without reporting the conflicting native turn"
+        disconnected,
+        "binding retired without reporting the lost start reply"
     );
     assert_eq!(
         retained
@@ -363,18 +363,20 @@ pub(super) fn native_turn(rpc: &Value, thread: &str, prompt: &str) {
     mark(prompt);
     let turn = |id, status| json!({"id":id,"status":status,"items":[]});
     if prompt == UNKNOWN {
+        // Neither early notice can substitute for the missing turn/start reply.
         notify(
             "turn/started",
             json!({"threadId":thread,"turn":turn(prompt,"inProgress")}),
         );
-        reply(
-            rpc,
-            json!({"turn":turn("conflicting-rpc-turn","inProgress")}),
-        );
-        return;
+        completed(thread, prompt);
+        std::process::exit(2);
     }
     if prompt == FIRST {
         wait_for_gate("admit-first");
+        notify(
+            "turn/started",
+            json!({"threadId":thread,"turn":turn("foreign-early-turn","inProgress")}),
+        );
     }
     reply(rpc, json!({"turn":turn(prompt,"inProgress")}));
     if prompt == FIRST {

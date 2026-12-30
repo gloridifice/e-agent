@@ -252,11 +252,16 @@ pub(super) fn run_with_tools(
                 result(false, "aborted_streaming");
             }
             ("control_response", _) => {
-                assert_eq!(msg["response"]["subtype"], "success");
                 let requested = msg["response"]["request_id"].as_str().unwrap();
                 let grant = msg["response"]["response"]["behavior"] == "allow";
+                if requested != "unknown-consent" {
+                    assert_eq!(msg["response"]["subtype"], "success");
+                }
                 match requested {
-                    "unknown-consent" => assert!(!grant),
+                    "unknown-consent" => {
+                        assert_eq!(msg["response"]["subtype"], "error");
+                        assert!(msg["response"]["error"].is_string() && !grant);
+                    }
                     "Glob"
                     | "Bash"
                     | "Agent"
@@ -366,7 +371,6 @@ pub(super) fn run_with_tools(
                 if scenario == "bad-frame" {
                     println!("{{\"type\":");
                     io::stdout().flush().unwrap();
-                    continue;
                 }
                 if scenario == "process-loss" {
                     process::exit(2);
@@ -516,6 +520,12 @@ pub(super) fn run_with_tools(
                 } else {
                     emit(json!({"type":"stream_event","event":{"type":"message_stop"}}));
                     result(true, "completed");
+                    if matches!(scenario, "wrong-echo" | "foreign-tool-result") {
+                        // An ordered request fences the incomplete turn without breaking the pipe.
+                        emit(
+                            json!({"type":"control_request", "request_id":"unknown-consent", "request":{"subtype":"request_user_dialog"}}),
+                        );
+                    }
                 }
             }
             _ => panic!("unexpected adapter request"),

@@ -271,6 +271,7 @@ async fn start_shared_server(
                         io::ErrorKind::NotFound
                             | io::ErrorKind::ConnectionRefused
                             | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
                     ) =>
                 {
                     ()
