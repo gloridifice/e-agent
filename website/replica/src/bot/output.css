@@ -39,7 +39,6 @@
     top: -11px;
     width: 48px;
     height: 57px;
-    transform: rotate(-8deg);
     filter: drop-shadow(0 2px 3px #17233830);
     display: grid;
     place-items: center;

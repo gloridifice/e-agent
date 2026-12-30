@@ -168,11 +168,6 @@ export function BotChat(props: Props) {
                       ))}
                     </div>
                   )}
-                  {m.session && peers.filter(s => s.id === m.session).map(peer => (
-                    <button className="session-link" key={peer.id} onClick={() => open(peer.id)}>
-                      <Status row={peer} /><span>{peer.title}</span><ArrowUpRight />
-                    </button>
-                  ))}
                   <div className="meta"><CopyButton text={m.text} /><time>{m.time}</time></div>
                 </div>
               )

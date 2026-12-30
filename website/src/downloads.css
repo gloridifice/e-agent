@@ -5,7 +5,10 @@
   --edge: #ffffff18;
   width: min(570px, 100vw - 24px);
   max-width: none;
+  --panel-height: 620px;
+  height: var(--panel-height);
   max-height: calc(100dvh - 32px);
+  scrollbar-gutter: stable both-edges;
   border: 0;
   padding: 0;
   margin: auto;
@@ -17,7 +20,11 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   &::backdrop { background: #0b090c99; backdrop-filter: blur(10px) }
-  & > div { position: relative; padding: 24px clamp(16px, 4vw, 28px) }
+  & > div {
+    position: relative; box-sizing: border-box; min-height: var(--panel-height); padding: 24px clamp(16px, 4vw, 28px);
+    display: flex; flex-direction: column;
+  }
+  & > div > * { flex-shrink: 0 }
   & :is(a, button, select) {
     background: none; font: inherit; color: inherit; padding: 0; border: 0; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none;
@@ -30,44 +37,71 @@
   & header { justify-content: space-between; margin-bottom: 20px }
   & header button { width: 36px; background: #ffffff09 }
   & header svg { width: 20px; height: 20px }
-  & h2 { margin: 0; font-size: 24px; line-height: 1; font-weight: 500 }
-  & em { font: italic 44px/.9 Instrument, serif; color: var(--peach) }
+  & h2 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 24px; line-height: 1; font-weight: 500 }
+  & em { font: italic 44px/.8 Instrument, serif; text-box: trim-both ex alphabetic; color: var(--peach) }
   & .download-options { justify-content: space-between; flex-wrap: wrap }
   & .editions { display: flex; padding: 4px; background: #19181b; border-radius: 11px }
   & .editions button { color: var(--muted); padding: 0 14px }
-  & .editions button[aria-pressed=true] { background: #433d41; color: var(--peach) }
+  & .choices { position: relative; isolation: isolate }
+  & .choices::before {
+    content: ''; position: absolute; z-index: -1; top: 0; left: 0; pointer-events: none;
+    width: var(--w); height: 2px; border-radius: 2px; background: var(--peach);
+    transform: translate(var(--x), calc(var(--y) + var(--h)));
+  }
+  & .editions::before { height: var(--h); transform: translate(var(--x), var(--y)); background: #433d41; border-radius: 8px }
+  & .choices button[aria-pressed=true] { color: var(--peach) }
+  @media (prefers-reduced-motion: no-preference) {
+    & .choices::before { transition: transform 260ms cubic-bezier(.2,.8,.2,1), width 240ms ease }
+    & .choices button { transition: color 180ms ease }
+    & .packages i { transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease }
+  }
   & select { font-size: 13px; background: #302e32; color: #e8e5e9; padding: 0 9px; border: 1px solid var(--edge) }
   & p { color: var(--muted); margin: 10px 0; font-size: 13px }
   & p button { color: var(--peach) }
+  & > div > p:not([role]) { margin-bottom: 0 }
   & > div > .platforms { margin-top: 16px; gap: clamp(14px, 4vw, 26px); border-bottom: 1px solid var(--edge); color: var(--muted) }
   & .platforms button { min-height: 44px; border-radius: 0 }
-  & .platforms [aria-pressed=true] { color: var(--peach); box-shadow: 0 2px var(--peach) }
+  & .platform-pages { position: relative; overflow: clip; margin-top: 2px; flex-grow: 1; display: grid }
+  & .platform-pages > div { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column }
+  & .platform-pages > [inert] {
+    visibility: hidden; opacity: 0;
+    transform: translateX(100%);
+  }
+  & .platform-pages > [inert][data-side=left] { transform: translateX(-100%) }
+  @media (prefers-reduced-motion: no-preference) {
+    & .platform-pages > div {
+      transition: transform 320ms cubic-bezier(.22,.75,.25,1), opacity 240ms ease, visibility 320ms;
+    }
+  }
   & small { color: var(--muted); font-size: 12px; margin-left: auto }
-  & .packages { margin: 6px 0 16px }
+  & .packages { margin: 4px 0 16px }
   & .packages > div { min-height: 60px; border-bottom: 1px solid var(--edge) }
   & .packages button { gap: 9px; text-align: left }
-  & .packages i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--muted); flex: none }
+  & .packages i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--muted); box-shadow: inset 0 0 0 6px #232225; flex: none }
   & [aria-pressed=true] i { background: var(--peach); border-color: var(--peach); box-shadow: inset 0 0 0 3px #232225 }
   & .packages button small { color: var(--peach) }
   & .packages a { padding: 0 13px; font-size: 13px; color: #211d20; background: var(--peach); font-weight: 600 }
   & .packages a:hover { background: #ffd5bc }
   & .packages button + a { margin-left: auto }
-  & .commands { background: #19181b; border-radius: 12px; padding: 4px 14px 14px }
+  & .commands { margin-top: auto; background: #19181b; border-radius: 12px; padding: 4px 14px 14px }
   & .methods { font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap; row-gap: 0 }
-  & .methods [aria-pressed=true] { color: var(--peach) }
   & .copy-command { margin-left: auto }
-  & code { display: block; font: 13px/1.6 eMono, monospace; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all }
+  & code { display: block; height: 3lh; overflow: auto; scrollbar-width: thin; font: 13px/1.6 eMono, monospace; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all }
   & > div > footer { margin-top: 14px; padding-right: 106px; flex-wrap: wrap; gap: 4px 16px }
   & footer a, & .all-releases { color: var(--muted); font-size: 12px }
   & .all-releases { position: absolute; right: clamp(16px, 4vw, 28px); bottom: 24px }
   & footer svg, & .all-releases svg { width: 13px }
   @media (max-width: 510px) {
+    --panel-height: 700px;
+    & > div > p:not([role]) { min-height: 2lh }
     & .editions { flex: 1 }
     & .editions button { flex: 1; white-space: nowrap; padding: 0 8px }
     & .packages > div { gap: 6px }
     & .packages a { font-size: 0; gap: 0; min-height: 42px }
     & .packages button small { display: none }
     & > div > .platforms { flex-wrap: wrap; gap: 0 12px }
+    & .platforms button { font-size: 13px; gap: 4px }
+    & .platforms small { white-space: nowrap; min-width: 78px; text-align: right }
     & > div > footer { padding-right: 0; margin-top: 12px }
     & .all-releases { position: static }
   }

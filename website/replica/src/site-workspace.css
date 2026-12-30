@@ -7,10 +7,6 @@
   & .bot-row strong { font-weight: 500 }
   & .bot-mark { position: relative }
   & .bot-mark b { position: absolute; top: -3px; right: -5px; min-width: 14px; padding-inline: 3px; text-align: center; font: 700 10px/14px eInter; color: #241914; background: #ff9e57; border-radius: 9px; pointer-events: none }
-  & .session-link { width: fit-content; max-width: 100%; padding: 5px 9px; background: var(--surface); margin-top: 8px; color: var(--text_secondary); cursor: pointer }
-  & .session-link span { overflow: hidden; text-overflow: ellipsis }
-  & .session-link .status { flex: none }
-  & .session-link svg.lucide { width: 13px; height: 13px }
   & .composer { box-shadow: var(--stroke) }
   & .bot-head .bot-face { font-size: 46px }
   & .bot-head .bot-name { border-color: var(--border) }
