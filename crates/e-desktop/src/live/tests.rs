@@ -101,7 +101,8 @@ async fn session_trace_v1() -> Result<()> {
                 Event::Control(1, true) if attached == 1 && !titles.is_empty() => takeover = true,
                 Event::Children(1, rows) if attached == 2 => {
                     assert!(
-                        matches!(rows.as_slice(), [row] if row.waiting && row.task.task == "child")
+                        matches!(rows.as_slice(), [row, queued] if row.waiting && row.task.task == "child"
+                            && queued.task.task == "queued" && queued.task.returning() && !queued.waiting)
                     );
                     tasks = true;
                 }
@@ -153,13 +154,38 @@ async fn session_trace_v1() -> Result<()> {
         assert_eq!(rejected, ["unknown"]);
         assert_eq!(titles, ["resumed"]);
         assert!(takeover && tasks && replaced);
-        question.context("missing structured child question")
+        Ok::<_, anyhow::Error>((
+            question.context("missing structured child question")?,
+            screen,
+        ))
     };
     tokio::time::timeout(Duration::from_secs(12), async {
         tokio::select! {
             result = driver => panic!("subscription stopped: {result:?}"),
             result = async {
-                let (mut peer, nonce) = tokio::try_join!(server, client)?;
+                use e_runtime::shared_session::ObservationStatus;
+                let (mut peer, (nonce, mut screen)) = tokio::try_join!(server, client)?;
+                let notices = |screen: &Screen, marker: &str| screen.items.iter().filter(|item|
+                    matches!(item, Item::Notice(s) if s.contains(marker))).count();
+                assert_eq!(notices(&screen, "2/3"), 1);
+                for (sequence, update, restored) in [
+                    (13, Update::Agent(ObservationStatus::Restored { omitted: 7 }.event()), 1),
+                    (14, Update::Binding(None), 0),
+                ] {
+                    peer.send(&ServerMessage::Update { sequence, update }).await?;
+                    loop {
+                        match next(&events).await {
+                            Event::Questions(_, None) => panic!("retiring the parent withdrew the child's question"),
+                            Event::CallbacksPaused(_, false) => panic!("retiring the parent resumed callbacks"),
+                            Event::Transcript(1, batch) => {
+                                screen.receive(batch);
+                                if notices(&screen, "7") == restored { break; }
+                            }
+                            _ => ()
+                        }
+                    }
+                    assert_eq!(notices(&screen, "2/3"), 0);
+                }
                 let answers = vec![e_runtime::QuestionAnswer {
                     id: "one".into(), selected: vec![], custom: Some("Child answer".into()),
                 }];
@@ -170,7 +196,7 @@ async fn session_trace_v1() -> Result<()> {
                             peer.send(&ServerMessage::History { before: None, entries: vec![] }).await?;
                         }
                         Some(ClientMessage::Act {
-                            id, generation: 10, binding: Some(_),
+                            id, generation: 10, binding: None,
                             action: Action::RespondToChild {
                                 task, response: e_runtime::shared_session::ChildResponse::Answers { request_id, answers: sent },
                             },
@@ -180,7 +206,7 @@ async fn session_trace_v1() -> Result<()> {
                 };
                 assert_eq!((task.as_str(), request_id.as_str(), sent), ("child", "q", answers));
                 peer.send(&ServerMessage::Reply { id, error: None }).await?;
-                peer.send(&ServerMessage::Update { sequence: 13, update: Update::ChildDecisions(vec![]) }).await?;
+                peer.send(&ServerMessage::Update { sequence: 15, update: Update::ChildDecisions(vec![]) }).await?;
                 while !matches!(next(&events).await, Event::Questions(1, None)) {}
                 Ok::<_, anyhow::Error>(())
             } => result,

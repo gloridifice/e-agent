@@ -100,7 +100,7 @@ pub enum Effect {
     Admit(Attempt),
     /// Qualified native evidence changes only the foreground observation budget.
     ForegroundDeadline(Step, Option<Instant>),
-    /// Repeated observations cannot extend a live retry episode.
+    /// Advisory retry metadata. Never an operation or execution deadline.
     RetryDeadline(Step, Option<Instant>),
     /// Replaces Prove + Terminal for a definitive refusal of this exact step.
     RejectedBeforeAdmission(Step, RuntimeError),
@@ -129,7 +129,19 @@ type QualifyRun<P> = fn(&<P as Protocol>::State, &<P as Protocol>::Message) -> b
 type Maintenance<P> = for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, u64) -> Result<Frame<P>>;
 type LocalToolDecision<P> =
     for<'a> fn(<P as Protocol>::Domain<'a>, Attempt, &DecisionKey) -> Result<Vec<u8>>;
+/// Only identity checks and exact redaction are allowed, never a second input.
+pub enum SteerTimeout<P: Protocol> {
+    Check(Frame<P>),
+    Quarantine(Frame<P>),
+}
+
+pub struct SteerReconciliation<P: Protocol> {
+    pub timeout: for<'a> fn(P::Domain<'a>, Step) -> Result<SteerTimeout<P>>,
+    pub after_skip: fn(&P::State, &View<'_, P>) -> Result<Effects>,
+}
+
 pub struct Hooks<P: Protocol> {
+    pub(super) reconciliation: Option<SteerReconciliation<P>>,
     pub(super) snapshot: bool,
     pub(super) command_snapshot: Option<fn(&Command) -> bool>,
     pub(super) native_run: Option<QualifyRun<P>>,
@@ -148,6 +160,9 @@ impl<P: Protocol> Hooks<P> {
     /// Match only an independent, session-qualified start notification.
     pub fn native_run(&mut self, qualify: QualifyRun<P>) {
         self.invalid |= self.native_run.replace(qualify).is_some();
+    }
+    pub fn reconcile_steer(&mut self, hooks: SteerReconciliation<P>) {
+        self.invalid |= self.reconciliation.replace(hooks).is_some();
     }
     pub fn maintenance(&mut self, build: Maintenance<P>) {
         self.invalid |= self.maintenance.replace(build).is_some();
@@ -198,6 +213,7 @@ impl<P: Protocol> Routes<P> {
             command_snapshot: None,
             native_run: None,
             maintenance: None,
+            reconciliation: None,
             local_tool_decision: None,
             owners: vec![],
             observers: vec![],
@@ -215,6 +231,8 @@ impl<P: Protocol> Routes<P> {
             || h.transfer.is_some() && (h.timeout.is_none() || h.cleanup.is_none())
             || h.native_run.is_some() && (slot != Slot::Prompt || h.transfer.is_none())
             || h.maintenance.is_some() && (slot != Slot::Ping || h.response.is_none())
+            || h.reconciliation.is_some()
+                && (slot != Slot::Steer || h.transfer.is_none() || h.response.is_none())
             || h.local_tool_decision.is_some() && slot != Slot::ToolDecision
         {
             return Err(invalid());

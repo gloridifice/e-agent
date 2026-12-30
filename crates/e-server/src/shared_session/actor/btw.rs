@@ -256,6 +256,7 @@ async fn collect_answer(
                 continue;
             }
             let kind = match projection.fact {
+                Fact::Refused(e_runtime::operation::Refusal::Uncertain(_)) => continue,
                 Fact::Refused(_) | Fact::Detached => {
                     anyhow::bail!("Side question refused or unconfirmed")
                 }
@@ -270,11 +271,11 @@ async fn collect_answer(
                 Settlement::CancelledBeforeAdmission => {
                     anyhow::bail!("Side question was cancelled before admission")
                 }
-                Settlement::Held => anyhow::bail!("Side question settlement unconfirmed"),
+                Settlement::Held => continue,
                 Settlement::Pending => {}
             }
             match kind {
-                RuntimeEventKind::Error(error) => anyhow::bail!("{}", error.message),
+                RuntimeEventKind::Error(_) => continue,
                 RuntimeEventKind::Agent(AgentEvent::Interaction(interaction)) => {
                     match interaction {
                         InteractionEvent::Approval { .. } | InteractionEvent::Question { .. } => {
@@ -283,7 +284,9 @@ async fn collect_answer(
                         InteractionEvent::PromptRejected { .. } => {
                             anyhow::bail!("The agent rejected this side question")
                         }
-                        InteractionEvent::Error { message, .. } => anyhow::bail!("{message}"),
+                        InteractionEvent::Error { code, .. } if code == "input-failed" => {
+                            anyhow::bail!("The agent could not process this side question")
+                        }
                         _ => {}
                     }
                 }

@@ -18,6 +18,35 @@ impl ChildDecisions {
         })
     }
 
+    pub(super) fn retire_parent(&self, state: &mut RuntimeState) {
+        let ui = &mut state.interaction;
+        let key = ui
+            .approval
+            .as_ref()
+            .and_then(|card| card.review.as_ref())
+            .map(|review| &review.key);
+        if !self.0.iter().any(|child| {
+            matches!(&child.review, ChildReview::Approval { review, .. } if Some(&review.key) == key)
+        }) {
+            ui.approval = None;
+        }
+        let child_question = self.0.iter().any(|child| {
+            matches!(&child.review, ChildReview::Questions { request_id, .. } if Some(request_id) == ui.question.as_ref())
+        });
+        if ui.question.is_some() && !child_question {
+            if ui
+                .input_page
+                .as_ref()
+                .and_then(InputPageSession::question_rpc_id)
+                == ui.question.as_deref()
+            {
+                ui.input_page = None;
+            }
+            ui.question = None;
+        }
+        self.show(state);
+    }
+
     pub(super) fn replace(&mut self, decisions: Vec<ChildDecision>, state: &mut RuntimeState) {
         let ui = &mut state.interaction;
         for previous in &self.0 {

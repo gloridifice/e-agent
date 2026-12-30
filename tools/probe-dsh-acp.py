@@ -96,6 +96,11 @@ class Messages(http.server.BaseHTTPRequestHandler):
         if managed_result:
             assert 'reply probe-managed-child' in json.dumps(prompt), prompt
             marker = 'managed-result-consumed'
+            if 'probe-return-once' in request_text:
+                payload, = re.findall(r'<e_task_result>\n(.*?)\n</e_task_result>', request_text, re.S)
+                task = json.loads(payload)
+                assert task['result'] == 'reply probe-managed-child'
+                marker = 'managed-recovered-' + task['task_id']
         history = json.dumps(req['messages'])
         has_job = 'toolu_probe_job' in history
         # The root's follow-up can also quote the child's prompt. Hold only the

@@ -78,8 +78,8 @@ impl CodexFactory {
                 tokio::task::spawn_blocking(process::discover),
             )
             .await
-            .map_err(|_| wire::fault("Codex executable lookup timed out"))?
-            .map_err(|_| wire::fault("Codex executable lookup did not finish"))?,
+            .map_err(|_| protocol::fault("Codex executable lookup timed out"))?
+            .map_err(|_| protocol::fault("Codex executable lookup did not finish"))?,
         }
         .ok_or_else(|| {
             RuntimeError::new(

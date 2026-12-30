@@ -19,10 +19,15 @@ struct Foreground {
     native: Option<String>,
     input: Option<Vec<String>>,
     level: Option<e_runtime::PermissionLevel>,
-    echoed: bool,
+    initial_echo: Option<String>,
     ack: bool,
     started: bool,
     result: Option<TurnStatus>,
+    early_ends: EarlyEnds,
+    extra_item_reported: bool,
+    items_omitted: bool,
+    collaboration_reported: bool,
+    active_compaction: Option<String>,
     retry: RetryState,
     fence: Fence,
     // The existing bounded item/tail projector is also used by the ordered worker.
@@ -30,12 +35,128 @@ struct Foreground {
     tails: HashMap<String, (String, bool)>,
 }
 
+#[derive(Default)]
+struct EarlyEnds {
+    // None fences conflicting outcomes until fresh, post-admission evidence arrives.
+    by_id: HashMap<String, Option<EarlyEnd>>,
+    answers: HashMap<String, Value>,
+    bytes: usize,
+    overflow: bool,
+}
+
+struct EarlyEnd {
+    turn: Turn,
+    omitted: bool,
+    collaboration: bool,
+}
+
+fn answer(item: &Value) -> bool {
+    item["type"] == "agentMessage"
+        && item["text"].as_str().is_some_and(|text| !text.is_empty())
+        && item["id"].as_str().is_some_and(protocol::valid_id)
+}
+
+impl EarlyEnds {
+    const LIMIT: usize = 64;
+
+    fn record_answer(&mut self, native: &str, item: &Value) {
+        if !answer(item) || self.answers.len() >= Self::LIMIT && !self.answers.contains_key(native)
+        {
+            return;
+        }
+        let size = |item: &Value| size_of::<Value>() + value_size(item);
+        let retained = self.bytes - self.answers.get(native).map_or(0, size);
+        let incoming = size(item);
+        if incoming <= Codex::MAX_RECEIPT - retained {
+            self.bytes = retained + incoming;
+            self.answers.insert(native.into(), item.clone());
+        }
+    }
+
+    fn record(&mut self, turn: &Turn) {
+        if let Some(previous) = self.by_id.get_mut(&turn.id) {
+            if let Some(end) = previous {
+                if end.turn.status != turn.status {
+                    *previous = None;
+                } else if end.turn.items != turn.items {
+                    end.collaboration |= turn.items.iter().any(collaboration);
+                    end.omitted = true;
+                    if let Some(item) = turn.items.iter().rev().find(|item| answer(item)) {
+                        if !end
+                            .turn
+                            .items
+                            .iter()
+                            .any(|old| answer(old) && old["id"] == item["id"])
+                        {
+                            self.record_answer(&turn.id, item);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if self.by_id.len() >= Self::LIMIT {
+            self.overflow = true;
+            return;
+        }
+
+        // Charge optional data across all candidates, favoring the final answer.
+        // An oversized preview cannot consume the space for another exact ID/status.
+        let mut reserve = |size| {
+            if size > Codex::MAX_RECEIPT - self.bytes {
+                return false;
+            }
+            self.bytes += size;
+            true
+        };
+        let mut items = vec![];
+        for item in turn.items.iter().rev() {
+            if reserve(size_of::<Value>() + value_size(item)) {
+                items.push(item.clone());
+            }
+        }
+        items.reverse();
+        let error = turn
+            .error
+            .as_ref()
+            .filter(|e| reserve(e.message.len()))
+            .cloned();
+        self.by_id.insert(
+            turn.id.clone(),
+            Some(EarlyEnd {
+                omitted: items.len() != turn.items.len() || error.is_some() != turn.error.is_some(),
+                collaboration: turn.items.iter().any(collaboration),
+                turn: Turn {
+                    id: turn.id.clone(),
+                    status: turn.status,
+                    items,
+                    items_view: None,
+                    error,
+                },
+            }),
+        );
+    }
+}
+
+fn collaboration(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("subAgentActivity" | "collabAgentToolCall")
+    ) && item["id"].as_str().is_some_and(protocol::valid_id)
+}
+
 struct Steering {
     key: Attempt,
     native: String,
     text: String,
-    ack: bool,
-    echo: Option<String>,
+    replied: bool,
+    evidence: SteerEvidence,
+}
+
+enum SteerEvidence {
+    AwaitingEcho,
+    Echoed(String),
+    Conflicting,
 }
 
 struct Stop {
@@ -58,7 +179,7 @@ impl Runs {
             Slot::Prompt => run.key == key && run.level == session.turn_level(),
             Slot::Steer => {
                 run.ack
-                    && run.echoed
+                    && run.initial_echo.is_some()
                     && self.steer.as_ref().is_some_and(|steer| {
                         steer.key == key && run.native.as_deref() == Some(&steer.native)
                     })
@@ -92,7 +213,7 @@ impl Runs {
             .filter(|run| {
                 view.committed(run.key)
                     && run.result.is_none()
-                    && params["threadId"] == &*session.thread
+                    && params["threadId"] == *session.thread
                     && run
                         .native
                         .as_deref()
@@ -104,13 +225,6 @@ impl Runs {
                     run.level == Some(e_runtime::PermissionLevel::Automatic),
                 )
             })
-    }
-
-    pub(super) fn completed_item(&self, item: &str) -> bool {
-        self.current
-            .as_ref()
-            .and_then(|run| run.items.get(item))
-            .is_some_and(|item| item.state == ItemState::Completed)
     }
 
     fn remember(&mut self, id: String) {
@@ -159,10 +273,15 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                         native: None,
                         input,
                         level,
-                        echoed: false,
+                        initial_echo: None,
                         ack: false,
                         started: false,
                         result: None,
+                        early_ends: EarlyEnds::default(),
+                        extra_item_reported: false,
+                        items_omitted: false,
+                        collaboration_reported: false,
+                        active_compaction: None,
                         retry: RetryState::default(),
                         fence: Fence::parent(BackendId::Codex),
                         items: HashMap::new(),
@@ -286,13 +405,15 @@ pub(super) fn steer(_: Context, lease: Lease<Steer>, Steer(prompt): Steer) -> sd
         };
         let result = lease.transition(|domain| {
             let Domain::Run(session, runs) = domain else { unreachable!() };
-            let native = runs.current.as_ref().filter(|run| run.key.run == key.run && run.echoed && run.result.is_none())
+            let native = runs.current.as_ref().filter(|run| run.key.run == key.run && run.initial_echo.is_some() && run.result.is_none())
                 .and_then(|run| run.native.clone()).ok_or_else(|| blocked("Codex has no qualified steering target"))?;
             let frame = native_frame(session.thread.clone(), key, 1, "turn/steer", json!({
                 "threadId": &*session.thread, "expectedTurnId": native, "clientUserMessageId": client_id(key),
                 "input": [{"type":"text","text":text,"textElements":[]}],
             }))?;
-            runs.steer = Some(Steering { key, native, text: text.to_owned(), ack: false, echo: None });
+            runs.steer = Some(Steering {
+                key, native, text: text.to_owned(), replied: false, evidence: SteerEvidence::AwaitingEcho,
+            });
             Ok(frame)
         }).and_then(|r| r);
         match result {
@@ -308,6 +429,19 @@ pub(super) fn register_prompt(h: &mut Hooks) {
     h.handle(Selector::Closed, closed);
     h.handle(Selector::Reverse, reverse::receive);
     h.response(prompt_reply);
+    h.observe(|state, view, message| {
+        if matches!(message, Message::Settings(_)) && state.route.drifted {
+            if let Some(key) = view.active(Slot::Prompt).find(|key| view.committed(*key)) {
+                return Ok(vec![Effect::Project(
+                    key,
+                    evidence(RuntimeEventKind::Error(uncertain(
+                        "Codex changed the confirmed route outside an owned settings write",
+                    ))),
+                )]);
+            }
+        }
+        Ok(vec![])
+    });
 }
 
 pub(super) fn register_interrupt(h: &mut Hooks) {
@@ -323,20 +457,21 @@ pub(super) fn register_steer(h: &mut Hooks) {
         };
         Ok(vec![Effect::Project(key, Fact::SteerNonRecallable)])
     });
-    h.on_timeout(lifecycle_timeout);
+    h.on_timeout(|domain, view, _| {
+        let (Domain::Run(_, runs), sdk::Cause::Timeout(key)) = (domain, view.cause) else {
+            unreachable!()
+        };
+        // The SDK will hold the expired write. Late items must not settle it again.
+        runs.steer.take_if(|steer| steer.key == key);
+        Ok(vec![])
+    });
     h.on_cleanup(lifecycle_cleanup);
     h.response(steer_reply);
     h.observe(steer_observer);
 }
 
-fn closed(domain: Domain<'_>, _: &View<'_>, msg: Option<&Message>) -> Result<sdk::Effects> {
-    let (Domain::Run(session, _), Some(Message::Notice(_, params))) = (domain, msg) else {
-        unreachable!()
-    };
-    if params["threadId"] == &*session.thread {
-        return Err(fault("Codex closed the attached thread"));
-    }
-    Ok(vec![])
+fn closed(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+    Err(fault("Codex closed the attached thread"))
 }
 
 fn client_id(key: Attempt) -> String {
@@ -394,7 +529,11 @@ impl Foreground {
     }
 
     fn steering_ready(&self, session: &Session, out: &mut sdk::Effects) {
-        if session.sandbox.is_none() && self.ack && self.echoed && self.result.is_none() {
+        if session.sandbox.is_none()
+            && self.ack
+            && self.initial_echo.is_some()
+            && self.result.is_none()
+        {
             out.push(Effect::Ready(self.key, Condition::Steering, true));
         }
     }
@@ -407,13 +546,7 @@ impl Foreground {
         )
     }
 
-    fn retry_notice(
-        &mut self,
-        step: sdk::Step,
-        params: &Value,
-        stopping: bool,
-        out: &mut sdk::Effects,
-    ) {
+    fn retry_notice(&mut self, params: &Value, stopping: bool, out: &mut sdk::Effects) {
         let Some(retrying) = params["willRetry"].as_bool() else {
             return;
         };
@@ -429,12 +562,6 @@ impl Foreground {
             self.retry.attempt = self.retry.attempt.saturating_add(1);
             self.retry.active = true;
             self.retry.final_reason = None;
-            let deadline = self
-                .retry
-                .budget
-                .get_or_insert_with(|| Budget::new(Instant::now().into_std(), CODEX_RETRY_LIMIT))
-                .deadline();
-            out.push(Effect::RetryDeadline(step, Some(deadline.into())));
             out.push(Effect::Project(
                 self.key,
                 timeline(TimelineFact::RetryStarted {
@@ -446,16 +573,14 @@ impl Foreground {
             ));
         } else {
             self.retry.final_reason = reason.clone();
-            self.pause_retry(step, reason, out);
+            self.pause_retry(reason, out);
         }
     }
 
-    fn pause_retry(&mut self, step: sdk::Step, reason: Option<String>, out: &mut sdk::Effects) {
+    fn pause_retry(&mut self, reason: Option<String>, out: &mut sdk::Effects) {
         if self.retry.attempt == 0 {
             return;
         }
-        self.retry.budget = None;
-        out.push(Effect::RetryDeadline(step, None));
         if std::mem::take(&mut self.retry.active) || reason.is_some() {
             out.push(Effect::Project(
                 self.key,
@@ -467,7 +592,7 @@ impl Foreground {
         }
     }
 
-    fn recover_retry(&mut self, step: sdk::Step, out: &mut sdk::Effects) {
+    fn recover_retry(&mut self, out: &mut sdk::Effects) {
         if !self.retry.active {
             return;
         }
@@ -477,7 +602,6 @@ impl Foreground {
             ..Default::default()
         };
         out.extend([
-            Effect::RetryDeadline(step, None),
             Effect::Project(self.key, evidence(RuntimeEventKind::Retrying(false))),
             Effect::Project(
                 self.key,
@@ -491,7 +615,7 @@ impl Foreground {
         ]);
     }
 
-    fn finish_retry(&mut self, step: sdk::Step, turn: &Turn, out: &mut sdk::Effects) {
+    fn finish_retry(&mut self, turn: &Turn, out: &mut sdk::Effects) {
         use timeline::LifecycleOutcome;
         if let Some(reason) =
             timeline::retry_reason(turn.error.as_ref().map(|e| e.message.as_str()))
@@ -502,9 +626,7 @@ impl Foreground {
             return;
         }
         self.retry.active = false;
-        self.retry.budget = None;
         out.extend([
-            Effect::RetryDeadline(step, None),
             Effect::Project(self.key, evidence(RuntimeEventKind::Retrying(false))),
             Effect::Project(
                 self.key,
@@ -542,17 +664,15 @@ impl Foreground {
         }
         let key = self.key;
         out.push(Effect::Candidate(key, settlement, links));
-        for (id, item) in &self.items {
-            if item.compaction && item.state != ItemState::Completed {
-                out.push(Effect::Project(
-                    key,
-                    timeline(TimelineFact::CompactionFinished {
-                        id: format!("{}:{id}", self.native.as_deref().unwrap_or_default()),
-                        model_name: None,
-                        error: Some("Codex did not complete native compaction".into()),
-                    }),
-                ));
-            }
+        if let Some(id) = self.active_compaction.take() {
+            out.push(Effect::Project(
+                key,
+                timeline(TimelineFact::CompactionFinished {
+                    id: format!("{}:{id}", self.native.as_deref().unwrap_or_default()),
+                    model_name: None,
+                    error: Some("Codex did not confirm native compaction".into()),
+                }),
+            ));
         }
         out.extend([
             Effect::Project(
@@ -587,7 +707,7 @@ impl Foreground {
 
 fn linked(view: &View<'_>, runs: &Runs) -> Vec<sdk::Step> {
     [
-        runs.steer.as_ref().map(|s| (s.key, s.ack)),
+        runs.steer.as_ref().map(|s| (s.key, s.replied)),
         runs.stop.as_ref().map(|s| (s.key, s.ack)),
     ]
     .into_iter()
@@ -630,15 +750,21 @@ fn prompt_reply(
             )]);
         }
         Err(_) => {
-            return Err(uncertain(
-                "Codex rejected or did not confirm prompt admission; no replay",
-            ))
+            return Ok(vec![Effect::Terminal(
+                step.key,
+                Fact::Refused(Refusal::Uncertain(uncertain(
+                    "Codex rejected or did not confirm prompt admission; no replay",
+                ))),
+            )])
         }
     };
     if run.native.is_none() && runs.retired.contains(&reply.turn.id) {
         return Err(fault("Codex reused a retired turn identity"));
     }
     run.set_native(&reply.turn.id)?;
+    let mut pending = std::mem::take(&mut run.early_ends);
+    let early = pending.by_id.remove(&reply.turn.id);
+    let early_answer = pending.answers.remove(&reply.turn.id);
     let mut effects = vec![
         Effect::Prove(step),
         Effect::Admit(step.key),
@@ -661,29 +787,67 @@ fn prompt_reply(
             expects_run: true,
         }),
     ));
+    if matches!(early, Some(None)) || early.is_none() && pending.overflow {
+        effects.push(Effect::Project(
+            run.key,
+            timeline(TimelineFact::Custom {
+                namespace: "codex".into(),
+                kind: Some("early-end".into()),
+                summary: Some("Waiting for Codex to confirm the turn outcome.".into()),
+            }),
+        ));
+    }
+    // Only the start reply can bind a buffered message to this run. Prefer the
+    // terminal snapshot for a repeated item and never project a disputed end.
+    let disputed = matches!(early, Some(None));
+    let mut early = early.flatten();
+    if let Some(item) = early_answer.filter(|_| !disputed) {
+        if let Some(end) = &mut early {
+            if !end
+                .turn
+                .items
+                .iter()
+                .any(|old| answer(old) && old["id"] == item["id"])
+            {
+                end.turn.items.retain(|old| old["id"] != item["id"]);
+                end.turn.items.push(item);
+            }
+        } else {
+            run.item(session, &item, true, &mut effects)?;
+        }
+    }
+    if let Some(end) = &early {
+        effects.extend(runs.reviews.turn_ended(run.key, view.stopping()));
+        if end.omitted {
+            run.omit_items(&mut effects);
+        }
+        if end.collaboration {
+            run.report_collaboration(&mut effects);
+        }
+        run.complete(session, &end.turn, &mut effects)?;
+    }
     run.steering_ready(session, &mut effects);
     run.candidate(session, links, &mut effects)?;
+    if let Some(end) = early {
+        runs.remember(end.turn.id);
+    }
     Ok(effects)
 }
 
 fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<sdk::Effects> {
-    let (Domain::Run(session, runs), Some(Message::Notice(method, params))) = (domain, msg) else {
+    let Domain::Run(session, runs) = domain else {
         unreachable!()
     };
-    if method == "serverRequest/resolved" {
-        return runs.reviews.resolved(session, params, view.stopping());
-    }
-    if params["threadId"] != &*session.thread {
-        return Ok(vec![]);
-    }
-    let native = if matches!(method.as_str(), "turn/started" | "turn/completed") {
-        &params["turn"]["id"]
-    } else {
-        &params["turnId"]
+    let notice = match msg {
+        Some(Message::Resolved(resolved)) => {
+            return Ok(runs.reviews.resolved(session, resolved, view.stopping()))
+        }
+        Some(Message::Notice(notice)) => notice,
+        _ => unreachable!(),
     };
-    let Some(native) = native.as_str().filter(|id| protocol::valid_id(id)) else {
-        return Err(fault("Missing Codex notification turn identity"));
-    };
+    let native = notice.native();
+    let completed_turn =
+        matches!(notice, Notice::Turn(turn) if turn.status != TurnStatus::InProgress);
     if runs.retired.iter().any(|id| id == native) {
         return Ok(vec![]);
     }
@@ -692,8 +856,8 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         .as_mut()
         .filter(|compact| view.committed(compact.key))
     {
-        compact.notice(method, params)?;
-        if compact.completed_turn() == Some(native) && method == "turn/completed" {
+        compact.notice(notice)?;
+        if compact.completed_turn() == Some(native) && completed_turn {
             runs.remember(native.into());
         }
         return Ok(vec![]);
@@ -703,13 +867,15 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         .as_mut()
         .filter(|steer| steer.native == native && view.committed(steer.key))
     {
-        match method.as_str() {
-            "item/completed" => check_steer_echo(steer, &params["item"])?,
-            "turn/completed" => {
-                if let Some(items) = params["turn"]["items"].as_array() {
-                    for item in items {
-                        check_steer_echo(steer, item)?;
-                    }
+        match notice {
+            Notice::Item {
+                completed: true,
+                item,
+                ..
+            } => steer.observe_echo(item),
+            Notice::Turn(turn) if completed_turn => {
+                for item in &turn.items {
+                    steer.observe_echo(item);
                 }
             }
             _ => {}
@@ -717,79 +883,72 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
     }
     let links = linked(view, runs);
     let Some(run) = runs.current.as_mut().filter(|run| view.committed(run.key)) else {
-        return if matches!(method.as_str(), "turn/started" | "turn/completed") {
-            Err(uncertain("Codex reported a turn without an owned dispatch"))
-        } else {
-            Ok(vec![])
-        };
+        return Ok(vec![]);
     };
+    if run.native.as_deref().is_some_and(|id| id != native) || run.result.is_some() {
+        return Ok(vec![]);
+    }
     let key = run.key;
-    let step = view
-        .step(key)
-        .ok_or_else(|| fault("Missing Codex prompt clock owner"))?;
     let mut effects = vec![];
     let stop_committed = runs
         .stop
         .as_ref()
         .is_some_and(|stop| stop.key.run == key.run && view.committed(stop.key));
     if stop_committed && run.retry.active {
-        run.pause_retry(step, None, &mut effects);
+        run.pause_retry(None, &mut effects);
     }
-    match method.as_str() {
-        "turn/started" | "turn/completed" => {
-            let scoped: ScopedTurn = decode_value(params.clone())?;
-            if method == "turn/started" && scoped.turn.status != TurnStatus::InProgress {
-                return Err(fault("Codex turn start has a non-running status"));
+    match notice {
+        Notice::Turn(turn) => {
+            // Until the turn/start reply binds a native ID, even a matching thread
+            // cannot distinguish a late notice from the target of a stop or grant.
+            if run.native.is_none() {
+                if completed_turn {
+                    run.early_ends.record(turn);
+                }
+                return Ok(effects);
             }
             run.set_native(native)?;
             run.begin(session, &mut effects);
-            if method == "turn/completed" {
-                if scoped.turn.status == TurnStatus::InProgress {
-                    return Err(fault("Nonterminal Codex completion"));
-                }
-                if let Some(previous) = run.result {
-                    if previous != scoped.turn.status {
-                        return Err(uncertain("Conflicting Codex completion"));
-                    }
-                    return Ok(vec![]);
-                }
-                run.result = Some(scoped.turn.status);
+            if completed_turn {
                 effects.extend(runs.reviews.turn_ended(key, view.stopping()));
-                run.finish_retry(step, &scoped.turn, &mut effects);
-                for item in &scoped.turn.items {
-                    run.item(session, step, item, true, &mut effects)?;
-                }
+                run.complete(session, turn, &mut effects)?;
                 run.candidate(session, links, &mut effects)?;
                 runs.remember(native.into());
             }
         }
-        _ if run.native.as_deref() != Some(native) || run.result.is_some() => {}
-        "item/started" | "item/completed" => {
-            let item = &params["item"];
-            let id = item["id"]
-                .as_str()
-                .filter(|id| protocol::valid_id(id))
-                .ok_or_else(|| fault("Invalid Codex item identity"))?;
-            let completed = method == "item/completed";
-            if !run.items.get(id).is_some_and(|old| {
-                old.state == ItemState::Completed || !completed && old.state == ItemState::Started
-            }) {
-                effects.extend(runs.reviews.item(key, id, item, completed, view.stopping()));
-            }
-            run.item(session, step, item, completed, &mut effects)?;
+        Notice::Item {
+            item,
+            completed: true,
+            ..
+        } if run.native.is_none() => {
+            run.early_ends.record_answer(native, item);
         }
-        "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
-            let delta: Delta = decode_value(params.clone())?;
-            let item = item_entry(&mut run.items, &delta.item_id)?;
+        _ if run.native.as_deref() != Some(native) || run.result.is_some() => {}
+        Notice::Item {
+            item, completed, ..
+        } => {
+            if !run.track_item(item, &mut effects) {
+                return Ok(effects);
+            }
+            let id = item["id"].as_str().expect("validated item");
+            let completed = *completed;
+            effects.extend(runs.reviews.item(key, id, item, completed, view.stopping()));
+            run.item(session, item, completed, &mut effects)?;
+        }
+        Notice::Delta(kind @ (DeltaKind::Text | DeltaKind::Reasoning), delta) => {
+            let Some(item) = item_entry(&mut run.items, &delta.item_id) else {
+                run.omit_items(&mut effects);
+                return Ok(effects);
+            };
             if item.state != ItemState::Completed {
                 let item_step = item.step;
-                let (text, reasoning) = if method == "item/agentMessage/delta" {
-                    (delta.delta, String::new())
+                let (text, reasoning) = if matches!(kind, DeltaKind::Text) {
+                    (delta.delta.clone(), String::new())
                 } else {
-                    (String::new(), delta.delta)
+                    (String::new(), delta.delta.clone())
                 };
                 if !text.trim().is_empty() || !reasoning.trim().is_empty() {
-                    run.recover_retry(step, &mut effects);
+                    run.recover_retry(&mut effects);
                 }
                 effects.push(Effect::Project(
                     key,
@@ -803,34 +962,125 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
                 ));
             }
         }
-        "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-            let delta: Delta = decode_value(params.clone())?;
+        Notice::Delta(DeltaKind::Output, delta) => {
             collect_tail(&run.items, &mut run.tails, delta);
         }
-        "item/reasoning/textDelta" | "item/plan/delta" => {
-            if let Ok(delta) = decode_value::<Delta>(params.clone()) {
-                if protocol::valid_id(&delta.item_id)
-                    && !delta.delta.trim().is_empty()
-                    && !run
-                        .items
-                        .get(&delta.item_id)
-                        .is_some_and(|item| item.state == ItemState::Completed)
-                {
-                    run.recover_retry(step, &mut effects);
-                }
+        Notice::Delta(DeltaKind::Progress, delta) => {
+            if !delta.delta.trim().is_empty()
+                && !run
+                    .items
+                    .get(&delta.item_id)
+                    .is_some_and(|item| item.state == ItemState::Completed)
+            {
+                run.recover_retry(&mut effects);
             }
         }
-        "error" => run.retry_notice(step, params, stop_committed, &mut effects),
-        _ => {}
+        Notice::Retry { params, .. } => run.retry_notice(params, stop_committed, &mut effects),
     }
     Ok(effects)
 }
 
 impl Foreground {
+    fn track_item(&mut self, item: &Value, out: &mut sdk::Effects) -> bool {
+        let kind = item["type"].as_str().unwrap_or_default();
+        if !protocol::tool_item(kind)
+            && !matches!(
+                kind,
+                "userMessage"
+                    | "agentMessage"
+                    | "reasoning"
+                    | "plan"
+                    | "subAgentActivity"
+                    | "contextCompaction"
+            )
+        {
+            if !self.extra_item_reported
+                && (kind.ends_with("ToolCall") || kind.ends_with("Message"))
+            {
+                self.extra_item_reported = true;
+                out.push(Effect::Project(
+                    self.key,
+                    timeline(TimelineFact::Custom {
+                        namespace: "codex".into(),
+                        kind: Some("additional-item".into()),
+                        summary: Some(
+                            "Codex reported an unfamiliar item. Its details were omitted.".into(),
+                        ),
+                    }),
+                ));
+            }
+            return false;
+        }
+        if !item["id"].as_str().is_some_and(protocol::valid_id) {
+            return false;
+        }
+        if collaboration(item) {
+            self.report_collaboration(out);
+        }
+        kind != "subAgentActivity"
+    }
+
+    fn report_collaboration(&mut self, out: &mut sdk::Effects) {
+        if !std::mem::replace(&mut self.collaboration_reported, true) {
+            out.push(Effect::Project(
+                self.key,
+                evidence(RuntimeEventKind::NativeCollaboration),
+            ));
+        }
+    }
+
+    fn omit_items(&mut self, out: &mut sdk::Effects) {
+        if !std::mem::replace(&mut self.items_omitted, true) {
+            out.push(Effect::Project(
+                self.key,
+                timeline(TimelineFact::Custom {
+                    namespace: "codex".into(),
+                    kind: Some("item-limit".into()),
+                    summary: Some("Some Codex items were omitted for this turn.".into()),
+                }),
+            ));
+        }
+    }
+
+    fn complete(&mut self, session: &Session, turn: &Turn, out: &mut sdk::Effects) -> Result<()> {
+        self.finish_retry(turn, out);
+        // Historical items can fill the projection budget. Keep room for the final answer
+        // and the independent settlement facts even if no more item IDs can be retained.
+        let last = turn.items.iter().rposition(|item| {
+            item["type"] == "agentMessage"
+                && item["text"].is_string()
+                && item["id"].as_str().is_some_and(protocol::valid_id)
+        });
+        for (index, item) in turn.items.iter().enumerate() {
+            if !self.track_item(item, out) {
+                continue;
+            }
+            let id = item["id"].as_str().expect("validated item");
+            if Some(index) == last && self.items.len() >= MAX_ITEMS && !self.items.contains_key(id)
+            {
+                self.omit_items(out);
+                if let Some(fact) =
+                    protocol::item_fact(item, self.key.run.map(|r| r.0), MAX_ITEMS as u64 + 1)
+                {
+                    out.push(Effect::Project(self.key, timeline(fact)));
+                }
+            } else if Some(index) != last
+                && out.len() >= e_runtime::EVENT_CAPACITY / 2
+                && !(session.shared && item["type"] == "userMessage")
+                && self.active_compaction.as_deref() != Some(id)
+            {
+                self.omit_items(out);
+            } else {
+                self.item(session, item, true, out)?;
+            }
+        }
+        self.result = Some(turn.status);
+        Ok(())
+    }
+
     fn item(
         &mut self,
         session: &Session,
-        prompt_step: sdk::Step,
         item: &Value,
         completed: bool,
         out: &mut sdk::Effects,
@@ -838,12 +1088,41 @@ impl Foreground {
         let id = item["id"]
             .as_str()
             .ok_or_else(|| fault("Invalid Codex item identity"))?;
+        let key = self.key;
+        if session.shared && item["type"] == "userMessage" {
+            if !completed
+                || item["clientId"] != client_id(key)
+                || self.initial_echo.as_deref() == Some(id)
+            {
+                return Ok(());
+            }
+            // An ambiguous initial echo disqualifies steering, not the owned turn.
+            if !self
+                .input
+                .take()
+                .is_some_and(|input| exact_text(item, input.iter()))
+            {
+                if self.initial_echo.take().is_some() {
+                    out.push(Effect::Ready(key, Condition::Steering, false));
+                }
+                return Ok(());
+            }
+            self.initial_echo = Some(id.into());
+            if let Some(fact) = protocol::item_fact(item, key.run.map(|r| r.0), 0) {
+                out.push(Effect::Project(key, timeline(fact)));
+            }
+            self.steering_ready(session, out);
+            return Ok(());
+        }
         let turn = self
             .native
             .as_deref()
             .expect("bound before projecting item");
         let display_id = format!("{turn}:{id}");
-        let entry = item_entry(&mut self.items, id)?;
+        let Some(entry) = item_entry(&mut self.items, id) else {
+            self.omit_items(out);
+            return Ok(());
+        };
         if entry.state == ItemState::Completed || !completed && entry.state == ItemState::Started {
             return Ok(());
         }
@@ -853,36 +1132,9 @@ impl Foreground {
         } else {
             ItemState::Started
         };
-        let key = self.key;
-        if session.shared && item["type"] == "userMessage" {
-            if completed && item["clientId"] == client_id(key) {
-                if self.echoed
-                    || !self
-                        .input
-                        .as_ref()
-                        .is_some_and(|input| exact_text(item, input.iter()))
-                {
-                    return Err(uncertain("Conflicting Codex initial user-item evidence"));
-                }
-                self.echoed = true;
-                self.input = None;
-                if let Some(fact) = protocol::item_fact(item, key.run.map(|r| r.0), step) {
-                    out.push(Effect::Project(key, timeline(fact)));
-                }
-                self.steering_ready(session, out);
-            }
-            return Ok(());
-        }
-        if item["type"] == "subAgentActivity" {
-            out.push(Effect::Project(
-                key,
-                evidence(RuntimeEventKind::NativeCollaboration),
-            ));
-            return Ok(());
-        }
         if session.shared && compaction_item(item).is_some() {
-            entry.compaction = true;
             if completed {
+                self.active_compaction.take_if(|active| active == id);
                 out.push(Effect::Project(
                     key,
                     controls::compact_evidence(&session.thread, turn, id),
@@ -895,7 +1147,11 @@ impl Foreground {
                         error: None,
                     }),
                 ));
+            } else if self.active_compaction.is_some() {
+                // Only one compaction can own the live indicator and its end-of-turn cleanup.
+                self.omit_items(out);
             } else {
+                self.active_compaction = Some(id.into());
                 out.push(Effect::Project(
                     key,
                     timeline(TimelineFact::CompactionStarted {
@@ -918,7 +1174,7 @@ impl Foreground {
             })
             .flatten();
         if resumed {
-            self.recover_retry(prompt_step, out);
+            self.recover_retry(out);
         }
         for fact in [
             tool.filter(|_| changed).map(|invocation| invocation.fact()),
@@ -959,88 +1215,77 @@ fn steer_reply(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Re
         .as_mut()
         .filter(|p| p.key == step.key)
         .ok_or_else(|| fault("Unowned Codex steering reply"))?;
+    // A correlated RPC reply closes the step, not necessarily the delivery.
+    let response = reply(msg)?;
     let mut effects = vec![Effect::Prove(step)];
-    match reply(msg)? {
+    steer.replied = true;
+    match response {
         Ok(value)
             if value["turnId"] == steer.native
                 && value
                     .get("threadId")
-                    .is_none_or(|id| id == &*session.thread) =>
-        {
-            steer.ack = true
-        }
-        Err(code @ -32602..=-32600) if steer.echo.is_none() => {
+                    .is_none_or(|id| id == &*session.thread) => {}
+        Err(code @ -32602..=-32600) if matches!(steer.evidence, SteerEvidence::AwaitingEcho) => {
             effects.push(terminal_error(step.key, rejection("turn/steer", *code)));
             runs.steer = None;
         }
-        _ => {
-            return Err(uncertain(
-                "Codex did not confirm the requested steer target",
-            ))
-        }
+        _ => steer.evidence = SteerEvidence::Conflicting,
     }
     Ok(effects)
 }
 
 fn steer_observer(state: &State, view: &View<'_>, _: &Message) -> Result<sdk::Effects> {
-    let Some(steer) = state.runs.steer.as_ref().filter(|p| view.committed(p.key)) else {
+    let Some(steer) = state
+        .runs
+        .steer
+        .as_ref()
+        .filter(|p| p.replied && view.committed(p.key))
+    else {
         return Ok(vec![]);
     };
     let run = state
         .runs
         .current
         .as_ref()
-        .filter(|run| run.key.run == steer.key.run)
+        .filter(|run| run.key.run == steer.key.run && run.native.as_deref() == Some(&steer.native))
         .ok_or_else(|| fault("Codex steer lost its owning turn"))?;
-    let stop = state.runs.stop.as_ref();
-    let stopped = stop.is_some_and(|stop| stop.ack || view.committed(stop.key));
-    // Missing consumption is final only once the linked stop receipt can close
-    // the same settlement batch. Positive consumption remains immediate.
-    let done = run.result.is_some() && (!stopped || stop.is_some_and(|stop| stop.ack));
-    let Some(fact) = steer_outcome(steer, steer.echo.is_some(), done, stopped) else {
+    let pending_stop = state
+        .runs
+        .stop
+        .as_ref()
+        .is_some_and(|stop| !stop.ack && view.committed(stop.key));
+    let outcome = if matches!(steer.evidence, SteerEvidence::Echoed(_)) {
+        RuntimeEventKind::SteerConsumed(history::record(TimelineFact::UserMessage {
+            text: steer.text.clone(),
+            source_kind: Some("user".into()),
+            content: vec![ContentBlock::Text(steer.text.clone())],
+            source: MessageSource::default(),
+        }))
+    } else if run.result.is_some() && !pending_stop {
+        // The owning turn can settle without proving that it consumed this input.
+        RuntimeEventKind::SteerUnresolved
+    } else {
         return Ok(vec![]);
     };
-    Ok(vec![Effect::Terminal(steer.key, fact)])
+    Ok(vec![Effect::Terminal(steer.key, evidence(outcome))])
 }
 
-fn check_steer_echo(steer: &mut Steering, item: &Value) -> Result<()> {
-    if item["type"] != "userMessage" || item["clientId"] != client_id(steer.key) {
-        return Ok(());
-    }
-    let id = item["id"].as_str().filter(|id| protocol::valid_id(id));
-    if id.is_none()
-        || steer.echo.as_deref().is_some_and(|seen| Some(seen) != id)
-        || !exact_text(item, std::iter::once(&steer.text))
-    {
-        return Err(uncertain("Conflicting Codex steering user-item evidence"));
-    }
-    if steer.echo.is_none() {
-        steer.echo = id.map(str::to_owned);
-    }
-    Ok(())
-}
-
-fn steer_outcome(steer: &Steering, echoed: bool, done: bool, stopped: bool) -> Option<Fact> {
-    if !steer.ack {
-        return None;
-    }
-    if echoed {
-        Some(evidence(RuntimeEventKind::SteerConsumed(history::record(
-            TimelineFact::UserMessage {
-                text: steer.text.clone(),
-                source_kind: Some("user".into()),
-                content: vec![ContentBlock::Text(steer.text.clone())],
-                source: MessageSource::default(),
-            },
-        ))))
-    } else if done && stopped {
-        Some(evidence(RuntimeEventKind::SteerUnresolved))
-    } else if done {
-        Some(Fact::Refused(Refusal::Uncertain(uncertain(
-            "Codex completed the turn without steering consumption evidence",
-        ))))
-    } else {
-        None
+impl Steering {
+    fn observe_echo(&mut self, item: &Value) {
+        if matches!(self.evidence, SteerEvidence::Conflicting)
+            || item["type"] != "userMessage"
+            || item["clientId"] != client_id(self.key)
+        {
+            return;
+        }
+        let id = item["id"]
+            .as_str()
+            .filter(|id| protocol::valid_id(id) && exact_text(item, std::iter::once(&self.text)));
+        self.evidence = match (&self.evidence, id) {
+            (SteerEvidence::AwaitingEcho, Some(id)) => SteerEvidence::Echoed(id.into()),
+            (SteerEvidence::Echoed(seen), Some(id)) if seen == id => return,
+            _ => SteerEvidence::Conflicting,
+        };
     }
 }
 

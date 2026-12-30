@@ -19,8 +19,9 @@ use e_runtime::{
     },
     shared_session::{
         cancellable_submission, Action, AttachTarget, BranchChoice, BranchContinuation,
-        BranchPoint, ChildTaskStatus, Control, HistoryEntry, HistoryFact, Route, ServerMessage,
-        Submission, SubmissionPhase, SubmissionProgress, Update, WorkspaceTrustReview,
+        BranchPoint, ChildTaskStatus, Control, HistoryEntry, HistoryFact, RecoveryState, Route,
+        ServerMessage, Submission, SubmissionPhase, SubmissionProgress, Update,
+        WorkspaceTrustReview,
     },
     AgentEvent, BackendId, Binding, PromptInput,
 };
@@ -752,16 +753,18 @@ fn project_child_tasks(state: &mut RuntimeState, tasks: impl IntoIterator<Item =
             state.session.start_session_watch(&task, now);
             continue;
         }
-        if task.returning() {
-            continue;
-        }
+        let returning = task.returning();
         let mut label = task.label;
         if let Some(branch) = task.worktree_branch {
             label.push_str(" ⑂ ");
             label.push_str(&branch);
         }
         state.session.start_app_task(task.task.clone(), label);
-        state.set_app_task_retrying(&task.task, task.retrying, now);
+        if returning {
+            state.session.queue_task_return(&task.task, now);
+        } else {
+            state.set_app_task_retrying(&task.task, task.retrying, now);
+        }
     }
 }
 
@@ -789,7 +792,9 @@ fn queue_projection(entries: &[Submission]) -> Vec<PendingPrompt> {
         .iter()
         .filter(|entry| entry.display.is_none())
         .map(|entry| {
-            let mut row = PendingPrompt::new(PromptInput::text(entry.text.clone()), entry.delivery);
+            let visible = e_runtime::reply_citations::visible_text(&entry.text);
+            let mut row =
+                PendingPrompt::new(PromptInput::text(visible.into_owned()), entry.delivery);
             row.shared = Some(SharedQueueRow {
                 transition: entry.agent_transition.then_some(entry.route.backend),
             });
@@ -863,6 +868,7 @@ struct Client {
     mcp_summaries: HashMap<BackendId, String>,
     question: Option<AgentEvent>,
     children: ChildDecisions,
+    recovery: RecoveryState,
     queued: Vec<Submission>,
     subscription: Option<SessionClient>,
 }
@@ -928,6 +934,7 @@ impl Client {
             mcp_summaries: HashMap::new(),
             question: None,
             children: ChildDecisions::default(),
+            recovery: RecoveryState::Ready,
             queued: Vec::new(),
             subscription: None,
         }
@@ -993,6 +1000,7 @@ impl Client {
         page: HistoryPage,
         events: Vec<AgentEvent>,
     ) -> anyhow::Result<()> {
+        self.recovery = RecoveryState::Ready;
         self.history(page.before, page.entries)?;
         for event in events {
             use e_runtime::agent::TimelineFact;
@@ -1425,6 +1433,11 @@ impl Client {
             AppTaskAction::Resume => {
                 return self.request(Some(Action::ResumeCallbacks), None).await;
             }
+            AppTaskAction::Discard(task) => {
+                return self
+                    .request(Some(Action::DiscardCallback { task }), None)
+                    .await;
+            }
             AppTaskAction::Dismiss(task) => {
                 return self.request(Some(Action::DismissTask { task }), None).await;
             }
@@ -1631,6 +1644,8 @@ impl Client {
                             state.catalogs = Default::default();
                         }
                         state.rebind_projection(binding);
+                        self.question = None;
+                        self.children.retire_parent(&mut state);
                     }
                     self.binding = binding;
                     state.pending_backend = binding.is_none().then_some(self.backend);
@@ -1641,24 +1656,12 @@ impl Client {
                             .then(|| route_intent(self.backend, self.route.clone()))
                     }));
                     state.starting_backend = false;
-                    if self.binding.is_none() {
-                        self.children = ChildDecisions::default();
-                        self.question = None;
-                        state.interaction.approval = None;
-                        if state.interaction.question.take().is_some() {
-                            state.interaction.input_page = None;
-                        }
-                    }
                 }
                 Update::Agent(event) => {
                     let actions = self.project(event);
                     return Ok(Some(AfterCommit::Actions(actions)));
                 }
                 Update::ChildDecisions(decisions) => {
-                    anyhow::ensure!(
-                        self.binding.is_some(),
-                        "Child decisions have no active parent binding"
-                    );
                     self.children
                         .replace(decisions, &mut self.state.lock().unwrap());
                 }
@@ -1675,18 +1678,19 @@ impl Client {
                     ..
                 } => {
                     let mut state = self.state.lock().unwrap();
-                    if finished_unix_ms.is_none() {
-                        state.session.remove_session_watch(&task);
+                    if finished_unix_ms.is_some() {
+                        state.session.queue_task_return(&task, Instant::now());
+                    } else {
+                        state
+                            .session
+                            .settle_app_task(&task, succeeded, Instant::now());
                     }
-                    state
-                        .session
-                        .settle_app_task(&task, succeeded, Instant::now());
                 }
                 Update::CallbackEntered(rows) => {
                     let mut state = self.state.lock().unwrap();
                     state.push_callback_batch(&rows);
                     for row in rows {
-                        state.session.remove_session_watch(&row.task);
+                        state.session.remove_app_task(&row.task);
                     }
                 }
                 Update::CallbackSilence { remove, add } => {
@@ -1695,7 +1699,7 @@ impl Client {
                 Update::CallbackDiscarded(tasks) => {
                     let mut state = self.state.lock().unwrap();
                     for id in tasks {
-                        state.session.remove_session_watch(&id);
+                        state.session.remove_app_task(&id);
                     }
                 }
                 Update::Submissions(entries) => self.install_submissions(entries),
@@ -1713,6 +1717,15 @@ impl Client {
                 Update::Notice(message) => self.notice(message),
                 Update::Failure(message) => {
                     self.state.lock().unwrap().starting_backend = false;
+                    let message = match message.as_str() {
+                        RecoveryState::DISCONNECTED => {
+                            e_tui::i18n::tr(self.config.language, "recovery.disconnected")
+                        }
+                        e_runtime::agent::dsh_notice::DISCONNECTED => {
+                            e_tui::i18n::tr(self.config.language, "recovery.dsh_disconnected")
+                        }
+                        _ => message,
+                    };
                     self.error(message);
                 }
             },
@@ -1846,6 +1859,27 @@ impl Client {
                         refresh_error: None,
                     },
                 );
+            }
+            AgentEvent::Session(e_runtime::agent::SessionEvent::Attached(attached)) => {
+                let mut state = self.state.lock().unwrap();
+                if state
+                    .session
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|id| id != &attached.id)
+                {
+                    self.question = None;
+                    self.children.retire_parent(&mut state);
+                }
+            }
+            AgentEvent::Session(e_runtime::agent::SessionEvent::ExtensionStatus { key, text })
+                if key == RecoveryState::KEY =>
+            {
+                let recovery = RecoveryState::from_status(text.as_deref());
+                if recovery != self.recovery && recovery != RecoveryState::Ready {
+                    self.cancel_unsent("Recovery requires a new send; nothing was sent");
+                }
+                self.recovery = recovery;
             }
             AgentEvent::Interaction(InteractionEvent::Question { .. }) => {
                 self.question = Some(event.clone())
@@ -2428,7 +2462,7 @@ impl Client {
         state
             .interaction
             .notice
-            .show(message.clone(), Instant::now());
+            .show_error(message.clone(), Instant::now());
         state.push_error_message(message);
     }
 }

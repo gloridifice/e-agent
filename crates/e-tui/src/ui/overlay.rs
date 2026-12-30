@@ -4,13 +4,20 @@ use crate::i18n::tr;
 pub(super) fn render_toast(
     frame: &mut Frame,
     area: ratatui::layout::Rect,
-    message: &str,
+    toast: &crate::notice::Toast,
     theme: &Theme,
 ) {
     if area.width < 4 || area.height < 3 {
         return;
     }
-    let content = format!("✓ {message}");
+    use crate::notice::Toast;
+    let (prefix, text, style) = match toast {
+        Toast::Info(text) => ("", text, theme.overlay.accent.style()),
+        Toast::Copied(text) => ("✓ ", text, theme.working_status.success.style()),
+        Toast::Error(text) => ("✗ ", text, theme.working_status.failure.style()),
+    };
+    let content =
+        crate::wrap::ellipsize_text(&format!("{prefix}{text}"), usize::from(area.width - 2));
     let width = (UnicodeWidthStr::width(content.as_str()) as u16)
         .saturating_add(4)
         .min(area.width);
@@ -24,7 +31,7 @@ pub(super) fn render_toast(
     let popup = ratatui::layout::Rect::new(x, y, width, 3);
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(
-        Paragraph::new(Line::styled(content, theme.working_status.success.style()))
+        Paragraph::new(Line::styled(content, style))
             .alignment(ratatui::layout::Alignment::Center)
             .block(
                 Block::bordered()

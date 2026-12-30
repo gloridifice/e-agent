@@ -217,6 +217,13 @@ impl Client {
                 } else { "sk-local-acp-probe".into() })
                 .env("DSH_TELEMETRY_DISABLED", "1")
                 .env("NO_PROXY", "127.0.0.1,localhost");
+            if config["live"] != true {
+                let base = config["baseUrl"].as_str().unwrap();
+                assert!(base.starts_with("http://127.0.0.1:"));
+                cmd.env("NODE_USE_ENV_PROXY", "1")
+                    .env("HTTP_PROXY", base)
+                    .env("HTTPS_PROXY", base);
+            }
             if config["parity"] == true {
                 cmd.env("APPDATA", cwd.join("appdata"))
                     .env("LOCALAPPDATA", cwd.join("localappdata"))
@@ -586,7 +593,10 @@ async fn model_selection() {
             .await;
         assert_eq!(client.reply(id).await, None);
         if text == "route-failed" {
-            client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Failure(message), .. } if message.contains("confirm the requested model and reasoning effort"))).await;
+            client.receive_until(|msg| matches!(msg, ServerMessage::Update { update: Update::Submissions(entries), .. }
+                if entries.iter().any(|entry| entry.text == text
+                    && entry.phase == e_runtime::prompt_queue::SubmissionPhase::Uncertain
+                    && entry.display.as_ref().and_then(|d| d.failure.as_deref()).is_some_and(|msg| msg.contains("did not confirm the requested route"))))).await;
         } else {
             client.answer(text).await;
             client.finish("end_turn").await;
@@ -1712,8 +1722,8 @@ async fn native(flag: &str) {
         ),
     )
     .await
-    .expect("managed result was not retired on cancellation");
-    println!("Installed DSH ACP: natural settlement, one-time approval, managed round-trip and cancellation without delivering across bindings verified");
+    .expect("managed result did not follow the next user send after cancellation");
+    println!("Installed DSH ACP: natural settlement, approval, managed round-trip and recovery of an unsent result verified");
     stop_server(&mut server).await;
     drop(fixture.stdin.take());
     assert!(fixture.wait().await.unwrap().success());
@@ -1785,12 +1795,31 @@ async fn retire_with_pending_result(
     .await
     .unwrap();
     assert_eq!(tasks.len(), 2, "{tasks:?}");
+    let pending = tasks
+        .iter()
+        .find(|task| {
+            task.child_state == TaskChildState::Completed
+                && task.delivery_state == TaskDeliveryState::Pending
+        })
+        .expect("unsent completion");
+    let send = client.submit("probe-return-once").await;
+    assert_eq!(client.reply(send).await, None);
+    client
+        .answer(&format!("managed-recovered-{}", pending.id.as_str()))
+        .await;
+    client.finish("end_turn").await;
+    let after = Store::read_task_list(
+        state_root.join("state"),
+        ConversationId::parse(&client.conversation).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after.len(), 2);
     assert!(
-        tasks
+        after
             .iter()
-            .any(|task| task.child_state == TaskChildState::Completed
-                && task.delivery_state == TaskDeliveryState::Unreconciled),
-        "{tasks:?}"
+            .all(|t| t.delivery_state == TaskDeliveryState::Consumed),
+        "{after:?}"
     );
 }
 
@@ -2050,7 +2079,7 @@ fn peer() {
                 if routed {
                     let text = input.lines().next().unwrap();
                     let expected = match text {
-                        "route-first" => ("family/selected", "high"),
+                        "route-first" | "route-refused" => ("family/selected", "high"),
                         "route-second" => ("family/selected", "low"),
                         "route-effort-default" => ("family/selected", ""),
                         "route-default" => ("default", ""),
@@ -2059,7 +2088,12 @@ fn peer() {
                     assert_eq!((model, effort), expected);
                     writeln!(trace, "{text}").unwrap();
                     message(text);
-                    reply(id, json!({"stopReason":"end_turn"}));
+                    let reason = if text == "route-refused" {
+                        "refusal"
+                    } else {
+                        "end_turn"
+                    };
+                    reply(id, json!({"stopReason":reason}));
                     continue;
                 }
                 let input = if input.starts_with("cancel-early\n") {

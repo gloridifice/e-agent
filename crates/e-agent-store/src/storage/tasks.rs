@@ -51,6 +51,9 @@ macro_rules! state {
     };
 }
 
+mod returns;
+pub use returns::*;
+
 state!(TaskChildState {
     Queued,
     Running,
@@ -89,6 +92,7 @@ pub struct AppTask {
 }
 
 pub struct TaskAdmission {
+    pub callback: CallbackPolicy,
     pub id: TaskId,
     pub parent_binding: BindingId,
     pub parent_epoch: i64,
@@ -214,9 +218,11 @@ impl Conversation {
                         THEN 'Uncertain' ELSE child_state END,
                      error_reason = CASE WHEN child_state IN ('Queued', 'Running', 'Cancelling')
                         THEN CASE WHEN target_agent = 'session_watch' THEN 'Session watch expired' ELSE 'Application reopened before confirming child settlement' END ELSE error_reason END,
-                     dismissed_unix_ms = CASE WHEN target_agent = 'session_watch' THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) ELSE dismissed_unix_ms END,
+                     dismissed_unix_ms = CASE WHEN target_agent = 'session_watch' OR EXISTS(SELECT 1 FROM app_returns WHERE task=app_tasks.id AND suppressed=1) THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) ELSE dismissed_unix_ms END,
                      delivery_state = 'Unreconciled', updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND delivery_state IN ('Pending', 'Delivered')", [id])?)
+                 WHERE conversation = ? AND delivery_state IN ('Pending', 'Delivered')
+                 AND NOT (delivery_state='Pending' AND child_state IN ('Completed','Failed','Cancelled') AND EXISTS
+                     (SELECT 1 FROM app_returns WHERE task=app_tasks.id AND ready IS NOT NULL AND portable=1 AND suppressed=0))", [id])?)
         }).await
     }
 
@@ -229,32 +235,6 @@ impl Conversation {
     pub async fn task(&self, task: TaskId) -> Result<Option<AppTask>> {
         self.request(move |db, id| db.task(id, &task, &format!("{COLUMNS}, workspace, {CHILD}")))
             .await
-    }
-
-    pub async fn pending_task_result(
-        &self,
-        binding: BindingId,
-        epoch: i64,
-    ) -> Result<Option<AppTask>> {
-        Ok(self.pending_task_results(binding, epoch, 1).await?.pop())
-    }
-
-    pub async fn pending_task_results(
-        &self,
-        binding: BindingId,
-        epoch: i64,
-        limit: u32,
-    ) -> Result<Vec<AppTask>> {
-        self.request(move |db, id| {
-            let mut query = db.sql.prepare(
-                &format!("SELECT {COLUMNS}, workspace, {CHILD} FROM app_tasks WHERE conversation = ? AND parent_binding = ?
-                    AND parent_epoch = ? AND child_state IN ('Completed', 'Failed', 'Cancelled')
-                    AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
-                    AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ?1 AND deleted = 0)
-                    ORDER BY updated_unix_ms, id LIMIT ?"))?;
-            let rows = query.query_map(params![id, binding, epoch, limit], task_row)?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        }).await
     }
 
     pub async fn task_history(&self, task: TaskId) -> Result<Option<LocalRecordPage>> {
@@ -324,7 +304,7 @@ impl Conversation {
     pub async fn close_watch(&self, task: TaskId, cancelled: bool) -> Result<()> {
         self.request(move |db, id| {
             changed(db.sql.execute(
-                "UPDATE app_tasks SET child_state = ?, delivery_state = 'Unreconciled',
+                "UPDATE app_tasks SET child_state = CASE WHEN child_state='Running' THEN ? ELSE child_state END, delivery_state = 'Unreconciled',
                  updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER), dismissed_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
                  WHERE conversation = ? AND id = ? AND target_agent = 'session_watch' AND delivery_state = 'Pending'",
                 params![if cancelled { TaskChildState::Cancelled } else { TaskChildState::Uncertain }, id, task])?)
@@ -389,6 +369,7 @@ impl Conversation {
                 params![entry.id, id, entry.parent_binding, entry.parent_epoch, entry.parent_run,
                     entry.target_agent, entry.prompt_summary, workspace],
             )?;
+            entry.callback.reserve(&tx, id, &entry.id)?;
             if let Some((child_id,child_binding)) = child {
             tx.execute(
                 "INSERT INTO conversations (id, workspace, title, delegated_task) VALUES (?, ?, ?, ?)",
@@ -430,70 +411,19 @@ impl Conversation {
             return Err(Error::Invalid("invalid task outcome or transition"));
         }
         self.request(move |db, id| {
-            changed(db.sql.execute(
-                "UPDATE app_tasks SET child_state = ?, result_summary = ?, error_reason = ?,
-                    delivery_state = CASE WHEN ? = 'Uncertain' THEN 'Unreconciled' ELSE delivery_state END,
-                    updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND id = ? AND child_state = ?",
-                params![next, result, reason, next, id, task, expected])?)
-        }).await
-    }
-
-    /// The owner must correlate both delivery and consumption to the live parent.
-    /// Neither a child outcome nor a status read counts as acknowledgment.
-    pub async fn transition_task_delivery(
-        &self,
-        task: TaskId,
-        expected: TaskDeliveryState,
-        next: TaskDeliveryState,
-    ) -> Result<()> {
-        self.transition_task_deliveries(vec![task], expected, next)
-            .await
-    }
-
-    pub async fn transition_task_deliveries(
-        &self,
-        tasks: Vec<TaskId>,
-        expected: TaskDeliveryState,
-        next: TaskDeliveryState,
-    ) -> Result<()> {
-        use TaskDeliveryState::*;
-        if tasks.is_empty()
-            || !matches!(
-                (expected, next),
-                (Pending, Delivered | Unreconciled) | (Delivered, Consumed | Unreconciled)
-            )
-        {
-            return Err(Error::Invalid("invalid task delivery transition"));
-        }
-        self.update_delivery_batch(tasks, expected, next).await
-    }
-
-    /// Only for an owned steering attempt with positive evidence of non-delivery.
-    pub async fn release_unwritten_callbacks(&self, tasks: Vec<TaskId>) -> Result<()> {
-        self.update_delivery_batch(
-            tasks,
-            TaskDeliveryState::Delivered,
-            TaskDeliveryState::Pending,
-        )
-        .await
-    }
-
-    async fn update_delivery_batch(
-        &self,
-        tasks: Vec<TaskId>,
-        expected: TaskDeliveryState,
-        next: TaskDeliveryState,
-    ) -> Result<()> {
-        self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for task in tasks {
-                changed(tx.execute(
-                    "UPDATE app_tasks SET delivery_state = ?, updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                     WHERE conversation = ? AND id = ? AND delivery_state = ? AND dismissed_unix_ms IS NULL
-                       AND child_state IN ('Completed', 'Failed', 'Cancelled')
-                       AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ? AND deleted = 0)",
-                    params![next, id, task, expected, id])?)?;
+            let suppressed = matches!(next,Completed|Failed|Cancelled|Uncertain) && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_returns WHERE task=? AND suppressed=1)", [&task],|r|r.get::<_,bool>(0))?;
+            changed(tx.execute(
+                "UPDATE app_tasks SET child_state = ?1, result_summary = ?2, error_reason = ?3,
+                    delivery_state = CASE WHEN ?1 = 'Uncertain' OR ?4 THEN 'Unreconciled' ELSE delivery_state END,
+                    dismissed_unix_ms = CASE WHEN ?4 THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+                    updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 WHERE conversation = ?5 AND id = ?6 AND child_state = ?7",
+                params![next, result, reason, suppressed, id, task, expected])?)?;
+            if matches!(next, Completed|Failed|Cancelled) && !suppressed {
+                tx.execute("UPDATE app_returns SET ready=(SELECT coalesce(max(ready),0)+1 FROM app_returns),
+                    finished_ms=(SELECT updated_unix_ms FROM app_tasks WHERE id=?1) WHERE task=?1 AND ready IS NULL", [&task])?;
             }
             tx.commit()?;
             Ok(())
@@ -514,22 +444,16 @@ impl Conversation {
         .await
     }
 
-    pub async fn discard_pending_callback(
-        &self,
-        task: TaskId,
-        binding: BindingId,
-        epoch: i64,
-    ) -> Result<bool> {
+    pub async fn discard_pending_callback(&self, task: TaskId) -> Result<bool> {
         self.request(move |db, id| {
             let count = db.sql.execute(
                 "UPDATE app_tasks SET delivery_state = 'Unreconciled',
                     dismissed_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER),
                     updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND id = ? AND parent_binding = ? AND parent_epoch = ?
-                   AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
+                 WHERE conversation = ? AND id = ? AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
                    AND child_state IN ('Completed', 'Failed', 'Cancelled')
-                   AND parent_binding = (SELECT active_binding FROM conversations WHERE id = ?1 AND deleted = 0)",
-                params![id, task, binding, epoch],
+                   AND EXISTS(SELECT 1 FROM app_returns WHERE task=app_tasks.id AND ready IS NOT NULL AND attempt IS NULL)",
+                params![id, task],
             )?;
             Ok(count == 1)
         }).await

@@ -1178,6 +1178,46 @@ fn losing_a_reply_never_replays_buffered_sends_or_overwrites_a_newer_draft(
 }
 
 #[gpui::test]
+fn fresh_send_hold_does_not_promote_a_buffered_message(cx: &mut TestAppContext) {
+    let app = open_desktop(cx);
+    let k = app.k;
+    let editor = cx.update(|cx| app.view.read(cx).chats[&k].input_editor().unwrap().clone());
+    for text in ["pending", "buffered", "new draft"] {
+        cx.update_window(app.handle, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value(text, w, cx);
+                e.focus(w, cx);
+            })
+        })
+        .unwrap();
+        if text != "new draft" {
+            press(app.handle, cx, "enter", false);
+        }
+    }
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "pending"));
+    app.tx
+        .try_send(Event::Recovery(
+            k,
+            e_runtime::shared_session::RecoveryState::FreshSend,
+            None,
+        ))
+        .unwrap();
+    app.tx.try_send(Event::Accepted(k, Some(7))).unwrap();
+    cx.run_until_parked();
+    assert!(
+        app.rx.is_empty(),
+        "a buffered send cannot resume failed work"
+    );
+    cx.update(|cx| assert_eq!(editor.read(cx).value(), "new draft"));
+    press(app.handle, cx, "enter", false);
+    assert!(matches!(app.rx.try_recv(), Ok(Command::Send(_, body, ..)) if body == "new draft"));
+    press(app.handle, cx, "up", false);
+    press(app.handle, cx, "up", false);
+    cx.update(|cx| assert_eq!(editor.read(cx).value(), "buffered"));
+    assert!(app.rx.is_empty());
+}
+
+#[gpui::test]
 fn failed_open_can_be_hidden_and_reopened_with_its_unsent_draft(cx: &mut TestAppContext) {
     let app = open_desktop(cx);
     cx.update_window(app.handle, |_, w, cx| {

@@ -13,9 +13,14 @@ const INVALID_REQUEST: &str = "incomplete, unsafe or unsupported Codex action or
 
 #[derive(Default)]
 pub(super) struct Reviews {
-    seen: HashSet<Id>,
+    // Issued decisions cannot be replayed even after the turn or the review closes.
+    issued: HashSet<Id>,
+    // Only calls without an issued decision can age out of this duplicate filter.
+    recent_refusals: VecDeque<Id>,
+    reported: HashSet<&'static str>,
     serial: u64,
     pending: VecDeque<Review>,
+    items: HashMap<String, ItemState>,
     negatives: HashMap<u64, Negative>,
     patches: HashMap<String, Vec<ApprovalField>>,
     mcp: interaction::mcp::Calls,
@@ -71,19 +76,6 @@ impl Reviews {
         })
     }
 
-    fn reserve_call(&mut self, id: &Id) -> Result<u64> {
-        if matches!(id, Id::Text(s) if !protocol::valid_id(s))
-            || self.seen.len() >= MAX_CALLS
-            || !self.seen.insert(id.clone())
-        {
-            return Err(fault(
-                "Invalid, repeated or excessive Codex reverse request identity",
-            ));
-        }
-        self.serial += 1; // bounded by MAX_CALLS; tokens are never reused
-        Ok(self.serial)
-    }
-
     fn claim(
         &mut self,
         session: &Session,
@@ -96,15 +88,27 @@ impl Reviews {
         }
         let full = session.level() == Some(PermissionLevel::Full);
         if method == interaction::mcp::METHOD {
+            // Untracked calls can make even a retained MCP identity ambiguous.
+            if self.items.len() >= MAX_CALLS {
+                return Err(INVALID_REQUEST);
+            }
             return self.mcp.claim(params, key, full, session.local_environment);
         }
-        let item = self.claim_item(method, params).ok_or(INVALID_REQUEST)?;
+        let item = params["itemId"]
+            .as_str()
+            .filter(|s| protocol::valid_id(s))
+            .ok_or(INVALID_REQUEST)?;
+        match self.items.get(item) {
+            Some(ItemState::Completed) => return Err("the Codex item has ended"),
+            None if self.items.len() >= MAX_CALLS => return Err(INVALID_REQUEST),
+            _ => {}
+        }
         let (kind, event) = interaction::present(
             method,
             params,
             &session.thread,
             &key,
-            self.patches.get(&item).map(Vec::as_slice),
+            self.patches.get(item).map(Vec::as_slice),
             session.local_environment,
         )
         .or_else(|| {
@@ -114,28 +118,34 @@ impl Reviews {
             interaction::one_time_callback(method, params, key, session.local_environment)
         })
         .ok_or(INVALID_REQUEST)?;
-        Ok((item, kind, event))
-    }
 
-    fn claim_item(&mut self, method: &str, params: &Value) -> Option<String> {
-        let item = params["itemId"]
-            .as_str()
-            .filter(|s| protocol::valid_id(s))?;
         if method == "item/commandExecution/requestApproval" && !params["approvalId"].is_null() {
             // Subcommands and stdin can share an item but not an approval ID.
             let id = params["approvalId"]
                 .as_str()
-                .filter(|s| protocol::valid_id(s))?;
+                .filter(|s| protocol::valid_id(s))
+                .ok_or(INVALID_REQUEST)?;
             if !self.approval_ids.insert(id.into()) {
-                return None;
+                return Err(INVALID_REQUEST);
             }
         }
-        Some(item.into())
+        self.items.entry(item.into()).or_insert(ItemState::Observed);
+        Ok((item.into(), kind, event))
     }
 
-    fn decline(&mut self, token: u64, id: &Id, method: &str, params: &Value) -> Result<Effect> {
+    fn decline(
+        &mut self,
+        token: u64,
+        id: &Id,
+        method: &str,
+        params: &Value,
+    ) -> Result<Option<Effect>> {
+        if self.recent_refusals.len() == MAX_REVIEWS {
+            self.recent_refusals.pop_front();
+        }
+        self.recent_refusals.push_back(id.clone());
         if self.negatives.len() >= e_runtime::CONTROL_CAPACITY {
-            return Err(uncertain("Codex reverse refusal queue is full"));
+            return Ok(None);
         }
         let bytes = refusal_bytes(id, method)?;
         let thread = params["threadId"]
@@ -150,10 +160,14 @@ impl Reviews {
                 bytes,
             },
         );
-        Ok(Effect::RefuseReverse {
+        Ok(Some(Effect::RefuseReverse {
             token,
             deadline: Instant::now() + RPC_TIMEOUT,
-        })
+        }))
+    }
+
+    pub(super) fn discard_refusal(&mut self, token: u64) -> bool {
+        self.negatives.remove(&token).is_some()
     }
 
     pub(super) fn take_refusal(&mut self, token: u64) -> Result<Option<Vec<u8>>> {
@@ -188,17 +202,16 @@ impl Reviews {
     pub(super) fn resolved(
         &mut self,
         session: &Session,
-        msg: &Value,
+        resolved: &Resolved,
         stopping: bool,
-    ) -> Result<sdk::Effects> {
-        let resolved: Resolved = decode_value(msg.clone())?;
+    ) -> sdk::Effects {
         self.negatives.retain(|_, n| {
             n.id != resolved.request_id || n.thread.as_ref() != Some(&resolved.thread_id)
         });
-        if resolved.thread_id != &*session.thread {
-            return Ok(vec![]);
+        if resolved.thread_id != *session.thread {
+            return vec![];
         }
-        Ok(self.withdraw("resolved", !stopping, |r| r.wire_id == resolved.request_id))
+        self.withdraw("resolved", !stopping, |r| r.wire_id == resolved.request_id)
     }
 
     pub(super) fn item(
@@ -209,6 +222,25 @@ impl Reviews {
         completed: bool,
         stopping: bool,
     ) -> sdk::Effects {
+        // Only tools and callbacks reserve identities. A terminal notice for a
+        // known identity still retires it even if its reported type changed.
+        let known = self.items.contains_key(id);
+        if !(item["type"].as_str().is_some_and(protocol::tool_item) || completed && known) {
+            return vec![];
+        }
+        if known || self.items.len() < MAX_CALLS {
+            let state = self.items.entry(id.into()).or_insert(ItemState::Observed);
+            if *state == ItemState::Completed || !completed && *state == ItemState::Started {
+                return vec![];
+            }
+            *state = if completed {
+                ItemState::Completed
+            } else {
+                ItemState::Started
+            };
+        } else if !completed {
+            return vec![];
+        }
         if completed {
             self.mcp.end(id);
             self.patches.remove(id);
@@ -231,9 +263,11 @@ impl Reviews {
     }
 
     pub(super) fn turn_ended(&mut self, owner: Attempt, stopped: bool) -> sdk::Effects {
+        self.items.clear();
         self.patches.clear();
         self.mcp = Default::default();
         self.approval_ids.clear();
+        self.reported.clear();
         self.withdraw(
             if stopped { "interrupted" } else { "turn ended" },
             false,
@@ -332,7 +366,18 @@ pub(super) fn receive(
     else {
         unreachable!()
     };
-    let token = runs.reviews.reserve_call(id)?;
+    let reviews = &mut runs.reviews;
+    if reviews.issued.contains(id)
+        || reviews.recent_refusals.contains(id)
+        || reviews.negatives.values().any(|n| &n.id == id)
+    {
+        return Ok(vec![]);
+    }
+    let token = reviews
+        .serial
+        .checked_add(1)
+        .ok_or_else(|| fault("Codex request IDs exhausted"))?;
+    reviews.serial = token;
     let active = runs.reverse_owner(session, view, params);
     let mut refusal = INVALID_REQUEST;
     if let Some((owner, native_auto)) = active.filter(|_| {
@@ -340,6 +385,7 @@ pub(super) fn receive(
             && session.sandbox.is_none()
             && (method == "item/tool/requestUserInput" || session.command_approvals)
             && runs.reviews.pending.len() < MAX_REVIEWS
+            && runs.reviews.issued.len() < MAX_CALLS
             && value_size(params) <= MAX_REVIEW_PAYLOAD
     }) {
         let request = format!("codex-{token}");
@@ -349,7 +395,6 @@ pub(super) fn receive(
         };
         match runs.reviews.claim(session, method, params, key) {
             Err(reason) => refusal = reason,
-            Ok((item, _, _)) if runs.completed_item(&item) => refusal = "the Codex item has ended",
             Ok((item, kind, mut event)) => {
                 let mut full_only = false;
                 if let InteractionEvent::Approval {
@@ -380,6 +425,7 @@ pub(super) fn receive(
                 if visible {
                     effects.push(Effect::Project(owner, super::interaction(event.clone())));
                 }
+                runs.reviews.issued.insert(id.clone());
                 runs.reviews.pending.push_back(Review {
                     token,
                     wire_id: id.clone(),
@@ -396,7 +442,24 @@ pub(super) fn receive(
             }
         }
     }
-    let mut effects = vec![runs.reviews.decline(token, id, method, params)?];
+    let mut effects = vec![];
+    let Some(negative) = runs.reviews.decline(token, id, method, params)? else {
+        // Even requests without a turn ID can fill the binding's refusal queue.
+        const BLOCKED: &str = "Some Codex requests could not be answered. No approval was granted.";
+        if let Some(key) = view.active(Slot::Prompt).find(|key| view.committed(*key)) {
+            if runs.reviews.reported.insert(BLOCKED) {
+                effects.push(Effect::Project(
+                    key,
+                    super::interaction(InteractionEvent::Error {
+                        code: e_agent_adapter::permission::REVIEW_DECLINED.into(),
+                        message: BLOCKED.into(),
+                    }),
+                ));
+            }
+        }
+        return Ok(effects);
+    };
+    effects.push(negative);
     if let Some((key, _)) = active {
         let reason = if view.stopping() {
             "the Codex turn is being interrupted"
@@ -404,15 +467,19 @@ pub(super) fn receive(
             "this Codex binding does not permit escalation"
         } else if runs.reviews.pending.len() >= MAX_REVIEWS {
             "the Codex review queue is full"
+        } else if runs.reviews.issued.len() >= MAX_CALLS {
+            "the Codex decision identity budget is full"
         } else if value_size(params) > MAX_REVIEW_PAYLOAD {
             "the Codex reverse request exceeds the protocol budget"
         } else {
             refusal
         };
-        effects.push(Effect::Project(
-            key,
-            super::interaction(e_agent_adapter::permission::review_declined(reason)),
-        ));
+        if runs.reviews.reported.insert(reason) {
+            effects.push(Effect::Project(
+                key,
+                super::interaction(e_agent_adapter::permission::review_declined(reason)),
+            ));
+        }
     }
     Ok(effects)
 }
@@ -422,12 +489,8 @@ fn reply_bytes(id: &Id, response: Value) -> Result<Vec<u8>> {
 }
 
 fn refusal_bytes(id: &Id, method: &str) -> Result<Vec<u8>> {
-    match interaction::refusal_result(method) {
-        Some(result) => reply_bytes(id, result),
-        None => super::super::super::wire::encode(
-            &json!({"id":id,"error":{"code":-32601,"message":"Unsupported Codex server request"}}),
-        ),
-    }
+    use super::super::super::wire;
+    wire::encode(&wire::refusal(id, method))
 }
 
 pub(super) fn decide(

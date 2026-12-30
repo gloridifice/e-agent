@@ -1,6 +1,11 @@
 use std::{fmt, path::PathBuf};
 
 #[cfg(feature = "local")]
+mod observation;
+#[cfg(feature = "local")]
+pub use observation::*;
+
+#[cfg(feature = "local")]
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -364,6 +369,8 @@ pub enum RuntimeEventKind {
     },
     /// Native work settled without establishing whether the steer was consumed.
     SteerUnresolved,
+    /// Active-turn receipt budget exhausted; no replay or implied consumption.
+    SteerSkipped,
     /// The backend confirmed consumption of this operation in the enclosing run.
     SteerConsumed(crate::agent::TimelineRecord),
     CallbackInput {
@@ -406,7 +413,7 @@ pub struct RuntimeHandle {
     diagnostics: crate::operation::DispatchDiagnostics,
     commands: crate::CommandSender,
     idle: watch::Receiver<bool>,
-    events: mpsc::Receiver<RuntimeEvent>,
+    events: std::sync::Arc<observation::Journal>,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<Result<(), RuntimeError>>>,
     exit: Result<(), RuntimeError>,
@@ -428,14 +435,6 @@ impl RuntimeHandle {
 
     pub fn command_sender(&self) -> crate::CommandSender {
         self.commands.clone()
-    }
-
-    pub async fn recv(&mut self) -> Option<RuntimeEvent> {
-        self.events.recv().await
-    }
-
-    pub fn try_recv(&mut self) -> Result<RuntimeEvent, mpsc::error::TryRecvError> {
-        self.events.try_recv()
     }
 
     pub fn request_shutdown(&self) {
@@ -475,7 +474,7 @@ pub struct RuntimeEventSender {
     binding: Binding,
     diagnostics: crate::operation::DispatchDiagnostics,
     idle: watch::Sender<bool>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: std::sync::Arc<observation::Journal>,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -491,18 +490,12 @@ impl RuntimeEventSender {
     }
 
     pub async fn publish_batch(&self, batch: crate::operation::Batch) -> Result<(), RuntimeError> {
-        self.events
-            .send(RuntimeEvent {
-                binding: self.binding,
-                operation: None,
-                kind: RuntimeEventKind::Operations(batch),
-            })
-            .await
-            .map_err(|_| RuntimeError::new(RuntimeErrorKind::Uncertain, "Worker event sink lost"))
+        self.send(None, RuntimeEventKind::Operations(batch)).await
     }
 
     pub async fn closed(&self) {
-        self.events.closed().await
+        let mut shutdown = self.shutdown.clone();
+        let _ = shutdown.wait_for(|stop| *stop).await;
     }
 
     pub fn binding(&self) -> Binding {
@@ -518,7 +511,7 @@ impl RuntimeEventSender {
         tokio::select! {
             biased;
             _ = stop.wait_for(|stop| *stop) => Err(RuntimeError::new(RuntimeErrorKind::Cancelled, "Runtime is shutting down")),
-            result = self.events.send(RuntimeEvent { binding: self.binding, operation, kind }) => result.map_err(|_| RuntimeError::new(RuntimeErrorKind::Cancelled, "Runtime event receiver closed")),
+            result = self.events.send(RuntimeEvent { binding: self.binding, operation, kind }) => result,
         }
     }
 }
@@ -545,12 +538,8 @@ where
     F: FnOnce(RuntimeEventSender, watch::Receiver<bool>) -> Fut,
     Fut: std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
 {
-    // Keep terminal failure ordered behind accepted facts without waiting for the consumer.
-    let (event_tx, events) = mpsc::channel(EVENT_CAPACITY + 1);
-    let terminal = event_tx
-        .clone()
-        .try_reserve_owned()
-        .expect("fresh event channel");
+    let events = observation::Journal::new(binding);
+    let terminal = events.clone();
     let (stop, shutdown) = watch::channel(false);
     let (idle_tx, idle) = watch::channel(false);
     let diagnostics = crate::operation::DispatchDiagnostics::default();
@@ -558,7 +547,7 @@ where
         binding,
         diagnostics: diagnostics.clone(),
         idle: idle_tx,
-        events: event_tx,
+        events: events.clone(),
         shutdown: shutdown.clone(),
     };
     let future = run(event_sender, shutdown);
@@ -569,13 +558,7 @@ where
                 "Runtime supervisor failed",
             ))
         });
-        if let Err(error) = &result {
-            terminal.send(RuntimeEvent {
-                binding,
-                operation: None,
-                kind: RuntimeEventKind::Error(error.clone()),
-            });
-        }
+        terminal.finish(binding, &result);
         result
     });
     RuntimeHandle {

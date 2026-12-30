@@ -214,9 +214,11 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
                 &mut tracked,
             )? {
                 Ok(event) => event,
-                Err(mut pending) => super::super::super::tool_preview::receive(&mut pending)
-                    .await
-                    .expect("captured tools"),
+                Err(pending) => {
+                    let (event, missing) = pending.await;
+                    assert!(!missing, "expected captured tools");
+                    event
+                }
             };
             actor.native(event).await?;
             let stored_tools = crate::storage::Inspection::new(Some(actor.store.root.clone()))

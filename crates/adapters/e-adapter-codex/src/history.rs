@@ -6,8 +6,8 @@ use e_runtime::{
 use serde_json::{json, Value};
 
 use super::{
-    protocol::{self, Page, Turn, TurnStatus},
-    wire::{decode_value, fault, Exchange, Wire},
+    protocol::{self, fault, Page, Turn, TurnStatus},
+    wire::{decode_value, Exchange, Wire},
 };
 
 const MAX_HISTORY_BYTES: usize = 512 * 1024;

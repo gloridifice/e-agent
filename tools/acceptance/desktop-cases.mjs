@@ -279,6 +279,7 @@ export async function exercise(ctx) {
     await capture('Worker lost - review withdrawn');
   } else if (kind === 'pause' || kind === 'late') {
     const pause = kind === 'pause';
+    if (!pause) ctx.hold = Promise.withResolvers();
     ctx.required.push(...(pause ? ['command', 'e_command_status'] : ['e_capabilities', 'child', 'e_task_status']));
     await send(
       pause
@@ -300,18 +301,22 @@ export async function exercise(ctx) {
     await send('Reply only QA_NEXT. No tools.');
     const target = pause ? a : b;
     await until((s) => s.chat.answers.includes('QA_NEXT') && matches(s.chat.route, target));
+    if (!pause) {
+      check(!ctx.callbacks && ledger().tasks[0]?.state === 'Running', 'handoff did not preserve live child');
+      await capture('Destination admitted - child still running');
+      ctx.hold.resolve();
+    }
     step('check callback ownership');
     await until(() => {
       row.tasks = ledger().tasks;
-      return (
-        row.tasks[0]?.state === 'Completed' && row.tasks[0].delivery === (pause ? 'Consumed' : 'Unreconciled')
-      );
+      return row.tasks[0]?.state === 'Completed' && row.tasks[0].delivery === 'Consumed';
     }, 12000);
-    const c = await answer(target, pause ? 'QA_RESUMED' : 'QA_NEXT', 2);
+    const c = await answer(target, pause ? 'QA_RESUMED' : 'QA_RECEIVED', pause ? 2 : 3);
     check(
       c.id === id &&
         !c.paused &&
-        (ctx.callbacks ?? 0) === Number(pause) &&
+        ctx.callbacks === 1 &&
+        (pause || (c.answers.length === 3 && c.answers[1] === 'QA_NEXT' && c.answers[2] === 'QA_STARTED')) &&
         (pause ? row.tasks[0].logMarker : row.tasks[0].childMarker),
       'unexpected wake-up or missing result',
     );

@@ -319,6 +319,7 @@ async fn run(
         stdin,
         mut stdout,
         next_id,
+        exit,
         cleanup,
     } = io.into_live();
     let identity: Arc<str> = session.id.clone().into();
@@ -332,11 +333,13 @@ async fn run(
         reviews: Default::default(),
     };
     sdk::Driver::new(BACKEND, ep, features, state)
+        .with_exit(exit)
         .run(
             stdin,
             move |tx| async move {
-                while let Some(frame) = stdout.recv().await {
+                while let Some(frame) = stdout.recv_for(&identity).await {
                     let item = match frame? {
+                        Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id, result } => {
                             Incoming::Response(Rpc(identity.clone(), id), Message::Reply(result))
                         }
@@ -492,7 +495,6 @@ fn prompt(
                 session.next_turn = turn;
                 session.settled.clear();
                 session.evidence.clear();
-                session.permission_ids.clear();
                 s.reviews.new_prompt();
                 session.prompt = Some(Prompt {
                     id,
@@ -924,10 +926,10 @@ fn notice(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sdk::Res
             }
             let before = session.uncertain;
             let key = fg.as_ref().map(|p| p.key);
-            if let Some(fg) = fg {
-                admit(session, fg, &mut effects);
-            }
             if let Some(projected) = session.project_tool(key.is_some(), update)? {
+                if let Some(fg) = fg {
+                    admit(session, fg, &mut effects);
+                }
                 if let Some((key, id)) = key.zip(projected.withdraw) {
                     effects.extend(reviews::withdraw(
                         session,
@@ -967,15 +969,10 @@ fn notice(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sdk::Res
         }
         "agent_message_chunk" | "agent_thought_chunk" | "plan" => {
             let Some(fg) = fg else {
-                if !session.uncertain {
-                    session.uncertain = true;
-                    effects.extend([binding(uncertainty_event()), status(session, None)]);
-                }
                 return Ok(effects);
             };
             if kind == "plan" {
-                admit(session, fg, &mut effects);
-                let todos = update["entries"]
+                let todos: Vec<_> = update["entries"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -987,8 +984,17 @@ fn notice(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sdk::Res
                         ))
                     })
                     .collect();
+                if todos.is_empty()
+                    && update["entries"]
+                        .as_array()
+                        .is_none_or(|entries| !entries.is_empty())
+                {
+                    return Ok(effects);
+                }
+                admit(session, fg, &mut effects);
                 effects.push(timeline(fg.key, TimelineFact::TodoWrite { todos }));
-            } else if let Some(text) = acp::text(&update["content"]) {
+            } else if let Some(text) = acp::text(&update["content"]).filter(|text| !text.is_empty())
+            {
                 admit(session, fg, &mut effects);
                 project_text(
                     session.prompt.as_mut().expect("owned prompt"),

@@ -131,6 +131,8 @@ pub mod dsh_notice {
     pub const STARTUP: &str =
         "DSH could not start with --profile acp. If this profile is missing, update DSH.";
     pub const AUTH: &str = "DSH requires authentication. Check your native DSH credentials.";
+    pub const DISCONNECTED: &str =
+        "DSH disconnected before confirming the outcome. The prompt will not be retried.";
     pub const TIMEOUT: &str = "DSH ACP startup timed out. Check the CLI and network connection.";
 }
 

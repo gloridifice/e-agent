@@ -114,7 +114,7 @@ impl d::Protocol for Cursor {
                     .turn
                     .prompt
                     .as_ref()
-                    .is_some_and(|(_, p)| !p.clock.stopping() && p.diagnostic.is_none());
+                    .is_some_and(|(_, p)| !p.stopping && p.diagnostic.is_none());
                 Domain::Answer(&mut state.turn.decisions, visible)
             }
             _ => Domain::Read,
@@ -168,7 +168,7 @@ impl d::Protocol for Cursor {
                 .turn
                 .prompt
                 .as_ref()
-                .is_some_and(|(owner, p)| owner.run == key.run && p.clock.stopping()),
+                .is_some_and(|(owner, p)| owner.run == key.run && p.stopping),
             d::Slot::ModelSet => state.route.selection.as_ref().is_some_and(|s| {
                 s.owner == key
                     && if s.model_step {
@@ -188,7 +188,9 @@ impl d::Protocol for Cursor {
                 p.answer.is_some_and(|(answer, _)| answer == key)
                     && state.turn.prompt.as_ref().is_some_and(|(owner, turn)| {
                         *owner == p.key.owner
-                            && !turn.clock.stopping()
+                            && !turn.stopping
+                            && !turn.detached
+                            && turn.pending_end.is_none()
                             && turn.diagnostic.is_none()
                             && !turn.closed(&p.review.tool_id)
                     })
@@ -342,6 +344,7 @@ pub(super) async fn drive(
         stdin,
         mut stdout,
         next_id,
+        exit,
         cleanup,
     } = transport.into_live();
     let id = session.id.clone();
@@ -371,12 +374,14 @@ pub(super) async fn drive(
         },
     };
     d::Driver::new(BACKEND, endpoint, table, state)
+        .with_exit(exit)
         .run(
             stdin,
             move |tx| async move {
-                while let Some(frame) = stdout.recv().await {
+                while let Some(frame) = stdout.recv_for(&id).await {
                     let frame = frame?;
                     let incoming = match &frame {
+                        Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id: n, .. } => {
                             d::Incoming::Response((id.clone(), *n), frame)
                         }
@@ -615,7 +620,7 @@ fn interrupt(
                     .as_mut()
                     .filter(|(owner, _)| owner.run == run)
                     .ok_or_else(unexpected)?;
-                if !turn.clock.request_stop(BACKEND, Instant::now().into_std()) {
+                if std::mem::replace(&mut turn.stopping, true) {
                     return Err(unexpected());
                 }
                 encode(
@@ -814,10 +819,9 @@ fn prompt_reply(
         return Err(unexpected());
     };
     let (state, wire) = domain.turn()?;
-    let key = state
-        .active(view)
-        .filter(|k| *k == step.key)
-        .ok_or_else(unexpected)?;
+    if state.active(view) != Some(step.key) {
+        return Err(unexpected());
+    }
     let p = &state
         .prompt
         .as_ref()
@@ -855,9 +859,8 @@ fn prompt_reply(
             reason,
             Some("cancelled" | "end_turn" | "max_tokens" | "max_turn_requests" | "refusal")
         )
-        || p.tools
-            .values()
-            .any(|(tool, _)| matches!(tool.state, ActivityState::Running | ActivityState::Waiting))
+        || p.detached
+        || (cancelled && p.unresolved_tools())
         || (!cancelled
             && state
                 .decisions
@@ -866,6 +869,23 @@ fn prompt_reply(
     {
         return Err(uncertain("Cursor did not confirm prompt, cancellation or tool settlement; input was not replayed"));
     }
+    let reason = reason.ok_or_else(unexpected)?;
+    if p.unresolved_tools() {
+        state.prompt.as_mut().unwrap().1.pending_end = Some(reason.into());
+        return Ok(vec![]);
+    }
+    finish_prompt(state, wire, view, step, reason)
+}
+
+fn finish_prompt(
+    state: &mut TurnState,
+    wire: &Wire,
+    view: &d::View<'_, Cursor>,
+    step: d::Step,
+    reason: &str,
+) -> d::Result<d::Effects> {
+    let key = step.key;
+    let cancelled = reason == "cancelled";
     // A diagnostic alone is not admission. The matched terminal reply with
     // closed tools proves a run, whose failed turn stays on this binding.
     let mut out = vec![d::Effect::Prove(step)];
@@ -891,7 +911,7 @@ fn prompt_reply(
         reason: if failure.is_some() {
             Some("error".into())
         } else {
-            reason.map(str::to_owned)
+            Some(reason.into())
         },
         error_message: failure.map(str::to_owned),
         error_code: None,
@@ -905,7 +925,7 @@ fn prompt_reply(
     out.push(projection(
         key,
         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
-            request_id: id.to_string(),
+            request_id: p.id.to_string(),
             session_id: wire.id.clone(),
             confirmed: true,
         }),
@@ -994,10 +1014,16 @@ fn update(
     ) {
         return Ok(vec![]);
     }
-    let key = state.active(view).ok_or_else(unexpected)?;
+    let Some(key) = state.active(view) else {
+        return Ok(vec![]);
+    };
     let mut out = vec![];
     state.project_stop_withdrawal(&mut out);
     let mut facts = vec![];
+    let prompt = &mut state.prompt.as_mut().unwrap().1;
+    if prompt.pending_end.is_some() && !matches!(kind, "tool_call" | "tool_call_update") {
+        return Ok(out);
+    }
     if matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
         let thinking = kind == "agent_thought_chunk";
         let Some(body) = acp::text(&update["content"]).filter(|s| !s.is_empty()) else {
@@ -1010,12 +1036,6 @@ fn update(
             let p = &mut state.prompt.as_mut().unwrap().1;
             p.close_segment(&mut facts);
             p.diagnostic.get_or_insert(failure);
-            p.clock
-                .expedite_settlement(BACKEND, Instant::now().into_std());
-            out.push(d::Effect::RetryDeadline(
-                view.step(key).ok_or_else(unexpected)?,
-                p.clock.deadline().map(Into::into),
-            ));
             withdraw_matching(state, view, &mut out, |_| true, true)?;
         } else if state.prompt.as_ref().unwrap().1.diagnostic.is_none() {
             state.admit(key, &wire.id, &mut out);
@@ -1028,7 +1048,23 @@ fn update(
         }
     } else {
         let id = tools::call_id(&update["toolCallId"]).ok_or_else(unexpected)?;
-        let evidence = &mut state.prompt.as_mut().unwrap().1.evidence;
+        if prompt.closed(id) || (prompt.pending_end.is_some() && !prompt.tools.contains_key(id)) {
+            return Ok(out);
+        }
+        if update["rawOutput"]["isBackground"] == true || update["status"] == "disconnected" {
+            prompt.detached = true;
+            withdraw_matching(state, view, &mut out, |_| true, true)?;
+            out.push(projection(
+                key,
+                AgentEvent::Interaction(InteractionEvent::Error {
+                    code: "detached_tool".into(),
+                    message: "Cursor reported detached tool work; settlement cannot be confirmed"
+                        .into(),
+                }),
+            ));
+            return Ok(out);
+        }
+        let evidence = &mut prompt.evidence;
         if !evidence.contains_key(id) && evidence.len() >= TOOL_LIMIT {
             return Err(unexpected());
         }
@@ -1060,6 +1096,18 @@ fn update(
             .into_iter()
             .map(|f| projection(key, timeline_event(f))),
     );
+    let p = &state.prompt.as_ref().unwrap().1;
+    if !view.stopping() && !p.detached && !p.unresolved_tools() && state.decisions.is_empty() {
+        if let Some(reason) = p.pending_end.clone() {
+            out.extend(finish_prompt(
+                state,
+                wire,
+                view,
+                view.step(key).ok_or_else(unexpected)?,
+                &reason,
+            )?);
+        }
+    }
     Ok(out)
 }
 
@@ -1125,8 +1173,9 @@ fn reverse(
     };
     if state.decisions.iter().any(|d| &d.native_id == id)
         || state.refusals.values().any(|(_, reply)| &reply["id"] == id)
+        || state.seen.contains(id)
     {
-        return Err(unexpected());
+        return Ok(vec![]);
     }
     let mut out = vec![];
     if state.active(view).is_some() {
@@ -1136,16 +1185,17 @@ fn reverse(
         state.negative(refuse(id.clone(), method, Value::Null), &mut out)?;
         return Ok(out);
     }
-    if state.seen.len() >= 4096 || !state.seen.insert(id.clone()) {
-        return Err(unexpected());
+    if state.seen.len() >= 4096 {
+        state.negative(tools::permission(id.clone(), None), &mut out)?;
+        return Ok(out);
     }
+    state.seen.insert(id.clone());
     let key = state.active(view).filter(|_| {
         !view.stopping()
             && params["sessionId"].as_str() == Some(&wire.id)
-            && state
-                .prompt
-                .as_ref()
-                .is_some_and(|(_, p)| p.diagnostic.is_none())
+            && state.prompt.as_ref().is_some_and(|(_, p)| {
+                p.diagnostic.is_none() && !p.detached && p.pending_end.is_none()
+            })
     });
     let Some(owner) = key else {
         state.negative(tools::permission(id.clone(), None), &mut out)?;

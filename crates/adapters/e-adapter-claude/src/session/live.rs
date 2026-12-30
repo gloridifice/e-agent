@@ -38,9 +38,15 @@ pub(crate) struct Turn {
     writing_prompt: Cell<Option<Attempt>>,
     answer: Option<(Attempt, DecisionKey)>,
     closed_on_stop: Option<DecisionKey>,
-    refusals: HashMap<u64, (Option<Attempt>, String)>,
+    refusals: HashMap<u64, Negative>,
     refusal_sequence: u64,
     refresh: watch::Sender<DisplayTick>,
+}
+
+struct Negative {
+    stop: Option<Attempt>,
+    id: String,
+    unsupported: bool,
 }
 
 struct Route {
@@ -224,7 +230,7 @@ impl d::Protocol for Claude {
                                 p.id == d.request
                                     && a.tools
                                         .get(&p.tool_id)
-                                        .is_some_and(|t| !t.finished && t.reviewed)
+                                        .is_some_and(|t| !t.finished && !t.ambiguous && t.reviewed)
                             })
                     })
             }),
@@ -236,7 +242,13 @@ impl d::Protocol for Claude {
             .turn
             .refusals
             .remove(&token)
-            .map(|(_, id)| encode(&decision_frame(&id, None)))
+            .map(|n| {
+                if n.unsupported {
+                    encode(&transport::unsupported(&n.id))
+                } else {
+                    encode(&decision_frame(&n.id, None))
+                }
+            })
             .transpose()
     }
     fn reply_written(domain: Domain<'_>, key: &DecisionKey) -> Result<Vec<InteractionEvent>> {
@@ -376,6 +388,16 @@ pub(super) async fn drive(
     let namespace = session.session[..24].to_owned();
     let session_id = session.session.clone();
     let (refresh, mut ticks) = watch::channel(None::<(Attempt, std::time::Instant)>);
+    let transport::LiveTransport {
+        input,
+        mut output,
+        exit,
+        cleanup,
+        startup_gap,
+        refused,
+    } = pipe.into_live();
+    let mut stream = session.stream;
+    stream.approvals.extend(refused);
     let state = State {
         wire: Wire {
             namespace: namespace.clone(),
@@ -387,7 +409,7 @@ pub(super) async fn drive(
             route: None,
         },
         turn: Turn {
-            session: session.stream,
+            session: stream,
             run: None,
             writing_prompt: Cell::new(None),
             answer: None,
@@ -397,20 +419,21 @@ pub(super) async fn drive(
             refresh,
         },
     };
-    let transport::LiveTransport {
-        input,
-        mut output,
-        cleanup,
-    } = pipe.into_live();
-    d::Driver::new(BACKEND, endpoint, table, state).run(input, move |tx| async move {
+    d::Driver::new(BACKEND, endpoint, table, state).with_exit(exit).run(input, move |tx| async move {
+        if startup_gap && tx.send(jsonl::gap()).await.is_err() { return Ok(()); }
         let mut sent = None;
         loop {
             let due = *ticks.borrow_and_update();
             let incoming = tokio::select! {
                 biased;
                 frame = output.recv() => {
-                    let frame = frame.ok_or_else(invalid)??;
-                    let msg = match transport::classify(&frame, &session_id)? {
+                    let Some((frame, kind)) = frame.ok_or_else(invalid)??.and_then(|frame| {
+                        transport::classify(&frame, &session_id).ok().map(|kind| (frame, kind))
+                    }) else {
+                        if tx.send(jsonl::gap()).await.is_err() { return Ok(()); }
+                        continue;
+                    };
+                    let msg = match kind {
                         FrameKind::Ignore => continue,
                         FrameKind::Response => {
                             let id = text(&frame["response"], "request_id").filter(|s| valid_id(s)).ok_or_else(invalid)?;
@@ -548,16 +571,28 @@ impl Turn {
             }
         });
     }
-    fn refuse(&mut self, id: String, stop: Option<Attempt>) -> Result<(u64, Instant)> {
+    fn refuse(
+        &mut self,
+        id: String,
+        stop: Option<Attempt>,
+        unsupported: bool,
+    ) -> Result<(u64, Instant)> {
         if self.refusals.len() >= 64 {
             return Err(invalid());
         }
         self.refusal_sequence = self.refusal_sequence.checked_add(1).ok_or_else(invalid)?;
-        self.refusals.insert(self.refusal_sequence, (stop, id));
+        self.refusals.insert(
+            self.refusal_sequence,
+            Negative {
+                stop,
+                id,
+                unsupported,
+            },
+        );
         Ok((self.refusal_sequence, Instant::now() + WRITE))
     }
-    fn negative(&mut self, id: String, out: &mut d::Effects) -> Result<()> {
-        let (token, deadline) = self.refuse(id, None)?;
+    fn negative(&mut self, id: String, unsupported: bool, out: &mut d::Effects) -> Result<()> {
+        let (token, deadline) = self.refuse(id, None, unsupported)?;
         out.push(d::Effect::RefuseReverse { token, deadline });
         Ok(())
     }
@@ -595,7 +630,7 @@ fn prompt(
                 s.writing_prompt.set(None);
                 s.answer = None;
                 s.closed_on_stop = None;
-                s.refusals.retain(|_, (stop, _)| stop.is_none());
+                s.refusals.retain(|_, n| n.stop.is_none());
                 Ok((frame, admission, session, id))
             })
             .and_then(|r| r);
@@ -840,13 +875,7 @@ fn native(
         return Err(invalid());
     };
     let Some(key) = state.active(view) else {
-        if text(frame, "type") == Some("system")
-            && text(frame, "session_id") == Some(&state.session.session)
-            && text(frame, "subtype") == Some("local_command_output")
-        {
-            return Ok(vec![]);
-        }
-        return Err(invalid());
+        return Ok(vec![]);
     };
     let step = view.step(key).ok_or_else(invalid)?;
     let old = state.session.active.as_ref().ok_or_else(invalid)?;
@@ -860,6 +889,17 @@ fn native(
     let admitted = turn.admitted;
     let deadline = protocol_deadline(turn);
     let mut out = Vec::new();
+    if text(frame, "type") == Some("assistant") && !view.stopping() {
+        let conflicts: Vec<_> = turn
+            .reviews
+            .iter()
+            .filter(|p| turn.tools.get(&p.tool_id).is_some_and(|t| t.ambiguous))
+            .map(|p| p.id.clone())
+            .collect();
+        for id in conflicts {
+            decline_conflict(state, view, key, &id, &mut out)?;
+        }
+    }
     state.project_stop_withdrawal(&mut out);
     if !was_admitted && admitted {
         out.push(d::Effect::Admit(key));
@@ -917,7 +957,7 @@ fn settled(state: &Turn, view: &d::View<'_, Claude>) -> Result<Option<Attempt>> 
         return Err(auth_error());
     }
     if !turn.admitted || turn.tools.values().any(|t| !t.finished) {
-        return Err(uncertain("Claude Code returned without confirming native input or outstanding tool settlement; native work was not retried"));
+        return Ok(None);
     }
     Ok(Some(key))
 }
@@ -1020,7 +1060,7 @@ fn interrupt(
                     .as_mut()
                     .and_then(|a| a.reviews.pop_front())
                 {
-                    pending.push(s.refuse(p.id, Some(stop))?);
+                    pending.push(s.refuse(p.id, Some(stop), false)?);
                 }
                 Ok::<_, RuntimeError>(pending)
             })
@@ -1085,8 +1125,10 @@ fn settle_interrupt(
     let Message::Wire(frame, _) = msg else {
         return Ok(vec![]);
     };
-    if !matches!(text(frame, "type"), Some("result" | "command_lifecycle"))
-        || settled(&state.turn, view)?.is_none()
+    if !matches!(
+        text(frame, "type"),
+        Some("result" | "command_lifecycle" | "user")
+    ) || settled(&state.turn, view)?.is_none()
     {
         return Ok(vec![]);
     }
@@ -1141,15 +1183,37 @@ fn reverse(
         .filter(|id| valid_id(id))
         .ok_or_else(invalid)?;
     let (state, _, _) = domain.turn()?;
-    if state.session.approvals.len() >= 4096 || !state.session.approvals.insert(id.into()) {
-        return Err(invalid());
-    }
     let mut out = vec![];
+    if state.session.approvals.contains(id) || state.refusals.values().any(|n| n.id == id) {
+        if let Some(owner) = state.active(view).filter(|_| !view.stopping()) {
+            if frame
+                .get("session_id")
+                .is_none_or(|session| session == &state.session.session)
+                && state.session.active.as_ref().is_some_and(|turn| {
+                    turn.reviews
+                        .iter()
+                        .any(|p| p.id == id && p.request != frame["request"])
+                })
+            {
+                decline_conflict(state, view, owner, id, &mut out)?;
+            }
+        }
+        return Ok(out);
+    }
+    let unsupported = !matches!(
+        text(&frame["request"], "subtype"),
+        Some("can_use_tool" | "authentication")
+    );
+    if state.session.approvals.len() >= 4096 {
+        state.negative(id.into(), unsupported, &mut out)?;
+        return Ok(out);
+    }
+    state.session.approvals.insert(id.into());
     if state.active(view).is_some() {
         state.project_stop_withdrawal(&mut out);
     }
     let Some(owner) = state.active(view).filter(|_| !view.stopping()) else {
-        state.negative(id.into(), &mut out)?;
+        state.negative(id.into(), unsupported, &mut out)?;
         return Ok(out);
     };
     match state.session.prepare_review(frame, owner.binding, false) {
@@ -1165,7 +1229,7 @@ fn reverse(
             turn.reviews.push_back(pending);
         }
         Err(reason) => {
-            state.negative(id.into(), &mut out)?;
+            state.negative(id.into(), unsupported, &mut out)?;
             out.push(project(
                 owner,
                 AgentEvent::Interaction(e_agent_adapter::permission::review_declined(reason)),
@@ -1174,6 +1238,30 @@ fn reverse(
     }
     state.progress(owner, view.stopping(), &mut out);
     Ok(out)
+}
+
+fn decline_conflict(
+    state: &mut Turn,
+    view: &d::View<'_, Claude>,
+    owner: Attempt,
+    id: &str,
+    out: &mut d::Effects,
+) -> Result<()> {
+    if !state
+        .answer
+        .as_ref()
+        .is_some_and(|(attempt, key)| key.request == id && view.committed(*attempt))
+    {
+        state.negative(id.into(), false, out)?;
+    }
+    withdraw_matching(state, view, owner, out, |p| p.id == id);
+    out.push(project(
+        owner,
+        AgentEvent::Interaction(e_agent_adapter::permission::review_declined(
+            "conflicting Claude Code tool or request identity",
+        )),
+    ));
+    Ok(())
 }
 
 fn withdraw_matching(
@@ -1229,7 +1317,7 @@ fn native_withdraw(
     let id = text(frame, "request_id")
         .filter(|id| valid_id(id))
         .ok_or_else(invalid)?;
-    state.refusals.retain(|_, (_, pending)| pending != id);
+    state.refusals.retain(|_, n| n.id != id);
     if let Some(owner) = state.active(view) {
         state.project_stop_withdrawal(&mut out);
         withdraw_matching(state, view, owner, &mut out, |p| p.id == id);

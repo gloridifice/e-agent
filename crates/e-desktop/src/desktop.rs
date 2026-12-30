@@ -2650,6 +2650,11 @@ impl Desktop {
                         c.session.info.route = route;
                     }
                     Recovery(_, state, fence) => {
+                        if state != e_runtime::shared_session::RecoveryState::Ready
+                            && state != c.session.recovery
+                        {
+                            c.hold_buffered(w, cx);
+                        }
                         c.session.recovery = state;
                         c.session.force_end = fence;
                     }

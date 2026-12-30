@@ -8,21 +8,23 @@ pub const COPY_NOTICE_MIN_SECS: u64 = 3;
 
 #[derive(Debug, Clone, Default)]
 pub struct NoticeState {
-    current: Option<TransientNotice>,
+    current: Option<(Toast, Instant)>,
 }
 
 #[derive(Debug, Clone)]
-struct TransientNotice {
-    text: String,
-    shown_at: Instant,
+pub enum Toast {
+    Info(String),
+    Copied(String),
+    Error(String),
 }
 
 impl NoticeState {
     pub fn show(&mut self, text: impl Into<String>, now: Instant) {
-        self.current = Some(TransientNotice {
-            text: text.into(),
-            shown_at: now,
-        });
+        self.current = Some((Toast::Info(text.into()), now));
+    }
+
+    pub fn show_error(&mut self, text: String, now: Instant) {
+        self.current = Some((Toast::Error(text), now));
     }
 
     pub fn show_clipboard(
@@ -34,35 +36,33 @@ impl NoticeState {
         now: Instant,
     ) {
         let ellipsis = if truncated { "..." } else { "" };
-        self.show(
-            tr_args(
-                language,
-                "notice.copied",
-                &[
-                    ("lines", lines.to_string()),
-                    ("preview", preview.to_owned()),
-                    ("ellipsis", ellipsis.to_owned()),
-                ],
-            ),
-            now,
+        let text = tr_args(
+            language,
+            "notice.copied",
+            &[
+                ("lines", lines.to_string()),
+                ("preview", preview.to_owned()),
+                ("ellipsis", ellipsis.to_owned()),
+            ],
         );
+        self.current = Some((Toast::Copied(text), now));
     }
 
     pub fn deadline(&self, configured_secs: u64) -> Option<Instant> {
         let duration = Duration::from_secs(configured_secs.max(COPY_NOTICE_MIN_SECS));
         self.current
             .as_ref()
-            .map(|notice| notice.shown_at + duration)
+            .map(|(_, shown_at)| *shown_at + duration)
     }
 
-    pub fn visible_text(&self, configured_secs: u64, now: Instant) -> Option<&str> {
+    pub fn visible(&self, configured_secs: u64, now: Instant) -> Option<&Toast> {
         self.current
             .as_ref()
             .filter(|_| {
                 self.deadline(configured_secs)
                     .is_some_and(|deadline| deadline > now)
             })
-            .map(|notice| notice.text.as_str())
+            .map(|(toast, _)| toast)
     }
 
     pub fn expire(&mut self, configured_secs: u64, now: Instant) -> bool {
@@ -86,9 +86,8 @@ mod tests {
         let shown_at = Instant::now();
         let mut notice = NoticeState::default();
         notice.show_clipboard(Language::SimplifiedChinese, 2, "one tw", true, shown_at);
-        assert_eq!(
-            notice.visible_text(2, shown_at),
-            Some("已复制 2 行：one tw...")
+        assert!(
+            matches!(notice.visible(2, shown_at), Some(Toast::Copied(text)) if text == "已复制 2 行：one tw...")
         );
         assert_eq!(notice.deadline(2), Some(shown_at + Duration::from_secs(3)));
         assert!(!notice.expire(2, shown_at + Duration::from_millis(2999)));

@@ -97,6 +97,7 @@ pub(super) struct Facts {
     idle: bool,
     confirmed: bool,
     worker_fence: bool,
+    link_held: bool,
     cleanup_unconfirmed: bool,
     collaboration: bool,
     child_decision: bool,
@@ -164,7 +165,11 @@ impl Actor {
             shell: self.operations.shell(),
             queued: !self.scheduler.is_empty(),
             prompt: self.scheduler.prompt().is_some(),
-            steer: self.scheduler.steer().is_some(),
+            steer: self.scheduler.steer().is_some()
+                || self
+                    .log
+                    .as_ref()
+                    .is_some_and(LiveTranscript::steer_write_pending),
             control: self.operations.control().is_some() || self.native_compaction.is_some(),
             record: self.operations.record().is_some(),
             mcp: self.operations.mcp().is_some(),
@@ -181,11 +186,14 @@ impl Actor {
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::switch_ready),
             worker_fence: self.backend != BackendId::Pi || self.bindings.idle_confirmed(),
+            link_held: self.bindings.link_held(),
             cleanup_unconfirmed: self.bindings.cleanup_unconfirmed(),
             collaboration: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
             delivery: self.tasks.delivering(),
-            task_work: self.tasks.holds_shutdown(self.local_controller()),
+            task_work: self
+                .tasks
+                .holds_shutdown(self.local_controller(), self.scheduler.awaiting_user()),
         }
     }
 }
@@ -258,6 +266,9 @@ impl Facts {
         use Operation::*;
         if self.cleanup_unconfirmed {
             return Err(Hold::Cleanup);
+        }
+        if self.link_held && !matches!(operation, Enqueue) {
+            return Err(Hold::Unconfirmed);
         }
         match operation {
             Enqueue if self.shell => Err(Hold::Shell),

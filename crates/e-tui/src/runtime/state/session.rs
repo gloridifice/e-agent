@@ -14,6 +14,41 @@ use crate::projection::assistant;
 #[path = "submission_tests.rs"]
 mod tests;
 
+pub(super) fn observation(
+    language: crate::i18n::Language,
+    status: e_runtime::shared_session::ObservationStatus,
+) -> Option<String> {
+    use crate::i18n::{tr, tr_args};
+    use e_runtime::shared_session::{ObservationReason::*, ObservationStatus::*};
+    Some(match status {
+        Clear => return None,
+        Degraded { reason, count } => {
+            let key = match reason {
+                Compatibility | InvalidRecord | OversizedRecord => "observation.compatibility",
+                UnsupportedRequest => "observation.request",
+                Projection | Capacity => "observation.projection",
+                Preview => "observation.preview",
+                Storage => "observation.storage",
+                MissingEvidence => "observation.evidence",
+            };
+            format!("{} ×{count}", tr(language, key))
+        }
+        Reconnecting { attempt, max } => tr_args(
+            language,
+            "observation.reconnecting",
+            &[("attempt", attempt.to_string()), ("max", max.to_string())],
+        ),
+        Restored { omitted: 0 } => tr(language, "observation.restored"),
+        Restored { omitted } => tr_args(
+            language,
+            "observation.omitted",
+            &[("count", omitted.to_string())],
+        ),
+        Stopped => tr(language, "observation.stopped"),
+        CleanupUnverified => tr(language, "observation.cleanup_unverified"),
+    })
+}
+
 impl RuntimeState {
     fn submission_card(&mut self, prompt: &crate::PromptInput) -> crate::display::ContentCard {
         use crate::display::{CardRole, ContentCard, DisplayId, DisplayTone};

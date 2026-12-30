@@ -351,9 +351,7 @@ async fn preamble(
     for _ in 0..count {
         match receive(reader).await? {
             ServerMessage::SnapshotEvent { event } => attachment.events.push(event),
-            ServerMessage::SnapshotChildDecisions { decisions }
-                if binding.is_some() && children.is_none() =>
-            {
+            ServerMessage::SnapshotChildDecisions { decisions } if children.is_none() => {
                 children = Some(decisions)
             }
             ServerMessage::SnapshotChildTasks {

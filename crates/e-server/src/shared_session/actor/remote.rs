@@ -154,9 +154,13 @@ impl Actor {
             | Action::Interrupt
             | Action::StopMain
             | Action::StopAll
-            | Action::DiscardCallback { .. }
             | Action::AnswerQuestions { .. }
             | Action::CancelQuestions { .. } => true,
+            Action::DiscardCallback { task } => self
+                .tasks
+                .snapshot()
+                .iter()
+                .any(|row| row.task == *task && row.returning() && row.watch_target.is_none()),
             Action::EditQueuedPrompt { submission, .. }
             | Action::RemoveQueuedPrompt { submission, .. }
             | Action::WithdrawAsap { submission, .. }

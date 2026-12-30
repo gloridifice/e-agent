@@ -174,6 +174,24 @@ impl Worker {
         }
     }
 
+    async fn assert_input_held(&mut self, id: u64) {
+        let writes = self.writes();
+        self.send(
+            id,
+            AgentRequest::Input {
+                prompt: PromptInput::text("must-not-send"),
+            },
+            Target::BindingOnly,
+        );
+        self.until(|p| operation(p, id) && matches!(p.fact, Fact::Refused(_)))
+            .await;
+        assert_eq!(
+            self.runtime.shutdown().await.unwrap_err().kind,
+            e_runtime::RuntimeErrorKind::Uncertain
+        );
+        assert_eq!(self.writes(), writes);
+    }
+
     async fn prompt(&mut self, id: u64, text: &str) -> RunKey {
         self.send(
             id,
@@ -339,49 +357,76 @@ async fn dispatch_passive_notices_leave_the_shared_turn_and_question_intact() {
 }
 
 #[tokio::test]
-async fn dispatch_still_rejects_transport_and_decision_correlation_errors() {
-    for (prompt, diagnostic) in [
-        ("notice-invalid-json", Some("Invalid Pi RPC JSON record")),
-        ("notice-eof", Some("Pi dispatch stream failed")),
-        ("notice-bad-response", Some("Pi dispatch stream failed")),
-        ("notice-duplicate-dialog", None),
-    ] {
-        let mut worker = Worker::start(73, true).await;
-        worker.send(
-            1,
-            AgentRequest::Input {
-                prompt: PromptInput::text(prompt),
-            },
-            Target::BindingOnly,
-        );
-        let error = tokio::time::timeout(Duration::from_secs(8), async {
-            while let Some(event) = worker.runtime.recv().await {
-                match event.kind {
-                    RuntimeEventKind::Error(error) => return error,
-                    RuntimeEventKind::Operations(batch) => assert!(
-                        !batch.facts.iter().any(settled),
-                        "{prompt} fabricated settlement"
-                    ),
-                    _ => {}
-                }
-            }
-            panic!("{prompt} closed without reporting the failure");
-        })
-        .await
-        .unwrap();
+async fn dispatch_observation_gaps_neither_answer_dialogs_nor_end_the_run() {
+    let mut worker = Worker::scripted(73, true, &["damage-startup"]).await;
+    let mut identity = None;
+    for (n, prompt) in [
+        "notice-invalid-json",
+        "notice-bad-response",
+        "notice-duplicate-dialog",
+        "notice-clean",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = worker.seen.len();
+        worker.prompt(n as u64 + 1, prompt).await;
+        let marker = worker
+            .until(|p| notice(p).is_some_and(|s| s.starts_with("Still running: ")))
+            .await;
+        let pid = notice(&marker).unwrap();
+        assert_eq!(identity.get_or_insert_with(|| pid.to_owned()), pid);
+        assert!(!worker.seen[start..].iter().any(settled));
+        let release = worker.root.path().join("allow-end");
+        std::fs::write(&release, []).unwrap();
+        worker.until(settled).await;
+        std::fs::remove_file(release).unwrap();
+        let writes = worker.writes();
         assert_eq!(
-            error.kind,
-            e_runtime::RuntimeErrorKind::Uncertain,
-            "{prompt}: {error}"
+            writes.iter().filter(|f| f["type"] == "prompt").count(),
+            n + 1
         );
-        if let Some(diagnostic) = diagnostic {
-            assert_eq!(error.message, diagnostic);
-        }
-        assert!(!worker
-            .writes()
-            .iter()
-            .any(|frame| frame["type"] == "extension_ui_response"));
+        assert!(!writes.iter().any(|f| f["type"] == "extension_ui_response"));
     }
+    assert!(!format!("{:?}", worker.seen).contains("PRIVATE_PAYLOAD"));
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_eof_without_a_terminal_receipt_does_not_settle() {
+    let prompt = "notice-eof";
+    let mut worker = Worker::start(74, true).await;
+    worker.send(
+        1,
+        AgentRequest::Input {
+            prompt: PromptInput::text(prompt),
+        },
+        Target::BindingOnly,
+    );
+    let error = tokio::time::timeout(Duration::from_secs(8), async {
+        while let Some(event) = worker.runtime.recv().await {
+            match event.kind {
+                RuntimeEventKind::Error(error) => return error,
+                RuntimeEventKind::Operations(batch) => assert!(
+                    !batch.facts.iter().any(settled),
+                    "{prompt} fabricated settlement"
+                ),
+                _ => {}
+            }
+        }
+        panic!("{prompt} closed without reporting the failure");
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        error.kind,
+        e_runtime::RuntimeErrorKind::Uncertain,
+        "{prompt}: {error}"
+    );
+    assert!(!worker
+        .writes()
+        .iter()
+        .any(|frame| frame["type"] == "extension_ui_response"));
 }
 
 #[tokio::test]
@@ -405,7 +450,7 @@ async fn dispatch_stop_refuses_the_owned_extension_prompt_after_abort_write() {
 }
 
 #[tokio::test]
-async fn dispatch_callback_failure_after_pre_start_compaction_retires_without_replay() {
+async fn dispatch_callback_failure_after_pre_start_compaction_holds_without_replay() {
     let mut worker = Worker::scripted(70, true, &["simulate-callback-failure"]).await;
     std::fs::write(worker.root.path().join("start-callback"), []).unwrap();
     let run = worker
@@ -418,18 +463,15 @@ async fn dispatch_callback_failure_after_pre_start_compaction_retires_without_re
     worker
         .until(|p| p.key == Some(run) && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_))))
         .await;
-    assert_eq!(
-        worker.runtime.join().await.unwrap_err().kind,
-        e_runtime::RuntimeErrorKind::Uncertain
-    );
-    assert!(!worker.seen.iter().any(|p| matches!(
-        evidence(p),
-        Some(RuntimeEventKind::CallbackInput { .. } | RuntimeEventKind::NativeControlFinished)
-    )));
+    worker.assert_input_held(10).await;
     assert!(!worker
         .writes()
         .iter()
         .any(|frame| frame["type"] == "prompt"));
+    assert!(!worker.seen.iter().any(|p| matches!(
+        evidence(p),
+        Some(RuntimeEventKind::CallbackInput { .. } | RuntimeEventKind::NativeControlFinished)
+    )));
 }
 
 #[tokio::test]
@@ -626,10 +668,7 @@ async fn dispatch_mcp_expiry_does_not_fake_native_cancellation() {
     worker
         .until(|p| p.key == Some(owner) && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_))))
         .await;
-    assert_eq!(
-        worker.runtime.join().await.unwrap_err().kind,
-        e_runtime::RuntimeErrorKind::Uncertain
-    );
+    worker.assert_input_held(10).await;
     assert!(worker
         .writes()
         .iter()
@@ -832,6 +871,120 @@ async fn dispatch_steer_and_confirmed_withdrawal_are_binding_owned() {
         let mut runtime = worker.runtime;
         runtime.shutdown().await.unwrap();
     }
+}
+
+async fn advance_clock(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn dispatch_steer_reconciles_without_replaying_or_replacing_the_run() {
+    let mut worker = Worker::start(1, true).await;
+    let run = worker.prompt(1, "long run").await;
+    for (op, text) in [
+        (2, "no-reply"),
+        (3, "ack-only"),
+        (4, "recover"),
+        (5, "consume"),
+    ] {
+        worker.send(
+            op,
+            AgentRequest::Steer {
+                prompt: PromptInput::text(text),
+            },
+            Target::Run(run),
+        );
+        worker.saw_prompt_write(text).await;
+        if text == "consume" {
+            break;
+        }
+        let initial = worker.writes();
+        let count = initial.len();
+        let payload = |frame: &Value| -> Value {
+            serde_json::from_str(
+                frame["message"]
+                    .as_str()
+                    .unwrap()
+                    .split_once(' ')
+                    .unwrap()
+                    .1,
+            )
+            .unwrap()
+        };
+        let nonce = payload(initial.last().unwrap())["id"].clone();
+        advance_clock(110).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(worker.writes().len(), count);
+        for window in 1..=4 {
+            advance_clock(if window == 1 { 10 } else { 120 }).await;
+            worker
+                .saw_writes(|frames| frames.len() >= count + window)
+                .await;
+            let frames = worker.writes();
+            let frame = &frames[count + window - 1];
+            assert!(frames[..count + window - 1]
+                .iter()
+                .all(|old| old["id"] != frame["id"]));
+            let body = payload(frame);
+            assert_eq!(body["id"], nonce);
+            assert!(body.get("text").is_none());
+            assert_eq!(body[if window == 4 { "skip" } else { "check" }], true);
+            if text == "recover" {
+                break;
+            }
+        }
+        let result = worker
+            .until(|p| {
+                operation(p, op)
+                    && (consumed(p) || matches!(evidence(p), Some(RuntimeEventKind::SteerSkipped)))
+            })
+            .await;
+        assert_eq!(consumed(&result), text == "recover");
+    }
+    worker.until(settled).await;
+    assert_eq!(worker.seen.iter().filter(|p| consumed(p)).count(), 2);
+    worker.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_steer_expiry_releases_a_settlement_waiting_for_the_handoff_reply() {
+    let mut worker = Worker::start(1, true).await;
+    let run = worker.prompt(1, "first").await;
+    worker.send(
+        2,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("end-before-reply"),
+        },
+        Target::Run(run),
+    );
+    worker.saw_write(|f| f["type"] == "get_session_stats").await;
+    for count in 1..=4 {
+        advance_clock(120).await;
+        worker
+            .saw_writes(|frames| {
+                frames
+                    .iter()
+                    .filter(|f| {
+                        f["message"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("\"check\"") || s.contains("\"skip\""))
+                    })
+                    .count()
+                    >= count
+            })
+            .await;
+    }
+    worker.until(settled).await;
+    assert!(worker
+        .seen
+        .iter()
+        .any(|p| operation(p, 2) && matches!(evidence(p), Some(RuntimeEventKind::SteerSkipped))));
+    let next = worker.prompt(3, "second").await;
+    assert_ne!(run, next);
+    worker.interrupt(4, next).await;
+    worker.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1655,14 +1808,30 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
     worker.send(
         4,
         AgentRequest::Steer {
-            prompt: PromptInput::text("CONSUME_AFTER_NATIVE_BOUNDARY"),
+            prompt: PromptInput::text("EXPIRE_BEFORE_NATIVE_BOUNDARY"),
         },
         Target::Run(run),
     );
     wait_admissions(2).await;
+    for count in 3..=5 {
+        advance_clock(120).await;
+        wait_admissions(count).await;
+    }
+    advance_clock(120).await;
+    worker
+        .until(|p| operation(p, 4) && matches!(evidence(p), Some(RuntimeEventKind::SteerSkipped)))
+        .await;
+    worker.send(
+        5,
+        AgentRequest::Steer {
+            prompt: PromptInput::text("CONSUME_AFTER_NATIVE_BOUNDARY"),
+        },
+        Target::Run(run),
+    );
+    wait_admissions(6).await;
     assert!(!root.join("approved-tool.json").exists());
     std::fs::write(root.join("release-model"), "release").unwrap();
-    approve_installed_tool(&mut worker, 5).await;
+    approve_installed_tool(&mut worker, 6).await;
     worker.until(settled).await;
     assert_eq!(
         worker
@@ -1671,13 +1840,14 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
             .filter(|p| consumed(p))
             .map(|p| p.key.expect("operation projection").operation)
             .collect::<Vec<_>>(),
-        vec![OperationId(4)]
+        vec![OperationId(5)]
     );
     assert!(root.join("approved-tool.json").exists());
     worker.runtime.shutdown().await.unwrap();
     let requests = std::fs::read_to_string(root.join("model-requests.jsonl")).unwrap();
     assert!(requests.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
     assert!(!requests.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
+    assert!(!requests.contains("EXPIRE_BEFORE_NATIVE_BOUNDARY"));
     let sessions: Vec<_> = std::fs::read_dir(root.join("sessions"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1685,7 +1855,8 @@ async fn dispatch_installed_pi_consumes_and_redacts_under_the_real_companion() {
         .collect();
     assert_eq!(sessions.len(), 1);
     let session = std::fs::read_to_string(&sessions[0]).unwrap();
-    assert!(session.contains("CONSUME_AFTER_NATIVE_BOUNDARY"));
+    assert_eq!(session.matches("CONSUME_AFTER_NATIVE_BOUNDARY").count(), 1);
+    assert!(!session.contains("EXPIRE_BEFORE_NATIVE_BOUNDARY"));
     assert!(!session.contains("WITHDRAW_BEFORE_NATIVE_BOUNDARY"));
 }
 

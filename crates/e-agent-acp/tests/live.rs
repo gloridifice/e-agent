@@ -25,30 +25,34 @@ const frame = value => JSON.stringify({jsonrpc:'2.0', ...value}) + '\n';
 lines.on('line', line => {
     const {id, method} = JSON.parse(line);
     if (method === 'initialize' && id === 1) {
-        process.stdout.write(frame({id,result:{}}) + frame({id:2,method:'reverse'}) + frame({method:'update'}));
+        process.stdout.write('PRIVATE_INVALID\n' + frame({id:77,result:{}}) + frame({id,result:{}}) + frame({id:2,method:'reverse'}) + 'x'.repeat(1025));
+        setImmediate(() => process.stdout.write(frame({id:2,result:'not a reply'}) + frame({method:'update'})));
     } else if (method === 'live' && id === 2) {
         process.stdout.write(frame({id,result:'live'}));
     } else process.exit(1);
 });
 "#);
     let mut transport = Transport::spawn(peer, "peer", 1024).ok().unwrap();
-    transport.request("initialize", json!({})).await.unwrap();
-    assert!(matches!(
-        transport.recv().await.unwrap(),
-        Frame::Reply {
-            id: 1,
-            result: Ok(_)
-        }
-    ));
+    assert!(
+        matches!(transport.exchange("initialize", json!({}), Duration::from_secs(3), |_, _| Ok(()), |_,_,_| panic!("unexpected call")).await.unwrap(), Ok(result) if result == json!({}))
+    );
     let mut live = transport.into_live();
     let request = json!({"jsonrpc":"2.0","id":live.next_id,"method":"live"});
     live.stdin
         .write_all(format!("{request}\n").as_bytes())
         .await
         .unwrap();
+    assert!(matches!(
+        live.stdout.recv().await.unwrap().unwrap(),
+        Frame::Gap
+    ));
     assert!(
         matches!(live.stdout.recv().await.unwrap().unwrap(), Frame::Call {id, method, ..} if id == 2 && method == "reverse")
     );
+    assert!(matches!(
+        live.stdout.recv().await.unwrap().unwrap(),
+        Frame::Gap
+    ));
     assert!(
         matches!(live.stdout.recv().await.unwrap().unwrap(), Frame::Notification {method, ..} if method == "update")
     );

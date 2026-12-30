@@ -2,6 +2,9 @@
 mod budget;
 mod driver;
 mod ledger;
+mod link;
+pub use e_agent_kernel::recovery::LinkProbe;
+pub use link::TransportLink;
 mod manifest;
 mod outbox;
 mod routes;
@@ -28,6 +31,7 @@ use tokio::{
     time::Instant,
 };
 
+pub type Rollback<S> = Box<dyn FnOnce(&mut S) + Send>;
 pub type Workflow = Pin<Box<dyn Future<Output = Finish> + Send + 'static>>;
 pub type Result<T> = std::result::Result<T, RuntimeError>;
 fn failure(kind: RuntimeErrorKind, message: &'static str) -> RuntimeError {
@@ -53,6 +57,12 @@ fn fault(_: Fault) -> RuntimeError {
 /// moved into a single driver, never into a shared handler or a process-global cache.
 pub trait Protocol: Send + Sync + 'static {
     type State: Send + 'static;
+    /// Undo only private domain mutations if the native reducer rejects a frame.
+    /// Never include IO, authority or write commitments. Without a rollback the
+    /// SDK quarantines a failed mutable reducer instead of reusing dirty state.
+    fn checkpoint(_state: &Self::State, _slot: Slot) -> Option<Rollback<Self::State>> {
+        None
+    }
     /// Expose only the selected domain to a feature transition, never a transport or guard.
     type Domain<'a>;
     fn domain(state: &mut Self::State, slot: Slot) -> Self::Domain<'_>;
@@ -101,6 +111,11 @@ pub trait Protocol: Send + Sync + 'static {
     /// Recheck that the call still needs a negative response. Never return a grant.
     fn take_refusal(_state: &mut Self::State, _token: u64) -> Result<Option<Vec<u8>>> {
         Err(uncertain())
+    }
+    /// Release an unsolicited refusal which never reached the writer. Return true
+    /// only for a disposable negative, never for a decision or a Stop obligation.
+    fn discard_refusal(_state: &mut Self::State, _token: u64) -> bool {
+        false
     }
     /// Update the private review queue and project any withdrawal before the local
     /// write disposition. No native success or parent settlement is implied.

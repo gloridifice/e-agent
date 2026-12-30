@@ -863,14 +863,41 @@ async fn steering(race: Race) {
             ServerMessage::Update {
                 update: Update::Binding(None),
                 ..
-            } => break,
+            } => panic!("missing Steering echo retired the live Pi binding"),
+            ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    })),
+                ..
+            } => {
+                assert!(
+                    retained,
+                    "missing Steering echo must leave that submission uncertain"
+                );
+                break;
+            }
             message => assert!(!echo(message, "unverified")),
         }
     }
-    assert!(
-        retained,
-        "a queued but unconfirmed steer must remain uncertain"
-    );
+    let mut observer = endpoint.connect().await.unwrap();
+    observer
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::Existing {
+                conversation,
+                cursor: Some(unretained_cursor()),
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        binding: current, ..
+    } = next(&mut observer).await
+    else {
+        panic!("missing observer attachment")
+    };
+    assert_eq!(current, Some(binding));
     assert_eq!(
         fs::read_to_string(cwd.join("native-wire")).unwrap(),
         "start\nhold run\nsteer withdraw while running\nwithdraw exact steer\nsteer inside run\nsteer next run\nnext run\nsteer unverified\n"
@@ -895,6 +922,7 @@ async fn queue_fixture(root: &Path) -> (Endpoint, tokio::process::Child, Connect
 async fn start_queue_server(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+        .env("EAGENT_PI_EXECUTABLE", std::env::current_exe().unwrap())
         .env("EAGENT_CONFIG_DIR", root.join("config"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
@@ -1133,12 +1161,87 @@ async fn interrupted_callbacks(resume: Option<Action>) {
             .expect("paused results held idle shutdown")
             .unwrap()
             .success());
+        fs::write(temp.path().join("workspace/cold-queue"), []).unwrap();
+        let (_, mut server, mut fresh) = start_queue_server(temp.path()).await;
+        fresh
+            .send(&ClientMessage::Attach {
+                target: AttachTarget::Existing {
+                    conversation: conversation.clone(),
+                    cursor: Some(unretained_cursor()),
+                },
+            })
+            .await
+            .unwrap();
+        let ServerMessage::Attached {
+            control,
+            binding: None,
+            mode: AttachMode::Snapshot { state_events, .. },
+            ..
+        } = next(&mut fresh).await
+        else {
+            panic!("unexpected parent on reopen")
+        };
+        assert!(matches!(
+            next(&mut fresh).await,
+            ServerMessage::History { .. }
+        ));
+        let mut restored = Vec::new();
+        for _ in 0..state_events {
+            if let ServerMessage::SnapshotChildTasks { tasks, .. } = next(&mut fresh).await {
+                restored.extend(tasks);
+            }
+        }
+        assert_eq!(restored.len(), expected);
+        assert!(restored
+            .iter()
+            .all(|row| row.returning() && pending.iter().any(|t| t.id.as_str() == row.task)));
+        fresh
+            .send(&ClientMessage::Act {
+                generation: control.generation,
+                id: 1,
+                binding: None,
+                action: submit("Only summarize", PromptDelivery::Asap),
+            })
+            .await
+            .unwrap();
+        let mut entered = Vec::new();
+        let mut echo = false;
+        loop {
+            match next(&mut fresh).await {
+                ServerMessage::Update {
+                    update: Update::SubmissionEcho { record, .. },
+                    ..
+                } => {
+                    assert!(
+                        !echo
+                            && matches!(record.fact,TimelineFact::UserMessage{ref text,..} if text=="Only summarize")
+                    );
+                    echo = true;
+                }
+                ServerMessage::Update {
+                    update: Update::CallbackEntered(rows),
+                    ..
+                } => {
+                    assert!(echo);
+                    entered.extend(rows.into_iter().map(|row| row.task));
+                }
+                ServerMessage::Update {
+                    update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+                    ..
+                } if matches!(record.fact, TimelineFact::RunFinished) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            entered,
+            restored.iter().map(|r| r.task.clone()).collect::<Vec<_>>()
+        );
         assert!(tasks()
             .await
             .unwrap()
             .iter()
-            .all(|task| task.child_state == TaskChildState::Completed
-                && task.delivery_state == TaskDeliveryState::Unreconciled));
+            .all(|task| task.delivery_state == TaskDeliveryState::Consumed));
+        server.kill().await.unwrap();
         return;
     };
     let discarded = refresh.then(|| pending[0].id.clone());
@@ -2860,7 +2963,7 @@ fn native_fixture(args: &[String]) {
     }
     assert_eq!(
         args.iter().any(|arg| arg == "--no-approve"),
-        restricted || cwd.join("queue-fixture").exists()
+        restricted || (cwd.join("queue-fixture").exists() && !cwd.join("cold-queue").exists())
     );
     assert!(!args.iter().any(|arg| arg == "--approve"));
     let mut wire = fs::OpenOptions::new()
@@ -3048,7 +3151,12 @@ fn native_fixture(args: &[String]) {
                     if original == "uncertain" {
                         return;
                     }
-                    if original == "after callbacks" {
+                    if original == "Only summarize" {
+                        let bundle = json!({"content":text});
+                        assert_eq!(callbacks::payloads(&bundle, "e_command_result").len(), 3);
+                        assert_eq!(callbacks::payloads(&bundle, "e_task_result").len(), 1);
+                        assert!(!text.contains("Continue the original user request"));
+                    } else if original == "after callbacks" {
                         let path = &args
                             .windows(2)
                             .find(|p| p[0] == "--append-system-prompt")

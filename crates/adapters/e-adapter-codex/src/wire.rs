@@ -11,7 +11,7 @@ use tokio::{
     time,
 };
 
-use super::process::Process;
+use super::{process::Process, protocol::fault};
 
 pub const MAX_OUTBOUND_FRAME: usize = 2 * 1024 * 1024;
 const MAX_INBOUND_FRAME: usize = 64 * 1024 * 1024;
@@ -25,6 +25,7 @@ pub(crate) enum Id {
 }
 
 pub(crate) enum Frame {
+    Gap,
     Response {
         id: Id,
         result: Result<Value, i64>,
@@ -46,16 +47,26 @@ pub(crate) struct Wire {
     output: BufReader<ChildStdout>,
     record: Vec<u8>,
     next: i64,
+    startup_gap: bool,
+    refused: std::collections::HashSet<Id>,
 }
 
 pub(super) struct Reader {
     output: BufReader<ChildStdout>,
     record: Vec<u8>,
+    startup_gap: bool,
+    refused: std::collections::HashSet<Id>,
 }
 
 impl Reader {
     pub(super) async fn read(&mut self) -> Result<Frame, RuntimeError> {
-        Wire::read_record(&mut self.output, &mut self.record).await
+        if std::mem::take(&mut self.startup_gap) {
+            return Ok(Frame::Gap);
+        }
+        match Wire::read_record(&mut self.output, &mut self.record).await? {
+            Frame::Request { id, .. } if self.refused.contains(&id) => Ok(Frame::Gap),
+            frame => Ok(frame),
+        }
     }
 }
 
@@ -74,6 +85,8 @@ impl Wire {
         let reader = Reader {
             output: self.output,
             record: self.record,
+            startup_gap: self.startup_gap,
+            refused: self.refused,
         };
         (self.input, reader, self.process, self.next)
     }
@@ -101,6 +114,8 @@ impl Wire {
             output: BufReader::new(output),
             record: Vec::new(),
             next: 0,
+            startup_gap: false,
+            refused: Default::default(),
         })
     }
 
@@ -118,25 +133,17 @@ impl Wire {
         output: &mut (impl tokio::io::AsyncBufRead + Unpin),
         record: &mut Vec<u8>,
     ) -> Result<Frame, RuntimeError> {
-        jsonl::read_frame(output, record, MAX_INBOUND_FRAME)
-            .await
-            .map_err(|failure| match failure {
-                ReadError::Io(_) => fault("Could not read Codex stdout"),
-                ReadError::Eof => fault("Codex closed its protocol stream"),
-                ReadError::Unterminated => fault("Unterminated Codex record"),
-                ReadError::Oversized { observed } => RuntimeError::new(
-                    Transport,
-                    format!(
-                "Codex inbound record: at least {observed} bytes (limit {MAX_INBOUND_FRAME} bytes)"
-            ),
-                ),
-            })?;
-        let frame = decode(record);
+        let frame = match jsonl::read_frame(output, record, MAX_INBOUND_FRAME).await {
+            Ok(()) => decode(record).unwrap_or(Frame::Gap),
+            Err(ReadError::Io(_)) => return Err(fault("Could not read Codex stdout")),
+            Err(ReadError::Eof) => return Err(fault("Codex closed its protocol stream")),
+            Err(ReadError::Unterminated | ReadError::Oversized { .. }) => Frame::Gap,
+        };
         record.clear();
         if record.capacity() > 1024 * 1024 {
             *record = Vec::new();
         }
-        frame
+        Ok(frame)
     }
 
     pub(crate) async fn request(
@@ -176,13 +183,6 @@ impl Wire {
         self.write(json!({"method":"initialized"})).await
     }
 
-    pub(crate) async fn refuse(&mut self, id: Id) -> Result<(), RuntimeError> {
-        self.write(
-            json!({"id":id,"error":{"code":-32601,"message":"Unsupported Codex server request"}}),
-        )
-        .await
-    }
-
     // Exclusive startup and detached probes only.
     pub(crate) async fn exchange(
         &mut self,
@@ -196,11 +196,15 @@ impl Wire {
                     Frame::Response { id, result } if id == expected => {
                         return result.map_err(|code| rejection(method, code))
                     }
-                    Frame::Response { .. } => {
-                        return Err(fault("Unexpected Codex response during exclusive exchange"))
-                    }
+                    Frame::Gap | Frame::Response { .. } => self.startup_gap = true,
                     Frame::Notification { .. } => {}
-                    Frame::Request { id, .. } => self.refuse(id).await?,
+                    Frame::Request { id, method, .. } => {
+                        if self.refused.len() < 4096 && self.refused.insert(id.clone()) {
+                            self.write(refusal(&id, &method)).await?;
+                        } else {
+                            self.startup_gap = true;
+                        }
+                    }
                 }
             }
         })
@@ -218,6 +222,15 @@ impl Wire {
         .await
         .map_err(|_| fault("Codex stdin deadline elapsed"))?
         .map_err(|_| fault("Could not complete Codex stdin frame"));
+    }
+}
+
+pub(super) fn refusal(id: &Id, method: &str) -> Value {
+    match super::interaction::refusal_result(method) {
+        Some(result) => json!({"id":id,"result":result}),
+        None => {
+            json!({"id":id,"error":{"code":-32601,"message":"Unsupported Codex server request"}})
+        }
     }
 }
 
@@ -267,6 +280,9 @@ fn decode(bytes: &[u8]) -> Result<Frame, RuntimeError> {
         .map(serde_json::from_value::<Id>)
         .transpose()
         .map_err(|_| malformed())?;
+    if matches!(&id, Some(Id::Text(s)) if !super::protocol::valid_id(s)) {
+        return Err(malformed());
+    }
     let result = object.remove("result");
     let error = object.remove("error");
     if let Some(method) = object.remove("method") {
@@ -274,7 +290,36 @@ fn decode(bytes: &[u8]) -> Result<Frame, RuntimeError> {
             return Err(malformed());
         }
         let method = serde_json::from_value::<String>(method).map_err(|_| malformed())?;
+        if method.trim().is_empty() || method.len() > 1024 {
+            return Err(malformed());
+        }
         let params = object.remove("params").unwrap_or(Value::Null);
+        if matches!(
+            method.as_str(),
+            "turn/started"
+                | "turn/completed"
+                | "item/started"
+                | "item/completed"
+                | "serverRequest/resolved"
+                | "thread/settings/updated"
+                | "thread/closed"
+                | "thread/started"
+                | "thread/status/changed"
+                | "thread/tokenUsage/updated"
+                | "turn/diff/updated"
+                | "turn/plan/updated"
+                | "account/rateLimits/updated"
+                | "item/agentMessage/delta"
+                | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/textDelta"
+                | "item/plan/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/fileChange/outputDelta"
+                | "error"
+                | "warning"
+        ) {
+            return Ok(Frame::Notification { method, params });
+        }
         return Ok(match id {
             Some(id) => Frame::Request { id, method, params },
             None => Frame::Notification { method, params },
@@ -319,10 +364,6 @@ pub(crate) fn decode_value<T: serde::de::DeserializeOwned>(
 ) -> Result<T, RuntimeError> {
     serde_json::from_value(value)
         .map_err(|_| fault("Codex response does not match the recorded protocol schema"))
-}
-
-pub(crate) fn fault(message: &'static str) -> RuntimeError {
-    RuntimeError::new(Transport, message)
 }
 
 pub(crate) fn rejection(method: &'static str, code: i64) -> RuntimeError {

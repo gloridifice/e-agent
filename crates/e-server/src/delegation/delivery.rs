@@ -4,7 +4,9 @@ use e_runtime::{
     AgentEvent, BackendId, OperationId, PromptInput,
 };
 
-use crate::storage::{Conversation, TaskDeliveryState, TaskId};
+use crate::storage::{
+    Conversation, ReturnClaim, ReturnDestination, ReturnEvidence, ReturnMode, TaskId,
+};
 
 use super::{result_prompt, truncate, AppTask, CallbackTiming, Parent, TaskChildState as State};
 
@@ -14,36 +16,77 @@ pub(super) struct SessionCallback {
     pub reason: Option<String>,
 }
 
+pub(crate) struct TerminalWrite {
+    pub(crate) id: TaskId,
+    lease: Conversation,
+    phase: State,
+    callback: SessionCallback,
+}
+
 impl SessionCallback {
     pub(super) async fn enqueue(
-        self,
+        mut self,
         lease: &Conversation,
         id: TaskId,
-        mut phase: State,
-    ) -> anyhow::Result<()> {
-        if self.state == State::Cancelled && phase != State::Cancelling {
-            lease
-                .transition_task_child(id.clone(), phase, State::Cancelling, None, None)
+        phase: State,
+    ) -> Option<Box<TerminalWrite>> {
+        self.reason = self.reason.map(|s| truncate(&s, 2048).into());
+        let write = TerminalWrite {
+            id,
+            lease: lease.clone(),
+            phase,
+            callback: self,
+        };
+        write.commit(phase).await.err().map(|_| Box::new(write))
+    }
+}
+
+impl TerminalWrite {
+    async fn commit(&self, mut phase: State) -> crate::storage::Result<()> {
+        if self.callback.state == State::Cancelled && phase != State::Cancelling {
+            self.lease
+                .transition_task_child(self.id.clone(), phase, State::Cancelling, None, None)
                 .await?;
             phase = State::Cancelling;
         }
-        // The terminal state makes this row selectable; uncertainty retires it instead.
-        lease
+        self.lease
             .transition_task_child(
-                id,
+                self.id.clone(),
                 phase,
-                self.state,
-                self.result,
-                self.reason.map(|s| truncate(&s, 2048).into()),
+                self.callback.state,
+                self.callback.result.clone(),
+                self.callback.reason.clone(),
             )
-            .await?;
-        Ok(())
+            .await
+    }
+
+    pub(crate) async fn retry(&self) -> crate::storage::Result<()> {
+        use crate::storage::Error;
+        // Either step of a cancellation may have committed before its acknowledgement was lost.
+        let task = self
+            .lease
+            .task(self.id.clone())
+            .await?
+            .ok_or(Error::Conflict("Missing application task"))?;
+        if task.child_state == self.callback.state
+            && task.result_summary == self.callback.result
+            && task.error_reason == self.callback.reason
+        {
+            return Ok(());
+        }
+        if task.child_state != self.phase
+            && !(self.callback.state == State::Cancelled && task.child_state == State::Cancelling)
+        {
+            return Err(Error::Conflict("Application task outcome changed"));
+        }
+        self.commit(task.child_state).await
     }
 }
 
 /// A single native turn owns these ordered ledger rows. The leading task scopes
 /// its receipt and any commands started by that turn.
 pub(super) struct CallbackBatch {
+    pub(super) claim: ReturnClaim,
     previews: Vec<CallbackPreview>,
     command: bool,
     pub(super) watch: bool,
@@ -57,7 +100,7 @@ pub struct CallbackPreview {
 }
 
 impl CallbackPreview {
-    fn from_task(task: &AppTask) -> Self {
+    pub(crate) fn from_task(task: &AppTask) -> Self {
         let result = task.result_summary.as_deref();
         let first_line = if task.target_agent == crate::storage::WATCH_TARGET {
             result.and_then(|s| {
@@ -114,23 +157,45 @@ pub(super) fn first_line(result: Option<&str>) -> Option<String> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CallbackTarget {
+pub(crate) enum CallbackTarget {
+    Context,
     Pi,
     Native { managed: bool },
+}
+
+impl Parent {
+    pub(crate) fn destination(&self, watches: bool) -> ReturnDestination {
+        ReturnDestination {
+            binding: self.binding.clone(),
+            epoch: self.epoch as i64,
+            watches,
+        }
+    }
 }
 
 impl CallbackBatch {
     pub(super) async fn reserve(
         lease: &Conversation,
-        owner: &Parent,
+        destination: ReturnDestination,
         rows: &[ChildTaskStatus],
         target: CallbackTarget,
+        mode: ReturnMode,
     ) -> anyhow::Result<Option<(Self, String)>> {
-        const MAX_COMMANDS: u32 = 16;
+        const MAX_COMMANDS: usize = 16;
         const BATCH_BYTES: usize = 64 * 1024;
-        let mut tasks = lease
-            .pending_task_results(owner.binding.clone(), owner.epoch as i64, MAX_COMMANDS)
-            .await?;
+        let mut tasks: Vec<_> = lease
+            .ready_returns(
+                Some(destination.clone()),
+                destination.watches,
+                0,
+                None,
+                MAX_COMMANDS,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .map(|row| row.task)
+            .collect();
         let Some(head) = tasks.first() else {
             return Ok(None);
         };
@@ -144,7 +209,11 @@ impl CallbackBatch {
         let mut prompt = format(head);
         if command && head.parent_run.is_some() {
             for task in tasks.iter().skip(1) {
-                if task.target_agent != "command" || task.parent_run != head.parent_run {
+                if task.target_agent != "command"
+                    || task.parent_run != head.parent_run
+                    || task.parent_binding != head.parent_binding
+                    || task.parent_epoch != head.parent_epoch
+                {
                     break;
                 }
                 let member = format(task);
@@ -158,16 +227,11 @@ impl CallbackBatch {
         }
         tasks.truncate(take);
         let ids: Vec<_> = tasks.iter().map(|t| t.id.clone()).collect();
-        lease
-            .transition_task_deliveries(
-                ids.clone(),
-                TaskDeliveryState::Pending,
-                TaskDeliveryState::Delivered,
-            )
-            .await?;
+        let claim = lease.claim_returns(ids, destination, mode).await?;
         let previews = tasks.iter().map(CallbackPreview::from_task).collect();
         Ok(Some((
             Self {
+                claim,
                 previews,
                 command,
                 watch,
@@ -212,20 +276,53 @@ impl CallbackBatch {
         self.command.then(|| self.lead())
     }
 
-    pub(super) async fn finish(&self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
-        Self::settle(lease, self.ids(), consumed).await
+    pub(super) fn finish(self, consumed: bool, mut earlier: Vec<ReturnClaim>) -> CallbackReceipt {
+        let batch = self.lead().clone();
+        let discarded = self.unentered_ids();
+        earlier.push(self.claim);
+        CallbackReceipt {
+            batch,
+            claims: earlier,
+            evidence: if consumed {
+                ReturnEvidence::Consumed
+            } else {
+                ReturnEvidence::Unknown
+            },
+            discarded,
+        }
     }
 
-    async fn settle(lease: &Conversation, ids: Vec<TaskId>, consumed: bool) -> anyhow::Result<()> {
-        let state = if consumed {
-            TaskDeliveryState::Consumed
-        } else {
-            TaskDeliveryState::Unreconciled
-        };
+    pub(super) fn release(self, evidence: ReturnEvidence) -> CallbackReceipt {
+        CallbackReceipt {
+            batch: self.lead().clone(),
+            claims: vec![self.claim],
+            evidence,
+            discarded: Vec::new(),
+        }
+    }
+}
+
+/// Terminal evidence has no native operation, deadline, or callback authority.
+pub(crate) struct CallbackReceipt {
+    claims: Vec<ReturnClaim>,
+    pub batch: TaskId,
+    pub evidence: ReturnEvidence,
+    pub discarded: Vec<TaskId>,
+}
+
+impl CallbackReceipt {
+    pub fn releases(&self) -> bool {
+        matches!(
+            self.evidence,
+            ReturnEvidence::Unwritten | ReturnEvidence::SameEndpointOnly
+        )
+    }
+
+    pub async fn commit(&self, lease: &Conversation) -> crate::storage::Result<Vec<TaskId>> {
+        // finish_returns rechecks the original attempts and all members in one transaction.
         lease
-            .transition_task_deliveries(ids, TaskDeliveryState::Delivered, state)
-            .await?;
-        Ok(())
+            .finish_returns(self.claims.clone(), self.evidence)
+            .await
     }
 }
 
@@ -236,23 +333,25 @@ pub struct NativeDelivery {
     pub(crate) steered: bool,
     timing: CallbackTiming,
     // Earlier entries share the parent outcome, not the latest callback's tool scope.
-    earlier: Vec<(Vec<TaskId>, CallbackTiming)>,
+    earlier: Vec<(ReturnClaim, CallbackTiming)>,
 }
 
 impl NativeDelivery {
     pub async fn begin(
         lease: &Conversation,
-        owner: &Parent,
+        destination: ReturnDestination,
         rows: &[ChildTaskStatus],
         managed: bool,
         backend: BackendId,
+        mode: ReturnMode,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
         let target = if backend == BackendId::Pi {
             CallbackTarget::Pi
         } else {
             CallbackTarget::Native { managed }
         };
-        let Some((batch, prompt)) = CallbackBatch::reserve(lease, owner, rows, target).await?
+        let Some((batch, prompt)) =
+            CallbackBatch::reserve(lease, destination, rows, target, mode).await?
         else {
             return Ok(None);
         };
@@ -281,10 +380,9 @@ impl NativeDelivery {
         self.batch.entered_scope()
     }
 
-    pub(crate) async fn release(self, lease: &Conversation) -> anyhow::Result<()> {
+    pub(crate) fn release(self, evidence: ReturnEvidence) -> anyhow::Result<CallbackReceipt> {
         anyhow::ensure!(!self.batch.entered, "Cannot release an entered callback");
-        lease.release_unwritten_callbacks(self.batch.ids()).await?;
-        Ok(())
+        Ok(self.batch.release(evidence))
     }
 
     pub(crate) fn steer_into(
@@ -298,7 +396,7 @@ impl NativeDelivery {
                 "Callback parent changed before steering entry"
             );
             self.earlier = previous.earlier;
-            self.earlier.push((previous.batch.ids(), previous.timing));
+            self.earlier.push((previous.batch.claim, previous.timing));
         }
         self.steered = true;
         self.operation = Some(parent);
@@ -332,10 +430,6 @@ impl NativeDelivery {
         } else {
             &[]
         }
-    }
-
-    pub fn unentered_ids(&self) -> Vec<TaskId> {
-        self.batch.unentered_ids()
     }
 
     pub fn observe(
@@ -380,17 +474,17 @@ impl NativeDelivery {
         None
     }
 
-    pub async fn finish(mut self, lease: &Conversation, consumed: bool) -> anyhow::Result<()> {
-        let mut ids = self.batch.ids();
-        for (earlier, _) in &mut self.earlier {
-            ids.append(earlier);
-        }
-        CallbackBatch::settle(lease, ids, consumed).await?;
-        for (_, mut timing) in self.earlier {
-            timing.received(consumed);
-        }
+    pub(crate) fn finish(mut self, consumed: bool) -> CallbackReceipt {
+        let earlier = self
+            .earlier
+            .into_iter()
+            .map(|(claim, mut timing)| {
+                timing.received(consumed);
+                claim
+            })
+            .collect();
         self.timing.received(consumed);
-        Ok(())
+        self.batch.finish(consumed, earlier)
     }
 }
 
@@ -433,6 +527,7 @@ async fn callback_reservation_does_not_cross_runs_children_or_epochs() -> anyhow
     for (i, id) in ids.iter().enumerate() {
         let child = i == 4;
         let admission = TaskAdmission {
+            callback: crate::storage::CallbackPolicy::Endpoint,
             id: id.clone(),
             parent_binding: owner.binding.clone(),
             parent_epoch: if i == 0 { 1 } else { 2 },
@@ -449,34 +544,45 @@ async fn callback_reservation_does_not_cross_runs_children_or_epochs() -> anyhow
         lease
             .transition_task_child(id.clone(), State::Queued, State::Running, None, None)
             .await?;
-        SessionCallback {
+        assert!(SessionCallback {
             state: State::Completed,
             result: Some("Fixture result".into()),
             reason: None,
         }
         .enqueue(&lease, id.clone(), State::Running)
-        .await?;
+        .await
+        .is_none());
     }
     for expected in [1..3, 3..4, 4..5, 5..6] {
-        let (batch, prompt) = CallbackBatch::reserve(&lease, &owner, &[], CallbackTarget::Pi)
-            .await?
-            .unwrap();
+        let (batch, prompt) = CallbackBatch::reserve(
+            &lease,
+            owner.destination(true),
+            &[],
+            CallbackTarget::Pi,
+            ReturnMode::Idle,
+        )
+        .await?
+        .unwrap();
         let delivered = prompt
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .map(|entry| TaskId::parse(entry["task_id"].as_str().unwrap()).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(delivered, ids[expected]);
-        batch.finish(&lease, true).await?;
+        batch.finish(true, Vec::new()).commit(&lease).await?;
     }
-    assert!(
-        CallbackBatch::reserve(&lease, &owner, &[], CallbackTarget::Pi)
-            .await?
-            .is_none()
-    );
+    assert!(CallbackBatch::reserve(
+        &lease,
+        owner.destination(true),
+        &[],
+        CallbackTarget::Pi,
+        ReturnMode::Idle
+    )
+    .await?
+    .is_none());
     assert_eq!(
         lease.task(ids[0].clone()).await?.unwrap().delivery_state,
-        TaskDeliveryState::Pending
+        crate::storage::TaskDeliveryState::Pending
     );
     Ok(())
 }

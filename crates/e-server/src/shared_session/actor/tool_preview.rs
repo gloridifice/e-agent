@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
+use tokio::time::{timeout_at, Instant};
 
 use e_runtime::{
     agent::{AgentEvent, TimelineEvent, TimelineFact, ToolActivity, ToolReference},
@@ -11,7 +12,9 @@ use crate::storage::RecordId;
 
 use crate::tool_privacy as privacy;
 
-pub(super) type Pending = Option<futures_util::future::BoxFuture<'static, Option<RuntimeEvent>>>;
+const CAPTURE_BUDGET: Duration = Duration::from_millis(500);
+
+pub(super) type Pending = futures_util::future::BoxFuture<'static, (RuntimeEvent, bool)>;
 
 pub(super) fn prepare(
     actor: &mut super::Actor,
@@ -23,6 +26,9 @@ pub(super) fn prepare(
         return Ok(Ok(event));
     };
     let binding = event.binding;
+    if batch.sequence <= actor.batch_sequence {
+        return Ok(Ok(event));
+    }
     anyhow::ensure!(
         event.operation.is_none() && !actor.bindings.starting(),
         "Unexpected operation batch before readiness"
@@ -65,29 +71,48 @@ pub(super) fn prepare(
     if writes.is_empty() {
         return Ok(Ok(event));
     }
-    Ok(Err(Some(Box::pin(async move {
+    Ok(Err(Box::pin(async move {
         let RuntimeEventKind::Operations(batch) = &mut event.kind else {
             unreachable!()
         };
+        let mut missing = false;
+        let mut dropped = Vec::new();
+        let deadline = Instant::now() + CAPTURE_BUDGET;
         for (i, job) in writes {
-            batch.facts[i].fact = Fact::evidence(job.await?.kind);
+            if let Some(update) = timeout_at(deadline, job).await.ok().flatten() {
+                missing |= needs_write(&update.kind);
+                batch.facts[i].fact = Fact::evidence(update.kind);
+            } else {
+                missing = true;
+                dropped.push(i);
+            }
         }
-        Some(event)
-    }))))
+        // A failed Preview job cannot swallow the other facts in this transition.
+        for i in dropped.into_iter().rev() {
+            batch.facts.remove(i);
+        }
+        (event, missing)
+    })))
 }
 
 fn start(
     actor: &super::Actor,
     event: RuntimeEvent,
 ) -> futures_util::future::BoxFuture<'static, Option<RuntimeEvent>> {
+    let capture = actor.preview_slot.clone();
     let root = actor.store.root.clone();
     let conversation = actor.id.as_str().to_owned();
     #[cfg(feature = "lan")]
     let image = actor.image_capture(&event);
     Box::pin(async move {
-        let event = tokio::task::spawn_blocking(move || publish(root, conversation, event))
-            .await
-            .ok()?;
+        // A timed-out blocking write still owns its permit until the filesystem returns.
+        let permit = capture.try_acquire_owned().ok()?;
+        let event = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            publish(root, conversation, event)
+        })
+        .await
+        .ok()?;
         #[cfg(feature = "lan")]
         if let Some(image) = image {
             // Keep native events ordered without holding up the actor's command queue.
@@ -101,13 +126,6 @@ fn needs_write(kind: &RuntimeEventKind) -> bool {
     matches!(kind, RuntimeEventKind::CapturedTool { .. })
         || matches!(kind, RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
             if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. } | TimelineFact::SubagentStarted{..} | TimelineFact::SubagentFinished{..}))
-}
-
-pub(super) async fn receive(pending: &mut Pending) -> Option<RuntimeEvent> {
-    let job = pending.as_mut()?;
-    let result = job.await;
-    *pending = None;
-    result
 }
 
 pub(super) fn publish(
@@ -131,9 +149,7 @@ pub(super) fn publish(
     {
         let save = |fact: &TimelineFact, payload| {
             let id = RecordId::random().ok()?;
-            tool_snapshot::write_capture(&root, &conversation, id.as_str(), fact, payload)
-                .map_err(|error| eprintln!("Cannot save tool preview: {error}"))
-                .ok()?;
+            tool_snapshot::write_capture(&root, &conversation, id.as_str(), fact, payload).ok()?;
             Some(id.as_str().to_owned())
         };
         let raw_call = matches!(record.fact, TimelineFact::ToolCall(_)) && payload.is_some();

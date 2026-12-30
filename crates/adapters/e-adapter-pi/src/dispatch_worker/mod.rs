@@ -73,11 +73,10 @@ pub(super) fn open(
 
 fn budget(slot: Slot) -> Duration {
     match slot {
-        // Admission is bounded; the regular echo removes this clock. Native
-        // retries and interruption have their own deadlines.
+        // Admission is bounded; the regular echo removes this clock.
         Slot::Prompt | Slot::Command => e_agent_kernel::timing::CONTROL_TIMEOUT,
         Slot::NewInput => Duration::from_secs(65),
-        Slot::Steer | Slot::Withdraw => e_agent_kernel::timing::CONTROL_TIMEOUT,
+        Slot::Steer => steering::WINDOW,
         Slot::Interrupt => Duration::from_secs(40),
         Slot::Compact => Duration::from_secs(360),
         Slot::Branch => Duration::from_secs(95),
@@ -418,6 +417,7 @@ impl Protocol for Pi {
                 RuntimeEventKind::SteerDeferred
                 | RuntimeEventKind::SteerWithdrawalUnconfirmed { .. }
                 | RuntimeEventKind::SteerUnresolved
+                | RuntimeEventKind::SteerSkipped
                 | RuntimeEventKind::NativeControlFinished
                 | RuntimeEventKind::PiRunAborted
                 | RuntimeEventKind::PreparedBranch(None) => 0,

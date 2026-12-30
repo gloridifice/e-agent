@@ -64,6 +64,11 @@ impl OwnedProcess {
         self.child.stderr.take()
     }
 
+    /// Create before moving this process into the driver's cleanup guard.
+    pub fn exit_signal(&self) -> ExitSignal {
+        exit_signal(&self.child)
+    }
+
     pub async fn wait_success(&mut self) -> io::Result<bool> {
         #[cfg(unix)]
         {
@@ -103,6 +108,96 @@ impl OwnedProcess {
         self.tree.wait_empty(deadline, members?).await?;
         Ok(())
     }
+}
+
+pub type ExitSignal = std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send>>;
+
+/// Read-only notification. The supervisor drops it before invoking cleanup;
+/// only the process guard can signal a tree or reap its leader.
+#[cfg(unix)]
+pub fn exit_signal(child: &Child) -> ExitSignal {
+    let pid = child.id();
+    Box::pin(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let pid = pid.ok_or_else(|| io::Error::other("missing child pid"))?;
+        let mut exits = signal(SignalKind::child())?;
+        while e_runtime::platform::process::child_exit_success(pid)?.is_none() {
+            exits
+                .recv()
+                .await
+                .ok_or_else(|| io::Error::other("child signal closed"))?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+pub fn exit_signal(child: &Child) -> ExitSignal {
+    use std::os::windows::io::BorrowedHandle;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    use windows_sys::Win32::{
+        Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+        System::Threading::{
+            RegisterWaitForSingleObject, UnregisterWaitEx, WaitForSingleObject, INFINITE,
+            WT_EXECUTEONLYONCE,
+        },
+    };
+    struct Registration {
+        wait: usize,
+        wake: Arc<Notify>,
+        process: OwnedHandle,
+    }
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            // Wait for an in-flight callback before freeing its context.
+            if unsafe { UnregisterWaitEx(self.wait as _, INVALID_HANDLE_VALUE) } == 0 {
+                std::mem::forget(self.wake.clone());
+            }
+        }
+    }
+    unsafe extern "system" fn notify(context: *mut std::ffi::c_void, _: bool) {
+        // Registration pins the shared notification until the callback has returned.
+        unsafe { &*context.cast::<Notify>() }.notify_one();
+    }
+    let process = child
+        .raw_handle()
+        .ok_or_else(|| io::Error::other("missing child handle"))
+        .and_then(|raw| unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned());
+    Box::pin(async move {
+        let process = process?;
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        let registration = {
+            let wake = Arc::new(Notify::new());
+            let mut wait = std::ptr::null_mut();
+            if unsafe {
+                RegisterWaitForSingleObject(
+                    &mut wait,
+                    process.as_raw_handle(),
+                    Some(notify),
+                    Arc::as_ptr(&wake).cast(),
+                    INFINITE,
+                    WT_EXECUTEONLYONCE,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Registration {
+                wait: wait as usize,
+                wake,
+                process,
+            }
+        };
+        registration.wake.notified().await;
+        if unsafe { WaitForSingleObject(registration.process.as_raw_handle(), 0) } != WAIT_OBJECT_0
+        {
+            return Err(io::Error::other("unverified process exit"));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(unix)]

@@ -143,10 +143,9 @@ pub struct PromptClock {
 }
 
 impl PromptClock {
-    pub fn new(backend: BackendId, now: Instant) -> Self {
+    pub fn new(_backend: BackendId, _now: Instant) -> Self {
         Self {
-            limit: matches!(backend, BackendId::Cursor | BackendId::Antigravity)
-                .then(|| Budget::new(now, Duration::from_secs(30 * 60))),
+            limit: None,
             stop: None,
         }
     }
@@ -182,4 +181,5 @@ impl PromptClock {
 }
 
 pub const SIDE_ANSWER_LIMIT: Duration = Duration::from_secs(300);
+/// Advisory only. Native retry progress never arms an execution deadline.
 pub const CODEX_RETRY_LIMIT: Duration = Duration::from_secs(300);

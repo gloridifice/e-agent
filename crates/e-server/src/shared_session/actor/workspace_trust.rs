@@ -182,8 +182,8 @@ impl Actor {
             );
             if self.bindings.switching() {
                 if let Some(event) = self.bindings.pending_source_event()? {
-                    if let Err(error) = self.native(event).await {
-                        self.retire(&error.to_string()).await;
+                    if self.native(event).await.is_err() {
+                        self.omission(Omission::Delivery);
                     }
                     anyhow::bail!(EXPIRED);
                 }

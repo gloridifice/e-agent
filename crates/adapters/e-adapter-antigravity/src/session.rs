@@ -899,9 +899,34 @@ impl Session {
         if self.settled.contains(id) {
             return Ok(None);
         }
+        let status = update["status"].as_str();
+        let terminal = match status {
+            Some("completed") => Some(ActivityState::Success),
+            Some("failed") => Some(ActivityState::Failure),
+            Some("cancelled") => Some(ActivityState::Cancelled),
+            _ => None,
+        };
+        if !self.tools.contains_key(id) {
+            if !foreground && !matches!(status, Some("in_progress" | "pending")) {
+                return Ok(None);
+            }
+            if terminal.is_none() && self.tools.len() >= MAX_OPEN_TOOLS {
+                self.uncertain = true;
+                return Err(error(
+                    RuntimeErrorKind::Uncertain,
+                    "Too many unresolved Antigravity tool calls to track safely",
+                ));
+            }
+        }
+        if terminal.is_some() && self.settled.len() >= MAX_SETTLED_TOOLS {
+            self.uncertain = true;
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Antigravity exceeded the tool identity limit for this turn",
+            ));
+        }
         self.uncertain |= !foreground;
         let mut facts = Vec::new();
-        let status = update["status"].as_str();
         if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
             match status {
                 Some("in_progress") if update["name"] == "ask_question" => {
@@ -937,12 +962,6 @@ impl Session {
                 _ => (),
             }
         }
-        let terminal = match status {
-            Some("completed") => Some(ActivityState::Success),
-            Some("failed") => Some(ActivityState::Failure),
-            Some("cancelled") => Some(ActivityState::Cancelled),
-            _ => None,
-        };
         let conflict = !self.evidence.entry(id.into()).or_default().observe(update);
         if terminal.is_some() {
             self.evidence.remove(id);
@@ -961,18 +980,6 @@ impl Session {
         let (previous, mut result) = prior
             .map(|tool| (Some(tool.invocation), tool.result))
             .unwrap_or_default();
-        if previous.is_none() && terminal.is_none() && self.tools.len() == MAX_OPEN_TOOLS {
-            return Err(error(
-                RuntimeErrorKind::Uncertain,
-                "Too many unresolved Antigravity tool calls to track safely",
-            ));
-        }
-        if terminal.is_some() && self.settled.len() == MAX_SETTLED_TOOLS {
-            return Err(error(
-                RuntimeErrorKind::Uncertain,
-                "Antigravity exceeded the tool identity limit for this turn",
-            ));
-        }
         if let Some(prompt) = self.prompt.as_mut().filter(|_| foreground) {
             prompt.text_question = if previous.is_some() && update["sessionUpdate"] == "tool_call" {
                 None
@@ -990,7 +997,7 @@ impl Session {
             Some("in_progress") => ActivityState::Running,
             _ => previous
                 .as_ref()
-                .map_or(ActivityState::Running, |p| p.state),
+                .map_or(ActivityState::Waiting, |p| p.state),
         };
         let mut call = e_agent_acp::tool::call(
             update,

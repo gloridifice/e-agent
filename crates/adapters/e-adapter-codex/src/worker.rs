@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 
-use e_agent_kernel::timing::{startup_budget, Budget, CODEX_RETRY_LIMIT};
+use e_agent_kernel::timing::startup_budget;
 use e_runtime::{
     agent::*, delegation_guidance::codex_additional_context, ApprovalField, ApprovalKey, BackendId,
     Capabilities, LaunchRequest, NativeCompaction, NativeContinuation, OperationId, PromptInput,
@@ -16,11 +16,10 @@ use super::{
     interaction::{self, Kind},
     policy::Sandbox,
     protocol::{
-        self, Delta, Page, ScopedTurn, Thread, ThreadReply, ThreadStatus, Turn, TurnReply,
-        TurnStatus,
+        self, fault, Delta, Page, Thread, ThreadReply, ThreadStatus, Turn, TurnReply, TurnStatus,
     },
     same_workspace,
-    wire::{decode_value, fault, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
+    wire::{decode_value, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
 };
 
 pub(super) mod dispatch;
@@ -57,7 +56,6 @@ struct RetryState {
     episode: u64,
     attempt: u64,
     active: bool,
-    budget: Option<Budget>,
     final_reason: Option<String>,
 }
 
@@ -65,7 +63,6 @@ struct Item {
     step: u64,
     state: ItemState,
     tool: Option<e_runtime::tool_observation::ToolInvocation>,
-    compaction: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -444,31 +441,26 @@ impl Actor {
     }
 }
 
-fn item_entry<'a>(
-    items: &'a mut HashMap<String, Item>,
-    id: &str,
-) -> Result<&'a mut Item, RuntimeError> {
-    if !protocol::valid_id(id) {
-        return Err(fault("Invalid Codex item identity"));
-    }
+fn item_entry<'a>(items: &'a mut HashMap<String, Item>, id: &str) -> Option<&'a mut Item> {
+    debug_assert!(protocol::valid_id(id));
     let step = items.len() as u64 + 1;
     match items.entry(id.into()) {
-        std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
-        std::collections::hash_map::Entry::Vacant(entry) if step <= MAX_ITEMS as u64 => Ok(entry
-            .insert(Item {
+        std::collections::hash_map::Entry::Occupied(entry) => Some(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) if step <= MAX_ITEMS as u64 => {
+            Some(entry.insert(Item {
                 step,
                 state: ItemState::Observed,
                 tool: None,
-                compaction: false,
-            })),
-        _ => Err(fault("Codex turn exceeded its item ledger bound")),
+            }))
+        }
+        _ => None,
     }
 }
 
 fn collect_tail(
     items: &HashMap<String, Item>,
     output: &mut HashMap<String, (String, bool)>,
-    delta: Delta,
+    delta: &Delta,
 ) {
     if !items
         .get(&delta.item_id)
@@ -477,7 +469,7 @@ fn collect_tail(
     {
         return;
     }
-    let (tail, truncated) = output.entry(delta.item_id).or_default();
+    let (tail, truncated) = output.entry(delta.item_id.clone()).or_default();
     let (text, dropped) = protocol::text_tail(&delta.delta, TOOL_TAIL_BYTES);
     let remove = tail.ceil_char_boundary((tail.len() + text.len()).saturating_sub(TOOL_TAIL_BYTES));
     tail.drain(..remove);

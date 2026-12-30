@@ -73,7 +73,7 @@ impl Operations {
             Barrier::Route(owner) => Some((owner.deadline?, Event::RouteControlDeadline)),
             Barrier::Control(owner) => Some((owner.deadline?, Event::NativeControlDeadline)),
             Barrier::Record(owner) => Some((owner.deadline?, Event::RecordDeadline)),
-            Barrier::Mcp(owner) => Some((owner.deadline, Event::McpDeadline)),
+            Barrier::Mcp(owner) => Some((owner.deadline?, Event::McpDeadline)),
             Barrier::Cancellation(_) => None,
         }
     }

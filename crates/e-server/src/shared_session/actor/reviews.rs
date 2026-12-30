@@ -271,7 +271,7 @@ impl Actor {
                 review: details,
                 ..
             } => {
-                if let Some(details) = details {
+                if let Some(details) = details.as_mut().filter(|_| !self.bindings.link_held()) {
                     match self.policy.broker().decide(details.automation.as_ref()) {
                         Ok(decision) => {
                             let request = AgentRequest::DecideApproval {
@@ -311,6 +311,10 @@ impl Actor {
         request: AgentRequest,
         automatic: bool,
     ) -> anyhow::Result<()> {
+        ensure!(
+            !self.bindings.link_held(),
+            "Native link unavailable; no decision was sent"
+        );
         let operation = self.next_operation()?;
         let review = self
             .review

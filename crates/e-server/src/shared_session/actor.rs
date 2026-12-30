@@ -50,8 +50,10 @@ mod controls;
 mod eligibility;
 mod history_access;
 mod observation;
+mod observer;
 #[cfg(feature = "lan")]
 use super::ResourceAccess;
+use observer::Omission;
 mod mcp;
 mod operations;
 mod private;
@@ -79,6 +81,7 @@ use tasks::Tasks;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DETACHED_IDLE: Duration = Duration::from_secs(30);
+const HISTORY_RETRY: Duration = Duration::from_secs(2);
 
 struct Actor {
     store: Store,
@@ -88,6 +91,7 @@ struct Actor {
     epoch: u64,
     operation: u64,
     batch_sequence: u64,
+    observer: observer::Observation,
     private: Option<private::Pending>,
     stop_attempt: Option<OperationId>,
     lease: Option<Conversation>,
@@ -127,6 +131,7 @@ struct Actor {
     dsh_recovery: recovery::DshRecovery,
     reported_recovery: Option<e_runtime::shared_session::RecoveryState>,
     log: Option<LiveTranscript>,
+    retired_history: Option<Box<recovery::RetiredHistory>>,
     status: AgentStatus,
     live_model: Option<ModelSelection>,
     models: Vec<e_runtime::agent::ModelProvider>,
@@ -137,6 +142,7 @@ struct Actor {
     follow_up_question: Option<reviews::FollowUpQuestion>,
     pi_decision_ids: HashSet<String>,
     subscriptions: SubscriptionSet,
+    preview_slot: Arc<tokio::sync::Semaphore>,
     live: LiveState,
     tasks: Tasks,
     work: work::Work,
@@ -169,6 +175,7 @@ enum Event {
     PrivateDeadline,
     Btw(btw::Completion),
     HistoryAccessDeadline,
+    HistoryRetry,
     RecordDeadline,
     Observation,
     BotResults,
@@ -178,10 +185,12 @@ enum Event {
     Bridge(Binding, crate::delegation::Request),
     BridgeDeadline,
     Task(crate::delegation::Progress),
-    Watch(TaskId, work::End),
+    Watch(TaskId, Option<work::End>),
     PiIdle,
+    Health,
+    ReaderGap,
     Native(Option<RuntimeEvent>),
-    Published(Option<RuntimeEvent>),
+    Published(RuntimeEvent, bool),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,11 +203,10 @@ pub(super) async fn run(
     registry: Weak<Registry>,
     mut commands: mpsc::Receiver<Command>,
     bot_results: Arc<tokio::sync::Notify>,
-    mut presence: presence::Publisher,
+    presence: presence::Publisher,
     activity: lifecycle::Activity,
 ) {
-    let mut stop = activity.stop_signal();
-    let mut actor =
+    let opened_actor =
         match Actor::open(store.clone(), id, instance, new, branch, registry.clone()).await {
             Ok(actor) => actor,
             Err(error) => {
@@ -230,6 +238,25 @@ pub(super) async fn run(
                 return;
             }
         };
+    // Keep the long-lived event loop out of the startup future on small Windows stacks.
+    Box::pin(serve(
+        opened_actor,
+        commands,
+        bot_results,
+        presence,
+        activity,
+    ))
+    .await;
+}
+
+async fn serve(
+    mut actor: Actor,
+    mut commands: mpsc::Receiver<Command>,
+    bot_results: Arc<tokio::sync::Notify>,
+    mut presence: presence::Publisher,
+    activity: lifecycle::Activity,
+) {
+    let mut stop = activity.stop_signal();
     let mut publisher = actor
         .registry
         .upgrade()
@@ -244,12 +271,14 @@ pub(super) async fn run(
     let mut listed = actor.catalogued;
     presence.observe(actor.observation());
     let mut detached_deadline = None;
-    let mut pending: tool_preview::Pending = None;
+    let mut history_retry = None;
+    let mut pending: Option<tool_preview::Pending> = None;
     let mut observed = crate::storage::tracking::Commands::default();
     let mut observed_binding = None;
     let mut count = actor.worktree_count();
     let mut permission_changes = crate::permissions::subscribe();
     loop {
+        actor.publish_observation();
         let _ = actor.publish_recovery();
         let result = actor.publish_work(&presence.work, pending.is_some()).await;
         let state = actor.activity();
@@ -276,7 +305,17 @@ pub(super) async fn run(
                 .is_some()
                 .then(|| actor.subscriptions.presence()),
         );
+        // Neither a quiet worker nor continuous progress should strand queued input.
+        if actor.history_pending() {
+            history_retry.get_or_insert_with(|| Instant::now() + HISTORY_RETRY);
+        } else {
+            history_retry = None;
+        }
         let handoff_deadline = actor.scheduler.interrupt_deadline();
+        actor.tasks.coordinator.suspend_receipts(
+            actor.bindings.link_held(),
+            &mut actor.tasks.receiver_deadline,
+        );
         let receiver_deadline = actor.tasks.receiver_deadline;
         let bot_deadline = actor.bot_deadline();
         // Sample the Pi watch version before evaluating the actor's idle fence.
@@ -306,6 +345,7 @@ pub(super) async fn run(
             Some(result) = actor.btw.next() => Event::Btw(result),
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
+            _ = until(history_retry) => Event::HistoryRetry,
             event = actor.bindings.next(pending.is_none()) => event,
             command = commands.recv() => Event::Command(command),
             _ = bot_results.notified() => Event::BotResults,
@@ -319,17 +359,25 @@ pub(super) async fn run(
             Ok(()) = actor.worktree_counts.changed() => Event::Worktrees,
             Ok(()) = permission_changes.changed() => Event::Permissions,
             _ = until(actor.tasks.admission_deadline()) => Event::BridgeDeadline,
+            // A detached actor can have no other wakeup after a failed local write.
+            _ = tokio::time::sleep(HISTORY_RETRY), if actor.tasks.repairing_returns() => Event::BridgeDeadline,
             _ = until(bot_deadline) => Event::BridgeDeadline,
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(receiver_deadline) => Event::Task(progress),
             (id, end) = actor.tasks.watches.next() => Event::Watch(id, end),
-            event = tool_preview::receive(&mut pending), if pending.is_some() => Event::Published(event),
+            (event, missing) = async { pending.as_mut().expect("pending Preview").await }, if pending.is_some() => Event::Published(event, missing),
         };
         if !activity.begin() {
             break;
         }
         actor.update_subscriptions(SubscriptionSet::expire);
-        let published = matches!(event, Event::Published(_));
+        let published = matches!(event, Event::Published(..));
+        if let Event::Published(update, missing) = &event {
+            pending = None;
+            if *missing && actor.binding() == Some(update.binding) {
+                actor.omission(Omission::Preview);
+            }
+        }
         match event {
             Event::ReservationEnd => (),
             Event::Observation => presence.observe(actor.observation()),
@@ -370,24 +418,31 @@ pub(super) async fn run(
                 actor.fail_route_control("Native route confirmation timed out", true)
             }
             Event::RecordDeadline => {
-                if let Err(error) = actor.record_timeout() {
-                    actor.retire(&error.to_string()).await;
+                if actor.record_timeout().is_err() {
+                    actor.omission(Omission::Display);
                 }
             }
             Event::TextDeadline => actor.expire_text(),
             Event::PrivateDeadline => actor.expire_private(),
             Event::McpDeadline => {
-                actor
-                    .retire("Native MCP settlement timed out; the operation was not replayed")
-                    .await
+                if let Some(owner) = actor.operations.mcp_mut() {
+                    owner.deadline = None;
+                    actor.omission(Omission::Delivery);
+                }
             }
             Event::NativeControlDeadline => {
-                if let Err(error) = actor.control_unconfirmed("Native control settlement timed out")
+                if actor
+                    .control_unconfirmed("Native control settlement timed out")
+                    .is_err()
                 {
-                    actor.retire(&error.to_string()).await;
+                    actor.omission(Omission::Display);
                 }
             }
             Event::HistoryAccessDeadline => actor.expire_history_access(),
+            Event::HistoryRetry => {
+                history_retry = None;
+                let _ = actor.reconcile_history().await;
+            }
             Event::HandoffDeadline => actor.fail_handoff(
                 "Source interrupt settlement timed out; target was not started",
                 true,
@@ -501,14 +556,14 @@ pub(super) async fn run(
                 drop(attachment);
             }
             Event::Command(Some(Command::Message { client, message })) => {
-                actor.message(client, message, None).await
+                Box::pin(actor.message(client, message, None)).await
             }
             #[cfg(feature = "lan")]
             Event::Command(Some(Command::Files {
                 client,
                 message,
                 files,
-            })) => actor.message(client, message, Some(files)).await,
+            })) => Box::pin(actor.message(client, message, Some(files))).await,
             #[cfg(feature = "lan")]
             Event::Command(Some(Command::Resources {
                 client,
@@ -522,17 +577,37 @@ pub(super) async fn run(
             Event::Command(None) => break,
             Event::Bridge(binding, request) => actor.bridge_request(binding, request).await,
             Event::BridgeDeadline => {}
-            Event::Watch(id, end) => {
-                if let Err(error) = actor.finish_watch(id, end).await {
-                    actor.retire(&error.to_string()).await;
-                }
-            }
+            Event::Watch(id, end) => actor.tasks.watches.finish(id, end),
+            Event::Task(
+                crate::delegation::Progress::ReceiptExpired
+                | crate::delegation::Progress::ReceiverRegistrationExpired,
+            ) if actor.bindings.link_held() => (),
             Event::Task(progress) => {
-                if let Err(error) = actor.task_progress(progress).await {
-                    actor.retire(&error.to_string()).await;
+                let receiver_expired = matches!(
+                    progress,
+                    crate::delegation::Progress::ReceiverRegistrationExpired
+                );
+                if actor.task_progress(progress).await.is_err() {
+                    if receiver_expired
+                        && actor.assignment.is_some()
+                        && actor.scheduler.foreground.is_none()
+                    {
+                        actor
+                            .retire("Assignment callback receiver registration timed out")
+                            .await;
+                    } else {
+                        let _ = actor.sync_child_decisions();
+                        actor.omission(Omission::Delivery);
+                    }
                 }
             }
             Event::PiIdle => detached_deadline = None,
+            Event::Health => {
+                if !actor.bindings.link_held() && actor.reconsider().is_err() {
+                    actor.omission(Omission::Decision);
+                }
+            }
+            Event::ReaderGap => actor.omission(Omission::Display),
             Event::Worktrees => {
                 let next = actor.worktree_count();
                 if count != next {
@@ -540,7 +615,9 @@ pub(super) async fn run(
                     let _ = actor.broadcast(Update::WorktreeCount(count));
                 }
             }
-            Event::Native(Some(event)) | Event::Published(Some(event)) => {
+            Event::Native(Some(event)) | Event::Published(event, _) => {
+                let preparing = actor.bindings.starting();
+                let source = event.binding;
                 let result = async {
                     let event = if !published
                         && actor.binding() == Some(event.binding)
@@ -553,7 +630,7 @@ pub(super) async fn run(
                         match tool_preview::prepare(&mut actor, event, &mut observed)? {
                             Ok(event) => event,
                             Err(job) => {
-                                pending = job;
+                                pending = Some(job);
                                 return Ok(());
                             }
                         }
@@ -564,10 +641,13 @@ pub(super) async fn run(
                 }
                 .await;
                 if let Err(error) = result {
-                    if actor.bindings.starting() && actor.workspace_trust.is_some() {
+                    if preparing && actor.workspace_trust.is_some() {
                         actor.fail_workspace_trust(&error.to_string()).await;
-                    } else {
+                    } else if preparing || actor.bindings.cleanup_unconfirmed() {
                         actor.retire(&error.to_string()).await;
+                    } else {
+                        actor.bindings.applied(source);
+                        actor.omission(Omission::Delivery);
                     }
                 }
             }
@@ -578,18 +658,25 @@ pub(super) async fn run(
                     )
                     .await;
             }
-            Event::Published(None) if actor.binding() != observed_binding => {}
-            Event::Native(None) | Event::Published(None) => {
+            Event::Native(None) => {
                 actor
-                    .retire("Native worker disconnected; unsettled input will not be replayed")
+                    .retire(e_runtime::shared_session::RecoveryState::DISCONNECTED)
                     .await
             }
+        }
+        if pending.is_some() && actor.binding() != observed_binding {
+            pending = None;
         }
         actor.advance_bridge().await;
         if commands.is_empty() || bot_deadline.is_some_and(|d| Instant::now() >= d) {
             actor.advance_bot_call().await;
         }
         actor.expire_history_access();
+        if (pending.is_some() || actor.bindings.switching() || actor.bindings.link_held())
+            && actor.tasks.repairing_returns()
+        {
+            actor.reconcile_callback_writes().await;
+        }
         // Other wakeups can service stop and deadlines, but cannot advance a split batch.
         if pending.is_some() {
             continue;
@@ -601,10 +688,10 @@ pub(super) async fn run(
                 .fail_candidate("Source binding changed while preparing the route")
                 .await;
         }
-        if actor.bindings.switching() {
+        if actor.bindings.switching() || actor.bindings.link_held() {
             continue;
         }
-        if let Err(error) = async {
+        if let Err(_error) = async {
             actor.settle_control()?;
             actor.advance_native_checkpoint().await;
             actor.maybe_summarize();
@@ -620,13 +707,21 @@ pub(super) async fn run(
                     }
                 }
             }
-            actor.offer_task_result().await?;
+            if let Err(error) = actor.offer_task_result().await {
+                if actor.assignment.is_some() || actor.bot.is_some() {
+                    return Err(error);
+                }
+                actor.hold_returns();
+                let _ = actor.broadcast(Update::Failure(format!(
+                    "Callback delivery is held. Inspect pending results before sending again: {error}"
+                )));
+            }
             actor.offer_bot_result(&commands).await?;
             actor.dispatch_queued().await
         }
         .await
         {
-            actor.retire(&error.to_string()).await;
+            actor.omission(Omission::Delivery);
         }
         actor.advance_assignment().await;
     }
@@ -645,6 +740,9 @@ pub(super) async fn run(
     }
     actor.btw.stop();
     actor.stop_worker().await;
+    if actor.reconcile_history().await.is_err() {
+        eprintln!("Could not save a native receipt before shutdown");
+    }
     while let Some(result) = actor.btw.next().await {
         actor.finish_btw(result).await;
     }
@@ -837,7 +935,7 @@ impl Actor {
         let (initial_history, initial_before) = page(lease.as_ref(), None).await?;
         let worktree_counts = store.tracking.subscribe();
         store.refresh_worktrees(&id);
-        Ok(Self {
+        let mut actor = Self {
             policy: crate::permissions::Policy::session(id.as_str()),
             review: None,
             worktree_counts,
@@ -888,7 +986,9 @@ impl Actor {
             native_children_unverified: false,
             dsh_recovery,
             reported_recovery: None,
+            observer: Default::default(),
             log: None,
+            retired_history: None,
             status: AgentStatus::Idle,
             live_model: None,
             models: Vec::new(),
@@ -896,6 +996,7 @@ impl Actor {
             question: None,
             follow_up_question: None,
             pi_decision_ids: HashSet::new(),
+            preview_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             subscriptions: SubscriptionSet::new(
                 ConversationId::random()?.as_str().to_owned(),
                 initial_history,
@@ -911,7 +1012,9 @@ impl Actor {
             last_intervention: None,
             assignment_input: None,
             management: None,
-        })
+        };
+        actor.restore_returns().await?;
+        Ok(actor)
     }
 
     fn mark_intervention(&mut self) {
@@ -1023,6 +1126,12 @@ impl Actor {
                 state.push(Arc::new(ServerMessage::SnapshotEvent {
                     event: self.recovery_state().event(),
                 }));
+                let health = self.observation_status();
+                if health != e_runtime::shared_session::ObservationStatus::Clear {
+                    state.push(Arc::new(ServerMessage::SnapshotEvent {
+                        event: health.event(),
+                    }));
+                }
                 if !self.tasks.decisions.is_empty() {
                     let children = ServerMessage::SnapshotChildDecisions {
                         decisions: self.tasks.decisions.clone(),
@@ -1131,7 +1240,17 @@ impl Actor {
                 registry.catalog_changed(&self.cwd);
             }
         }
-        let (wire, size) = self.update_subscriptions(|peers| peers.broadcast(update))?;
+        let optional = matches!(
+            &update,
+            Update::Agent(AgentEvent::Timeline(_) | AgentEvent::Catalog(_))
+        );
+        let (wire, size) = match self.update_subscriptions(|peers| peers.broadcast(update)) {
+            Err(_) if optional => {
+                self.omission(Omission::Display);
+                return Ok(());
+            }
+            result => result?,
+        };
         if let ServerMessage::Update { update, .. } = wire.as_ref() {
             self.live.observe(self.backend, update, size);
         }
@@ -1537,7 +1656,9 @@ impl Actor {
     }
 
     fn shutdown_idle(&self) -> bool {
-        self.btw.is_empty() && self.facts().check(Operation::Shutdown).is_ok()
+        !self.history_holds_shutdown()
+            && self.btw.is_empty()
+            && self.facts().check(Operation::Shutdown).is_ok()
     }
 
     async fn cache_live_models(&self) {
@@ -1574,7 +1695,9 @@ impl Actor {
             }
             None => false,
         };
-        self.facts().check(Operation::Worktree { unsettled })?;
+        self.facts().check(Operation::Worktree {
+            unsettled: unsettled || self.retired_history.is_some(),
+        })?;
         if let Some(lease) = &self.lease {
             lease.switch_workspace(&self.cwd, &target).await?;
         }
@@ -1617,6 +1740,7 @@ impl Actor {
         if self.waiting_on_assignment_children() {
             self.user_interrupt_requested();
         }
+        self.bindings.stop_unreachable();
         let children = self.stop_children().await.and(retirement);
         if let Some(control) = self.operations.route_mut() {
             let waiting = control.submission.take().or_else(|| {
@@ -1739,6 +1863,11 @@ impl Actor {
                 self.invalidate_private("Native action interrupted");
                 self.invalidate_answer(true);
                 self.withdraw_history_access("cancelled");
+                if self.bindings.stop_unreachable() {
+                    let operation = self.next_operation()?;
+                    self.stop_attempt = Some(operation);
+                    return Ok(Some(operation));
+                }
                 if stopping
                     && (self.scheduler.interrupt_operation().is_some()
                         || self.operations.cancellation().is_some())
@@ -1996,9 +2125,8 @@ impl Actor {
         if route.backend == BackendId::Dsh && lease.has_unsettled_tasks().await? {
             ensure!(
                 self.scheduler.controller_send_at_head()
-                    && !self.tasks.has_callback_work()
-                    && !self.tasks.delivering()
-                    && !self.tasks.coordinator.has_live_children(),
+                    && self.tasks.decisions.is_empty()
+                    && !self.tasks.delivering(),
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
@@ -2032,7 +2160,9 @@ impl Actor {
     }
 
     async fn dispatch(&mut self, request: AgentRequest) -> anyhow::Result<OperationId> {
-        self.dispatch_from(request, false).await
+        Box::pin(self.dispatch_native(request, false, None))
+            .await?
+            .context("Unexpected deferred input")
     }
 
     fn can_steer(&self) -> bool {
@@ -2043,16 +2173,6 @@ impl Actor {
                 .foreground
                 .is_some_and(|owner| owner.run.is_some())
             && self.log.as_ref().is_some_and(LiveTranscript::can_steer)
-    }
-
-    async fn dispatch_from(
-        &mut self,
-        request: AgentRequest,
-        task_result: bool,
-    ) -> anyhow::Result<OperationId> {
-        self.dispatch_native(request, task_result, None)
-            .await?
-            .context("Unexpected deferred input")
     }
 
     async fn dispatch_native(
@@ -2092,6 +2212,31 @@ impl Actor {
         } else {
             None
         };
+        let returns = if is_input && !task_result && reference.is_none() {
+            self.return_context(false)
+                .await?
+                .map(|ctx| {
+                    let destination = self.return_destination(ctx.watches)?;
+                    Ok::<_, anyhow::Error>((ctx, destination))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let local_only = returns.as_ref().is_some_and(|(ctx, _)| ctx.has_watch)
+            || (task_result && self.tasks.reserved_watch(is_input));
+        let ordinary_callback = task_result && self.bot.is_none() && self.assignment.is_none();
+        let watch_ready = |actor: &Self| -> anyhow::Result<bool> {
+            let authorized = !local_only || actor.local_controller();
+            ensure!(
+                authorized || ordinary_callback,
+                "Local controller disconnected before delivery of pending watches"
+            );
+            Ok(authorized)
+        };
+        if !watch_ready(self)? {
+            return Ok(None);
+        }
         let log = self
             .log
             .as_mut()
@@ -2110,6 +2255,10 @@ impl Actor {
             ensure!(log.switch_ready(), "Previous native input is not settled");
         }
         let permit = match sender.try_reserve(e_runtime::Lane::of_agent(&request)) {
+            Err(e_runtime::SubmitError::Full) if ordinary_callback => {
+                self.defer_callback_offer(Omission::Delivery);
+                return Ok(None);
+            }
             Err(e_runtime::SubmitError::Full) if bot_offer.is_some() => {
                 self.bot.as_mut().context("Bot retired")?.blocked = Some(sender.clone());
                 return Ok(None);
@@ -2129,7 +2278,15 @@ impl Actor {
         } else if task_result {
             // Steered results are reserved in the task ledger, never as user inputs.
             if is_input {
-                log.prepare_task_result(operation, &mut request).await?;
+                if let Err(error) = log.prepare_task_result(operation, &mut request).await {
+                    if ordinary_callback && log.owns(Some(operation)) {
+                        ensure!(
+                            self.withdraw_unwritten(operation, true).await?,
+                            "Conflicting callback input fence"
+                        );
+                    }
+                    return Err(error.into());
+                }
             }
         } else if let AgentRequest::Steer { prompt } = &mut request {
             log.prepare_steer(operation, prompt).await?;
@@ -2138,6 +2295,17 @@ impl Actor {
             {
                 *prompt = PromptInput::text(text);
             }
+        } else if let Some(bundle) = returns {
+            log.prepare_return_input(
+                operation,
+                &mut request,
+                bundle,
+                &CatalogEvent::Models {
+                    providers: self.models.clone(),
+                    current: self.live_model.clone(),
+                },
+            )
+            .await?;
         } else {
             log.before_send(operation, &mut request, Vec::new()).await?;
         }
@@ -2157,8 +2325,17 @@ impl Actor {
             }
         }
         let sent = (|| {
+            if !watch_ready(self)? {
+                return Ok(None);
+            }
             if trust_send {
                 self.verify_workspace_trust()?;
+            }
+            if !stopping && self.bindings.link_held() {
+                if ordinary_callback {
+                    return Ok(None);
+                }
+                anyhow::bail!("Native link is unavailable; nothing was sent");
             }
             ensure!(!sender.is_closed(), "Native request queue is unavailable");
             permit
@@ -2172,15 +2349,15 @@ impl Actor {
                     None,
                 )
                 .map_err(|_| anyhow::anyhow!("Invalid native request scope"))?;
-            Ok(())
+            Ok(Some(operation))
         })();
-        if let Err(error) = sent {
-            self.log
-                .as_mut()
-                .expect("owned dispatch")
-                .rejection(Some(operation), RuntimeErrorKind::Rejected)
-                .await?;
-            return Err(error);
+        if !matches!(sent, Ok(Some(_))) {
+            let withdrawn = self.withdraw_unwritten(operation, task_result).await?;
+            ensure!(
+                !ordinary_callback || !is_input || withdrawn,
+                "Conflicting callback input fence"
+            );
+            return sent;
         }
         if is_input {
             self.bot_dispatched(operation, task_result);
@@ -2196,6 +2373,13 @@ impl Actor {
     }
 
     async fn native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
+        let binding = event.binding;
+        let result = self.apply_native(event).await;
+        self.bindings.applied(binding);
+        result
+    }
+
+    async fn apply_native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
         if self
             .bindings
             .worker()
@@ -2204,17 +2388,23 @@ impl Actor {
             return Ok(());
         }
         if let RuntimeEventKind::Operations(batch) = event.kind {
+            if batch.sequence <= self.batch_sequence {
+                return Ok(());
+            }
             ensure!(
                 !self.bindings.starting() && event.operation.is_none(),
                 "Unexpected operation batch before readiness"
             );
             self.subscriptions.begin_transition();
             let result = self.reduce_batch(event.binding, batch).await;
+            let discarded = self.discard_unadmitted_returns();
             self.update_subscriptions(SubscriptionSet::flush_transition);
-            return result;
+            return result.and(discarded);
         }
-        self.evidence_event(event.binding, event.operation, event.kind)
-            .await
+        let result = self
+            .evidence_event(event.binding, event.operation, event.kind)
+            .await;
+        result.and(self.discard_unadmitted_returns())
     }
 
     async fn evidence_event(
@@ -2240,7 +2430,9 @@ impl Actor {
             RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus {
                 key,
                 ..
-            })) if key == e_runtime::shared_session::RecoveryState::KEY => {
+            })) if key == e_runtime::shared_session::RecoveryState::KEY
+                || key == e_runtime::shared_session::ObservationStatus::KEY =>
+            {
                 return Ok(());
             }
             RuntimeEventKind::Agent(AgentEvent::GeneratedText { id, text }) => {
@@ -2271,23 +2463,20 @@ impl Actor {
             );
             if self.bindings.observe(event)? {
                 self.verify_workspace_trust()?;
-                let head = self
+                let route = self
                     .scheduler
                     .head()
-                    .context("Startup submission retired")?;
+                    .context("Startup submission retired")?
+                    .route
+                    .clone();
                 if self.stale_preparation() {
-                    let route = head.route.clone();
                     self.bindings.cancel_preparation().await?;
                     return self.activate(route, true).await;
                 }
-                match self
-                    .bindings
-                    .commit_preparation(self.lease.as_ref().expect("startup lease"), &head.text)
-                    .await
-                {
+                match self.commit_prepared_input().await {
                     Ok(ready) => self.install_binding(ready).await?,
                     Err(error) if error.is::<pi::StaleContinuation>() => {
-                        self.activate(head.route.clone(), true).await?;
+                        self.activate(route, true).await?;
                     }
                     Err(error) => return Err(error),
                 }
@@ -2336,7 +2525,8 @@ impl Actor {
             RuntimeEventKind::PiRunAborted if self.backend == BackendId::Pi => {
                 self.fail_callback_display();
             }
-            RuntimeEventKind::SteerUnresolved => {
+            RuntimeEventKind::SteerUnresolved | RuntimeEventKind::SteerSkipped => {
+                let skipped = matches!(kind, RuntimeEventKind::SteerSkipped);
                 let steer = self
                     .scheduler
                     .steer()
@@ -2346,17 +2536,23 @@ impl Actor {
                     .scheduler
                     .head()
                     .map(|head| head.id)
-                    .filter(|id| Some(*id) == self.scheduler.discarded)
+                    .filter(|id| skipped || Some(*id) == self.scheduler.discarded)
                     .context("The agent settled without confirming steering consumption")?;
-                self.log
-                    .as_mut()
-                    .context("No steering transcript")?
-                    .leave_steer_uncertain(steer)?;
+                let log = self.log.as_mut().context("No steering transcript")?;
+                if skipped {
+                    log.skip_steer(steer).await?;
+                } else {
+                    log.leave_steer_uncertain(steer)?;
+                }
                 self.scheduler.finish_flight();
                 self.scheduler.remove(id);
                 self.publish_queue()?;
                 self.broadcast(Update::Notice(
-                    "Steering consumption is unknown. The message was not resent.".into(),
+                    if skipped {
+                        "Pi did not confirm Steering. This message was skipped and will not be resent."
+                    } else {
+                        "Steering consumption is unknown. The message was not resent."
+                    }.into(),
                 ))?;
             }
             RuntimeEventKind::SteerDeferred => {
@@ -2436,6 +2632,10 @@ impl Actor {
             }
             RuntimeEventKind::Agent(mut event) => {
                 let is_pi = self.backend == BackendId::Pi;
+                let bundle_echo = self.log.as_ref().is_some_and(|log| log.return_echo(&event));
+                if bundle_echo && !is_pi {
+                    return Ok(());
+                }
                 self.observe_record(&event).await?;
                 if matches!(
                     event,
@@ -2444,17 +2644,21 @@ impl Actor {
                     return Ok(());
                 }
                 match &event {
-                    AgentEvent::Interaction(InteractionEvent::Error { code, message })
+                    AgentEvent::Interaction(InteractionEvent::Error { code, .. })
                         if is_pi
                             && code
                                 == crate::backends::pi::adapter::UNSUPPORTED_SHARED_DECISION =>
                     {
-                        anyhow::bail!("{message}")
+                        self.omission(Omission::Decision);
+                        return Ok(());
                     }
                     AgentEvent::Session(SessionEvent::Attached(_) | SessionEvent::List { .. })
                     | AgentEvent::Timeline(
                         TimelineEvent::Snapshot { .. } | TimelineEvent::History { .. },
-                    ) => anyhow::bail!("Unexpected native attachment or history replacement"),
+                    ) => {
+                        self.omission(Omission::Display);
+                        return Ok(());
+                    }
                     AgentEvent::Session(SessionEvent::Status(status)) => {
                         self.status = status.clone();
                     }
@@ -2629,16 +2833,28 @@ impl Actor {
                                 !awaiting_admission || self.operations.record().is_some(),
                                 "Pi settled without confirming prompt admission"
                             );
-                            if log.switch_ready() {
-                                pi::save_native(
+                            if log.switch_ready()
+                                && !log.history_incomplete()
+                                && pi::save_native(
                                     self.lease.as_ref().expect("active lease"),
                                     &self.cwd,
                                     log,
                                 )
-                                .await?;
+                                .await
+                                .is_err()
+                            {
+                                log.mark_history_gap();
                             }
                         }
                     }
+                }
+                if matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record)) if matches!(record.fact, e_runtime::agent::TimelineFact::RunFinished))
+                    && self
+                        .log
+                        .as_ref()
+                        .is_some_and(LiveTranscript::last_run_failed)
+                {
+                    self.hold_returns();
                 }
                 if awaiting_bot
                     && self
@@ -2677,11 +2893,13 @@ impl Actor {
                 if let Some(log) = &mut self.log {
                     log.attach_assistant_source(&mut event);
                 }
-                self.broadcast_submission_event(
-                    operation,
-                    is_pi && (admitted || record_echo),
-                    event,
-                )?;
+                if !bundle_echo || admitted {
+                    self.broadcast_submission_event(
+                        operation,
+                        is_pi && (admitted || record_echo),
+                        event,
+                    )?;
+                }
                 if dsh_settled
                     && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
                     && self.operations.cancellation() == Some(DshCancellation::Matched)
@@ -2696,6 +2914,8 @@ impl Actor {
                     self.scheduler.clear_echo();
                     self.consumed_submission()?;
                 } else if admitted {
+                    self.scheduler.admitted_controller_input();
+                    self.publish_input_returns().await?;
                     self.catalogued = true;
                     self.scheduler.admitted();
                     self.scheduler.finish_flight();
@@ -2715,10 +2935,7 @@ impl Actor {
             RuntimeEventKind::Operations(_) => {
                 anyhow::bail!("Nested operation batch")
             }
-            RuntimeEventKind::Error(error) => {
-                self.fail_callback_display();
-                return Err(error.into());
-            }
+            RuntimeEventKind::Error(_) => self.omission(Omission::Delivery),
             _ => (),
         }
         Ok(())
@@ -2742,9 +2959,14 @@ impl Actor {
             .bindings
             .worker()
             .map(RuntimeHandle::dispatch_diagnostics);
+        let health = self
+            .bindings
+            .worker()
+            .map(RuntimeHandle::observation_health);
         if let Err(error) = self.bindings.stop().await {
             let _ = self.broadcast(Update::Failure(error.to_string()));
         }
+        self.reset_observation(health.map(|signal| *signal.borrow()));
         if let Some(fault) = diagnostics.as_ref().and_then(|d| d.get()) {
             if let Some(registry) = self.registry.upgrade() {
                 let task = self.assignment.as_ref().and_then(|job| job.task_id());
@@ -2765,11 +2987,7 @@ impl Actor {
             );
         }
         self.finish_task_delivery(false).await?;
-        if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
-            lease
-                .retire_failed_binding(log.task_parent().0, false)
-                .await?;
-        }
+        self.mark_failed_binding().await?;
         self.retire_cancelled_acp().await?;
         self.bindings.require_send();
         self.broadcast(Update::Notice(
@@ -2780,14 +2998,14 @@ impl Actor {
     async fn retire_cancelled_acp(&mut self) -> anyhow::Result<()> {
         self.scheduler.finish_flight();
         self.withdraw_approval()?;
-        self.close_watches(false).await?;
-        self.retire_pending_task_results().await?;
+        self.discard_unadmitted_returns()?;
+        self.retire_returns().await?;
+        self.hold_returns();
+        self.retire_transcript();
         self.stop_worker().await;
-        self.log = None;
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.operations.retire_cancellation();
-        self.tasks.coordinator.retire_parent();
         self.broadcast(Update::Binding(None))?;
         self.broadcast(Update::Agent(AgentEvent::Session(SessionEvent::Status(
             AgentStatus::Idle,
@@ -2806,23 +3024,10 @@ impl Actor {
         }
         self.native_compaction = None;
         self.finish_start(Some(error));
-        if let (Some(lease), Some(log)) = (&self.lease, &self.log) {
-            if self.backend == BackendId::Dsh
-                && !lease
-                    .unsettled(None)
-                    .await
-                    .is_ok_and(|entries| entries.is_empty())
-            {
-                self.dsh_recovery = recovery::DshRecovery::Held;
-            }
-            if let Err(error) = lease
-                .retire_failed_binding(log.task_parent().0, false)
-                .await
-            {
-                let _ = self.broadcast(Update::Failure(format!(
-                    "Could not retire failed native binding: {error}"
-                )));
-            }
+        if let Err(error) = self.mark_failed_binding().await {
+            let _ = self.broadcast(Update::Failure(format!(
+                "Could not retire failed native binding: {error}"
+            )));
         }
         let _ = self.clear_mcp(Some(error));
         if let Some(record) = self.operations.take_record() {
@@ -2872,9 +3077,11 @@ impl Actor {
         let message = if self.backend == BackendId::Dsh
             && self.log.as_ref().is_some_and(|log| !log.switch_ready())
         {
-            format!(
-                "Native DSH settlement was not confirmed; the prompt will not be retried: {error}"
-            )
+            if error == e_runtime::shared_session::RecoveryState::DISCONNECTED {
+                e_runtime::agent::dsh_notice::DISCONNECTED.into()
+            } else {
+                format!("Native DSH settlement was not confirmed; the prompt will not be retried: {error}")
+            }
         } else {
             error.into()
         };
@@ -2889,7 +3096,7 @@ impl Actor {
         let owned_dsh = self.backend == BackendId::Dsh
             && self.log.is_some()
             && self.bindings.worker().is_some();
-        self.log = None;
+        self.retire_transcript();
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
@@ -2900,12 +3107,13 @@ impl Actor {
             self.dsh_recovery = recovery::DshRecovery::CleanupVerified;
         }
         self.bindings.require_send();
-        // Joining outstanding managed jobs does not report their process cleanup.
-        if self.tasks.coordinator.has_live_children() {
-            self.bindings.mark_cleanup_unconfirmed();
-        }
-        if let Err(error) = self.stop_tasks().await {
-            self.bindings.mark_cleanup_unconfirmed();
+        self.hold_returns();
+        let retirement = if self.bot.is_some() || self.assignment.is_some() {
+            self.stop_tasks().await
+        } else {
+            self.retire_parent_returns().await
+        };
+        if let Err(error) = retirement {
             let _ = self.broadcast(Update::Failure(format!(
                 "Could not reconcile shared tasks: {error}"
             )));
@@ -2917,11 +3125,6 @@ impl Actor {
             model: self.send_model.clone(),
         }));
         let _ = self.publish_queue();
-        if self.recovery_state() == e_runtime::shared_session::RecoveryState::FreshSend {
-            let _ = self.broadcast(Update::Notice(
-                e_runtime::shared_session::RecoveryState::FRESH_SEND_NOTICE.into(),
-            ));
-        }
     }
 }
 

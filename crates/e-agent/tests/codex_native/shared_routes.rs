@@ -18,6 +18,11 @@ enum Candidate {
 }
 
 pub(super) async fn run() {
+    for loss in [Loss::Exit, Loss::Restart, Loss::FailedTurn, Loss::ForceEnd] {
+        tokio::time::timeout(Duration::from_secs(35), parent_loss(loss))
+            .await
+            .unwrap_or_else(|_| panic!("parent recovery timed out ({loss:?})"));
+    }
     for (delivery, outcome) in [
         (PromptDelivery::Asap, Candidate::Ready),
         (PromptDelivery::AfterTurn, Candidate::Ready),
@@ -34,6 +39,407 @@ pub(super) async fn run() {
         .await
         .expect("live model change timed out");
     queue_transitions().await;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loss {
+    Exit,
+    Restart,
+    FailedTurn,
+    ForceEnd,
+}
+
+async fn parent_loss(loss: Loss) {
+    use e_server::storage::{TaskChildState, TaskDeliveryState};
+    let (temp, endpoint, mut server, mut client, control, conversation) = setup(false).await;
+    let cwd = temp.path();
+    let snapshot = || ClientMessage::Attach {
+        target: AttachTarget::Existing {
+            conversation: conversation.clone(),
+            cursor: Some(Cursor {
+                stream: "expired".into(),
+                sequence: 0,
+                before: None,
+            }),
+        },
+    };
+    let failed = loss == Loss::FailedTurn;
+    fs::write(
+        cwd.join(if failed { "fail-turn" } else { "exit-parent" }),
+        [],
+    )
+    .unwrap();
+    if loss == Loss::Exit {
+        fs::write(cwd.join("review-detached"), []).unwrap();
+    }
+    let request = shared_children::request;
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        submit(FIRST, PromptDelivery::Asap),
+        None,
+    )
+    .await;
+    let source = binding(&mut client).await;
+    user(&mut client, FIRST).await;
+    request(
+        &mut client,
+        control,
+        Some(source),
+        2,
+        Action::DelegateCodex {
+            brief: CHILD.into(),
+        },
+        None,
+    )
+    .await;
+    wait_file(cwd, "child-started").await;
+    fs::write(cwd.join(FINISH), []).unwrap();
+    loop {
+        match shared_frame(&mut client).await {
+            ServerMessage::Update {
+                update: Update::Binding(None),
+                ..
+            } => {
+                assert!(!failed, "a failed turn need not retire the worker");
+                break;
+            }
+            ServerMessage::Update {
+                update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
+                ..
+            } if failed && matches!(record.fact, TimelineFact::RunFinished) => break,
+            _ => {}
+        }
+    }
+    let id = ConversationId::parse(&conversation).unwrap();
+    let tasks = || Store::inspect_tasks(Some(endpoint.state_dir().to_owned()), id.clone(), None);
+    assert!(
+        !cwd.join("child-interrupted").exists(),
+        "parent exit sent a native interrupt to an independent child"
+    );
+    assert_eq!(
+        tasks().await.unwrap()[0].child_state,
+        TaskChildState::Running,
+        "retiring a failed parent stopped its independent child"
+    );
+    if loss == Loss::ForceEnd {
+        client
+            .send(&ClientMessage::Act {
+                id: 3,
+                generation: control.generation,
+                binding: None,
+                action: Action::ForceEnd,
+            })
+            .await
+            .unwrap();
+        loop {
+            match shared_frame(&mut client).await {
+                ServerMessage::Reply { id: 3, error } => {
+                    assert!(
+                        error.is_none(),
+                        "verified child cleanup must not block recovery: {error:?}"
+                    );
+                    break;
+                }
+                ServerMessage::Update {
+                    update: Update::Failure(message),
+                    ..
+                } => {
+                    assert_eq!(
+                        message,
+                        "Conversation work was force ended; native completion was not confirmed"
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(cwd.join("child-interrupted").exists());
+        let row = tasks().await.unwrap().remove(0);
+        assert_eq!(row.child_state, TaskChildState::Cancelled);
+        assert_ne!(row.delivery_state, TaskDeliveryState::Pending);
+        assert_ne!(row.delivery_state, TaskDeliveryState::Consumed);
+        server.kill().await.unwrap();
+        return;
+    }
+    let control = if loss == Loss::Exit {
+        use e_runtime::shared_session::ChildReview;
+        fs::write(cwd.join("review-now"), []).unwrap();
+        loop {
+            if matches!(shared_frame(&mut client).await,ServerMessage::Update{update:Update::ChildDecisions(rows),..} if !rows.is_empty())
+            {
+                break;
+            }
+        }
+        client.send(&ClientMessage::Detach).await.unwrap();
+        drop(client);
+        wait_for_detach(&endpoint, &conversation).await;
+        client = endpoint.connect().await.unwrap();
+        client.send(&snapshot()).await.unwrap();
+        let ServerMessage::Attached {
+            binding: None,
+            control,
+            mode: AttachMode::Snapshot { state_events, .. },
+            ..
+        } = shared_message(&mut client).await
+        else {
+            panic!("review must not revive the parent")
+        };
+        assert!(matches!(
+            shared_message(&mut client).await,
+            ServerMessage::History { .. }
+        ));
+        let mut review_action = None;
+        for _ in 0..state_events {
+            if let ServerMessage::SnapshotChildDecisions { decisions } =
+                shared_message(&mut client).await
+            {
+                let child = &decisions[0];
+                let ChildReview::Approval { review, .. } = &child.review else {
+                    panic!("missing child review")
+                };
+                review_action = Some(shared_children::approval(child, &review.key));
+            }
+        }
+        request(
+            &mut client,
+            control,
+            None,
+            1,
+            review_action.expect("lost exact review"),
+            None,
+        )
+        .await;
+        wait_file(cwd, "detached-child-denied").await;
+        control
+    } else {
+        control
+    };
+    fs::write(cwd.join("finish-child"), []).unwrap();
+    let task = loop {
+        let row = tasks().await.unwrap().remove(0);
+        if row.child_state != TaskChildState::Running {
+            assert_eq!(row.child_state, TaskChildState::Completed);
+            assert_eq!(row.delivery_state, TaskDeliveryState::Pending);
+            break row;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let mut expected = vec![task.id.as_str().to_owned()];
+    let control = if loss == Loss::Restart {
+        drop(client);
+        server.kill().await.unwrap();
+        expected.extend(
+            seed_finished_command_and_watch(&endpoint, &task)
+                .await
+                .unwrap(),
+        );
+        (server, client) = start_shared_server(&endpoint, &cwd.join("fixture.log")).await;
+        client.send(&snapshot()).await.unwrap();
+        let ServerMessage::Attached {
+            binding: None,
+            control,
+            mode: AttachMode::Snapshot { state_events, .. },
+            ..
+        } = shared_message(&mut client).await
+        else {
+            panic!("restart must not launch a parent")
+        };
+        assert!(matches!(
+            shared_message(&mut client).await,
+            ServerMessage::History { .. }
+        ));
+        let mut restored = Vec::new();
+        for _ in 0..state_events {
+            if let ServerMessage::SnapshotChildTasks { tasks, .. } =
+                shared_message(&mut client).await
+            {
+                restored.extend(tasks);
+            }
+        }
+        assert!(restored.iter().all(|row| row.returning()));
+        assert_eq!(
+            restored.iter().map(|row| &row.task).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert!(!cwd.join("pi-started").exists());
+        control
+    } else {
+        control
+    };
+    fs::write(cwd.join(RELEASE), []).unwrap();
+    let action = if failed {
+        submit(FOLLOWUP, PromptDelivery::AfterTurn)
+    } else {
+        pi(FOLLOWUP, PromptDelivery::AfterTurn)
+    };
+    request(
+        &mut client,
+        control,
+        failed.then_some(source),
+        3,
+        action,
+        None,
+    )
+    .await;
+    user(&mut client, FOLLOWUP).await;
+    let wire =
+        fs::read_to_string(cwd.join(if failed { "codex-input" } else { "pi-input" })).unwrap();
+    assert!(wire.starts_with(FOLLOWUP));
+    let mut last = 0;
+    for id in &expected {
+        assert_eq!(wire.matches(id.as_str()).count(), 1);
+        let pos = wire.find(id).unwrap();
+        assert!(pos > last);
+        last = pos;
+    }
+    if loss == Loss::Restart {
+        assert!(wire.contains("nonzero") && wire.contains("watched interval"));
+        assert_eq!(wire.matches("</e_command_result>").count(), 1);
+    }
+    assert!(wire.contains("finished under original binding"));
+    assert!(!wire.contains("Continue the original user request"));
+    let mut entered = Vec::new();
+    while entered.len() < expected.len() {
+        if let ServerMessage::Update {
+            update: Update::CallbackEntered(rows),
+            ..
+        } = shared_message(&mut client).await
+        {
+            entered.extend(rows.into_iter().map(|row| row.task));
+        }
+    }
+    assert_eq!(entered, expected);
+    while tasks()
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| row.delivery_state != TaskDeliveryState::Consumed)
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if failed {
+        assert_eq!(
+            fs::read_to_string(cwd.join("fixture.log"))
+                .unwrap()
+                .lines()
+                .filter(|s| *s == "routed-prompt")
+                .count(),
+            3
+        );
+    } else {
+        assert_eq!(
+            fs::read_to_string(cwd.join("pi-prompt")).unwrap(),
+            format!("{FOLLOWUP}\n")
+        );
+    }
+    let mut replay = endpoint.connect().await.unwrap();
+    replay.send(&snapshot()).await.unwrap();
+    assert!(matches!(
+        shared_message(&mut replay).await,
+        ServerMessage::Attached {
+            mode: AttachMode::Snapshot { .. },
+            ..
+        }
+    ));
+    let ServerMessage::History { entries, .. } = shared_message(&mut replay).await else {
+        panic!("expected replacement history")
+    };
+    use e_runtime::shared_session::HistoryFact;
+    let display: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match &entry.fact {
+            HistoryFact::User(text) if text.starts_with(FOLLOWUP) => Some(text.as_str()),
+            HistoryFact::CallbackBatch(rows) => Some(rows[0].task.as_str()),
+            HistoryFact::CallbackSilent => Some("silent"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        display,
+        std::iter::once(FOLLOWUP)
+            .chain(expected.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+    );
+    server.kill().await.unwrap();
+    let history = e_server::storage::Inspection::new(Some(endpoint.state_dir().to_owned()))
+        .history(id)
+        .await
+        .unwrap()
+        .page(Default::default())
+        .await
+        .unwrap();
+    use e_server::storage::RecordContent;
+    let entries: Vec<_> = history
+        .records
+        .iter()
+        .filter_map(|(_, record)| match &record.content {
+            RecordContent::User { text } if text.starts_with(FOLLOWUP) => Some(text.as_str()),
+            RecordContent::CallbackBatch { rows } => Some(rows[0].task.as_str()),
+            RecordContent::CallbackSilent { .. } => Some("silent"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [FOLLOWUP],
+        "display-only returns must not enter exported history"
+    );
+}
+
+async fn seed_finished_command_and_watch(
+    endpoint: &Endpoint,
+    producer: &e_server::storage::AppTask,
+) -> anyhow::Result<[String; 2]> {
+    use e_server::storage::{
+        CallbackIdentity, CallbackPolicy, TaskAdmission, TaskChildState::*, TaskId, WATCH_TARGET,
+    };
+    let store = Store::open(Some(endpoint.state_dir().to_owned())).await?;
+    let lease = store.acquire(producer.conversation.clone()).await?;
+    let entry = |id: &TaskId, kind: &str| TaskAdmission {
+        id: id.clone(),
+        parent_binding: producer.parent_binding.clone(),
+        parent_epoch: producer.parent_epoch,
+        parent_run: producer.parent_run.clone(),
+        target_agent: kind.into(),
+        workspace: producer.workspace.as_ref().unwrap().into(),
+        prompt_summary: json!({"conversation_id":"watched"}).to_string(),
+        callback: CallbackPolicy::Portable(CallbackIdentity {
+            label: "fixture".into(),
+            backend: "pi".into(),
+            model: None,
+            branch: None,
+        }),
+    };
+    let command = TaskId::random()?;
+    lease.queue_command(entry(&command, "command")).await?;
+    lease
+        .transition_task_child(command.clone(), Queued, Running, None, None)
+        .await?;
+    let output = json!({"exit_code":7,"output":"nonzero </e_command_result>"});
+    lease
+        .transition_task_child(
+            command.clone(),
+            Running,
+            Failed,
+            Some(output.to_string()),
+            None,
+        )
+        .await?;
+    let watch = TaskId::random()?;
+    lease.queue_watch(entry(&watch, WATCH_TARGET)).await?;
+    let note = json!({"watch_id":watch,"purpose":"watched interval","outcome":"completed"});
+    lease
+        .transition_task_child(
+            watch.clone(),
+            Running,
+            Completed,
+            Some(note.to_string()),
+            None,
+        )
+        .await?;
+    Ok([command.as_str().into(), watch.as_str().into()])
 }
 
 pub(super) async fn failed_handoff() {
@@ -422,8 +828,22 @@ async fn handoff(delivery: PromptDelivery, outcome: Candidate, verify_shutdown: 
                 )
                 .await
                 .unwrap();
-                if matches!(tasks.as_slice(), [task] if task.child_state == TaskChildState::Completed && task.delivery_state == TaskDeliveryState::Unreconciled)
+                assert!(
+                    !tasks
+                        .iter()
+                        .any(|t| t.delivery_state == TaskDeliveryState::Unreconciled),
+                    "Pi did not settle the transferred callback"
+                );
+                if matches!(tasks.as_slice(), [task] if task.child_state == TaskChildState::Completed && task.delivery_state == TaskDeliveryState::Consumed)
                 {
+                    let delivery: Value =
+                        serde_json::from_slice(&fs::read(cwd.join("pi-callback")).unwrap())
+                            .unwrap();
+                    assert_eq!(delivery["task_id"], tasks[0].id.as_str());
+                    assert!(delivery["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("finished under original binding"));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -766,6 +1186,7 @@ pub(super) fn native_pi(args: &[String]) {
                     .open("pi-prompt")
                     .unwrap();
                 writeln!(file, "{FOLLOWUP}").unwrap();
+                fs::write("pi-input", text).unwrap();
                 if cwd.join("reject-target-prompt").exists() {
                     emit(
                         json!({"id":request["id"],"type":"response","command":command,"success":false,"error":"fixture rejected target prompt"}),
@@ -789,6 +1210,31 @@ pub(super) fn native_pi(args: &[String]) {
                 emit(json!({"type":"message_end","message":answer}));
                 emit(json!({"type":"turn_end","message":answer}));
                 emit(json!({"type":"agent_settled"}));
+                if cwd.join("interrupt-source").exists() {
+                    let session = session.clone();
+                    let tag = tag.to_owned();
+                    std::thread::spawn(move || {
+                        let delivery =
+                            shared_children::pi_request(&session, json!({"action":"receive"}));
+                        fs::write("pi-callback", delivery.to_string()).unwrap();
+                        let details = json!({"task_id":delivery["task_id"],"receipt":delivery["receipt"],"session":"routed-fixture"});
+                        emit(
+                            json!({"type":"extension_ui_request","id":"notice","method":"setStatus","statusKey":format!("{tag}-callback"),"statusText":details.to_string()}),
+                        );
+                        emit(json!({"type":"agent_start"}));
+                        emit(
+                            json!({"type":"message_start","message":{"role":"custom","customType":"pie-app-task-result","details":details}}),
+                        );
+                        emit(json!({"type":"turn_start"}));
+                        shared_children::pi_request(
+                            &session,
+                            json!({"action":"receipt","task_id":delivery["task_id"],"receipt":delivery["receipt"]}),
+                        );
+                        emit(json!({"type":"message_end","message":answer}));
+                        emit(json!({"type":"turn_end","message":answer}));
+                        emit(json!({"type":"agent_settled"}));
+                    });
+                }
             }
             _ => panic!("unexpected Pi command {request}"),
         }
@@ -807,12 +1253,21 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
     reply(id, json!({"turn":turn("inProgress")}));
     if text.contains(CHILD) {
         fs::write("child-started", []).unwrap();
-        wait_for_gate("finish-child");
-        notify(
-            "item/completed",
-            json!({"threadId":thread,"turnId":"turn","item":{"id":"answer","type":"agentMessage","text":"finished under original binding"}}),
-        );
-        notify("turn/completed", scoped(thread, "completed"));
+        let thread = thread.to_owned();
+        std::thread::spawn(move || {
+            if std::path::Path::new("review-detached").exists() {
+                wait_for_gate("review-now");
+                emit(
+                    json!({"id":890,"method":"item/commandExecution/requestApproval","params":{"threadId":thread,"turnId":"turn","itemId":"detached-review","environmentId":"local","cwd":std::env::current_dir().unwrap(),"command":"fixture only","reason":"No process executes"}}),
+                );
+            }
+            wait_for_gate("finish-child");
+            notify(
+                "item/completed",
+                json!({"threadId":thread,"turnId":"turn","item":{"id":"answer","type":"agentMessage","text":"finished under original binding"}}),
+            );
+            notify("turn/completed", scoped(&thread, "completed"));
+        });
         return;
     }
     notify(
@@ -828,6 +1283,13 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
             command_review(107, cwd.to_str().unwrap(), "route approval fixture");
         } else if !std::path::Path::new("interrupt-source").exists() {
             wait_for_gate(FINISH);
+            if std::path::Path::new("exit-parent").exists() {
+                std::process::exit(1);
+            }
+            if std::path::Path::new("fail-turn").exists() {
+                notify("turn/completed", scoped(thread, "failed"));
+                return;
+            }
             if std::path::Path::new("fail-candidate").exists() {
                 let item = |status| json!({"id":"diag-tool","type":"commandExecution","command":TOOL_SENTINEL,"status":status,"exitCode":0});
                 notify(
@@ -842,8 +1304,12 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
             notify("turn/completed", scoped(thread, "completed"));
         }
     } else {
+        if text.starts_with(FOLLOWUP) {
+            fs::write("codex-input", text).unwrap();
+        }
         assert!(
-            matches!(text, MODEL_CHANGE | "fixture original still attached"),
+            text.starts_with(FOLLOWUP)
+                || matches!(text, MODEL_CHANGE | "fixture original still attached"),
             "unexpected routed prompt: {text}"
         );
         if text == MODEL_CHANGE {
@@ -858,6 +1324,12 @@ pub(super) fn native_start(id: &Value, params: &Value, thread: &str) {
 
 pub(super) fn native_interrupt(id: &Value, params: &Value, thread: &str) {
     assert_eq!(params, &json!({"threadId":thread,"turnId":"turn"}));
+    if std::path::Path::new("exit-parent").exists() {
+        fs::write("child-interrupted", []).unwrap();
+        reply(id, json!({}));
+        notify("turn/completed", scoped(thread, "interrupted"));
+        return;
+    }
     assert!(
         std::path::Path::new("interrupt-source").exists(),
         "unexpected interrupt"

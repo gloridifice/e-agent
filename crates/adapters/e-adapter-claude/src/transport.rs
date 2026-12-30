@@ -118,7 +118,9 @@ pub(super) async fn check_version(
 pub(super) struct Transport {
     process: OwnedProcess,
     input: ChildStdin,
-    output: mpsc::Receiver<Result<Value, RuntimeError>>,
+    output: mpsc::Receiver<Result<Option<Value>, RuntimeError>>,
+    startup_gap: bool,
+    refused: std::collections::HashSet<String>,
     reader: Reader,
 }
 
@@ -139,7 +141,10 @@ impl Drop for Reader {
 
 pub(super) struct LiveTransport {
     pub input: ChildStdin,
-    pub output: mpsc::Receiver<Result<Value, RuntimeError>>,
+    pub output: mpsc::Receiver<Result<Option<Value>, RuntimeError>>,
+    pub startup_gap: bool,
+    pub refused: std::collections::HashSet<String>,
+    pub exit: e_agent_adapter::process::ExitSignal,
     pub cleanup: e_agent_adapter::dispatch::Cleanup,
 }
 
@@ -201,11 +206,13 @@ impl Transport {
                 bytes.clear();
                 let frame = read_json(&mut reader, &mut bytes).await;
                 if frame.as_ref().is_ok_and(|f| {
-                    text(f, "type") == Some("system")
-                        && matches!(
-                            text(f, "subtype"),
-                            Some("hook_started" | "hook_progress" | "hook_response")
-                        )
+                    f.as_ref().is_some_and(|f| {
+                        text(f, "type") == Some("system")
+                            && matches!(
+                                text(f, "subtype"),
+                                Some("hook_started" | "hook_progress" | "hook_response")
+                            )
+                    })
                 }) {
                     continue;
                 }
@@ -220,14 +227,17 @@ impl Transport {
             input,
             output,
             reader: Reader(reader),
+            startup_gap: false,
+            refused: Default::default(),
         })
     }
 
     pub(super) async fn recv(&mut self) -> Result<Value, RuntimeError> {
-        tokio::select! {
-            biased;
-            frame = self.output.recv() => frame.unwrap_or_else(|| Err(eof())),
-            _ = self.process.wait_success() => Err(eof()),
+        loop {
+            if let Some(frame) = self.output.recv().await.ok_or_else(eof)?? {
+                return Ok(frame);
+            }
+            self.startup_gap = true;
         }
     }
 
@@ -256,10 +266,15 @@ impl Transport {
             input,
             output,
             reader,
+            startup_gap,
+            refused,
         } = self;
         LiveTransport {
             input,
             output,
+            startup_gap,
+            refused,
+            exit: process.exit_signal(),
             cleanup: Box::pin(async move {
                 reader.stop().await;
                 process.close().await.map_err(|_| cleanup_error())
@@ -304,12 +319,36 @@ pub(super) fn classify(frame: &Value, session: &str) -> Result<FrameKind, Runtim
     use FrameKind::*;
 
     let kind = text(frame, "type").ok_or_else(invalid)?;
+    if kind != "control_request" && frame.get("session_id").is_some_and(|id| id != session) {
+        return Err(invalid());
+    }
     let notice = match kind {
-        "control_response" => return Ok(Response),
-        "control_request" => return Ok(Request),
-        "control_cancel_request" => return Ok(Cancel),
+        "control_response" => {
+            let response = &frame["response"];
+            if !text(response, "request_id").is_some_and(super::valid_id)
+                || !matches!(text(response, "subtype"), Some("success" | "error"))
+            {
+                return Err(invalid());
+            }
+            return Ok(Response);
+        }
+        "control_request" | "control_cancel_request" => {
+            if !text(frame, "request_id").is_some_and(super::valid_id) {
+                return Err(invalid());
+            }
+            return Ok(if kind == "control_request" {
+                Request
+            } else {
+                Cancel
+            });
+        }
         "command_lifecycle" | "tool_progress" | "tool_use_summary" | "rate_limit_event"
-        | "user" | "stream_event" | "assistant" | "result" => return Ok(Turn),
+        | "user" | "stream_event" | "assistant" | "result" => {
+            if text(frame, "session_id") != Some(session) {
+                return Err(invalid());
+            }
+            return Ok(Turn);
+        }
         "system" => {
             if text(frame, "session_id") != Some(session) {
                 return Err(invalid());
@@ -346,14 +385,27 @@ async fn exchange(
         let mut replay = replay;
         loop {
             let frame = pipe.recv().await?;
-            let kind = classify(&frame, session)?;
-            if matches!(kind, FrameKind::Ignore) {
+            let Ok(kind) = classify(&frame, session) else {
+                pipe.startup_gap = true;
+                continue;
+            };
+            if matches!(kind, FrameKind::Request) {
+                let request_id = text(&frame, "request_id").ok_or_else(invalid)?;
+                if pipe.refused.len() < 4096 && pipe.refused.insert(request_id.to_owned()) {
+                    pipe.send(&unsupported(request_id)).await?;
+                } else {
+                    pipe.startup_gap = true;
+                }
+                continue;
+            }
+            if matches!(kind, FrameKind::Ignore | FrameKind::Cancel) {
                 continue;
             }
             if matches!(kind, FrameKind::Response) {
                 let response = frame.get("response").ok_or_else(invalid)?;
                 if text(response, "request_id") != Some(&id) {
-                    return Err(invalid());
+                    pipe.startup_gap = true;
+                    continue;
                 }
                 return if text(response, "subtype") == Some("success") {
                     Ok(response.get("response").cloned().unwrap_or(Value::Null))
@@ -364,15 +416,12 @@ async fn exchange(
                     ))
                 };
             }
-            if text(&frame, "session_id") != Some(session) {
-                return Err(invalid());
-            }
-            // A setter's local command replay does not acknowledge the model or admit a prompt.
+            // Startup never owns a prompt. Only the correlated control response can confirm it.
             if replay.is_some_and(|expected| model_notice(&frame) == Some(expected)) {
                 replay = None;
-                continue;
+            } else {
+                pipe.startup_gap = true;
             }
-            return Err(invalid());
         }
     })
     .await
@@ -382,6 +431,10 @@ async fn exchange(
             "Claude Code control reply timed out",
         )
     })?
+}
+
+pub(super) fn unsupported(id: &str) -> Value {
+    json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Unsupported control request"}})
 }
 
 pub(super) fn model_notice(frame: &Value) -> Option<&str> {
@@ -434,18 +487,36 @@ fn passive_notices_cannot_mask_control_or_session_errors() {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn damaged_records_do_not_hide_a_control_reply_or_promote_an_eof_fragment() {
+    let mut data = vec![b'x'; MAX_FRAME + 1];
+    data.extend_from_slice(b"{\"type\":\"result\"}\n\xff\n{\"type\":\"control_response\",\"response\":{\"request_id\":\"owned\",\"subtype\":\"success\"}}\n{\"type\":\"result\"}");
+    let mut reader = BufReader::with_capacity(4096, &data[..]);
+    let mut bytes = Vec::new();
+    for _ in 0..2 {
+        assert!(read_json(&mut reader, &mut bytes).await.unwrap().is_none());
+        bytes.clear();
+    }
+    let frame = read_json(&mut reader, &mut bytes).await.unwrap().unwrap();
+    assert!(matches!(
+        classify(&frame, "session"),
+        Ok(FrameKind::Response)
+    ));
+    bytes.clear();
+    assert!(read_json(&mut reader, &mut bytes).await.unwrap().is_none());
+    assert!(read_json(&mut reader, &mut bytes).await.is_err());
+}
+
 async fn read_json(
     reader: &mut (impl AsyncBufReadExt + Unpin),
     bytes: &mut Vec<u8>,
-) -> Result<Value, RuntimeError> {
-    jsonl::read_frame(reader, bytes, MAX_FRAME)
-        .await
-        .map_err(|failure| match failure {
-            ReadError::Io(_) | ReadError::Eof => eof(),
-            ReadError::Oversized { .. } | ReadError::Unterminated => invalid(),
-        })?;
-    serde_json::from_slice::<Value>(bytes)
-        .ok()
-        .filter(|frame| frame.get("type").and_then(Value::as_str).is_some())
-        .ok_or_else(invalid)
+) -> Result<Option<Value>, RuntimeError> {
+    match jsonl::read_frame(reader, bytes, MAX_FRAME).await {
+        Ok(()) => Ok(serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .filter(|frame| text(frame, "type").is_some())),
+        Err(ReadError::Io(_) | ReadError::Eof) => Err(eof()),
+        Err(ReadError::Oversized { .. } | ReadError::Unterminated) => Ok(None),
+    }
 }

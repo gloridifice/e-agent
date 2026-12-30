@@ -367,7 +367,13 @@ async fn setup(
         params,
         limit,
         |_, _| Ok(()),
-        |id, _, _| rpc_error(id, -32601, "Unsupported DSH ACP client method"),
+        |id, method, _| {
+            if method == "session/request_permission" {
+                permission(id, None)
+            } else {
+                rpc_error(id, -32601, "Unsupported DSH ACP client method")
+            }
+        },
     )
     .await
     .map_err(|cause| match cause.kind {
@@ -439,21 +445,32 @@ fn project_update<'a>(
             if p.settled.contains(id) {
                 return Ok(None);
             }
+            let initial = initial && !p.tools.contains_key(id);
+            if state.is_some() && p.settled.len() >= 4096 {
+                return Err(err("Excess DSH ACP tool identities"));
+            }
             if initial {
-                let label = identifier(&update["title"])
-                    .ok_or_else(|| err("Invalid DSH ACP tool title"))?;
-                if p.tools.len() >= MAX_TOOLS || p.tools.contains_key(id) {
-                    return Err(err("Excess or duplicate DSH ACP tool calls"));
+                let label = identifier(&update["title"]);
+                if p.tools.len() >= MAX_TOOLS {
+                    return Err(err("Excess DSH ACP tool calls"));
                 }
                 p.tools.insert(
                     id.into(),
                     Tool {
-                        invocation: public_call(update, None).invoke(id, ActivityState::Running),
+                        invocation: public_call(update, None).invoke(
+                            id,
+                            if update["status"] == "in_progress" {
+                                ActivityState::Running
+                            } else {
+                                ActivityState::Waiting
+                            },
+                        ),
                         evidence: Default::default(),
                         result: ToolResult::default(),
-                        label: label.into(),
-                        kind: update["kind"].as_str().map(str::to_owned),
-                        native_command: update["kind"] == "execute"
+                        label: label.unwrap_or("ACP tool").into(),
+                        kind: identifier(&update["kind"]).map(str::to_owned),
+                        native_command: label.is_some()
+                            && update["kind"] == "execute"
                             && update["_meta"].is_null()
                             && update["name"].is_null(),
                         input: None,
@@ -461,10 +478,11 @@ fn project_update<'a>(
                 );
             }
             let Some(tool) = p.tools.get_mut(id) else {
-                if state.is_none() {
-                    return Ok(None);
+                if state.is_some() {
+                    // A late announcement cannot reopen this ID for consent.
+                    p.settled.insert(id.to_owned());
                 }
-                return Err(err("Unowned DSH ACP tool completion"));
+                return Ok(None);
             };
             let conflict = !tool.evidence.observe(update);
             if !update["rawInput"].is_null() {
@@ -485,7 +503,13 @@ fn project_update<'a>(
                 None
             } else {
                 let next = public_call(update, Some(&tool.invocation.call));
-                (next != tool.invocation.call).then(|| {
+                let next_state = match update["status"].as_str() {
+                    Some("pending") => ActivityState::Waiting,
+                    Some("in_progress") => ActivityState::Running,
+                    _ => tool.invocation.state,
+                };
+                (next != tool.invocation.call || next_state != tool.invocation.state).then(|| {
+                    tool.invocation.state = next_state;
                     tool.invocation.call = next;
                     tool.invocation.clone().fact()
                 })
@@ -497,9 +521,6 @@ fn project_update<'a>(
             let Some(state) = state else {
                 return Ok(retire);
             };
-            if p.settled.len() >= 4096 {
-                return Err(err("Excess DSH ACP tool identities"));
-            }
             p.settled.insert(id.to_owned());
             let tool = p.tools.remove(id).expect("owned tool");
             tool.result.project(id.into(), state, false)

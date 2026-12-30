@@ -25,6 +25,7 @@ fn a_record_can_reconcile_itself_but_not_release_unrelated_work() {
         idle: true,
         confirmed: false,
         worker_fence: false,
+        link_held: false,
         cleanup_unconfirmed: false,
         collaboration: false,
         child_decision: false,

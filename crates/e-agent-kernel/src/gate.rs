@@ -147,6 +147,12 @@ impl OperationGate {
             .find(|e| matches!(e.class, Class::Foreground | Class::Compaction))
             .map(|e| e.owner.key)
     }
+    pub fn pending(&self) -> impl Iterator<Item = Attempt> + '_ {
+        self.entries.values().map(|entry| entry.owner.key)
+    }
+    pub fn decisions(&self) -> impl Iterator<Item = &DecisionKey> {
+        self.decisions.iter()
+    }
     pub fn revision(&self, c: Condition) -> u64 {
         self.readiness.get(&c).map_or(0, |v| v.1)
     }
@@ -224,7 +230,9 @@ impl OperationGate {
         if class != Snapshot && !class.background_answer() && self.stopping.is_some() {
             return Err(Fault::Conflict(HoldReason::Stopping));
         }
-        if class != Stop && self.entries.values().any(|e| e.phase == Phase::Held) {
+        if !matches!(class, Stop | Answer(_) | Snapshot)
+            && self.entries.values().any(|e| e.phase == Phase::Held)
+        {
             return Err(Fault::Conflict(HoldReason::Recovery));
         }
         if class != Stop && self.entries.len() >= 72 {
@@ -276,6 +284,10 @@ impl OperationGate {
             }
             Answer(d) => {
                 if d.owner.run != run
+                    || self
+                        .entries
+                        .get(&d.owner.operation)
+                        .is_some_and(|e| e.owner.key == d.owner && e.phase == Phase::Held)
                     || !self.decisions.contains(d)
                     || self.entries.values().any(|e| e.class == class)
                 {
@@ -588,6 +600,38 @@ impl OperationGate {
             return Err(Fault::Invalid);
         }
         self.prove(step)?;
+        self.retire(owner)
+    }
+    /// Retire only the expired steer, without proving its effect or releasing dependent receipts.
+    pub fn abandon_steer(&mut self, owner: Owner, step: Step) -> Result<()> {
+        let e = self.check(owner)?;
+        if e.class != Class::Steer
+            || e.step() != step
+            || !e.effect
+            || !matches!(e.phase, Phase::Committed | Phase::Proven)
+            || !self.ready(owner)?
+            || self.foreground().and_then(|key| key.run) != step.key.run
+            || self
+                .entries
+                .values()
+                .any(|other| other.requires.contains(&step))
+        {
+            return Err(Fault::Invalid);
+        }
+        self.retire(owner)
+    }
+    /// Forget a read without proving its step or releasing any dependent write.
+    pub fn abandon_read(&mut self, owner: Owner) -> Result<()> {
+        let e = self.check(owner)?;
+        if !matches!(e.class, Class::Query | Class::IndependentRead)
+            || self
+                .entries
+                .values()
+                .any(|entry| entry.requires.contains(&e.step()))
+            || self.decisions.iter().any(|key| key.owner == owner.key)
+        {
+            return Err(Fault::Invalid);
+        }
         self.retire(owner)
     }
     pub fn release(&mut self, owner: Owner, non_write: bool) -> Result<()> {

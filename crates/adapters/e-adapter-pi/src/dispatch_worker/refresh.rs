@@ -62,32 +62,29 @@ fn notice(
     let session = d.wire.session.clone();
     let domain = route::route_domain(d)?;
     let state = domain.refresh;
-    let key = state
-        .loading
-        .filter(|key| view.committed(*key))
-        .ok_or_else(uncertain)?;
+    let Some(owner) = state.loading.filter(|key| view.committed(*key)) else {
+        return Ok(vec![]);
+    };
+    if !view
+        .active(Slot::Reload)
+        .chain(view.active(Slot::McpSave))
+        .any(|key| key == owner)
+    {
+        return Ok(vec![]);
+    }
     let record = record.ok_or_else(uncertain)?;
     if record.kind == "extension_error" {
         state.failed = true;
     } else {
         if record.string("statusText") != Some(session.as_str()) {
-            return Err(uncertain());
+            return Ok(vec![]);
         }
         let key = record.string("statusKey").ok_or_else(uncertain)?;
-        if key.ends_with("-ready") && state.permission && !state.hooked {
+        if key.ends_with("-ready") && state.permission {
             state.hooked = true;
-        } else if key.ends_with("-bridge") && state.bridge && !state.bridged {
+        } else if key.ends_with("-bridge") && state.bridge {
             state.bridged = true;
-        } else {
-            return Err(uncertain());
         }
-    }
-    if view
-        .active(Slot::Reload)
-        .chain(view.active(Slot::McpSave))
-        .all(|owner| owner != key)
-    {
-        return Err(uncertain());
     }
     Ok(vec![])
 }

@@ -208,10 +208,15 @@ async fn settle(w: &mut RuntimeHandle, id: u64, review: Option<e_runtime::Approv
 async fn scenario() {
     let root = tempfile::tempdir().unwrap();
     let exe = env::current_exe().unwrap();
-    let cwd = root.path().join("trust");
+    // Exercise a noncanonical launch path even when the temp directory has no aliases.
+    let cwd = root.path().join(".").join("trust");
     fs::create_dir(&cwd).unwrap();
     let (mut w, retry) = open(&cwd, exe.clone());
-    assert!(matches!(next(&mut w).await, E::WorkspaceTrustRequired));
+    let first = next(&mut w).await;
+    assert!(
+        matches!(first, E::WorkspaceTrustRequired),
+        "expected workspace trust, received {first:?}"
+    );
     assert_eq!(
         fs::read_to_string(cwd.join("starts")).unwrap(),
         "ordinary\n"
@@ -328,7 +333,33 @@ async fn scenario() {
     tx.try_interrupt(Id(8), Target::Prompt(Id(7))).unwrap();
     settle(&mut w, 7, Some(pending_stop_review)).await;
     prompt(&w, 9, "follow up once");
-    settle(&mut w, 9, None).await;
+    let mut closed = false;
+    find(&mut w, |k, fact| {
+        if k.operation != Id(9) {
+            return None;
+        }
+        match fact.as_evidence()? {
+            E::Agent(AgentEvent::Timeline(e_runtime::agent::TimelineEvent::Append(record))) => {
+                closed |= matches!(
+                    record.fact,
+                    e_runtime::agent::TimelineFact::ToolResult {
+                        state: e_runtime::agent::ActivityState::Failure,
+                        ..
+                    }
+                );
+            }
+            E::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            })) => {
+                assert!(closed, "prompt reply cannot settle before the owned tool");
+                return Some(());
+            }
+            _ => (),
+        }
+        None
+    })
+    .await;
     assert_eq!(
         fs::read_to_string(cwd.join("wire-prompts")).unwrap(),
         "valid opaque request\nnative rejects input\nstop current run\nfollow up once\n"
@@ -338,27 +369,30 @@ async fn scenario() {
         "ordinary\ntrusted\n"
     );
     prompt(&w, 10, "replay retired review");
-    loop {
-        match next(&mut w).await {
-            E::Operations(batch) => assert!(
-                batch.facts.iter().all(|p| !matches!(
-                    p.fact.as_evidence(),
-                    Some(E::Agent(AgentEvent::Interaction(
-                        InteractionEvent::Approval { .. }
-                            | InteractionEvent::PromptSettlement { .. }
-                    )))
-                )),
-                "retired permission request attached to a later prompt"
+    find(&mut w, |k, f| {
+        assert!(
+            !matches!(
+                f.as_evidence(),
+                Some(E::Agent(AgentEvent::Interaction(
+                    InteractionEvent::Approval { .. }
+                )))
             ),
-            E::Error(error) => {
-                assert_eq!(error.kind, e_runtime::RuntimeErrorKind::Uncertain);
-                assert!(error.message.contains("owning operation"), "{error}");
-                break;
-            }
-            _ => panic!("unexpected event after replayed permission request"),
-        }
-    }
-    assert!(w.shutdown().await.is_err());
+            "retired permission attached to a later prompt"
+        );
+        (k.operation == Id(10)
+            && matches!(
+                f.as_evidence(),
+                Some(E::Agent(AgentEvent::Interaction(
+                    InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    }
+                )))
+            ))
+        .then_some(())
+    })
+    .await;
+    w.shutdown().await.unwrap();
 
     let cwd = root.path().join("partial");
     fs::create_dir(&cwd).unwrap();
@@ -460,10 +494,13 @@ fn peer(trust: bool) {
         let id = &rpc["id"];
         let p = &rpc["params"];
         match rpc["method"].as_str() {
-            Some("initialize") => response(
-                id,
-                json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}]}),
-            ),
+            Some("initialize") => {
+                println!("{{broken");
+                response(
+                    id,
+                    json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}]}),
+                );
+            }
             Some("session/new") => {
                 if !trust
                     && cwd
@@ -532,6 +569,11 @@ fn peer(trust: bool) {
                 match text {
                     "valid opaque request" => {
                         assert!(current.replace(id.clone()).is_none());
+                        println!("{{broken");
+                        emit(
+                            json!({"id":"trace-id","method":"session/update","params":{"sessionId":SESSION,"update":{"sessionUpdate":"future","private":"not-for-display"}}}),
+                        );
+                        response(id, json!({"sessionId":"unrelated","stopReason":"end_turn"}));
                         for (id, tool, status) in [
                             ("known-auth", "interaction_auth", "pending"),
                             ("opaque", "unknown-tool", "pending"),
@@ -553,8 +595,22 @@ fn peer(trust: bool) {
                                 "options":[{"optionId":"only-once","kind":"allow_once"}]
                             }}),
                         );
+                        if text == "replay retired review" {
+                            response(&current.take().unwrap(), json!({"stopReason":"end_turn"}));
+                        }
                     }
-                    "follow up once" => response(id, json!({"stopReason":"end_turn"})),
+                    "follow up once" => {
+                        update(
+                            json!({"sessionUpdate":"tool_call","toolCallId":"late","status":"in_progress","kind":"other"}),
+                        );
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"late","status":"future"}),
+                        );
+                        response(id, json!({"stopReason":"end_turn"}));
+                        update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"late","status":"failed"}),
+                        );
+                    }
                     _ => panic!("unexpected prompt {text}"),
                 }
             }

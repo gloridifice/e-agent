@@ -2,11 +2,13 @@ use super::*;
 
 #[cfg(feature = "host")]
 mod bot;
+mod contention;
+mod returns;
 mod tool_facts;
 
 fn remove_bot_tables(sql: &rusqlite::Connection) -> Result<()> {
     sql.execute_batch(
-        "DROP TABLE bot_prompt_overrides; DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
+        "DROP TABLE app_returns; DROP TABLE bot_prompt_overrides; DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
     )?;
     Ok(())
 }
@@ -357,6 +359,7 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
     let task = TaskId::random()?;
     let child = parent
         .queue_task(TaskAdmission {
+            callback: CallbackPolicy::Endpoint,
             id: task.clone(),
             parent_binding: binding,
             parent_epoch: 1,
@@ -462,7 +465,8 @@ async fn application_branches_keep_the_selected_prefix_without_native_ownership(
                 .settle_context_turn(
                     binding.clone(),
                     operation,
-                    false,
+                    context::TurnCoverage::Complete,
+                    true,
                     Some((
                         Turn {
                             started_ms: 1000,
@@ -592,6 +596,7 @@ async fn active_task_limit_is_shared_across_conversations() -> Result<()> {
     };
     let admission = |binding: &BindingId| -> Result<TaskAdmission> {
         Ok(TaskAdmission {
+            callback: CallbackPolicy::Endpoint,
             id: TaskId::random()?,
             parent_binding: binding.clone(),
             parent_epoch: 1,
@@ -623,7 +628,21 @@ async fn active_task_limit_is_shared_across_conversations() -> Result<()> {
     assert!(expired.child_conversation.is_none());
     assert_eq!(expired.child_state, TaskChildState::Uncertain);
     assert_eq!(expired.delivery_state, TaskDeliveryState::Unreconciled);
-    assert!(second.pending_task_result(b.clone(), 1).await?.is_none());
+    assert!(second
+        .ready_returns(
+            Some(ReturnDestination {
+                binding: b.clone(),
+                epoch: 1,
+                watches: true
+            }),
+            true,
+            0,
+            None,
+            1
+        )
+        .await?
+        .rows
+        .is_empty());
     for _ in 0..15 {
         first.queue_task(admission(&a)?).await?;
     }
@@ -679,6 +698,7 @@ async fn delegated_history_survives_reopen_and_stays_out_of_resume_pages() -> Re
         .await?;
     let task = TaskId::random()?;
     let admission = || TaskAdmission {
+        callback: CallbackPolicy::Endpoint,
         id: task.clone(),
         parent_binding: binding.clone(),
         parent_epoch: 1,
@@ -969,7 +989,8 @@ async fn catalog_startup_recovers_interrupted_write_without_migrating_history() 
     let source = tmp.path().join("source");
     let db = Database::open(Some(source.clone()))?;
     db.sql.execute_batch(
-        "PRAGMA user_version = 21;
+        "PRAGMA journal_mode = DELETE;
+         PRAGMA user_version = 21;
          INSERT INTO last_used_model VALUES (1, 'pi', 'provider', 'committed');
          BEGIN IMMEDIATE;
          UPDATE last_used_model SET model = 'interrupted';",
@@ -993,7 +1014,13 @@ async fn catalog_startup_recovers_interrupted_write_without_migrating_history() 
         inspection.last_used_model().await?.unwrap().model,
         "committed"
     );
-    assert_eq!(Database::open_read_only(Some(state))?.1, 21);
+    let (db, version) = Database::open_read_only(Some(state))?;
+    assert_eq!(version, 21);
+    assert_eq!(
+        db.sql
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?,
+        "delete"
+    );
     Ok(())
 }
 

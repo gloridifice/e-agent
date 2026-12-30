@@ -1,6 +1,7 @@
 use super::ledger::{Ledger, Queued, Shared};
+use super::link::{Exit, Link, Signal};
 use super::*;
-use e_runtime::{BackendId, DispatchEndpoint, Lane, RuntimeEventSender, Submission};
+use e_runtime::{BackendId, DispatchEndpoint, Lane, ObservationGap, ObservationLink, Submission};
 use std::time::Duration;
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
@@ -28,6 +29,7 @@ pub struct Driver<P: Protocol> {
     ctx: Context<P>,
     writer: Writer,
     endpoint: DispatchEndpoint,
+    link: Link,
 }
 impl<P: Protocol> Driver<P> {
     pub fn new(
@@ -53,13 +55,14 @@ impl<P: Protocol> Driver<P> {
             control,
             stop,
             changed: Notify::new(),
-            publish: Notify::new(),
+            events: endpoint.events.clone(),
             writer: Notify::new(),
             evidence: Notify::new(),
         }));
         Self {
             ctx,
             endpoint,
+            link: Link::new(binding),
             writer: Writer {
                 ordinary: a,
                 control: b,
@@ -67,8 +70,24 @@ impl<P: Protocol> Driver<P> {
             },
         }
     }
-    /// The cleanup future owns the process tree, independently of reader and writer.
-    /// The reader owns startup leftovers and yields one classified native fact at a time.
+
+    /// Install a non-reaping exit witness for the same child held by `cleanup`.
+    pub fn with_exit(
+        mut self,
+        exit: impl Future<Output = std::io::Result<()>> + Send + 'static,
+    ) -> Self {
+        self.link.exit = Box::pin(exit);
+        self
+    }
+    /// Optional transport capability. Plain stdio has no live reattachment.
+    pub fn transport_link(&mut self) -> TransportLink {
+        self.link.transport()
+    }
+
+    /// The supervisor owns the sole reader, writer and cleanup guard. Replacing
+    /// the runtime observer never cancels this future or recreates a pipe.
+    /// Reader completion means physical EOF. Reserve `Transport` for confirmed
+    /// read loss; a bad record must yield a gap and continue on the same reader.
     pub async fn run<W, F, R>(
         self,
         output: W,
@@ -85,6 +104,7 @@ impl<P: Protocol> Driver<P> {
             ctx,
             writer,
             endpoint,
+            mut link,
         } = self;
         let DispatchEndpoint {
             ports,
@@ -92,10 +112,8 @@ impl<P: Protocol> Driver<P> {
             mut shutdown,
         } = endpoint;
         let (tx, rx) = mpsc::channel(8);
-        let mut publisher = JoinSet::new();
-        // Channel EOF follows every accepted frame. A task exit must not overtake it.
         let mut readers = JoinSet::new();
-        let (done, mut reader_result) = tokio::sync::oneshot::channel();
+        let (done, reader_result) = tokio::sync::oneshot::channel();
         readers.spawn(async move {
             let result = reader(tx.clone()).await;
             let _ = done.send(result);
@@ -117,28 +135,27 @@ impl<P: Protocol> Driver<P> {
             };
             (ok, output)
         });
-        publisher.spawn(publish(ctx.clone(), events));
+        events.report_idle(true);
         let mut jobs = JoinSet::new();
-        let mut owners = HashMap::new();
         let mut result = drive(
             &ctx,
             ports,
-            (rx, &mut reader_result),
+            rx,
+            reader_result,
             &mut shutdown,
             writer_failed,
-            &mut publisher,
+            &mut link,
             &mut jobs,
-            &mut owners,
             budget,
         )
         .await;
-        if result.is_err() {
-            ctx.diagnose("dispatch_loop", None);
-        }
-        let _ = ctx.change(|l| {
+        let exited = link.exited.is_some();
+        link.retire();
+        events.report_idle(false);
+        {
+            let mut l = ctx.0.ledger.lock().unwrap_or_else(|e| e.into_inner());
             l.gate.fence();
-            Ok(())
-        });
+        }
         let _ = cancel.send(());
         readers.abort_all();
         jobs.abort_all();
@@ -157,8 +174,7 @@ impl<P: Protocol> Driver<P> {
         drop(output);
         while let Some(join) = jobs.join_next().await {
             if join.is_err_and(|e| e.is_panic()) {
-                ctx.diagnose("workflow_panic", None);
-                result = Err(uncertain())
+                result = Err(uncertain());
             }
         }
         let mut cleanup = tokio::spawn(cleanup);
@@ -173,41 +189,31 @@ impl<P: Protocol> Driver<P> {
         };
         #[cfg(windows)]
         drop(output);
-        let verified = verified
-            && pipe_preserved
-            && ctx
-                .inspect(Ledger::group_sufficient)
-                .unwrap_or(!cfg!(unix) || !P::REQUIRE_SETTLED_GROUP);
+        let verified =
+            verified && pipe_preserved && ctx.inspect(Ledger::group_sufficient).unwrap_or(false);
         if verified && result.is_ok() && !*shutdown.borrow() {
-            // Publish all linked cleanup receipts together or none of them.
             result = ctx.change(|l| l.finalize(&ctx.0.table));
         }
         if !ctx
             .change(|l| {
-                let flushed = l.flush_retiring_prompt();
-                l.out.sealed = true;
-                flushed.map(|()| l.verified_end())
+                l.flush_retiring_prompt()?;
+                Ok(l.verified_end())
             })
             .unwrap_or(false)
         {
             ctx.diagnose("unverified_end", None);
-            result = Err(match result {
-                Err(error) => RuntimeError::new(RuntimeErrorKind::Uncertain, error.message),
-                Ok(()) => uncertain(),
-            })
-        }
-        if !matches!(
-            timeout(DRAIN_LIMIT, publisher.join_next()).await,
-            Ok(Some(Ok(Ok(()))))
-        ) {
-            ctx.diagnose("publisher_drain", None);
-            publisher.shutdown().await;
-            result = Err(uncertain())
+            result = Err(uncertain());
         }
         if !verified {
             ctx.diagnose("cleanup_unconfirmed", None);
+            events.report_link(ObservationLink::CleanupUnconfirmed);
             return Err(cleanup_error());
         }
+        events.report_link(if exited {
+            ObservationLink::Exited
+        } else {
+            ObservationLink::Stopped
+        });
         result
     }
 }
@@ -218,119 +224,161 @@ async fn until(deadline: Option<Instant>) {
         std::future::pending::<()>().await
     }
 }
+
 #[allow(clippy::too_many_arguments)]
 async fn drive<P: Protocol>(
     ctx: &Context<P>,
     mut ports: e_runtime::Ports,
-    (mut rx, reader_result): (
-        mpsc::Receiver<Incoming<P>>,
-        &mut tokio::sync::oneshot::Receiver<Result<()>>,
-    ),
+    mut rx: mpsc::Receiver<Incoming<P>>,
+    mut reader_result: tokio::sync::oneshot::Receiver<Result<()>>,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     mut writer_failed: tokio::sync::oneshot::Receiver<()>,
-    publisher: &mut JoinSet<Result<()>>,
+    link: &mut Link,
     jobs: &mut JoinSet<Finish>,
-    owners: &mut HashMap<Id, (Owner, tokio::task::AbortHandle)>,
     budget: fn(Slot) -> Duration,
 ) -> Result<()> {
     let mut waiting = VecDeque::<Submission>::new();
+    let mut owners = HashMap::<Id, (Owner, tokio::task::AbortHandle)>::new();
+    let mut exit: Exit = std::mem::replace(&mut link.exit, Box::pin(std::future::pending()));
+    let mut signals = link.signals.take();
+    let mut writer_closed = false;
+    let events = &ctx.0.events;
     loop {
-        let (failed, retiring, deadline, ordinary, control) = ctx.inspect(|l| {
+        let (retiring, deadline, ordinary, control, quarantined, stop) = ctx.inspect(|l| {
+            let load = events.observation_load();
             (
-                l.gate.fenced(),
-                l.retiring,
+                l.retiring && !l.quarantined,
                 l.deadline(),
-                l.out.room::<P>(Lane::Ordinary),
-                l.out.room::<P>(Lane::Control),
+                l.out.room::<P>(Lane::Ordinary, load),
+                l.out.room::<P>(Lane::Control, load),
+                l.quarantined,
+                l.stop_deadline(),
             )
         })?;
-        if failed {
-            return Err(uncertain());
-        }
         if retiring {
             return Ok(());
         }
-        let can_control = control
+        if stop.is_some()
+            && link.exited.is_none()
+            && (writer_closed || quarantined || link.eof || ctx.inspect(|l| l.lost)?)
+        {
+            return Err(uncertain());
+        }
+        if link.eof && link.exited.is_some() {
+            return Err(transport());
+        }
+        let can_control = !quarantined
+            && control
             && waiting.len() < e_runtime::CONTROL_CAPACITY
             && jobs.len() < e_runtime::COMMAND_CAPACITY + e_runtime::CONTROL_CAPACITY;
-        let ordinary = ordinary && jobs.len() < e_runtime::COMMAND_CAPACITY;
+        let can_start = !quarantined && ordinary && jobs.len() < e_runtime::COMMAND_CAPACITY;
+        let retry_due = link.deadline();
+        let exhausted = link.exhausted();
         let submission = tokio::select! {
             biased;
             _ = shutdown.wait_for(|b| *b) => {
-                if waiting.is_empty() && ports.stop.is_empty() && ports.ordinary.is_empty() && ports.control.is_empty() {
-                    return Ok(());
-                }
+                if waiting.is_empty() && ports.stop.is_empty() && ports.ordinary.is_empty() && ports.control.is_empty() { return Ok(()); }
                 ctx.diagnose("shutdown_with_queued_input", None);
                 return Err(uncertain());
             },
             Some(s) = ports.stop.recv() => s,
-            _ = until(deadline) => {
+            result = &mut exit => {
+                exit = Box::pin(std::future::pending());
+                if result.is_ok() {
+                    link.retire();
+                    link.exited = Some(Instant::now() + DRAIN_LIMIT);
+                    let mut l = ctx.0.ledger.lock().unwrap_or_else(|e| e.into_inner());
+                    l.lost = true;
+                } else { ctx.diagnose("exit_observer", None); }
+                continue;
+            },
+            _ = until(link.exited) => {
+                rx.close();
+                while let Ok(msg) = rx.try_recv() { let _ = ctx.reduce(msg); }
+                return Err(transport());
+            },
+            _ = until(deadline), if link.exited.is_none() => {
                 let now = Instant::now();
-                let (stop, expired) = ctx.inspect(|l| (l.stop_deadline(), l.expired(now)))?;
-                if stop.is_some_and(|d| d <= now) {
-                    ctx.diagnose("stop_timeout", None);
-                    return Err(uncertain())
-                }
-                for owner in expired {
-                    ctx.lifecycle(owner, Cause::Timeout(owner.key))?;
-                    if let Some((_, task)) = owners.values().find(|(o,_)| *o == owner) {
-                        task.abort();
-                    }
-                }
-                if let Some(owner) = ctx.inspect(|l| l.expired(now).into_iter().next())? {
-                    ctx.diagnose("expired_after_timeout", Some(owner.key));
-                    return Err(uncertain())
+                if stop.is_some_and(|d| d <= now) { ctx.diagnose("stop_timeout", None); return Err(uncertain()); }
+                for owner in ctx.inspect(|l| l.expired(now))? {
+                    let _ = ctx.lifecycle(owner, Cause::Timeout(owner.key));
+                    if let Some((_, task)) = owners.values().find(|(o,_)| *o == owner) { task.abort(); }
                 }
                 continue;
             },
-            _ = &mut writer_failed => {
+            _ = &mut writer_failed, if !writer_closed => {
+                writer_closed = true;
                 ctx.diagnose("writer_exit", None);
-                return Err(transport())
+                let _ = ctx.change(|l| { l.writer_closed = true; Ok(()) });
+                events.report_observation_gap(ObservationGap::Writer);
+                continue;
             },
-            _ = publisher.join_next() => {
-                ctx.diagnose("publisher_exit", None);
-                return Err(uncertain())
+            signal = Link::signal(&mut signals) => { link.receive(ctx, signal); continue; },
+            _ = until(retry_due) => { link.tick(ctx, budget(Slot::Ping)); continue; },
+            _ = std::future::ready(()), if exhausted => {
+                // Serialize a final check behind already accepted native evidence.
+                for _ in 0..rx.len() {
+                    if let Ok(msg) = rx.try_recv() { link.ingress(ctx, msg); }
+                }
+                if link.claim(ctx) { return Err(transport()); }
+                continue;
             },
             item = async {
                 tokio::select! {
-                    msg = rx.recv() => {
-                        ctx.reduce(msg.ok_or_else(|| {
-                            let (stage, error) = match reader_result.try_recv() {
-                                Ok(Ok(())) => ("reader_eof", transport()),
-                                Ok(Err(error)) => ("reader_error", error),
-                                Err(_) => ("reader_aborted", transport()),
+                    msg = rx.recv(), if !link.eof => {
+                        if let Some(msg) = msg { link.ingress(ctx, msg); }
+                        else {
+                            let (stage, hard_loss) = match reader_result.try_recv() {
+                                Ok(Ok(())) => ("reader_eof", true),
+                                Ok(Err(e)) => ("reader_error", e.kind == RuntimeErrorKind::Transport),
+                                Err(_) => ("reader_aborted", false),
                             };
                             ctx.diagnose(stage, None);
-                            error
-                        })?)?;
-                        Ok(None)
+                            link.eof = true;
+                            if hard_loss {
+                                link.receive(ctx, Signal::Lost);
+                            } else {
+                                let _ = ctx.change(|l| { l.lost = true; Ok(()) });
+                                events.report_observation_gap(ObservationGap::Evidence);
+                            }
+                        }
+                        None
                     },
                     Some(job) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                         let (id, token, panic) = match job {
                             Ok((id, finish)) => (id, Some(finish.0), false),
                             Err(e) => (e.id(), None, e.is_panic()),
                         };
-                        let (owner, _) = owners.remove(&id).ok_or_else(|| {
-                            ctx.diagnose("workflow_owner_missing", None);
-                            uncertain()
-                        })?;
-                        if token.is_some_and(|t| t != owner) {
-                            ctx.diagnose("workflow_owner_mismatch", Some(owner.key));
-                            return Err(uncertain())
+                        if let Some((owner, _)) = owners.remove(&id) {
+                            if panic || token.is_some_and(|t| t != owner) {
+                                ctx.diagnose(if panic { "workflow_panic" } else { "workflow_owner_mismatch" }, Some(owner.key));
+                                events.report_observation_gap(ObservationGap::Operation);
+                            }
+                            if ctx.inspect(|l| l.gate.owner(owner.key) == Some(owner)).unwrap_or(false) {
+                                let _ = ctx.lifecycle(owner, Cause::Lost(owner.key));
+                            }
                         }
-                        if panic { ctx.diagnose("workflow_panic", Some(owner.key)); }
-                        if ctx.inspect(|l| l.gate.owner(owner.key) == Some(owner))? {
-                            ctx.lifecycle(owner, Cause::Lost(owner.key))?;
-                        }
-                        if panic { return Err(uncertain()) }
-                        Ok(None)
+                        None
                     },
-                    Some(s) = ports.control.recv(), if can_control => Ok(Some(s)),
-                    Some(s) = ports.ordinary.recv(), if ordinary => Ok(Some(s)),
-                    _ = ctx.0.changed.notified() => Ok::<_,RuntimeError>(None),
+                    Some(s) = ports.control.recv(), if can_control => Some(s),
+                    Some(s) = ports.ordinary.recv(), if can_start => Some(s),
+                    _ = ctx.0.changed.notified() => None,
+                    _ = events.observation_space(), if !ordinary || !control => None,
                 }
-            } => match item? { Some(s) => s, None => continue },
+            } => match item { Some(s) => s, None => continue },
         };
+        if Lane::of(&submission.envelope.command) == Lane::Stop
+            && (quarantined || writer_closed || link.eof || ctx.inspect(|l| l.lost)?)
+        {
+            if ctx.inspect(|l| l.claim_unavailable_stop(&submission))? {
+                link.retire();
+                return Err(uncertain());
+            }
+            if quarantined {
+                submission.ticket.retire();
+                continue;
+            }
+        }
         if matches!(
             submission.envelope.command,
             e_runtime::RuntimeCommand::CancelSteer { .. }
@@ -341,7 +389,7 @@ async fn drive<P: Protocol>(
         }
         let mut next = Some(submission);
         while let Some(s) = next.take() {
-            if let Some(start) = ctx.begin(s, budget)? {
+            if let Ok(Some(start)) = ctx.begin(s, budget) {
                 let owner = start.owner;
                 let handle = ctx.clone();
                 let plan = start.plan;
@@ -358,26 +406,7 @@ async fn drive<P: Protocol>(
         }
     }
 }
-async fn publish<P: Protocol>(ctx: Context<P>, events: RuntimeEventSender) -> Result<()> {
-    loop {
-        let (batch, sealed, idle) = {
-            let mut l = ctx.0.ledger.lock().map_err(|_| uncertain())?;
-            (l.out.pop(), l.out.sealed, l.idle())
-        };
-        events.report_idle(idle && batch.is_none() && !sealed);
-        if let Some(batch) = batch {
-            ctx.0.changed.notify_one();
-            events.publish_batch(batch).await?;
-        } else if sealed {
-            return Ok(());
-        } else {
-            tokio::select! {
-                _ = ctx.0.publish.notified() => {},
-                _ = events.closed() => return Err(uncertain()),
-            }
-        }
-    }
-}
+
 async fn write<P: Protocol, W: AsyncWrite + Unpin>(
     ctx: Context<P>,
     mut w: Writer,
@@ -411,10 +440,7 @@ async fn write<P: Protocol, W: AsyncWrite + Unpin>(
                     return Err(transport())
                 },
                 result = &mut write => {
-                    result.map_err(|_| {
-                        ctx.diagnose("write_error", step.map(|s| s.key));
-                        transport()
-                    })?;
+                    result.map_err(|_| { ctx.diagnose("write_error", step.map(|s| s.key)); transport() })?;
                     break
                 },
                 _ = ctx.0.writer.notified() => {},

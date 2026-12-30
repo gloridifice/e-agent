@@ -344,11 +344,13 @@ impl Transcript {
                 HistoryFact::Btw(exchange) => Item::Btw(exchange),
                 HistoryFact::CallbackBatch(results) => {
                     for row in results.into_iter().rev() {
-                        self.rows.push_front(Row::new(
-                            self.scope.local(),
-                            Id::Fixed,
-                            callback_result(row, &[]),
-                        ));
+                        if let Some(row) = self.new_return(row) {
+                            self.rows.push_front(Row::new(
+                                self.scope.local(),
+                                Id::Fixed,
+                                callback_result(row, &[]),
+                            ));
+                        }
                     }
                     continue;
                 }
@@ -754,6 +756,9 @@ impl Transcript {
     }
 
     pub fn extension(&mut self, key: String, text: Option<String>) {
+        if self.extensions.get(&key) == text.as_ref() {
+            return;
+        }
         if let Some(text) = text {
             self.extensions.insert(key, text);
         } else {
@@ -762,21 +767,42 @@ impl Transcript {
         self.dirty();
     }
 
-    pub fn callback(&mut self, results: Vec<TaskReturn>, tasks: &[ChildTaskStatus]) {
-        if results.is_empty() {
-            return;
+    fn new_return(&self, mut row: TaskReturn) -> Option<TaskReturn> {
+        if self.rows.iter().rev().any(|existing| {
+            matches!(&existing.item, Item::ChildResult { task: Some(id), .. } if *id == row.task)
+        }) {
+            return None;
         }
-        if !self.replaying {
-            self.result = if results.iter().any(|row| !row.succeeded) {
+        if self.remote {
+            row.label = "Task".into();
+            row.first_line = None;
+            row.command_log = None;
+        }
+        Some(row)
+    }
+
+    pub fn callback(&mut self, results: Vec<TaskReturn>, tasks: &[ChildTaskStatus]) -> Vec<String> {
+        let mut entered = Vec::new();
+        let mut failed = false;
+        for row in results {
+            let Some(row) = self.new_return(row) else {
+                continue;
+            };
+            failed |= !row.succeeded;
+            if !self.replaying {
+                entered.push(row.task.clone());
+            }
+            self.fixed(callback_result(row, tasks));
+            self.dirty();
+        }
+        if !entered.is_empty() {
+            self.result = if failed {
                 crate::conversation::Status::Failed
             } else {
                 crate::conversation::Status::Unread
             };
         }
-        for row in results {
-            self.fixed(callback_result(row, tasks));
-        }
-        self.dirty();
+        entered
     }
 
     pub fn callback_silence(&mut self, remove: Option<u64>, add: Option<u64>) {
@@ -1939,6 +1965,45 @@ mod tests {
             callback_result(result("history", Some("test.log".into())), &[]),
             Item::ChildResult { command: true, .. }
         ));
+    }
+
+    #[test]
+    fn callback_replay_keeps_one_return_per_task_and_visitor_copy_private() {
+        let result = |id: &str| TaskReturn {
+            task: id.into(),
+            batch: Some(id.into()),
+            label: "private label".into(),
+            succeeded: false,
+            first_line: Some("private result".into()),
+            command_log: Some("private.log".into()),
+        };
+        let mut transcript = Transcript::remote("conversation", "stream", None);
+        transcript.history(
+            vec![HistoryEntry {
+                sequence: 2,
+                fact: HistoryFact::CallbackBatch(vec![result("one")]),
+            }],
+            true,
+        );
+        transcript.history(
+            vec![HistoryEntry {
+                sequence: 1,
+                fact: HistoryFact::User("Only summarize".into()),
+            }],
+            false,
+        );
+        transcript.replaying = true;
+        transcript.callback(vec![result("one")], &[]);
+        transcript.callback(vec![result("two")], &[]);
+        let items: Vec<_> = transcript.rows.iter().map(|row| &row.item).collect();
+        assert!(matches!(items.as_slice(), [Item::User(text), _, _] if text == "Only summarize"));
+        for (item, id) in items[1..].iter().zip(["one", "two"]) {
+            assert!(matches!(item, Item::ChildResult {
+                task: Some(task), batch: Some(batch), label, succeeded: false,
+                summary, command_log: None, ..
+            } if task == id && batch == id && label == "Task" && summary.is_empty()));
+        }
+        assert_eq!(transcript.result, crate::conversation::Status::Idle);
     }
 
     #[test]

@@ -122,7 +122,7 @@ impl Target {
         )
     }
 
-    fn workspace(&self) -> String {
+    pub(super) fn workspace(&self) -> String {
         native_path(self.workspace.path.to_str().expect("validated workspace"))
     }
 

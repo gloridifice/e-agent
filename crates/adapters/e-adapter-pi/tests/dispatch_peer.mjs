@@ -7,7 +7,7 @@ let streaming = false;
 let stopped = false;
 let timestamp = 0;
 let printing;
-let pending;
+let pending, expired;
 let compaction;
 let replies = 0;
 let model = 'initial';
@@ -25,6 +25,11 @@ const tag = extension && readFileSync(extension, 'utf8').match(/const title = "(
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 const statusNotice = (suffix, statusText) => out({ type:'extension_ui_request', id:'notice', method:'setStatus', statusKey:tag + suffix, statusText });
 if (tag) statusNotice('-ready', sessionId);
+if (existsSync('damage-startup')) {
+  process.stdout.write('bad startup record\n');
+  statusNotice('-ready', sessionId);
+  out({type:'response', command:'get_state', id:'stale', success:true, data:{}});
+}
 if (existsSync('simulate-passive-notices')) {
   for (let i = 0; i < 80; i++) out({type:'extension_cache_updated', version:3, count:i});
   out({type:'extension_loaded', title:'Fixture', message:'Extension loaded'});
@@ -149,7 +154,35 @@ for await (const line of input) {
         break;
       }
       if (command.message.startsWith('/__pie_shared_steer_v4 ')) {
-        const {id, text, cancel} = JSON.parse(command.message.split(' ').slice(1).join(' '));
+        const {id, text, cancel, check, skip} = JSON.parse(command.message.split(' ').slice(1).join(' '));
+        if (check || skip) {
+          if (id !== pending?.id || text !== undefined) process.exit(2);
+          if (skip) {
+            expired = { ...pending, skip: command };
+            pending = undefined;
+          } else if (pending.text === 'recover') {
+            status(id, 'consumed');
+            response(command, {disposition:'handled'});
+          } else {
+            pending.check = command;
+          }
+          break;
+        }
+        if (expired) {
+          for (const old of [expired.command, expired.check, expired.skip]) response(old, {disposition:'handled'});
+          status(expired.id, 'sending');
+          custom('message_end', expired.id, expired.text);
+          expired = undefined;
+        }
+        if (text === 'end-before-reply') {
+          end();
+          pending = {id, text, command};
+          break;
+        }
+        if (text === 'recover' || text === 'no-reply') {
+          pending = {id, text, command};
+          break;
+        }
         if (!cancel) {
           pending = { id, text, command };
           if (text === 'withdraw-me' || text === 'defer') break;
@@ -235,12 +268,22 @@ for await (const line of input) {
         out({type:'extension_ui_request', method:'futureDialog', id:'future-question', expectsReply:true, title:'UNSUPPORTED DIALOG'});
         out({type:'extension_ui_request', method:'confirm', id:'second-dialog', title:'Concurrent confirmation', message:'Must not approve'});
       }
-      if (command.message === 'notice-invalid-json') process.stdout.write('{bad json}\n');
+      if (command.message === 'notice-invalid-json') process.stdout.write('{PRIVATE_PAYLOAD}\n[]\n');
       if (command.message === 'notice-eof') process.exit(0);
-      if (command.message === 'notice-bad-response') response({...command, id:'uncorrelated'});
+      if (command.message === 'notice-bad-response') {
+        response({...command, id:'uncorrelated'});
+        statusNotice('-ready', sessionId);
+        out({type:'agent_settled', sessionId:'foreign'});
+        out({type:'message_end', sessionId:'foreign', message:{role:'assistant', content:[{type:'text', text:'PRIVATE_PAYLOAD'}]}});
+      }
       if (command.message === 'notice-duplicate-dialog') {
         out({type:'extension_ui_request', method:'select', id:'duplicate', title:'Choose', options:['a','b']});
         out({type:'extension_ui_request', method:'futureDialog', id:'duplicate', expectsReply:true, title:'Unsafe to answer'});
+      }
+      if (command.message.startsWith('notice-')) {
+        out({type:'extension_marker', summary:`Still running: ${process.pid}`});
+        await waitFor('allow-end');
+        end();
       }
       if (command.message === 'permission') {
         out({type:'extension_ui_request', method:'confirm', id:'review-1', title:tag,

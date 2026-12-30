@@ -16,7 +16,7 @@ use super::bot;
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -52,7 +52,7 @@ impl Database {
     pub(super) fn open(path: Option<PathBuf>) -> Result<Self> {
         let root = super::resolve_state_root(path)?;
         let mut sql = Connection::open(root.join("history.sqlite3"))?;
-        sql.busy_timeout(Duration::from_millis(750))?;
+        sql.busy_timeout(super::WRITE_LOCK_TIMEOUT)?;
         sql.pragma_update(None, "foreign_keys", true)?;
         sql.pragma_update(None, "trusted_schema", false)?;
         sql.pragma_update(None, "synchronous", "FULL")?;
@@ -149,11 +149,9 @@ impl Database {
                         binding TEXT NOT NULL,
                         PRIMARY KEY (conversation, binding),
                         FOREIGN KEY (conversation, binding) REFERENCES bindings(conversation, id) ON DELETE CASCADE
-                     ) STRICT;
-                     CREATE VIEW unresolved_deliveries AS SELECT d.* FROM deliveries d
-                        WHERE d.state < 4 AND NOT EXISTS (SELECT 1 FROM retired_bindings r
-                        WHERE r.conversation = d.conversation AND r.binding = d.binding);",
+                     ) STRICT;",
                 )?;
+                tx.execute_batch(include_str!("steering.sql"))?;
             }
             if version < 14 {
                 tx.execute_batch("ALTER TABLE records ADD COLUMN tool_preview TEXT;")?;
@@ -275,9 +273,18 @@ impl Database {
                     ) STRICT;",
                 )?;
             }
+            if version < 32 {
+                tx.execute_batch(include_str!("app-returns.sql"))?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             root::sync_parent(&root.join("history.sqlite3"))?;
+        }
+        // Journal mode persists across opens. Change it only after validation and migration.
+        let mode: String =
+            sql.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(Error::Invalid("history database requires SQLite WAL mode"));
         }
         #[cfg(feature = "host")]
         {
@@ -777,6 +784,7 @@ impl Database {
         record: Record,
         model: Option<UsedModel>,
         context_excluded: bool,
+        returns: Vec<e_runtime::shared_session::TaskReturn>,
     ) -> Result<Watermark> {
         let dir = self.artifact_dir(id)?;
         let tx = self.sql.transaction_with_behavior(Immediate)?;
@@ -797,7 +805,32 @@ impl Database {
                 "input admission does not match the uncertain delivery",
             ));
         }
+        let binding = record.binding.clone();
         let mark = append_record(&tx, &dir, id, record)?;
+        let claimed = tx.prepare("SELECT task FROM app_returns WHERE conversation=? AND attempt=? AND mode='Input' AND destination=? ORDER BY ready")?
+            .query_map(params![id, operation, binding], |r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if claimed.iter().ne(returns.iter().map(|r| &r.task))
+            || (context_excluded && !claimed.is_empty())
+        {
+            return Err(Error::Conflict(
+                "Callback admission does not match input claim",
+            ));
+        }
+        for row in returns {
+            append_record(
+                &tx,
+                &dir,
+                id,
+                Record {
+                    id: RecordId::random()?,
+                    binding: binding.clone(),
+                    run: None,
+                    native_item: None,
+                    content: RecordContent::CallbackBatch { rows: vec![row] },
+                    attachments: Vec::new(),
+                },
+            )?;
+        }
         if context_excluded {
             #[cfg(feature = "host")]
             bot::results::admit(&tx, id, operation)?;
@@ -840,14 +873,8 @@ impl Database {
                 "active binding changed or already selected",
             ));
         }
-        if let Some(parent) = &expected {
-            tx.execute(
-                "UPDATE app_tasks SET delivery_state = 'Unreconciled',
-                     updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND parent_binding = ? AND delivery_state IN ('Pending', 'Delivered')
-                   AND child_state IN ('Completed', 'Failed', 'Cancelled')",
-                params![id, parent],
-            )?;
+        if expected.is_some() {
+            tx.execute(super::tasks::RETIRE_ENDPOINT, [id])?;
         }
         let mark = append_record(
             &tx,

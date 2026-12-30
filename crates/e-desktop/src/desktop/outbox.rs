@@ -153,20 +153,43 @@ impl Chat {
         self.composer.outbox.leave_controller();
     }
 
+    pub(super) fn hold_buffered(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
+        if let Some(i) = self
+            .composer
+            .outbox
+            .entries
+            .iter()
+            .position(|e| matches!(e.state, State::Buffered))
+        {
+            self.fail_from(i, None, w, cx);
+        }
+    }
+
     pub(super) fn fail_outbox(
         &mut self,
         error: Option<&str>,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
-        let outbox = &mut self.composer.outbox;
-        let Some(i) = outbox
+        if let Some(i) = self
+            .composer
+            .outbox
             .entries
             .iter()
             .position(|e| matches!(e.state, State::Sending | State::Buffered))
-        else {
-            return;
-        };
+        {
+            self.fail_from(i, error, w, cx);
+        }
+    }
+
+    fn fail_from(
+        &mut self,
+        i: usize,
+        error: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        let outbox = &mut self.composer.outbox;
         let entry = &mut outbox.entries[i];
         let snapshot = entry.draft.clone();
         let mut restored = Some(entry.token);

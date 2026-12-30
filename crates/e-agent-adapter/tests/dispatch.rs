@@ -4,8 +4,8 @@ use e_runtime::{
     agent::{AgentEvent, TimelineEvent, TimelineFact, TimelineRecord, TokenUsage},
     operation::*,
     spawn_dispatch_runtime, AgentRequest as A, BackendId, Binding, CommandEnvelope,
-    OperationId as Id, PromptInput, RuntimeCommand as R, RuntimeErrorKind,
-    RuntimeEventKind as Event, RuntimeHandle,
+    ObservationError, ObservationGap, ObservationLink, OperationId as Id, PromptInput,
+    RuntimeCommand as R, RuntimeErrorKind, RuntimeEventKind as Event, RuntimeHandle,
 };
 use std::{
     sync::{
@@ -29,6 +29,12 @@ struct State {
 }
 impl Protocol for Peer {
     type State = State;
+    fn checkpoint(state: &State, _: Slot) -> Option<Rollback<State>> {
+        let (native_id, observed, refusal) = (state.native_id, state.observed, state.refusal);
+        Some(Box::new(move |s| {
+            (s.native_id, s.observed, s.refusal) = (native_id, observed, refusal);
+        }))
+    }
     type Domain<'a> = &'a mut State;
     fn domain(state: &mut State, _: Slot) -> Self::Domain<'_> {
         state
@@ -48,6 +54,12 @@ impl Protocol for Peer {
     const MAX_FRAME: usize = 32;
     const MAX_RECEIPT: usize = 2048;
     fn bytes(fact: &Fact) -> usize {
+        if let Some(Event::Agent(AgentEvent::Interaction(
+            e_runtime::agent::InteractionEvent::Approval { label, .. },
+        ))) = fact.as_evidence()
+        {
+            return 512 + label.len();
+        }
         512 + match timeline(fact) {
             Some(
                 TimelineFact::AssistantChunk {
@@ -117,7 +129,17 @@ fn prompt_hooks(h: &mut Hooks<Peer>) {
             Effect::Terminal(key, Fact::evidence(Event::Retrying(state.observed > 0))),
         ])
     });
-    h.handle(4, |_, _, _| panic!("reducer"));
+    h.handle(4, |s, _, _| {
+        s.observed = 999;
+        panic!("reducer")
+    });
+    h.handle(5, |s, _, _| {
+        s.observed = 999;
+        Err(e_runtime::RuntimeError::new(
+            RuntimeErrorKind::Rejected,
+            "private",
+        ))
+    });
     h.handle(6, |_, v, _| {
         let prompt = v.foreground().unwrap();
         let needs =
@@ -211,6 +233,7 @@ struct Session {
     output: DuplexStream,
     cleaned: Arc<AtomicUsize>,
     reaped: tokio::sync::oneshot::Receiver<()>,
+    link: tokio::sync::oneshot::Receiver<TransportLink>,
 }
 fn session(table: Arc<Features<Peer>>, epoch: u64, capacity: usize, fail_cleanup: bool) -> Session {
     launch(table, epoch, capacity, fail_cleanup, false, None)
@@ -228,6 +251,7 @@ fn launch(
     let cleaned = Arc::new(AtomicUsize::new(0));
     let count = cleaned.clone();
     let (done, reaped) = tokio::sync::oneshot::channel();
+    let (install, link) = tokio::sync::oneshot::channel();
     let worker =
         spawn_dispatch_runtime(Binding { instance: 1, epoch }, move |endpoint| async move {
             if saturate {
@@ -235,7 +259,9 @@ fn launch(
                     endpoint.events.send(None, Event::Retrying(false)).await?;
                 }
             }
-            Driver::new(BackendId::Claude, endpoint, table, State::default())
+            let mut driver = Driver::new(BackendId::Claude, endpoint, table, State::default());
+            let _ = install.send(driver.transport_link());
+            driver
                 .run(
                     wire,
                     move |tx| async move {
@@ -268,6 +294,7 @@ fn launch(
         output,
         cleaned,
         reaped,
+        link,
     }
 }
 fn agent(id: u64, request: A) -> CommandEnvelope {
@@ -435,6 +462,137 @@ async fn a_proven_prelude_does_not_commit_the_queued_prompt_at_stop() {
         "unexpected prompt or stop bytes: {trailing:?}"
     );
     assert!(a.worker.join().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_an_observer_replays_only_unacknowledged_facts_and_never_native_writes() {
+    let mut s = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    let mut old = s.worker.observe(None).unwrap();
+    s.worker.command_sender().try_send(prompt("start")).unwrap();
+    let first = old.recv().await.unwrap().unwrap();
+    let Event::Operations(batch) = first.event.kind else {
+        panic!()
+    };
+    let key = batch.facts[0].key.unwrap();
+    let applied = old.ack(first.sequence).unwrap();
+    s.bytes(b"input").await;
+    s.reply(1).await;
+    s.event(1).await;
+    let pending = old.recv().await.unwrap().unwrap();
+    let mut current = s.worker.observe(Some(applied)).unwrap();
+    assert_eq!(old.ack(pending.sequence), Err(ObservationError::Stale));
+    assert!(matches!(
+        s.worker.observe(Some(applied)),
+        Err(ObservationError::Stale)
+    ));
+    drop(old);
+    let state = current.checkpoint().unwrap();
+    assert_eq!(state.state.foreground, Some(key));
+    assert_eq!(state.applied.batch_sequence, 1);
+    let recovered = current.recv().await.unwrap().unwrap();
+    assert_eq!(recovered.sequence, pending.sequence);
+    assert_eq!(current.ack(first.sequence), Err(ObservationError::Stale));
+    let applied = current.ack(recovered.sequence).unwrap();
+    drop(current);
+    s.event(3).await;
+    let mut next = s.worker.observe(Some(applied)).unwrap();
+    let end = next.recv().await.unwrap().unwrap();
+    assert_eq!(next.ack(end.sequence).unwrap().batch_sequence, 3);
+    assert_eq!(next.checkpoint().unwrap().state.foreground, None);
+    s.worker.shutdown().await.unwrap();
+    assert!(next.recv().await.unwrap().is_none());
+    let mut extra = vec![];
+    s.output.read_to_end(&mut extra).await.unwrap();
+    assert!(extra.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_display_and_private_gap_notices_cannot_hide_a_live_decision_or_stop() {
+    let mut table = slots();
+    table.prompt.register = |h| {
+        prompt_hooks(h);
+        h.handle(13, |_, v, _| {
+            let owner = v.foreground().unwrap();
+            Ok(vec![
+                Effect::Open(DecisionKey {
+                    owner,
+                    kind: DecisionKind::Tool,
+                    request: "open".into(),
+                }),
+                Effect::Project(
+                    owner,
+                    Fact::evidence(Event::Agent(AgentEvent::Interaction(
+                        e_runtime::agent::InteractionEvent::Approval {
+                            id: "open".into(),
+                            capability: e_runtime::agent::ToolCapability::Read,
+                            label: "review".into(),
+                            reason: "one shot".into(),
+                            review: None,
+                        },
+                    ))),
+                ),
+            ])
+        });
+    };
+    let mut s = session(Arc::new(Features::try_new(table).unwrap()), 1, 64, false);
+    let run = s.start().await;
+    let health = s.worker.observation_health();
+    s.input
+        .send(Incoming::DisplayNotice {
+            namespace: "e.observation".into(),
+            kind: Some("gap".into()),
+            summary: "secret".into(),
+        })
+        .await
+        .unwrap();
+    for _ in 0..1024 {
+        s.event(2).await;
+    }
+    s.input.send(Incoming::Reverse(vec![13], 13)).await.unwrap();
+    for _ in 0..32 {
+        s.event(2).await;
+    }
+    assert_eq!(health.borrow().link, ObservationLink::Connected);
+    assert_eq!(health.borrow().gap, Some(ObservationGap::Display));
+    assert!(health.borrow().warnings > 800);
+    let mut observer = s.worker.observe(None).unwrap();
+    let checkpoint = observer.checkpoint().unwrap();
+    assert_eq!(checkpoint.state.decisions.len(), 1);
+    assert!(checkpoint.through - checkpoint.applied.sequence < e_runtime::EVENT_CAPACITY as u64);
+    assert!(checkpoint.omissions > 0);
+    s.worker.command_sender().try_interrupt(Id(2), run).unwrap();
+    s.bytes(b"stop").await;
+    s.reply(2).await;
+    s.event(3).await;
+    let mut seq = 2;
+    let mut reviews = 0;
+    let mut stop = false;
+    loop {
+        let item = observer.recv().await.unwrap().unwrap();
+        let Event::Operations(batch) = item.event.kind else {
+            panic!()
+        };
+        let facts = batch.checked(s.worker.binding(), &mut seq).unwrap();
+        observer.ack(item.sequence).unwrap();
+        for fact in facts {
+            match fact.fact.as_evidence() {
+                Some(Event::Agent(AgentEvent::Interaction(
+                    e_runtime::agent::InteractionEvent::Approval { .. },
+                ))) => reviews += 1,
+                Some(Event::NativeControlFinished) => stop = true,
+                Some(Event::Retrying(true)) => {}
+                other => panic!("unexpected observation: {other:?}"),
+            }
+        }
+        if stop
+            && observer.checkpoint().unwrap().state.foreground.is_none()
+            && observer.checkpoint().unwrap().through == item.sequence
+        {
+            break;
+        }
+    }
+    assert_eq!(reviews, 1);
+    s.worker.shutdown().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -689,8 +847,23 @@ async fn a_revoked_scope_cannot_write_the_second_step_or_release_a_partial_route
         a.batch().await.facts[0].fact,
         Fact::Refused(Refusal::Uncertain(_))
     ));
+    assert_eq!(a.cleaned.load(Ordering::SeqCst), 0);
+    tx.try_send(agent(
+        5,
+        A::Input {
+            prompt: PromptInput::text("must still wait"),
+        },
+    ))
+    .unwrap();
+    assert!(matches!(
+        a.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::Recovery,
+            ..
+        })
+    ));
     assert_eq!(
-        a.worker.join().await.unwrap_err().kind,
+        a.worker.shutdown().await.unwrap_err().kind,
         RuntimeErrorKind::Uncertain
     );
     let mut bytes = vec![];
@@ -698,7 +871,7 @@ async fn a_revoked_scope_cannot_write_the_second_step_or_release_a_partial_route
     assert!(bytes.is_empty());
 }
 #[tokio::test(start_paused = true)]
-async fn lost_sink_reaps_even_a_worker_waiting_for_evidence() {
+async fn dropping_the_owner_reaps_even_a_worker_waiting_for_evidence() {
     let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
     a.start().await;
     drop(a.worker);
@@ -1075,6 +1248,145 @@ async fn oversized_display_data_does_not_retire_a_healthy_run() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_queued_steer_overtaken_by_turn_end_has_a_non_write_receipt() {
+    let mut manifest = slots();
+    manifest.prompt.register = |h| {
+        pressure_hooks(h);
+        h.handle(7, |state, _, _| {
+            state.refusal = Some(9);
+            Ok(vec![Effect::RefuseReverse {
+                token: 9,
+                deadline: Instant::now() + Duration::from_secs(60),
+            }])
+        });
+    };
+    manifest.steering = Feature::Supported(Handler {
+        register: |h| {
+            h.response(receipt);
+            h.on_timeout(transfer);
+            h.on_cleanup(transfer);
+            h.transferable(|_, v, _| {
+                let Cause::Transfer(key) = v.cause else {
+                    unreachable!()
+                };
+                Ok(vec![Effect::Project(
+                    key,
+                    Fact::evidence(Event::Retrying(true)),
+                )])
+            });
+        },
+        start: |_, lease, _| {
+            Box::pin(async move { lease.stage_and_transfer(frame(b"steer", 3)).await })
+        },
+    });
+    let mut a = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 1, false);
+    let run = a.start().await;
+    a.event(7).await;
+    a.bytes(b"!").await;
+    a.event(7).await;
+    a.worker
+        .command_sender()
+        .try_submit(
+            agent(
+                2,
+                A::Steer {
+                    prompt: PromptInput::text("result"),
+                },
+            ),
+            run,
+            None,
+            None,
+        )
+        .unwrap();
+    let key = a.batch().await.facts[0].key.unwrap();
+    assert_eq!(key.operation, Id(2));
+    let mut observer = a.worker.observe(None).unwrap();
+    let mut health = a.worker.observation_health();
+    a.event(15).await;
+    a.input
+        .send(Incoming::Notification(vec![15], 20))
+        .await
+        .unwrap();
+    // A later unknown record fences the reader while the writer is still blocked.
+    a.event(250).await;
+    health
+        .wait_for(|h| h.gap == Some(ObservationGap::Record))
+        .await
+        .unwrap();
+    let pending = observer.checkpoint().unwrap();
+    assert_eq!(pending.state.foreground, None);
+    assert_eq!(pending.state.pending, [key]);
+    a.bytes(b"\x09!\x09").await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        a.worker.idle().wait_for(|idle| *idle),
+    )
+    .await
+    .expect("writer did not retire the queued Steering attempt")
+    .unwrap();
+
+    let owner = Attempt {
+        operation: Id(1),
+        ..key
+    };
+    let mut seq = pending.applied.batch_sequence;
+    assert_eq!(pending.batch_sequence, seq + 2);
+    while seq < pending.batch_sequence {
+        let item = observer.recv().await.unwrap().unwrap();
+        let Event::Operations(batch) = item.event.kind else {
+            panic!()
+        };
+        let facts = batch.checked(a.worker.binding(), &mut seq).unwrap();
+        assert!(facts.len() >= e_runtime::EVENT_CAPACITY / 2);
+        assert!(facts.iter().all(|p| p.key == Some(owner)));
+        if seq == pending.batch_sequence {
+            assert!(matches!(
+                facts.last().unwrap().fact.as_evidence(),
+                Some(Event::Agent(AgentEvent::Interaction(
+                    e_runtime::agent::InteractionEvent::PromptSettlement {
+                        confirmed: true,
+                        ..
+                    }
+                )))
+            ));
+        }
+        observer.ack(item.sequence).unwrap();
+    }
+    let item = tokio::time::timeout(Duration::from_secs(1), observer.recv())
+        .await
+        .expect("lost the queued Steering non-write receipt after turn end")
+        .unwrap()
+        .unwrap();
+    let mut current = a.worker.observe(None).unwrap();
+    assert_eq!(observer.ack(item.sequence), Err(ObservationError::Stale));
+    let replay = current.recv().await.unwrap().unwrap();
+    assert_eq!(replay.sequence, item.sequence);
+    let Event::Operations(batch) = replay.event.kind else {
+        panic!()
+    };
+    let facts = batch.checked(a.worker.binding(), &mut seq).unwrap();
+    let [refused] = &facts[..] else { panic!() };
+    assert_eq!(refused.key, Some(key));
+    assert!(
+        matches!(
+            refused.fact,
+            Fact::Refused(Refusal::Unavailable {
+                reason: HoldReason::NoForeground,
+                ..
+            })
+        ),
+        "{:?}",
+        refused.fact
+    );
+    assert_eq!(current.ack(replay.sequence).unwrap().batch_sequence, seq);
+    assert_eq!(current.checkpoint().unwrap().missing, None);
+    assert!(!health.borrow().missing_evidence);
+    a.worker.shutdown().await.unwrap();
+    assert!(current.recv().await.unwrap().is_none());
+    assert_eq!(a.output.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn joint_settlement_holds_the_entire_end_batch_until_both_receipts() {
     let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
     let run = a.start().await;
@@ -1314,7 +1626,7 @@ async fn local_artifacts_need_live_authority_and_an_exact_single_claim() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rejection_releases_without_admission_and_retry_keeps_its_first_deadline() {
+async fn rejection_releases_without_admission_and_long_retries_remain_observable() {
     let mut manifest = slots();
     manifest.prompt.register = |h| {
         h.transferable(transfer);
@@ -1383,11 +1695,15 @@ async fn rejection_releases_without_admission_and_retry_keeps_its_first_deadline
         ));
         tokio::time::advance(Duration::from_secs(5)).await;
     }
-    tokio::time::timeout(Duration::from_secs(1), s.reaped)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(s.worker.join().await.is_err());
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+    s.event(2).await;
+    assert!(matches!(
+        s.batch().await.facts[0].fact.as_evidence(),
+        Some(Event::Retrying(true))
+    ));
+    assert!(s.worker.shutdown().await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1671,6 +1987,372 @@ async fn stop_waits_for_exact_native_identity_and_ack_does_not_release_the_run()
     a.worker.shutdown().await.unwrap();
 }
 #[tokio::test(start_paused = true)]
+async fn a_partial_gate_transition_is_quarantined_and_only_the_original_run_can_be_stopped() {
+    let mut table = slots();
+    table.prompt.register = |h| {
+        prompt_hooks(h);
+        h.handle(14, |_, view, _| {
+            let key = view.foreground().unwrap();
+            Ok(vec![
+                Effect::Open(DecisionKey {
+                    owner: key,
+                    kind: DecisionKind::Tool,
+                    request: "dirty".into(),
+                }),
+                Effect::Project(key, Fact::evidence(Event::NativeControlFinished)),
+                // This step was already proven; the earlier effects must not escape.
+                Effect::Prove(view.step(key).unwrap()),
+            ])
+        });
+    };
+    let mut s = session(Arc::new(Features::try_new(table).unwrap()), 1, 64, false);
+    let target = s.start().await;
+    let mut health = s.worker.observation_health();
+    s.event(14).await;
+    health.wait_for(|h| h.quarantined).await.unwrap();
+    let observer = s.worker.observe(None).unwrap();
+    let checkpoint = observer.checkpoint().unwrap();
+    assert_eq!(checkpoint.through, checkpoint.applied.sequence);
+    assert!(checkpoint.state.decisions.is_empty());
+    let tx = s.worker.command_sender();
+    tx.try_interrupt(Id(3), Target::Run(RunKey(99))).unwrap();
+    for _ in 0..128 {
+        s.event(2).await;
+    }
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+    tx.try_interrupt(Id(4), target).unwrap();
+    assert_eq!(
+        s.worker.join().await.unwrap_err().kind,
+        RuntimeErrorKind::Uncertain
+    );
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 1);
+    assert_eq!(s.output.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unpublishable_decision_blocks_steering_until_a_matching_end() {
+    let mut table = slots();
+    table.prompt.start = |_, lease, _| {
+        let id = lease.key().operation.0 as u8;
+        Box::pin(lease.stage_and_transfer(frame(b"input", id)))
+    };
+    table.prompt.register = |h| {
+        prompt_hooks(h);
+        h.handle(14, |_, view, _| {
+            let owner = view.foreground().unwrap();
+            Ok(vec![
+                Effect::Open(DecisionKey {
+                    owner,
+                    kind: DecisionKind::Tool,
+                    request: "missing".into(),
+                }),
+                Effect::Project(
+                    owner,
+                    Fact::evidence(Event::Agent(AgentEvent::Interaction(
+                        e_runtime::agent::InteractionEvent::Approval {
+                            id: "missing".into(),
+                            capability: e_runtime::agent::ToolCapability::Read,
+                            label: "x".repeat(4096),
+                            reason: "one shot".into(),
+                            review: None,
+                        },
+                    ))),
+                ),
+            ])
+        });
+    };
+    table.decide_approval = Feature::Supported(Handler {
+        register: |_| {},
+        start: |_, lease, _| {
+            Box::pin(lease.reply_once(b"wrong".to_vec(), Instant::now() + Duration::from_secs(5)))
+        },
+    });
+    let mut s = session(Arc::new(Features::try_new(table).unwrap()), 1, 64, false);
+    let mut health = s.worker.observation_health();
+    let Target::Run(run) = s.start().await else {
+        panic!()
+    };
+    let owner = Attempt {
+        binding: s.worker.binding(),
+        operation: Id(1),
+        run: Some(run),
+    };
+    s.input.send(Incoming::Reverse(vec![14], 14)).await.unwrap();
+    health.wait_for(|h| h.missing_evidence).await.unwrap();
+    let gap = s.worker.observe(None).unwrap().checkpoint().unwrap();
+    assert!(gap.state.decisions.is_empty());
+    assert_eq!(gap.missing, Some(owner));
+    let (_, auth) = Revoker::issue(
+        owner.binding,
+        Id(2),
+        Scope::Decision(DecisionKey {
+            owner,
+            kind: DecisionKind::Tool,
+            request: "missing".into(),
+        }),
+    );
+    let tx = s.worker.command_sender();
+    tx.try_submit(
+        agent(
+            2,
+            A::DecideApproval {
+                key: e_runtime::ApprovalKey {
+                    binding: owner.binding,
+                    request_id: "missing".into(),
+                },
+                decision: e_runtime::ApprovalDecision::Approve,
+            },
+        ),
+        Target::Run(run),
+        Some(auth),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        s.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Failed(_))
+    ));
+    s.event(2).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(owner));
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+    tx.try_submit(
+        agent(
+            3,
+            A::Steer {
+                prompt: PromptInput::text("unsafe"),
+            },
+        ),
+        Target::Run(run),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        s.batch().await.facts[0].fact,
+        Fact::Refused(Refusal::Unavailable {
+            reason: HoldReason::Recovery,
+            ..
+        })
+    ));
+    tx.try_interrupt(Id(4), Target::Run(run)).unwrap();
+    s.bytes(b"stop").await;
+    s.reply(2).await;
+    assert_eq!(s.batch().await.facts[0].key.unwrap().operation, Id(4));
+    assert!(health.borrow().missing_evidence);
+    s.event(3).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(owner));
+    assert!(*s.worker.idle().borrow());
+    let mut follow_up = prompt("next");
+    follow_up.operation = Id(5);
+    tx.try_send(follow_up).unwrap();
+    let next = s.batch().await;
+    assert!(matches!(next.facts[0].fact, Fact::Reserved), "{next:?}");
+    assert_eq!(next.facts[0].key.unwrap().operation, Id(5));
+    s.bytes(b"input").await;
+    assert!(!health.borrow().missing_evidence);
+    assert_eq!(health.borrow().gap, Some(ObservationGap::Display));
+    s.reply(5).await;
+    s.event(3).await;
+    assert_eq!(s.batch().await.facts[0].key, next.facts[0].key);
+    s.worker.shutdown().await.unwrap();
+    assert_eq!(s.output.read(&mut [0]).await.unwrap(), 0);
+}
+
+fn pressure_hooks(h: &mut Hooks<Peer>) {
+    use e_runtime::agent::InteractionEvent::{CommandResult, PromptSettlement};
+    prompt_hooks(h);
+    h.handle(15, |_, view, msg| {
+        let key = view.foreground().unwrap();
+        let count = if matches!(msg, Some(17 | 19)) {
+            e_runtime::EVENT_CAPACITY
+        } else {
+            e_runtime::EVENT_CAPACITY / 2
+        };
+        let mut effects: Effects = (0..count)
+            .map(|i| {
+                if matches!(msg, Some(19 | 20)) {
+                    Effect::Project(
+                        key,
+                        Fact::evidence(Event::Agent(AgentEvent::Interaction(CommandResult {
+                            id: i.to_string(),
+                            outcome: "done".into(),
+                            text: None,
+                        }))),
+                    )
+                } else {
+                    Effect::Ready(key, Condition::Steering, i % 2 != 0)
+                }
+            })
+            .collect();
+        if msg == Some(&18) {
+            let record = TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: vec![],
+                fact: TimelineFact::AssistantMessage {
+                    saved_sequence: None,
+                    text: "x".repeat(480 * 1024),
+                    reasoning: String::new(),
+                    content: vec![],
+                    turn: Some(1),
+                    step: None,
+                    usage: None,
+                },
+            };
+            effects.push(Effect::Project(
+                key,
+                Fact::evidence(Event::Agent(AgentEvent::Timeline(TimelineEvent::Append(
+                    record,
+                )))),
+            ));
+        }
+        if msg != Some(&15) {
+            effects.extend([
+                Effect::Candidate(key, Settlement::Run, vec![]),
+                Effect::Terminal(
+                    key,
+                    Fact::evidence(Event::Agent(AgentEvent::Interaction(PromptSettlement {
+                        request_id: "original".into(),
+                        session_id: "native".into(),
+                        confirmed: true,
+                    }))),
+                ),
+            ]);
+        }
+        Ok(effects)
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn journal_pressure_requires_a_published_end_not_just_a_drained_queue() {
+    use e_runtime::agent::InteractionEvent::{CommandResult, PromptSettlement};
+    let mut table = slots();
+    table.prompt.start = |_, lease, _| {
+        let id = lease.key().operation.0 as u8;
+        Box::pin(lease.stage_and_transfer(frame(b"input", id)))
+    };
+    table.prompt.register = pressure_hooks;
+    let table = Arc::new(Features::try_new(table).unwrap());
+    for overflow in [15, 16, 17, 18, 19] {
+        let mut s = session(table.clone(), 1, 64, false);
+        let run = s.start().await;
+        let mut health = s.worker.observation_health();
+        s.event(15).await;
+        s.input
+            .send(Incoming::Notification(vec![15], overflow))
+            .await
+            .unwrap();
+        tokio::select! {
+            _ = health.wait_for(|h| h.gap.is_some()) => (),
+            _ = async { s.worker.idle().wait_for(|idle| *idle).await.unwrap(); } => (),
+        }
+        let first = s.batch().await;
+        let owner = first.facts[0].key;
+        let tx = s.worker.command_sender();
+        if overflow == 15 {
+            let checkpoint = s.worker.observe(None).unwrap().checkpoint().unwrap();
+            assert_eq!(checkpoint.missing, owner);
+            assert_eq!(checkpoint.state.foreground, owner);
+            assert!(!*s.worker.idle().borrow());
+            tx.try_submit(
+                agent(
+                    2,
+                    A::Steer {
+                        prompt: PromptInput::text("unsafe"),
+                    },
+                ),
+                run,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(matches!(
+                s.batch().await.facts[0].fact,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::Recovery,
+                    ..
+                })
+            ));
+            s.event(3).await;
+            assert_eq!(s.batch().await.facts[0].key, owner);
+        } else {
+            let mut old = s.worker.observe(None).unwrap();
+            let end = tokio::time::timeout(Duration::from_secs(1), old.recv())
+                .await
+                .expect("lost the committed terminal receipt")
+                .unwrap()
+                .unwrap();
+            let mut current = s.worker.observe(None).unwrap();
+            assert_eq!(old.ack(end.sequence), Err(ObservationError::Stale));
+            let replay = current.recv().await.unwrap().unwrap();
+            assert_eq!(replay.sequence, end.sequence);
+            let Event::Operations(batch) = replay.event.kind else {
+                panic!()
+            };
+            assert_eq!(batch.sequence, first.sequence + 1);
+            if overflow == 18 {
+                assert!(matches!(timeline(&batch.facts[0].fact),
+                    Some(TimelineFact::AssistantMessage { text, .. }) if text.len() == 480 * 1024));
+            }
+            let receipt = if overflow == 19 {
+                let (end, results) = batch.facts.split_last().unwrap();
+                assert_eq!(results.len(), e_runtime::EVENT_CAPACITY);
+                for (i, result) in results.iter().enumerate() {
+                    assert_eq!(result.key, owner);
+                    assert!(matches!(result.fact.as_evidence(),
+                        Some(Event::Agent(AgentEvent::Interaction(CommandResult { id, .. }))) if *id == i.to_string()));
+                }
+                end
+            } else {
+                &batch.facts[usize::from(overflow == 18)]
+            };
+            assert!(matches!(
+                receipt.fact.as_evidence(),
+                Some(Event::Agent(AgentEvent::Interaction(PromptSettlement {
+                    request_id, session_id, confirmed: true,
+                }))) if request_id == "original" && session_id == "native"
+            ));
+            assert_eq!(receipt.key, owner);
+            current.ack(replay.sequence).unwrap();
+        }
+        assert!(*s.worker.idle().borrow());
+        assert!(!health.borrow().missing_evidence);
+        let mut next = prompt("next");
+        next.operation = Id(3);
+        tx.try_send(next).unwrap();
+        let reserved = s.batch().await;
+        assert!(matches!(reserved.facts[0].fact, Fact::Reserved));
+        s.bytes(b"input").await;
+        s.reply(3).await;
+        s.event(3).await;
+        assert_eq!(s.batch().await.facts[0].key, reserved.facts[0].key);
+        s.worker.shutdown().await.unwrap();
+        assert_eq!(s.output.read(&mut [0]).await.unwrap(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_timeout_seals_only_the_writer_and_does_not_lose_native_evidence() {
+    let mut s = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 2, false);
+    let mut health = s.worker.observation_health();
+    let tx = s.worker.command_sender();
+    tx.try_send(prompt("start")).unwrap();
+    let owner = s.batch().await.facts[0].key.unwrap();
+    s.bytes(b"in").await;
+    health.wait_for(|h| h.write_closed).await.unwrap();
+    assert_eq!(health.borrow().link, ObservationLink::Connected);
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+    s.event(2).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(owner));
+    tx.try_interrupt(Id(2), Target::Prompt(Id(1))).unwrap();
+    assert!(s.worker.join().await.is_err());
+    let mut tail = vec![];
+    s.output.read_to_end(&mut tail).await.unwrap();
+    assert!(b"put".starts_with(&tail));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_partial_frame_is_not_extended_by_stop_and_cleanup_failure_survives_backpressure() {
     let mut a = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 2, true);
     let tx = a.worker.command_sender();
@@ -1692,9 +2374,255 @@ async fn a_partial_frame_is_not_extended_by_stop_and_cleanup_failure_survives_ba
     assert_eq!(a.cleaned.load(Ordering::SeqCst), 1);
 }
 #[tokio::test(start_paused = true)]
-async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
+async fn third_same_work_probe_restores_the_original_run_and_a_second_loss_has_its_own_budget() {
     let table = Arc::new(Features::try_new(slots()).unwrap());
-    for mode in ["panic", "late", "reader", "reducer", "ambiguous"] {
+    for fail_cleanup in [false, true] {
+        let mut s = session(table.clone(), 1, 64, fail_cleanup);
+        let mut sibling = session(table.clone(), 2, 64, false);
+        sibling.start().await;
+        let Target::Run(run) = s.start().await else {
+            panic!()
+        };
+        let binding = s.worker.binding();
+        let key = Attempt {
+            binding,
+            run: Some(run),
+            operation: Id(1),
+        };
+        let mut health = s.worker.observation_health();
+        let mut link = (&mut s.link).await.unwrap();
+        let mut stale = None;
+        for episode in 1..=2 {
+            link.disconnected().await.unwrap();
+            link.disconnected().await.unwrap();
+            for (index, delay) in [500, 2000, 5000].into_iter().enumerate() {
+                let since = Instant::now();
+                let probe = link.next_probe().await.unwrap();
+                assert_eq!(since.elapsed(), Duration::from_millis(delay));
+                assert_eq!((probe.episode, probe.attempt), (episode, index as u8 + 1));
+                assert_eq!(probe.work, Some(key));
+                assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+                link.verified(probe, sibling.worker.binding(), Some(key))
+                    .await
+                    .unwrap();
+                link.verified(
+                    probe,
+                    binding,
+                    Some(Attempt {
+                        operation: Id(999),
+                        ..key
+                    }),
+                )
+                .await
+                .unwrap();
+                if let Some(stale) = stale {
+                    link.verified(stale, binding, Some(key)).await.unwrap();
+                }
+                if episode == 1 && index == 2 {
+                    link.verified(probe, binding, Some(key)).await.unwrap();
+                    health
+                        .wait_for(|h| h.link == ObservationLink::Restored)
+                        .await
+                        .unwrap();
+                    stale = Some(probe);
+                    s.event(2).await;
+                    assert!(matches!(
+                        s.batch().await.facts[0].fact.as_evidence(),
+                        Some(Event::Retrying(true))
+                    ));
+                } else {
+                    link.unavailable(probe).await.unwrap();
+                }
+            }
+        }
+        let result = s.worker.join().await.unwrap_err();
+        assert_eq!(
+            result.kind,
+            if fail_cleanup {
+                RuntimeErrorKind::CleanupUnconfirmed
+            } else {
+                RuntimeErrorKind::Uncertain
+            }
+        );
+        assert_eq!(
+            health.borrow().link,
+            if fail_cleanup {
+                ObservationLink::CleanupUnconfirmed
+            } else {
+                ObservationLink::Stopped
+            }
+        );
+        assert!(link.next_probe().await.is_none());
+        assert_eq!(s.cleaned.load(Ordering::SeqCst), 1);
+        let mut extra = vec![];
+        s.output.read_to_end(&mut extra).await.unwrap();
+        assert!(extra.is_empty());
+        sibling.event(3).await;
+        assert!(matches!(
+            sibling.batch().await.facts[0].fact.as_evidence(),
+            Some(Event::Retrying(false))
+        ));
+        sibling.worker.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn matching_native_end_supersedes_the_probe_but_display_and_expired_admission_do_not() {
+    let mut manifest = slots();
+    manifest.prompt.start = |_, lease, _| {
+        Box::pin(async move {
+            lease
+                .stage_prompt_until(
+                    frame(b"input", 1),
+                    Some(Instant::now() + Duration::from_secs(2)),
+                )
+                .await
+        })
+    };
+    let mut s = session(Arc::new(Features::try_new(manifest).unwrap()), 1, 64, false);
+    let mut health = s.worker.observation_health();
+    s.worker.command_sender().try_send(prompt("start")).unwrap();
+    let key = s.batch().await.facts[0].key.unwrap();
+    s.bytes(b"input").await;
+    health
+        .wait_for(|h| h.gap == Some(ObservationGap::Operation))
+        .await
+        .unwrap();
+    assert_eq!(health.borrow().link, ObservationLink::Connected);
+    s.reply(1).await;
+    s.event(1).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(key));
+    let mut link = (&mut s.link).await.unwrap();
+    link.disconnected().await.unwrap();
+    let pending = link.next_probe().await.unwrap();
+    s.event(2).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(key));
+    assert!(matches!(
+        health.borrow().link,
+        ObservationLink::Recovering { .. }
+    ));
+    s.event(3).await;
+    assert_eq!(s.batch().await.facts[0].key, Some(key));
+    health
+        .wait_for(|h| h.link == ObservationLink::Restored)
+        .await
+        .unwrap();
+    link.unavailable(pending).await.unwrap();
+    tokio::time::advance(Duration::from_secs(400)).await;
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 0);
+    s.worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_supersedes_an_outstanding_probe_without_writing_into_a_lost_link() {
+    let mut s = session(Arc::new(Features::try_new(slots()).unwrap()), 1, 64, false);
+    let run = s.start().await;
+    let mut link = (&mut s.link).await.unwrap();
+    link.disconnected().await.unwrap();
+    let probe = link.next_probe().await.unwrap();
+    let since = Instant::now();
+    s.worker.command_sender().try_interrupt(Id(2), run).unwrap();
+    assert!(s.worker.join().await.is_err());
+    assert!(since.elapsed() < Duration::from_millis(500));
+    assert!(link
+        .verified(probe, probe.binding, probe.work)
+        .await
+        .is_err());
+    assert_eq!(s.cleaned.load(Ordering::SeqCst), 1);
+    assert_eq!(s.output.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn actual_process_exit_drains_accepted_output_without_waiting_for_link_retries() {
+    use e_agent_adapter::process::OwnedProcess;
+    use std::process::Stdio;
+    use tokio::process::Command;
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/d", "/c", "echo complete"]);
+        c
+    };
+    #[cfg(unix)]
+    let mut command = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "echo complete"]);
+        c
+    };
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child =
+        OwnedProcess::spawn(command).unwrap_or_else(|_| panic!("could not start local fixture"));
+    let mut stdout = child.take_stdout().unwrap();
+    let stdin = child.take_stdin().unwrap();
+    let exit = child.exit_signal();
+    let mut worker = spawn_dispatch_runtime(
+        Binding {
+            instance: 7,
+            epoch: 1,
+        },
+        |ep| async move {
+            Driver::new(
+                BackendId::Claude,
+                ep,
+                Arc::new(Features::try_new(slots()).unwrap()),
+                State::default(),
+            )
+            .with_exit(exit)
+            .run(
+                stdin,
+                move |tx| async move {
+                    let mut text = String::new();
+                    stdout.read_to_string(&mut text).await.unwrap();
+                    tx.send(Incoming::DisplayNotice {
+                        namespace: "fixture".into(),
+                        kind: None,
+                        summary: text,
+                    })
+                    .await
+                    .unwrap();
+                    Ok(())
+                },
+                Box::pin(async move {
+                    child.close().await.unwrap();
+                    Ok(())
+                }),
+                |_| Duration::from_secs(1),
+            )
+            .await
+        },
+    );
+    let result = tokio::time::timeout(Duration::from_secs(3), worker.join())
+        .await
+        .unwrap();
+    assert_eq!(result.unwrap_err().kind, RuntimeErrorKind::Transport);
+    assert_eq!(
+        worker.observation_health().borrow().link,
+        ObservationLink::Exited
+    );
+    let Event::Operations(batch) = worker.recv().await.unwrap().kind else {
+        panic!()
+    };
+    assert!(
+        matches!(timeline(&batch.facts[0].fact), Some(TimelineFact::Custom { summary: Some(text), .. }) if text.trim() == "complete")
+    );
+    assert!(matches!(worker.recv().await.unwrap().kind, Event::Error(_)));
+    assert!(worker.recv().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_physical_reader_loss_spends_retries_and_local_errors_leave_the_owner_alive() {
+    let table = Arc::new(Features::try_new(slots()).unwrap());
+    for mode in [
+        "panic",
+        "late",
+        "reader",
+        "reducer",
+        "rejected",
+        "ambiguous",
+    ] {
         let mut a = session(table.clone(), 1, 64, false);
         a.worker.command_sender().try_send(prompt(mode)).unwrap();
         let attempt = a.batch().await.facts[0].key.unwrap();
@@ -1702,8 +2630,12 @@ async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
             a.bytes(b"input").await;
             match mode {
                 "late" => a.reply(1).await,
-                "reader" => drop(a.input),
+                "reader" => {
+                    let (dummy, _) = mpsc::channel(1);
+                    drop(std::mem::replace(&mut a.input, dummy));
+                }
                 "reducer" => a.event(4).await,
+                "rejected" => a.event(5).await,
                 _ => a
                     .input
                     .send(Incoming::Notification(vec![1, 2], 1))
@@ -1711,7 +2643,31 @@ async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
                     .unwrap(),
             }
         }
-        assert!(a.worker.join().await.is_err(), "{mode}");
+        let mut health = a.worker.observation_health();
+        if mode == "reader" {
+            let start = Instant::now();
+            assert!(a.worker.join().await.is_err());
+            assert_eq!(start.elapsed(), Duration::from_millis(7500));
+            assert_eq!(health.borrow().link, ObservationLink::Stopped);
+        } else {
+            health.wait_for(|h| h.warnings != 0).await.unwrap();
+            assert_eq!(health.borrow().link, ObservationLink::Connected);
+            assert_eq!(a.cleaned.load(Ordering::SeqCst), 0);
+            if !matches!(mode, "panic" | "late") {
+                a.reply(1).await;
+                a.event(1).await;
+                assert!(matches!(
+                    a.batch().await.facts[0].fact,
+                    Fact::ReadinessChanged { .. }
+                ));
+                a.event(3).await;
+                assert!(matches!(
+                    a.batch().await.facts[0].fact.as_evidence(),
+                    Some(Event::Retrying(false))
+                ));
+            }
+            let _ = a.worker.shutdown().await;
+        }
         assert_eq!(a.cleaned.load(Ordering::SeqCst), 1, "{mode}");
         let diagnostics = a.worker.dispatch_diagnostics();
         let fault = diagnostics.get().unwrap();
@@ -1723,6 +2679,7 @@ async fn reader_loss_panic_and_ambiguous_routes_always_reach_cleanup() {
             "panic" | "late" => "workflow_panic",
             "reader" => "reader_eof",
             "reducer" => "transition_panic",
+            "rejected" => "native_reducer",
             "ambiguous" => "route_resolution",
             _ => unreachable!(),
         };

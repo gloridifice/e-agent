@@ -19,10 +19,11 @@ impl Actor {
         } else {
             self.require_no_local_shell()?;
             ensure!(
-                matches!(
-                    self.recovery_state(),
-                    RecoveryState::Ready | RecoveryState::FreshSend
-                ),
+                self.retired_history.is_none()
+                    && matches!(
+                        self.recovery_state(),
+                        RecoveryState::Ready | RecoveryState::FreshSend
+                    ),
                 "Controller recovery required"
             );
             if self.bindings.awaiting_send() {
@@ -63,6 +64,9 @@ impl Actor {
     }
 
     async fn prepare_controller_send(&mut self) -> anyhow::Result<()> {
+        self.reconcile_history()
+            .await
+            .context("Cannot save the previous native receipt; nothing was sent")?;
         match self.recovery_state() {
             RecoveryState::Ready => return Ok(()),
             // Live ACP background work blocks dispatch, not queue admission.
@@ -89,7 +93,6 @@ impl Actor {
                 && !self.history_access.reviewing()
                 && self.tasks.decisions.is_empty()
                 && !self.tasks.delivering()
-                && !self.tasks.coordinator.has_live_children()
                 && self.btw.is_empty(),
             "Another operation or decision is still active"
         );
@@ -131,7 +134,10 @@ impl Actor {
         &self,
         binding: Option<crate::storage::BindingId>,
     ) -> anyhow::Result<()> {
-        ensure!(self.bindings.awaiting_send(), "Recovery state changed");
+        ensure!(
+            self.bindings.awaiting_send() && self.retired_history.is_none(),
+            "Recovery state changed"
+        );
         self.require_no_local_shell()?;
         ensure!(
             !self.native_children_unverified,
@@ -193,7 +199,9 @@ impl Actor {
             delivery = PromptDelivery::AfterTurn;
         }
         Ok(Submission {
-            id: self.scheduler.next_id(self.bindings.awaiting_send())?,
+            id: self
+                .scheduler
+                .next_id(self.bindings.awaiting_send() || self.scheduler.awaiting_user())?,
             route,
             delivery,
             text,
@@ -280,6 +288,7 @@ impl Actor {
             entry,
             direct || self.bindings.awaiting_send(),
             answer,
+            direct,
         )?;
         self.publish_change(undo)
     }
@@ -545,6 +554,9 @@ impl Actor {
 
     pub(super) async fn dispatch_queued(&mut self) -> anyhow::Result<()> {
         if self.bindings.awaiting_send()
+            || self.retired_history.is_some()
+            || self.scheduler.waiting_for_send()
+            || (self.scheduler.awaiting_user() && !self.tasks.decisions.is_empty())
             || self
                 .assignment
                 .as_ref()
@@ -596,6 +608,7 @@ impl Actor {
             return false;
         };
         self.binding().is_some()
+            && head.route.backend == self.backend
             && head.record.is_none()
             && !matches!(
                 head.phase,
@@ -621,7 +634,7 @@ impl Actor {
         let refresh = self.needs_refresh();
         if refresh
             && (!idle
-                || self.tasks.has_owned_jobs()
+                || (self.tasks.has_owned_jobs() && !self.scheduler.awaiting_user())
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty())
         {
@@ -650,7 +663,7 @@ impl Actor {
             can_interrupt: self.backend != BackendId::Dsh
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
-            can_steer: self.can_steer(),
+            can_steer: !self.scheduler.awaiting_user() && self.can_steer(),
             collaboration_unconfirmed: self.native_children_unverified,
             child_decision: !self.tasks.decisions.is_empty(),
         })?;
@@ -680,7 +693,7 @@ impl Actor {
         }
         let decision = if !refresh && self.needs_refresh() {
             if !self.verified_idle()
-                || self.tasks.has_owned_jobs()
+                || (self.tasks.has_owned_jobs() && !self.scheduler.awaiting_user())
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty()
             {

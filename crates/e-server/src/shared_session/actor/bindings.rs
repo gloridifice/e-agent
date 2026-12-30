@@ -32,6 +32,7 @@ enum State {
     Starting(Box<Preparation>, Intent),
     Active {
         worker: RuntimeHandle,
+        reader: Box<observer::Reader>,
         idle: Option<watch::Receiver<bool>>,
         candidate: Option<Box<Candidate>>,
     },
@@ -131,25 +132,21 @@ impl Preparation {
         }
     }
 
-    fn observe(&mut self, event: RuntimeEvent, candidate: bool) -> anyhow::Result<bool> {
-        ensure!(
-            event.binding == self.worker.binding(),
-            "Unexpected preparation binding"
-        );
-        ensure!(
-            event.operation.is_none(),
-            "Unsolicited operation during native preparation"
-        );
+    fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<bool> {
+        if event.binding != self.worker.binding() || event.operation.is_some() {
+            return Ok(false);
+        }
         let backend = self.route.backend;
         if backend == BackendId::Codex {
             self.collaboration |= codex::observed_collaboration(&event.kind);
         }
         match event.kind {
             RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(attached))) => {
-                ensure!(
-                    self.attached.replace(attached).is_none(),
-                    "Ambiguous native startup attachment"
-                );
+                if let Some(previous) = &self.attached {
+                    ensure!(previous == &attached, "Ambiguous native startup attachment");
+                } else {
+                    self.attached = Some(attached);
+                }
             }
             RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
                 records,
@@ -163,10 +160,11 @@ impl Preparation {
                 self.catalog = Some(catalog)
             }
             RuntimeEventKind::Continuation(continuation) => {
-                ensure!(
-                    self.continuation.replace(continuation).is_none(),
-                    "Ambiguous native continuation"
-                );
+                if let Some(previous) = &self.continuation {
+                    ensure!(previous == &continuation, "Ambiguous native continuation");
+                } else {
+                    self.continuation = Some(continuation);
+                }
             }
             RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Commands(_)))
                 if backend == BackendId::Pi =>
@@ -185,15 +183,21 @@ impl Preparation {
                 AgentEvent::Session(
                     SessionEvent::Cost { .. }
                     | SessionEvent::Delegation { .. }
-                    | SessionEvent::FastMode(_),
+                    | SessionEvent::FastMode(_)
+                    | SessionEvent::ExtensionStatus { .. }
+                    | SessionEvent::Status(AgentStatus::Idle | AgentStatus::Custom(_))
+                    | SessionEvent::Title(_),
                 )
+                | AgentEvent::Catalog(_)
                 | AgentEvent::Mcp(_),
-            ) if backend == BackendId::Pi => {}
-            RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Title(_)))
-                if backend == BackendId::Pi && self.snapshot => {}
-            RuntimeEventKind::Agent(AgentEvent::Session(
-                SessionEvent::Status(AgentStatus::Idle) | SessionEvent::Title(_),
-            )) if !candidate && backend == BackendId::Pi => {}
+            ) => {}
+            RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+                if matches!(
+                    record.fact,
+                    e_runtime::agent::TimelineFact::Custom { .. }
+                        | e_runtime::agent::TimelineFact::Audit { .. }
+                        | e_runtime::agent::TimelineFact::SessionTitle { .. }
+                ) => {}
             RuntimeEventKind::Ready(capabilities) => {
                 ensure!(
                     self.readiness.is_live(Instant::now().into_std()),
@@ -417,11 +421,11 @@ impl Bindings {
 
     pub(super) fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<bool> {
         match &mut self.state {
-            State::Starting(start, _) => start.observe(event, false),
+            State::Starting(start, _) => start.observe(event),
             State::Active {
                 candidate: Some(candidate),
                 ..
-            } => candidate.pending.observe(event, true),
+            } => candidate.pending.observe(event),
             _ => anyhow::bail!("Native preparation retired"),
         }
     }
@@ -499,7 +503,8 @@ impl Bindings {
         let pending = self
             .take_preparation()
             .context("No qualified native preparation")?;
-        let result = pending.commit(lease, input).await;
+        // Keep the six-way activation future out of the actor's nested event and handoff frames.
+        let result = Box::pin(pending.commit(lease, input)).await;
         if result.as_ref().is_err_and(|error| {
             error
                 .downcast_ref::<RuntimeError>()
@@ -530,17 +535,48 @@ impl Bindings {
         require_cleanup(result)
     }
 
+    pub(super) fn health(&self) -> Option<e_runtime::ObservationHealth> {
+        match &self.state {
+            State::Active { reader, .. } => Some(reader.health()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn stop_unreachable(&self) -> bool {
+        if !self.link_held() {
+            return false;
+        }
+        if let State::Active { worker, .. } = &self.state {
+            worker.request_shutdown();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn link_held(&self) -> bool {
+        self.health().is_some_and(|health| {
+            health.write_closed
+                || health.quarantined
+                || !matches!(
+                    health.link,
+                    e_runtime::ObservationLink::Connected | e_runtime::ObservationLink::Restored
+                )
+        })
+    }
+
+    pub(super) fn applied(&mut self, binding: Binding) {
+        if let State::Active { worker, reader, .. } = &mut self.state {
+            if worker.binding() == binding {
+                reader.applied();
+            }
+        }
+    }
+
     pub(super) fn pending_source_event(&mut self) -> anyhow::Result<Option<RuntimeEvent>> {
-        let State::Active { worker, .. } = &mut self.state else {
+        let State::Active { worker, reader, .. } = &mut self.state else {
             anyhow::bail!("Source native binding retired")
         };
-        match worker.try_recv() {
-            Ok(event) => Ok(Some(event)),
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                anyhow::bail!("Source worker disconnected")
-            }
-            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
-        }
+        reader.pending_source(worker)
     }
 
     pub(super) async fn install(
@@ -551,6 +587,7 @@ impl Bindings {
         let previous = std::mem::replace(
             &mut self.state,
             State::Active {
+                reader: Box::new(observer::Reader::new(&worker)),
                 worker,
                 idle,
                 candidate: None,
@@ -608,10 +645,11 @@ impl Bindings {
             },
             State::Active {
                 worker,
+                reader,
                 idle,
                 candidate,
             } => tokio::select! {
-                event = worker.recv(), if accept_source && !self.recovery.cleanup_unconfirmed() => Event::Native(event),
+                event = reader.next(worker, accept_source && !self.recovery.cleanup_unconfirmed()) => event,
                 _ = idle_changed(idle) => Event::PiIdle,
                 event = async {
                     let Some(candidate) = candidate else { return std::future::pending().await };

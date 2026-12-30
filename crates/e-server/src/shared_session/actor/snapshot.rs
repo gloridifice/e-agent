@@ -11,8 +11,8 @@ use e_runtime::{
 
 use super::Wire;
 
-// Leave space in the existing wire frame budget for the session recovery state.
-const MAX_ROWS: usize = MAX_SNAPSHOT_ROWS - 1;
+// Reserve frames for session recovery and observer health.
+const MAX_ROWS: usize = MAX_SNAPSHOT_ROWS - 2;
 const TOOL_BYTES: usize = 4096;
 const CHUNK_BYTES: usize = 4096;
 const TRUNCATED: &str = "\n[Stream truncated for reattachment]\n";

@@ -16,6 +16,25 @@ impl Registry {
         self.log(&self.bot_log, "bot-coordination", line);
     }
 
+    pub(super) fn log_observation(
+        &self,
+        backend: BackendId,
+        status: e_runtime::shared_session::ObservationStatus,
+    ) {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.log(
+            &self.dispatch_log,
+            "native-dispatch",
+            format!(
+                "{timestamp} backend={} stage=observation status={status:?}\n",
+                backend.name()
+            ),
+        );
+    }
+
     pub(super) fn log_dispatch_failure(
         &self,
         backend: BackendId,

@@ -4,6 +4,8 @@ P0 is the minimum for offering an Agent as a supported **local parent** in Deskt
 
 Apply this gate to new and existing adapters. Recheck affected rows on each adapter or CLI change, all consumers on shared contract changes, and every supported configuration before certification. An incomplete integration may be tested in isolation; do not present a test build as a certified release. This gate does not change runtime permissions. The [runtime contract](runtime-and-adapters.md) and [interaction contract](interaction-and-sessions.md) govern behavior.
 
+Include [observation and link recovery](runtime-and-adapters.md#observation-and-link-recovery) in ongoing checks. Interleave unfamiliar notifications, ambiguous requests, damaged records and duplicate replies with a known decision and two turns. Inspect the actual reply trace and process identity: no invented grant, repeated input or restart. Stall a consumer and exercise Stop. Document the route’s authoritative admission, end and exit evidence and whether it can actually reattach to the same work. Test true loss separately from observer faults; a simulated probe does not qualify a native reattachment capability.
+
 ## Required outcomes
 
 Every row is mandatory. A native implementation or a service implementation can qualify if it produces the same observable outcome. Test both local clients. A controller capability does not grant it to observers or LAN visitors.

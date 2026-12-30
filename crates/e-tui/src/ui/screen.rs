@@ -244,7 +244,7 @@ fn render_resize_placeholder(
 pub struct RenderOverlays<'a> {
     pub help_visible: bool,
     pub help_scroll: Option<&'a mut crate::interaction::HelpScrollState>,
-    pub toast: Option<&'a str>,
+    pub toast: Option<&'a crate::notice::Toast>,
     pub input_page: Option<&'a mut InputPageSession>,
     pub settings: Option<&'a mut SettingsState>,
     /// Live approval card and pending-prompt queue. These live in the

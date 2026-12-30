@@ -28,8 +28,9 @@ pub use access::{BotIndex, CatalogRefresh, HistoryReader, Inspection, WorkspaceM
 pub use error::{ConflictReason, Error, Result};
 pub use model::*;
 pub use tasks::{
-    AppTask, TaskAdmission, TaskChildState, TaskDeliveryState, TaskDetails, TaskTranscript,
-    ACTIVE_TASK_LIMIT, COMMAND_LIMIT, WATCH_LIMIT, WATCH_TARGET,
+    AppTask, CallbackIdentity, CallbackPolicy, ReadyReturn, ReturnClaim, ReturnDestination,
+    ReturnEvidence, ReturnMode, ReturnPage, TaskAdmission, TaskChildState, TaskDeliveryState,
+    TaskDetails, TaskTranscript, ACTIVE_TASK_LIMIT, COMMAND_LIMIT, WATCH_LIMIT, WATCH_TARGET,
 };
 
 use std::{
@@ -49,7 +50,8 @@ use crate::artifacts::{self, Artifact, ArtifactKind};
 use db::Database;
 
 const QUEUE_CAPACITY: usize = 8;
-const ADMISSION_TIMEOUT: Duration = Duration::from_millis(750);
+const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
+const PAGE_ADMISSION_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_HANDOFF_ITEMS: usize = 256;
 pub const MAX_INDEX_PARTS: usize = 64;
 pub const MAX_INDEX_ATTACHMENTS: usize = 64;
@@ -114,7 +116,8 @@ impl Store {
         f: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
-        let permit = tokio::time::timeout(ADMISSION_TIMEOUT, self.tx.reserve())
+        // A full queue can be waiting on the worker's SQLite writer lock.
+        let permit = tokio::time::timeout(WRITE_LOCK_TIMEOUT, self.tx.reserve())
             .await
             .map_err(|_| Error::Busy)?
             .map_err(|_| Error::Closed)?;
@@ -827,11 +830,13 @@ impl Conversation {
 
     pub async fn recent_records(&self, before: Option<Watermark>) -> Result<LocalRecordPage> {
         // Keep space for delivery and settlement even if a reader disconnects after enqueue.
-        let slot =
-            tokio::time::timeout(ADMISSION_TIMEOUT, self.store.pages.clone().acquire_owned())
-                .await
-                .map_err(|_| Error::Busy)?
-                .map_err(|_| Error::Closed)?;
+        let slot = tokio::time::timeout(
+            PAGE_ADMISSION_TIMEOUT,
+            self.store.pages.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| Error::Busy)?
+        .map_err(|_| Error::Closed)?;
         self.request(move |db, id| {
             let _slot = slot;
             access::measure_read(|| {
@@ -962,6 +967,36 @@ impl Conversation {
             .await
     }
 
+    /// Exclude one quarantined input from scheduling without resolving its delivery.
+    #[cfg(feature = "host")]
+    pub async fn skip_steer(
+        &self,
+        operation: OperationId,
+        binding: BindingId,
+        run: RunId,
+    ) -> Result<()> {
+        self.request(move |db, id| {
+            let tx = db
+                .sql
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !tx.table_exists(None, "skipped_steers")? {
+                tx.execute_batch(include_str!("steering.sql"))?;
+            }
+            if tx.execute(
+                "INSERT INTO skipped_steers (conversation, operation)
+                SELECT conversation, operation FROM unresolved_deliveries
+                WHERE conversation=? AND operation=? AND binding=? AND run=? AND state=?",
+                params![id, operation, binding, run, DeliveryState::Uncertain as i64],
+            )? != 1
+            {
+                return Err(Error::Conflict("Missing uncertain steering delivery"));
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Use Prepared -> Uncertain as a durable send fence *before* the external effect.
     /// Leave Uncertain on ambiguous disconnect. Only authoritative evidence may resolve it.
     pub async fn transition_delivery(
@@ -979,6 +1014,9 @@ impl Conversation {
                 params![next as i64, id, operation, expected as i64])? != 1 {
                 return Err(Error::Conflict("delivery is missing or no longer in the expected state"));
             }
+            if expected == DeliveryState::Uncertain && matches!(next, DeliveryState::Rejected | DeliveryState::Settled) {
+                tasks::finish_input(&tx,id,&operation,ReturnEvidence::Unknown)?;
+            }
             #[cfg(feature = "host")]
             if next == DeliveryState::Rejected {
                 bot::results::reject(&tx, id, &operation)?;
@@ -990,7 +1028,7 @@ impl Conversation {
 
     /// Commit authoritative input acceptance and its finalized user record together.
     pub async fn accept_input(&self, operation: OperationId, record: Record) -> Result<Watermark> {
-        self.accept_input_with_model(operation, record, None, false)
+        self.accept_input_with_model(operation, record, None, false, vec![])
             .await
     }
 
@@ -1001,6 +1039,7 @@ impl Conversation {
         record: Record,
         model: Option<UsedModel>,
         context_excluded: bool,
+        returns: Vec<e_runtime::shared_session::TaskReturn>,
     ) -> Result<Watermark> {
         check_record(&record)?;
         if !matches!(record.content, RecordContent::User { .. }) {
@@ -1009,8 +1048,10 @@ impl Conversation {
         if let Some(model) = &model {
             model.validate()?;
         }
-        self.request(move |db, id| db.accept_input(id, &operation, record, model, context_excluded))
-            .await
+        self.request(move |db, id| {
+            db.accept_input(id, &operation, record, model, context_excluded, returns)
+        })
+        .await
     }
 
     pub async fn delivery(&self, operation: OperationId) -> Result<Option<Delivery>> {

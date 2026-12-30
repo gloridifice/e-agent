@@ -112,14 +112,17 @@ async fn duplicate_approval_before_grant_flush_is_denied_on_wire() {
         assert!(flushed.facts.iter().any(|p| p.key.is_some_and(|k| k.operation == operation) && matches!(p.fact, Fact::ReplyWritten)));
         let denied = timeout(Duration::from_millis(500), frames.recv()).await.expect("peer received no denial for the repeated callback");
         assert_eq!(denied.unwrap(), permission(json!("ask"), None));
+        inbox.send(Incoming::Response(Rpc(session, 1), Message::Reply(Ok(json!({"stopReason":"end_turn"}))))).await.unwrap();
         inbox.send(Incoming::Notification(vec![Selector::Session], Message::Update(json!({
             "sessionUpdate":"tool_call_update", "toolCallId":"tool", "status":"completed"
         })))).await.unwrap();
-        inbox.send(Incoming::Response(Rpc(session, 1), Message::Reply(Ok(json!({"stopReason":"end_turn"}))))).await.unwrap();
+        let mut closed = false;
         'settled: loop {
             for p in batch(&mut worker).await.facts {
+                closed |= matches!(p.fact.as_evidence(), Some(RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))) if matches!(record.fact, TimelineFact::ToolResult { state: ActivityState::Success, .. }));
                 if p.key == Some(owner) && matches!(p.fact.as_evidence(),
                     Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement { confirmed: true, .. })))) {
+                    assert!(closed, "the prompt reply alone must not retire an open tool");
                     break 'settled;
                 }
             }

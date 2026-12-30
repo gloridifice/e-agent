@@ -24,6 +24,12 @@ const BINDING: Binding = Binding {
     epoch: 2,
 };
 const EARLY: OperationId = OperationId(4);
+const STEER_CONFLICTS: &[&str] = &[
+    "conflicting-echo",
+    "conflicting-summary",
+    "conflicting-reply",
+    "conflicting-timeout",
+];
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -32,6 +38,9 @@ async fn main() {
         Some("installed") => installed().await,
         Some("loopback") => loopback().await,
         Some("stop-reviews") => reverse_during_stop().await,
+        Some("reverse-stalled") => reverse_pressure(true).await,
+        Some("reverse-drained") => reverse_pressure(false).await,
+        Some("early-ends") => early_ends().await,
         None => {
             for echo_first in [true, false] {
                 steering(echo_first).await;
@@ -39,12 +48,18 @@ async fn main() {
             controls().await;
             early_stop_and_restricted().await;
             linked_stop().await;
+            for mode in STEER_CONFLICTS {
+                conflicting_steering(mode).await;
+            }
             conflicting_route().await;
             retirement_without_replay("peer-exit").await;
             managed_policy_guards().await;
             managed_reviews(false).await;
             managed_reviews(true).await;
             reverse_during_stop().await;
+            reverse_pressure(true).await;
+            reverse_pressure(false).await;
+            early_ends().await;
             definitive_rejections().await;
             retry_clock().await;
         }
@@ -133,7 +148,12 @@ fn submit(handle: &RuntimeHandle, id: u64, command: RuntimeCommand, target: Targ
 async fn event(handle: &mut RuntimeHandle) -> RuntimeEvent {
     tokio::time::timeout(WAIT, handle.recv())
         .await
-        .expect("worker event timed out")
+        .unwrap_or_else(|_| {
+            panic!(
+                "worker event timed out: {:?}",
+                handle.dispatch_diagnostics().get()
+            )
+        })
         .expect("worker disconnected")
 }
 
@@ -189,7 +209,9 @@ fn has(
     id: u64,
     predicate: impl FnOnce(&RuntimeEventKind) -> bool,
 ) -> bool {
-    projection.key.expect("operation projection").operation == OperationId(id)
+    projection
+        .key
+        .is_some_and(|k| k.operation == OperationId(id))
         && projection.fact.as_evidence().is_some_and(predicate)
 }
 
@@ -574,9 +596,8 @@ async fn early_stop_and_restricted() {
     assert_eq!(dir.writes("turn/steer"), 0);
 }
 
-async fn linked_stop() {
-    let dir = Workspace::new("linked-stop");
-    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+async fn active_steer(dir: &Workspace) -> (RuntimeHandle, RunKey) {
+    let mut handle = fixture().open_dispatch(launch(dir)).unwrap();
     ready(&mut handle).await;
     submit(&handle, 1, input("initial message"), Target::BindingOnly);
     let ready = until(&mut handle, |p| {
@@ -599,6 +620,89 @@ async fn linked_stop() {
         .run
         .unwrap();
     submit(&handle, 2, steer("may have been written"), Target::Run(run));
+    (handle, run)
+}
+
+async fn conflicting_steering(mode: &str) {
+    let dir = Workspace::new(mode);
+    let (mut handle, run) = active_steer(&dir).await;
+    let (key, review) = next_review(&mut handle).await;
+    assert_eq!(key.owner.run, Some(run));
+    submit(&handle, 3, steer("must wait"), Target::Run(run));
+    until(&mut handle, |p| {
+        p.key.is_some_and(|key| key.operation == OperationId(3))
+            && matches!(
+                p.fact,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::Busy,
+                    ..
+                })
+            )
+    })
+    .await;
+    let expired = mode == "conflicting-timeout";
+    if expired {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(65)).await;
+        tokio::time::resume();
+        until(&mut handle, |p| {
+            p.key.is_some_and(|key| key.operation == OperationId(2))
+                && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_)))
+        })
+        .await;
+    }
+    scoped(
+        &handle,
+        4,
+        key,
+        review_command(review.key, ApprovalDecision::Approve),
+        false,
+    );
+    let end = until(&mut handle, |p| {
+        assert!(!has(p, 2, |k| matches!(
+            k,
+            RuntimeEventKind::SteerConsumed(_)
+        )));
+        has(p, 1, is_idle)
+    })
+    .await;
+    assert_eq!(dir.writes("initialize"), 1);
+    assert_eq!(dir.writes("turn/steer"), 1);
+    assert_eq!(dir.writes("reverse reply"), 1);
+    if expired {
+        let error = tokio::time::timeout(WAIT, handle.shutdown())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind, RuntimeErrorKind::Uncertain);
+        return;
+    }
+    assert!(end
+        .facts
+        .iter()
+        .any(|p| has(p, 2, |k| matches!(k, RuntimeEventKind::SteerUnresolved))));
+    submit(&handle, 5, input("next ordinary"), Target::BindingOnly);
+    let mut qualified = false;
+    until(&mut handle, |p| {
+        qualified |= matches!(
+            p.fact,
+            Fact::ReadinessChanged {
+                condition: Condition::Steering,
+                ready: true,
+                ..
+            }
+        );
+        has(p, 5, is_idle)
+    })
+    .await;
+    assert_eq!(qualified, mode != "conflicting-echo");
+    clean(handle).await;
+    assert_eq!(dir.writes("turn/start"), 2);
+}
+
+async fn linked_stop() {
+    let dir = Workspace::new("linked-stop");
+    let (mut handle, run) = active_steer(&dir).await;
     path_exists(&dir, "steer-written").await;
     handle
         .command_sender()
@@ -659,7 +763,42 @@ async fn conflicting_route() {
         }),
         Target::BindingOnly,
     );
-    let error = tokio::time::timeout(WAIT, handle.join())
+    until(&mut handle, |p| {
+        p.key.is_some_and(|k| k.operation == OperationId(1))
+            && matches!(p.fact, Fact::Refused(Refusal::Uncertain(_)))
+    })
+    .await;
+    submit(&handle, 2, input("must-not-send"), Target::BindingOnly);
+    until(&mut handle, |p| {
+        p.key.is_some_and(|k| k.operation == OperationId(2))
+            && matches!(
+                p.fact,
+                Fact::Refused(Refusal::Unavailable {
+                    reason: HoldReason::Recovery,
+                    ..
+                })
+            )
+    })
+    .await;
+    submit(
+        &handle,
+        3,
+        agent(AgentRequest::ModelGet),
+        Target::BindingOnly,
+    );
+    until(&mut handle, |p| {
+        has(p, 3, |k| {
+            matches!(
+                k,
+                RuntimeEventKind::Agent(AgentEvent::Catalog(CatalogEvent::Models {
+                    current: None,
+                    ..
+                }))
+            )
+        })
+    })
+    .await;
+    let error = tokio::time::timeout(WAIT, handle.shutdown())
         .await
         .unwrap()
         .unwrap_err();
@@ -808,13 +947,15 @@ fn reviewed(batch: &Batch) -> (&Projection, &ApprovalReview) {
 }
 
 async fn next_review(handle: &mut RuntimeHandle) -> (DecisionKey, ApprovalReview) {
-    let batch = until(handle, |p| {
-        matches!(
-            p.fact.as_evidence(),
-            Some(RuntimeEventKind::Agent(AgentEvent::Interaction(
-                InteractionEvent::Approval { .. }
-            )))
-        )
+    let batch = until(handle, |p| match p.fact.as_evidence() {
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+            ..
+        }))) => true,
+        Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error {
+            message,
+            ..
+        }))) => panic!("expected an approval: {message}"),
+        _ => false,
     })
     .await;
     let (p, review) = reviewed(&batch);
@@ -996,7 +1137,7 @@ async fn managed_reviews(child: bool) {
         false,
     );
     until(&mut handle, |p| has(p, 1, is_idle)).await;
-    assert_eq!(dir.writes("reverse reply"), 9);
+    assert_eq!(dir.writes("reverse reply"), 10);
     levels.set(PermissionLevel::Automatic);
     submit(&handle, 2, input("automatic profile"), Target::BindingOnly);
     until(&mut handle, |p| has(p, 2, is_idle)).await;
@@ -1008,6 +1149,79 @@ async fn managed_reviews(child: bool) {
     until(&mut handle, |p| has(p, 4, is_idle)).await;
     assert_eq!(dir.writes("turn/start"), 4);
     clean(handle).await;
+}
+
+async fn reverse_pressure(stalled: bool) {
+    let dir = Workspace::new(if stalled {
+        "reverse-stalled"
+    } else {
+        "reverse-drained"
+    });
+    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    ready(&mut handle).await;
+    submit(
+        &handle,
+        1,
+        input("review under pressure"),
+        Target::BindingOnly,
+    );
+    let (key, review) = next_review(&mut handle).await;
+    let mut warnings = 0;
+    let mut health = handle.observation_health();
+    tokio::select! {
+        bad = health.wait_for(|h| h.quarantined || h.missing_evidence) => panic!("lost the run: {bad:?}"),
+        _ = until(&mut handle, |p| {
+            match p.fact.as_evidence() {
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Error { message, .. }))) => {
+                    assert!(!message.contains("DO_NOT_FORWARD"));
+                    warnings += 1;
+                }
+                Some(RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::ApprovalWithdrawn { .. }))) => panic!("lost the open review"),
+                _ => {}
+            }
+            matches!(p.fact, Fact::ReadinessChanged { condition: Condition::Steering, ready: true, .. })
+        }) => {}
+    }
+    scoped(
+        &handle,
+        2,
+        key,
+        review_command(review.key, ApprovalDecision::Approve),
+        false,
+    );
+    dir.flag("drain");
+    let (key, review) = tokio::select! {
+        pair = next_review(&mut handle) => pair,
+        _ = path_exists(&dir, "unrequested-refusal") => panic!("new valid review was refused without a decision"),
+    };
+    if stalled {
+        handle
+            .command_sender()
+            .try_interrupt(OperationId(3), Target::Run(key.owner.run.unwrap()))
+            .unwrap();
+    } else {
+        dir.flag("deny");
+        scoped(
+            &handle,
+            3,
+            key,
+            review_command(review.key, ApprovalDecision::Deny),
+            false,
+        );
+    }
+    let end = until(&mut handle, |p| has(p, 1, is_idle)).await;
+    let expected = if stalled { "interrupted" } else { "completed" };
+    assert!(end.facts.iter().any(|p| has(p, 1, |k| matches!(k,
+        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+            if matches!(&record.fact, TimelineFact::TurnEnd { reason: Some(reason), .. } if reason == expected)))));
+    assert!(warnings <= 2, "{warnings} repeated reverse-call notices");
+    assert!(!stalled || warnings > 0, "missing pressure warning");
+    assert!(!health.borrow().quarantined && !health.borrow().missing_evidence);
+    submit(&handle, 4, input("next ordinary"), Target::BindingOnly);
+    until(&mut handle, |p| has(p, 4, is_idle)).await;
+    clean(handle).await;
+    assert_eq!(dir.writes("initialize"), 1);
+    assert_eq!(dir.writes("turn/start"), 2);
 }
 
 async fn reverse_during_stop() {
@@ -1261,19 +1475,59 @@ async fn retry_clock() {
         has(p, 5, |k| matches!(k, RuntimeEventKind::Retrying(true)))
     })
     .await;
-    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::advance(Duration::from_secs(3600)).await;
     tokio::time::resume();
     guard.abort();
-    assert_eq!(
-        tokio::time::timeout(WAIT, handle.join())
-            .await
-            .unwrap()
-            .unwrap_err()
-            .kind,
-        RuntimeErrorKind::Uncertain
-    );
+    dir.flag("finish-second-retry");
+    let end = until(&mut handle, |p| has(p, 5, is_idle)).await;
+    assert!(end.facts.iter().any(|p| has(p, 5, |k| matches!(k,
+        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+            if matches!(&record.fact, TimelineFact::AssistantMessage { text, .. } if text == "Still here")))));
+    assert!(end
+        .facts
+        .iter()
+        .any(|p| has(p, 5, |k| matches!(k, RuntimeEventKind::NativeCollaboration))));
+    assert!(!format!("{end:?}").contains("PRIVATE_PAYLOAD"));
+    assert!(end.facts.iter().any(|p| has(p, 5, |k| matches!(k,
+        RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+            if matches!(&record.fact, timeline::TimelineFact::Custom { namespace, .. } if namespace == "codex")))));
     assert_eq!(dir.writes("turn/start"), 2);
     assert_eq!(dir.writes("turn/interrupt"), 1);
+    assert_eq!(dir.writes("initialize"), 1);
+    clean(handle).await;
+}
+
+async fn early_ends() {
+    let dir = Workspace::new("early-ends");
+    let mut handle = fixture().open_dispatch(launch(&dir)).unwrap();
+    ready(&mut handle).await;
+    for (id, text) in [
+        (1, "Early owned end"),
+        (2, "After mismatch"),
+        (3, "After conflict"),
+        (4, "Enriched completion"),
+        (5, "Item before admission"),
+    ] {
+        submit(&handle, id, input(text), Target::BindingOnly);
+        let end = until(&mut handle, |p| has(p, id, is_idle)).await;
+        let answers: Vec<_> = end
+            .facts
+            .iter()
+            .filter_map(|p| match p.fact.as_evidence()? {
+                RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(
+                    TimelineRecord {
+                        fact: TimelineFact::AssistantMessage { text, .. },
+                        ..
+                    },
+                ))) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [text]);
+    }
+    clean(handle).await;
+    assert_eq!(dir.writes("turn/start"), 5);
+    assert_eq!(dir.writes("initialize"), 1);
 }
 
 fn send(value: Value) {
@@ -1323,26 +1577,119 @@ fn log(method: &str) {
     .unwrap();
 }
 
+fn reverse_peer(
+    stalled: bool,
+    p: &Value,
+    cwd: &std::path::Path,
+    lines: &mut impl Iterator<Item = io::Result<String>>,
+) {
+    let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    review(5, cwd);
+    let wire_id = |i| format!("{i:0256}");
+    let unsupported = |i| {
+        send(
+            json!({"id": wire_id(i), "method":"future/request", "params":{
+                "threadId": THREAD, "turnId":"turn-1", "itemId":"extra", "private":"DO_NOT_FORWARD"
+            }}),
+        )
+    };
+    // Fill the stdin pipe in one case; in the other, prove every refusal drained.
+    let ids = 100..if stalled { 20_000 } else { 4_200 };
+    for i in ids.clone() {
+        unsupported(i);
+        if !stalled {
+            let refusal = read();
+            assert_eq!(refusal["id"], wire_id(i));
+            assert_eq!(refusal["error"]["code"], -32601);
+        }
+    }
+    if stalled {
+        // Resolutions retire the calls, not the writer's already queued tokens.
+        for i in ids.clone() {
+            notify(
+                "serverRequest/resolved",
+                json!({"threadId":THREAD,"requestId":wire_id(i)}),
+            );
+        }
+        for i in ids.end..ids.end + 50 {
+            unsupported(i);
+        }
+    }
+    echo(
+        THREAD,
+        "turn-1",
+        user("initial", &p["clientUserMessageId"], &p["input"][0]["text"]),
+    );
+    wait("drain");
+    let mut last = 0;
+    loop {
+        let response = read();
+        if response["id"] == 5 {
+            assert_eq!(response["result"], json!({"decision":"accept"}));
+            break;
+        }
+        let id = response["id"].as_str().unwrap().parse::<i64>().unwrap();
+        assert!(stalled && (ids.start..ids.end + 50).contains(&id) && id > last);
+        assert_eq!(response["error"]["code"], -32601);
+        last = id;
+    }
+    assert!(!stalled || last != 0);
+    unsupported(30_000);
+    let fresh = read();
+    assert_eq!(fresh["id"], wire_id(30_000));
+    assert_eq!(fresh["error"]["code"], -32601);
+    review(5, cwd); // Replaying the answered request must not open a new decision.
+    review(10, cwd);
+    let interrupt = stalled.then(&mut read);
+    if let Some(stop) = &interrupt {
+        assert_eq!(stop["method"], "turn/interrupt");
+        assert_eq!(stop["params"]["turnId"], "turn-1");
+    }
+    let denial = read();
+    assert_eq!(denial["id"], 10);
+    if !stalled && !std::path::Path::new("deny").exists() {
+        fs::write("unrequested-refusal", "1").unwrap();
+    }
+    assert_eq!(denial["result"], json!({"decision":"decline"}));
+    if let Some(stop) = interrupt {
+        reply(&stop["id"], json!({}));
+    }
+    turn_notice(
+        "turn/completed",
+        "turn-1",
+        if stalled { "interrupted" } else { "completed" },
+        vec![],
+    );
+}
+
 fn peer() {
     let mode = fs::read_to_string("case").unwrap();
     let restricted = mode == "restricted";
     let managed_reviews = matches!(mode.as_str(), "parent-reviews" | "child-reviews");
     let stop_reviews = mode == "stop-reviews";
+    let conflicting_steer = STEER_CONFLICTS.contains(&mode.as_str());
     let cwd = std::env::current_dir().unwrap();
     let thread = json!({"id":THREAD,"cwd":cwd,"preview":"fixture","status":{"type":"idle"},"createdAt":1,"environments":[{"environmentId":"local","cwd":cwd}]});
     let models: Vec<_> = [MODEL, OTHER].into_iter().map(|model| json!({"model":model,"displayName":model,"description":"","hidden":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":""}]})).collect();
     let mut review_id = 0;
-    let mut steer_id = None;
+    let mut pending_steer = None;
     let mut stop_id = None;
     let mut turns = 0;
-    for line in io::stdin().lock().lines() {
+    let mut lines = io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let id = &msg["id"];
         let p = &msg["params"];
         let method = msg["method"].as_str().unwrap_or("reverse reply");
         log(method);
         match method {
-            "initialize" => reply(id, json!({"userAgent":"codex-test-fixture"})),
+            "initialize" => {
+                if mode == "retry-clock" {
+                    println!("bad startup");
+                    reply(&json!(777), json!({}));
+                }
+                reply(id, json!({"userAgent":"codex-test-fixture"}));
+            }
             "initialized" => (),
             "config/read" if mode == "child-reviews" => reply(
                 id,
@@ -1411,6 +1758,12 @@ fn peer() {
                 },
             ),
             "thread/settings/update" => {
+                if mode == "controls" {
+                    notify(
+                        "thread/settings/updated",
+                        json!({"threadId":THREAD,"threadSettings":{"model":OTHER,"modelProvider":"fixture","effort":{}}}),
+                    );
+                }
                 let model = if mode == "conflict" { MODEL } else { OTHER };
                 notify(
                     "thread/settings/updated",
@@ -1482,7 +1835,59 @@ fn peer() {
                         }
                     );
                 }
+                if mode == "early-ends" {
+                    reply(
+                        &json!("far-too-late"),
+                        json!({"turn":turn("unrelated", "completed", vec![])}),
+                    );
+                    send(
+                        json!({"id":"trace-id", "method":"item/reasoning/summaryTextDelta", "params":{"threadId":THREAD,"turnId":"old"}}),
+                    );
+                    turn_notice("turn/started", "stale-turn", "inProgress", vec![]);
+                    let completed = |turn: &str, text: &Value| {
+                        turn_notice(
+                            "turn/completed",
+                            turn,
+                            "completed",
+                            vec![json!({"type":"agentMessage","id":"answer","text":text})],
+                        )
+                    };
+                    let text = &p["input"][0]["text"];
+                    if turns == 1 {
+                        completed("earlier-unrelated", &json!("not this turn"));
+                        completed(&native, text);
+                        completed(&native, text);
+                    } else if turns == 3 {
+                        completed(&native, &json!("conflict"));
+                        turn_notice("turn/completed", &native, "failed", vec![]);
+                    } else if turns == 4 {
+                        turn_notice("turn/completed", &native, "completed", vec![]);
+                        completed(&native, text);
+                    } else if turns == 5 {
+                        echo(
+                            THREAD,
+                            &native,
+                            json!({"type":"agentMessage","id":"answer","text":text}),
+                        );
+                        echo(
+                            THREAD,
+                            "foreign",
+                            json!({"type":"agentMessage","id":"answer","text":"not ours"}),
+                        );
+                        turn_notice("turn/completed", &native, "completed", vec![]);
+                    }
+                    completed("stale-turn", &json!("unrelated"));
+                    reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                    if matches!(turns, 2 | 3) {
+                        completed(&native, text);
+                    }
+                    continue;
+                }
                 reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                if turns == 1 && matches!(mode.as_str(), "reverse-stalled" | "reverse-drained") {
+                    reverse_peer(mode == "reverse-stalled", p, &cwd, &mut lines);
+                    continue;
+                }
                 if mode == "pinned-never" {
                     assert!(p.get("approvalPolicy").is_none() && p.get("sandboxPolicy").is_none());
                     review(2, &cwd);
@@ -1512,14 +1917,70 @@ fn peer() {
                             );
                         }
                     }
+                    if turns == 2 {
+                        wait("finish-second-retry");
+                        println!("broken record");
+                        for i in 0..300 {
+                            notify(
+                                "item/started",
+                                json!({"threadId":THREAD,"turnId":native,"item":{"id":format!("pending-{i}"),"type":"contextCompaction"}}),
+                            );
+                        }
+                        flood_display(&native);
+                        turn_notice("turn/completed", "foreign", "failed", vec![]);
+                        turn_notice("turn/completed", &native, "futureStatus", vec![]);
+                        notify(
+                            "turn/completed",
+                            json!({"threadId":THREAD,"turn":{"id":native,"status":"completed","items":null}}),
+                        );
+                        notify(
+                            "item/agentMessage/delta",
+                            json!({"threadId":THREAD,"turnId":native,"itemId":"answer","delta":{}}),
+                        );
+                        notify(
+                            "serverRequest/resolved",
+                            json!({"threadId":THREAD,"requestId":[]}),
+                        );
+                        turn_notice(
+                            "turn/completed",
+                            &native,
+                            "completed",
+                            vec![
+                                json!({"type":"subAgentActivity", "id":"native-child"}),
+                                json!({"type":"futureToolCall", "id":"answer", "payload":"PRIVATE_PAYLOAD"}),
+                                json!({"type":"agentMessage", "id":"answer", "text":"Still here", "extra":42}),
+                            ],
+                        );
+                    }
                 } else if stop_reviews && turns == 1 {
                     question(1);
                 } else if managed_reviews && turns == 1 {
+                    if mode == "parent-reviews" {
+                        flood_display(&native);
+                        for i in 0..4096 {
+                            let plan = json!({"id":format!("plan-{i}"),"type":"plan","text":"."});
+                            notify(
+                                "item/started",
+                                json!({"threadId":THREAD,"turnId":native,"item":plan}),
+                            );
+                            echo(THREAD, &native, plan);
+                        }
+                    }
                     review_id = 1;
                     review(review_id, &cwd);
                 } else {
                     if turns == 1 && matches!(mode.as_str(), "echo-first" | "ack-first") {
                         wait("release-initial");
+                        if mode == "echo-first" {
+                            flood_display(&native);
+                        }
+                    }
+                    if mode == "conflicting-echo" && turns == 2 {
+                        echo(
+                            THREAD,
+                            &native,
+                            user("initial", &p["clientUserMessageId"], &json!("wrong text")),
+                        );
                     }
                     echo(
                         THREAD,
@@ -1534,12 +1995,28 @@ fn peer() {
             "turn/steer" => {
                 assert_eq!(p["threadId"], THREAD);
                 assert_eq!(p["expectedTurnId"], "turn-1");
+                let client = &p["clientUserMessageId"];
+                let item = user("steer", client, &p["input"][0]["text"]);
                 if mode == "linked-stop" {
-                    steer_id = Some(id.clone());
+                    pending_steer = Some((id.clone(), item));
                     fs::write("steer-written", "1").unwrap();
                     continue;
                 }
-                let item = user("steer", &p["clientUserMessageId"], &p["input"][0]["text"]);
+                if conflicting_steer {
+                    if matches!(mode.as_str(), "conflicting-echo" | "conflicting-timeout") {
+                        reply(id, json!({"turnId":"turn-1"}));
+                        echo(
+                            THREAD,
+                            "turn-1",
+                            user("steer", client, &json!("wrong text")),
+                        );
+                    } else {
+                        echo(THREAD, "turn-1", item.clone());
+                    }
+                    pending_steer = Some((id.clone(), item));
+                    review(5, &cwd);
+                    continue;
+                }
                 echo("foreign-thread", "turn-1", item.clone());
                 echo(THREAD, "old-turn", item.clone());
                 if mode == "echo-first" {
@@ -1565,10 +2042,8 @@ fn peer() {
                 }
                 if mode == "linked-stop" {
                     turn_notice("turn/completed", "turn-1", "interrupted", vec![]);
-                    reply(
-                        &steer_id.take().expect("steer was written first"),
-                        json!({"turnId":"turn-1"}),
-                    );
+                    let (steer_id, _) = pending_steer.take().expect("steer was written first");
+                    reply(&steer_id, json!({"turnId":"turn-1"}));
                     fs::write("one-receipt", "1").unwrap();
                     wait("release-second");
                     reply(id, json!({}));
@@ -1582,6 +2057,20 @@ fn peer() {
                 fs::write("interrupt-ack", "1").unwrap();
                 wait("release-interrupt");
                 turn_notice("turn/completed", "turn-1", "interrupted", vec![]);
+            }
+            "reverse reply" if conflicting_steer => {
+                assert_eq!(id, &json!(5));
+                assert_eq!(msg["result"], json!({"decision":"accept"}));
+                let (steer_id, mut item) = pending_steer.take().unwrap();
+                if mode == "conflicting-summary" {
+                    item["id"] = json!("another-item");
+                }
+                turn_notice("turn/completed", "turn-1", "completed", vec![item]);
+                if mode == "conflicting-summary" {
+                    reply(&steer_id, json!({"turnId":"turn-1"}));
+                } else if mode == "conflicting-reply" {
+                    reply(&steer_id, json!({"turnId":"wrong-turn"}));
+                }
             }
             "reverse reply" if mode == "controls" => {
                 assert_eq!(id, &json!("e-op-2-1"));
@@ -1639,7 +2128,7 @@ fn peer() {
                         msg["result"],
                         json!({"scope":"turn","permissions":{"network":{"enabled":true}}})
                     ),
-                    4 | 6 | 7 | 9 => assert_eq!(msg["result"], json!({"decision":"decline"})),
+                    4 | 6 | 7 | 9 | 10 => assert_eq!(msg["result"], json!({"decision":"decline"})),
                     8 => assert_eq!(msg["error"]["code"], -32601),
                     _ => unreachable!(),
                 }
@@ -1648,14 +2137,31 @@ fn peer() {
                     json!({"threadId":THREAD,"requestId":review_id}),
                 );
                 review_id += 1;
-                if review_id == 10 {
+                if review_id == 11 {
                     turn_notice("turn/completed", "turn-1", "completed", vec![]);
                 } else {
+                    if review_id == 10 {
+                        let ended = if mode == "parent-reviews" {
+                            json!({"type":"commandExecution","id":"tool-5","status":"completed"})
+                        } else {
+                            json!({"type":"plan","id":"tool-5"})
+                        };
+                        echo(THREAD, "turn-1", ended);
+                    }
                     review(review_id, &cwd);
                 }
             }
             other => panic!("unowned peer request {other}"),
         }
+    }
+}
+
+fn flood_display(native: &str) {
+    for i in 0..600 {
+        notify(
+            "item/agentMessage/delta",
+            json!({"threadId":THREAD,"turnId":native,"itemId":format!("partial-{i}"),"delta":"."}),
+        );
     }
 }
 
@@ -1696,7 +2202,8 @@ fn review(id: u32, cwd: &std::path::Path) {
             p["environmentId"] = json!("local");
             p["permissions"]["network"]["enabled"] = json!(true);
         }
-        5 => {
+        5 | 10 => {
+            p["itemId"] = json!("tool-5");
             p["cwd"] = json!(std::env::temp_dir());
             p["command"] = json!("unlisted-tool --arbitrary-option");
         }
