@@ -6,7 +6,9 @@ use e_runtime::{
     tool_observation::PROTECTED_DETAIL,
 };
 mod compact;
-pub(crate) use compact::example as compact_example;
+pub(crate) use compact::{
+    example as compact_example, settings_preview as compact_settings_preview,
+};
 mod step;
 pub(crate) use step::StepKind;
 pub(crate) mod edits;

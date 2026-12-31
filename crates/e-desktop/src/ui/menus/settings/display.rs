@@ -30,7 +30,7 @@ impl Desktop {
         agents
     }
 
-    fn activity_preview(&self, cx: &App) -> Div {
+    fn activity_preview(&self, w: &Window, cx: &App) -> Div {
         let c = theme::colors(cx);
         let mut log = column()
             .flex_none()
@@ -48,7 +48,9 @@ impl Desktop {
                     .child(glyph(Glyph::ListTree, 12.))
                     .child(tr("操作记录", "Activity")),
             );
-        let compact = self.compact_tool_calls;
+        if self.compact_tool_calls {
+            return log.child(crate::content::compact_settings_preview(w.rem_size(), cx));
+        }
         for (icon, title, path, time) in [
             (Glyph::BookOpen, tr("读取", "Read"), "src/main.rs", "0.2s"),
             (Glyph::BookOpen, tr("读取", "Read"), "src/theme.rs", "0.1s"),
@@ -59,11 +61,7 @@ impl Desktop {
                 "0.4s",
             ),
             (Glyph::Terminal, tr("运行", "Run"), "cargo check", "1.2s"),
-        ]
-        .into_iter()
-        .skip(usize::from(compact))
-        {
-            let grouped = compact && icon == Glyph::BookOpen;
+        ] {
             log = log.child(
                 row()
                     .gap(px(7.))
@@ -72,7 +70,7 @@ impl Desktop {
                     .text_size(mono(cx, 12.))
                     .text_color(rgb(c.text_secondary))
                     .child(row().size(px(14.)).flex_none().justify_center().child(
-                        if self.show_activity_icons && !compact {
+                        if self.show_activity_icons {
                             glyph(icon, 13.).into_any_element()
                         } else {
                             div()
@@ -89,13 +87,9 @@ impl Desktop {
                             .flex_1()
                             .truncate()
                             .text_color(rgb(c.text_secondary))
-                            .child(if grouped {
-                                tr("2 个文件", "2 files")
-                            } else {
-                                path
-                            }),
+                            .child(path),
                     )
-                    .child(if grouped { "0.3s" } else { time }),
+                    .child(time),
             );
         }
         log
@@ -132,7 +126,7 @@ impl Desktop {
                     .parent(Group::Activity, None, modes, narrow, cx),
             )
             .when(self.settings_view.expanded(Group::Activity), |group| {
-                let child = card(cx).child(self.activity_preview(cx)).when(
+                let child = card(cx).child(self.activity_preview(w, cx)).when(
                     !self.compact_tool_calls,
                     |child| {
                         let title = tr("显示操作图标", "Show activity icons");

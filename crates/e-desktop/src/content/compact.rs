@@ -33,6 +33,50 @@ pub(crate) fn example(cx: &App) -> Div {
     stack
 }
 
+pub(crate) fn settings_preview(rem: Pixels, cx: &App) -> Div {
+    use crate::port::ActivityTiming;
+    use e_runtime::shared_session::{ToolFacts, ToolStatus};
+    use std::time::Instant;
+
+    let call = |label: &str, ms| Item::Tool {
+        label: label.into(),
+        timing: ActivityTiming::Finished(Duration::from_millis(ms)),
+        snapshot: None,
+        detail: ToolDetail {
+            facts: ToolFacts {
+                status: ToolStatus::Completed,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    let steps: [(StepKind, &[Item]); 3] = [
+        (
+            StepKind::Read,
+            &[
+                call("read src/main.rs", 200),
+                call("read src/theme.rs", 100),
+            ],
+        ),
+        (StepKind::Edit, &[call("edit src/theme.rs", 400)]),
+        (StepKind::Command, &[call("bash cargo check", 1200)]),
+    ];
+    let now = Instant::now();
+    let mut preview = v_flex();
+    for (i, (kind, items)) in steps.into_iter().enumerate() {
+        let line = header_line(kind, Summary::new(kind, items, now), Default::default(), cx);
+        preview = preview.child(connect_at_rem(
+            line,
+            false,
+            i > 0,
+            i + 1 < steps.len(),
+            rem,
+            cx,
+        ));
+    }
+    preview
+}
+
 pub(super) fn header(
     frame: &TranscriptFrame,
     chat: &crate::desktop::Chat,
@@ -52,24 +96,11 @@ pub(super) fn header(
             .and_then(|t| index.resolve(t))
             .is_some_and(|at| range.contains(&at) && !hidden(&chat.transcript.items[at]));
     let summary = Summary::new(kind, &chat.transcript.items[range], frame.clock.now());
-    let colors = crate::theme::colors(cx);
     let target = reveal::ActivityKey::step(token);
     let hover = frame.reveal.ink(target);
-    let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(hover));
     let angle =
         window.with_element_namespace(("step-angle", key), |w| fade(token, open, 150., w, cx));
     let busy = summary.active > 0;
-    let sweep = Sweep::new(busy, &frame.clock, cx);
-    let emphasis = if busy || selected || open {
-        colors.text_secondary
-    } else {
-        colors.activity_detail
-    };
-    let hint_color = if busy || selected {
-        colors.message_secondary
-    } else {
-        colors.activity
-    };
     let working = busy.then(|| {
         (
             &frame.clock,
@@ -78,7 +109,6 @@ pub(super) fn header(
                 .activity_background(target, selected && !open, cx),
         )
     });
-    let marker = kind.compact_marker(working, cx);
     let mut caption = summary.label.clone();
     if busy && kind != StepKind::Thought {
         caption.push_str(&format!(
@@ -91,7 +121,67 @@ pub(super) fn header(
         caption.push_str(" · ");
         caption.push_str(&summary.hint);
     }
-    let mut line = h_flex()
+    let mut line = header_line(
+        kind,
+        summary,
+        HeaderVisual {
+            working,
+            open,
+            selected,
+            hover,
+            angle,
+        },
+        cx,
+    );
+    if busy && !frame.clock.moving() {
+        line = frame.clock.wake_after(line, Duration::from_millis(100));
+    }
+    frame
+        .reveal
+        .activity
+        .item(target, fold_target(line, key, token, open, cx))
+        .aria_label(caption.clone())
+        .when(!open, |el| {
+            el.tooltip(e_native_ui::components::tooltip(caption))
+        })
+}
+
+#[derive(Default)]
+struct HeaderVisual<'a> {
+    working: Option<(&'a AnimationClock, Rgba)>,
+    open: bool,
+    selected: bool,
+    hover: f32,
+    angle: f32,
+}
+
+fn header_line(kind: StepKind, summary: Summary, visual: HeaderVisual<'_>, cx: &App) -> Div {
+    let HeaderVisual {
+        working,
+        open,
+        selected,
+        hover,
+        angle,
+    } = visual;
+    let colors = crate::theme::colors(cx);
+    let busy = summary.active > 0;
+    let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(hover));
+    let sweep = working.map(|(clock, _)| Sweep::new(busy, clock, cx));
+    let text = |label: String| match &sweep {
+        Some(sweep) => sweep.text(label),
+        None => StyledText::new(label).into_any_element(),
+    };
+    let emphasis = if busy || selected || open {
+        colors.text_secondary
+    } else {
+        colors.activity_detail
+    };
+    let hint_color = if busy || selected {
+        colors.message_secondary
+    } else {
+        colors.activity
+    };
+    h_flex()
         .w_full()
         .min_w_0()
         .h(mono(cx, 24.))
@@ -99,7 +189,7 @@ pub(super) fn header(
         .text_size(type_size(13.))
         .line_height(mono(cx, ACTIVITY_HEIGHT))
         .text_color(ink(emphasis, colors.message))
-        .child(marker)
+        .child(kind.compact_marker(working, cx))
         .child(
             h_flex()
                 .min_w_0()
@@ -110,7 +200,7 @@ pub(super) fn header(
                         .max_w(relative(0.68))
                         .flex_none()
                         .truncate()
-                        .child(sweep.text(summary.label)),
+                        .child(text(summary.label)),
                 )
                 .when(!summary.hint.is_empty() && !(open && busy), |el| {
                     el.child(
@@ -121,7 +211,7 @@ pub(super) fn header(
                             .when(kind != StepKind::Thought, |hint| {
                                 hint.font(mono_font(cx)).text_size(detail_size(cx))
                             })
-                            .child(sweep.text(summary.hint)),
+                            .child(text(summary.hint)),
                     )
                 })
                 .child(
@@ -149,24 +239,24 @@ pub(super) fn header(
                         ink(colors.activity_detail, colors.message_secondary)
                     }),
             )
-        });
-    if busy && !frame.clock.moving() {
-        line = frame.clock.wake_after(line, Duration::from_millis(100));
-    }
-    frame
-        .reveal
-        .activity
-        .item(target, fold_target(line, key, token, open, cx))
-        .aria_label(caption.clone())
-        .when(!open, |el| {
-            el.tooltip(e_native_ui::components::tooltip(caption))
         })
 }
 
 // Each virtual row paints its own section of the connector.
 pub(super) fn connect(stack: Div, detail: bool, previous: bool, next: bool, cx: &App) -> Div {
     let ty = crate::typography::current(cx);
-    let left = px(ACTIVITY_PADDING) + mono(cx, 7.).to_pixels(ty.rem(ty.conversation));
+    connect_at_rem(stack, detail, previous, next, ty.rem(ty.conversation), cx)
+}
+
+fn connect_at_rem(
+    stack: Div,
+    detail: bool,
+    previous: bool,
+    next: bool,
+    rem: Pixels,
+    cx: &App,
+) -> Div {
+    let left = px(ACTIVITY_PADDING) + mono(cx, 7.).to_pixels(rem);
     let rule = || {
         div()
             .absolute()
