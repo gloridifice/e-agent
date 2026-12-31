@@ -1,0 +1,5 @@
+[[actions]]
+name = "GPUI DevTools"
+type = "process"
+command = "cargo run --locked -j 2 -p e-desktop --bin e-desktop --features devtools -- --mock --state-dir target/gpui-devtools-state"
+icon = "play"
