@@ -36,6 +36,7 @@ type QuoteAction = dyn Fn(&mut Window, &mut App) -> bool;
 enum Action {
     Copy(SharedString),
     Quote(Box<QuoteAction>),
+    Toggle(BlockToggle),
 }
 
 struct ActionButton {
@@ -79,6 +80,12 @@ pub fn quote(
     view
 }
 
+pub(crate) struct BlockToggle {
+    pub icon: Glyph,
+    pub label: fn() -> &'static str,
+    pub click: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
 pub fn block_copy(
     id: impl Into<ElementId>,
     icon: Glyph,
@@ -86,7 +93,19 @@ pub fn block_copy(
     body: SharedString,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    block_actions(id, icon, label, body, content, None)
+}
+
+pub(crate) fn block_actions(
+    id: impl Into<ElementId>,
+    icon: Glyph,
+    label: fn() -> &'static str,
+    body: SharedString,
+    content: impl IntoElement,
+    toggle: Option<BlockToggle>,
+) -> impl IntoElement {
     div().id(id).w_full().min_w_0().child(BlockCopy {
+        toggle,
         icon,
         label,
         body,
@@ -105,6 +124,7 @@ pub fn take_block_target(cx: &mut App) -> Option<(Glyph, &'static str, SharedStr
 
 #[derive(IntoElement)]
 struct BlockCopy {
+    toggle: Option<BlockToggle>,
     icon: Glyph,
     label: fn() -> &'static str,
     body: SharedString,
@@ -116,6 +136,16 @@ impl RenderOnce for BlockCopy {
         let view =
             window.use_keyed_state("block-copy", cx, |_, _| ActionButton::new(self.label, true));
         let copy = ActionButton::bind(view, self.body.clone(), cx);
+        let toggle = self.toggle.map(|action| {
+            let view = window.use_keyed_state("block-toggle", cx, |_, _| {
+                ActionButton::new(action.label, true)
+            });
+            view.update(cx, |button, _| {
+                button.label = action.label;
+                button.action = Action::Toggle(action);
+            });
+            view
+        });
         div()
             .id("block")
             .on_mouse_up(MouseButton::Right, move |_, w, cx| {
@@ -134,13 +164,18 @@ impl RenderOnce for BlockCopy {
                     .absolute()
                     .top(px(5.))
                     .right(px(5.))
+                    .flex()
+                    .gap(px(4.))
+                    .children(toggle.clone())
                     .child(copy.clone()),
             )
             .on_hover(move |over, _, cx| {
-                copy.update(cx, |button, cx| {
-                    button.visible = *over;
-                    cx.notify();
-                });
+                for control in toggle.iter().chain([&copy]) {
+                    control.update(cx, |button, cx| {
+                        button.visible = *over;
+                        cx.notify();
+                    });
+                }
             })
     }
 }
@@ -188,12 +223,16 @@ impl Render for ActionButton {
         } else {
             colors.activity_detail
         };
-        let opacity =
-            self.opacity
-                .sample(f32::from(self.visible), 100., !cx.reduce_motion(), window);
+        let opacity = self.opacity.sample(
+            f32::from(self.visible || cfg!(target_os = "ios")),
+            100.,
+            !cx.reduce_motion(),
+            window,
+        );
         let (id, icon) = match self.action {
             Action::Copy(_) => ("copy", Glyph::Copy),
             Action::Quote(_) => ("quote", Glyph::Quote),
+            Action::Toggle(ref toggle) => ("toggle", toggle.icon),
         };
         base::Button::new(id)
             .self_start()
@@ -210,6 +249,7 @@ impl Render for ActionButton {
                 cx.stop_propagation();
                 match &this.action {
                     Action::Copy(body) => (cx.global::<CopyText>().0)(body, cx),
+                    Action::Toggle(toggle) => return (toggle.click)(window, cx),
                     Action::Quote(insert) => {
                         if !insert(window, cx) {
                             return;

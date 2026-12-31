@@ -10,6 +10,22 @@ use yummy_gpui::kit::{
 use super::{code, mono_font, type_size};
 use crate::typography::code_size;
 
+pub(super) fn closed(raw: &str) -> bool {
+    let mut lines = raw.lines();
+    let Some(opening) = lines.next().map(str::trim_start) else {
+        return false;
+    };
+    let Some(fence @ ('`' | '~')) = opening.chars().next() else {
+        return false;
+    };
+    let count = opening.chars().take_while(|&c| c == fence).count();
+    count >= 3
+        && lines
+            .next_back()
+            .map(str::trim)
+            .is_some_and(|end| end.len() >= count && end.chars().all(|c| c == fence))
+}
+
 pub(super) fn highlight(language: &str, body: &str) -> code::Spans {
     use e_frontend::syntax::{Role::*, SyntaxHint, highlight, normalize_token};
     zone!("Content.FenceHighlight");
@@ -60,6 +76,7 @@ impl Global for RecentFences {}
 #[derive(Default)]
 pub struct Fence {
     language: SharedString,
+    graph_source: bool,
     raw: SharedString,
     display: SharedString,
     spans: Rc<code::Spans>,
@@ -103,12 +120,16 @@ pub(super) fn fence(
     id: gpui::ElementId,
     language: &str,
     body: &str,
+    graph_source: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Fence> {
     let view = window.use_keyed_state(id, cx, |_, _| Fence::default());
     let language = language.split_whitespace().next().unwrap_or_default();
-    if view.read(cx).language != language || view.read(cx).raw != body {
+    if view.read(cx).language != language
+        || view.read(cx).raw != body
+        || view.read(cx).graph_source != graph_source
+    {
         view.update(cx, |state, cx| {
             state.selected.borrow_mut().take();
             state.highlight = None;
@@ -122,6 +143,7 @@ pub(super) fn fence(
             if state.language != language || !display.starts_with(state.display.as_str()) {
                 state.spans = Rc::default();
             }
+            state.graph_source = graph_source;
             state.language = language.to_owned().into();
             state.display = display.clone();
             let language = state.language.clone();
@@ -264,6 +286,17 @@ impl Fence {
 impl Render for Fence {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.body(window, cx);
+        let body = if self.graph_source {
+            div()
+                .id("graph-source")
+                .w_full()
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .child(body)
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
         let colors = crate::theme::colors(cx);
         let radius = crate::theme::radius(cx);
         let block = v_flex()
@@ -305,6 +338,9 @@ impl Render for Fence {
                     .text_color(rgb(colors.message))
                     .child(body),
             );
+        if self.graph_source {
+            return block.into_any_element();
+        }
         super::controls::block_copy(
             "code-block",
             super::Glyph::Code,
@@ -312,5 +348,6 @@ impl Render for Fence {
             self.raw.clone(),
             block,
         )
+        .into_any_element()
     }
 }

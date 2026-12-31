@@ -17,6 +17,7 @@ pub(super) enum Graphic {
         preset: Preset,
     },
     Mermaid(SharedString, Preset),
+    Svg(SharedString, Preset),
 }
 
 impl RenderOnce for Graphic {
@@ -26,14 +27,15 @@ impl RenderOnce for Graphic {
                 source, display, ..
             } => (source, *display, 1024),
             Self::Mermaid(source, _) => (source, true, 8192),
+            Self::Svg(source, _) => (source, true, super::svg::MAX_BYTES),
         };
-        let image = if source.len() <= limit && self.reserve(window, cx) {
-            window.use_asset::<Self>(&self, cx).flatten()
+        let image = if source.len() <= limit {
+            self.image(window, cx).flatten()
         } else {
             None
         };
         let content = match image {
-            Some((image, _)) => {
+            Some(image) => {
                 let size = image
                     .size(0)
                     .map(|d| window.rem_size() * (d.0 as f32 / SCALE / 16.));
@@ -93,6 +95,19 @@ impl Graphic {
         base::InlineElement::new(div().child(source.to_owned()))
     }
 
+    pub(super) fn image(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Option<Arc<RenderImage>>> {
+        if !self.reserve(window, cx) {
+            return Some(None);
+        }
+        window
+            .use_asset::<Self>(self, cx)
+            .map(|asset| asset.map(|(image, _)| image))
+    }
+
     fn reserve(&self, window: &mut Window, cx: &mut App) -> bool {
         let cache = cx.default_global::<Cache>();
         // Never evict an image used earlier in this draw, even in a very long transcript.
@@ -127,15 +142,20 @@ impl Asset for Graphic {
 
     fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let preset = match &source {
-            Self::Formula { preset, .. } | Self::Mermaid(_, preset) => *preset,
+            Self::Formula { preset, .. } | Self::Mermaid(_, preset) | Self::Svg(_, preset) => {
+                *preset
+            }
         };
         let colors = theme::palette(preset, cx);
         let render = move || match source {
             Self::Formula {
                 source, display, ..
             } => raster(source.trim(), display, colors.message),
+            Self::Svg(source, _) => {
+                super::svg::raster(&source, SCALE, colors).map(|image| (image, 0.))
+            }
             Self::Mermaid(source, _) => {
-                super::mermaid::raster(source.trim(), SCALE, colors, preset == Preset::Light)
+                super::svg::mermaid(source.trim(), SCALE, colors, preset == Preset::Light)
                     .map(|image| (image, 0.))
             }
         };

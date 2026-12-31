@@ -91,7 +91,8 @@ impl Pty {
         cwd: PathBuf,
         cols: u16,
         rows: u16,
-        exited: async_channel::Sender<()>,
+        exited: async_channel::Sender<portable_pty::ExitStatus>,
+        env: &std::collections::BTreeMap<String, String>,
     ) -> Result<(Self, async_channel::Receiver<Vec<u8>>)> {
         // portable-pty silently substitutes HOME for a missing working directory.
         anyhow::ensure!(
@@ -130,6 +131,9 @@ impl Pty {
         #[cfg(windows)]
         if PathBuf::from(&program).ends_with("bash.exe") {
             cmd.env("CHERE_INVOKING", "1");
+        }
+        for (key, value) in env {
+            cmd.env(key, value);
         }
         let mut child = pair
             .slave
@@ -212,8 +216,8 @@ impl Pty {
                     let _ = child.kill();
                 }
                 // Descendants can keep the output pipe open after the shell exits.
-                if child.wait().is_ok() {
-                    let _ = exited.try_send(());
+                if let Ok(status) = child.wait() {
+                    let _ = exited.try_send(status);
                 }
             })?;
         Ok((pty, receiver))
@@ -256,15 +260,23 @@ async fn unix_preset_runs_in_the_workspace_with_terminal_environment() {
     }
     .command()
     .unwrap();
-    let (pty, output) =
-        Pty::open(program.clone(), args, dir.path().into(), 83, 27, exited).unwrap();
+    let (pty, output) = Pty::open(
+        program.clone(),
+        args,
+        dir.path().into(),
+        83,
+        27,
+        exited,
+        &Default::default(),
+    )
+    .unwrap();
     pty.write(b"printf 'tty=%s/%s/%s\\n' \"$SHELL\" \"$TERM\" \"$COLORTERM\"; pwd -P; stty size; exit 7\r".to_vec()).unwrap();
     let mut bytes = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Ok(chunk) = output.recv().await {
             bytes.extend(chunk);
         }
-        exit.recv().await.unwrap();
+        assert_eq!(exit.recv().await.unwrap().exit_code(), 7);
     })
     .await
     .unwrap();
@@ -298,6 +310,7 @@ async fn closing_terminal_stops_foreground_job_even_with_blocked_input() {
         80,
         24,
         exited,
+        &Default::default(),
     )
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -344,17 +357,19 @@ async fn cmd_with_mixed_path_separators_stays_interactive() {
         80,
         24,
         exited,
+        &std::collections::BTreeMap::from([("ACTION_FLAG".into(), "ok".into())]),
     )
     .unwrap();
-    pty.write(b"echo test-%TERM%\rexit\r".to_vec()).unwrap();
+    pty.write(b"echo test-%TERM%-%ACTION_FLAG%\rexit 7\r".to_vec())
+        .unwrap();
     let mut bytes = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        exit.recv().await.unwrap();
+        assert_eq!(exit.recv().await.unwrap().exit_code(), 7);
         while let Ok(chunk) = output.recv().await {
             bytes.extend(chunk);
         }
     })
     .await
     .unwrap();
-    assert!(String::from_utf8_lossy(&bytes).contains("test-xterm-256color"));
+    assert!(String::from_utf8_lossy(&bytes).contains("test-xterm-256color-ok"));
 }

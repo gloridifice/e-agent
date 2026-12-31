@@ -2504,6 +2504,10 @@ impl TaskBridge {
             .iter()
             .find(|tool| tool["name"] == "e_tool_help")
             .unwrap();
+        let svg = tools.iter().find(|tool| tool["name"] == "e_svg").unwrap();
+        let guide = self.ok(json!({"action":svg["action"]}));
+        assert_eq!(guide.get("colors"), Some(&Value::Null));
+        assert!(guide["guide"].as_str().is_some_and(|s| !s.is_empty()));
         let info = self.ok(json!({"action":help["action"], "name":"e_command"}));
         assert_eq!(info["fields"]["command"]["required"], true);
         assert_eq!(info["fields"]["timeout"]["required"], false);

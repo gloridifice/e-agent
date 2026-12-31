@@ -1356,7 +1356,16 @@ impl Client {
         let mut synchronized = false;
         let mut input_generation = None;
         let mut assignment_input = None;
+        let mut palette = crate::theme::SVG_THEME.subscribe();
+        let mut publish_palette = true;
         loop {
+            if publish_palette {
+                publish_palette = false;
+                let current = *palette.borrow_and_update();
+                if let Some((light, colors)) = current {
+                    subscription.svg_palette(light, &colors.svg_roles()).await?;
+                }
+            }
             // A fresh latest-value lane per local control grant. Neither command queue
             // can discard a change, and a retired sender cannot reach a new grant.
             let generation = (self.control.controller
@@ -1394,6 +1403,7 @@ impl Client {
             }
             batch += 1;
             tokio::select! {
+                Ok(()) = palette.changed() => publish_palette = true,
                 _ = e_runtime::wait_for_deadline(self.transcript.deadline) => self.flush().await?,
                 Some(staged) = self.staging.join_next(), if !self.staging.is_empty() => {
                     self.finish_upload(subscription, staged.ok().and_then(Result::ok)).await?;

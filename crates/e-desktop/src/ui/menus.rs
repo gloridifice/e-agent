@@ -61,6 +61,8 @@ pub enum Menu {
     History(HistoryKind),
     ConfirmDelete(usize),
     ConfirmTerminal(Key),
+    ConfirmAction(Key, Key),
+    WorkspaceActions(Key, usize),
     ConfirmChatPanels(Key, ChatClose),
     ConfirmForceEnd(Key, EndFence),
     ConfirmText(Key, e_runtime::prompt_queue::PromptDelivery),
@@ -97,6 +99,8 @@ enum Op {
     New,
     Terminal(PanelPlace),
     StopTerminal(Key),
+    WorkspaceAction(Key, Key, bool),
+    ActionOutput(Key, Key),
     StopChatPanels(Key, ChatClose),
     RequestForceEnd(Key),
     SendText(Key, e_runtime::prompt_queue::PromptDelivery),
@@ -157,9 +161,9 @@ impl Op {
                 Self::Add => MenuMark::Icon(Glyph::Folder),
                 Self::UsageStatistics => MenuMark::Icon(Glyph::ChartNoAxesColumn),
                 Self::New => MenuMark::Icon(Glyph::Plus),
-                Self::Terminal(_) | Self::SelectPanel(_, PanelTab::Instance(_)) => {
-                    MenuMark::Icon(Glyph::Terminal)
-                }
+                Self::Terminal(_)
+                | Self::ActionOutput(..)
+                | Self::SelectPanel(_, PanelTab::Instance(_)) => MenuMark::Icon(Glyph::Terminal),
                 Self::Search => MenuMark::Icon(Glyph::Search),
                 Self::Side => MenuMark::Icon(Glyph::PanelLeft),
                 Self::Hide => MenuMark::Icon(Glyph::EyeOff),
@@ -698,6 +702,11 @@ impl Desktop {
             }
             Op::Terminal(place) => self.new_terminal(place, w, cx),
             Op::StopTerminal(k) => self.close_panel(k, w, cx),
+            Op::WorkspaceAction(chat, id, confirmed) => {
+                self.restore_menu_focus(w, cx);
+                self.invoke_action(chat, id, confirmed, w, cx);
+            }
+            Op::ActionOutput(chat, key) => self.show_action_output(chat, key, w, cx),
             Op::StopChatPanels(k, how) => self.confirm_close_chat(k, how, w, cx),
             Op::SendText(k, delivery) => self.submit_draft(k, delivery, true, w, cx),
             Op::WithdrawAll(k, review) => {
@@ -1082,6 +1091,37 @@ impl Desktop {
                     }
                 }
             }
+            Menu::WorkspaceActions(chat, start) => {
+                if let Some(c) = self.chats.get(&chat).filter(|c| c.remote.is_none()) {
+                    for button in self
+                        .actions
+                        .buttons(&c.session.info.cwd)
+                        .into_iter()
+                        .skip(start)
+                    {
+                        add(&button.label(), Op::WorkspaceAction(chat, button.id, false));
+                        if let Some(key) = button.output {
+                            add(
+                                &format!(
+                                    "{} · {}",
+                                    button.action.name,
+                                    tr("查看输出", "View output")
+                                ),
+                                Op::ActionOutput(chat, key),
+                            );
+                        }
+                    }
+                }
+            }
+            Menu::ConfirmAction(chat, id) => {
+                add(tr("取消", "Cancel"), Op::Cancel);
+                if self.action_confirmation(chat, id).is_some() {
+                    add(
+                        tr("运行工作区命令", "Run workspace command"),
+                        Op::WorkspaceAction(chat, id, true),
+                    );
+                }
+            }
             Menu::ConfirmTerminal(k) => {
                 add(tr("取消", "Cancel"), Op::Cancel);
                 add(
@@ -1438,13 +1478,14 @@ impl Desktop {
             }));
         list = match m {
             Menu::ConfirmDelete(_)
+            | Menu::ConfirmAction(..)
             | Menu::ConfirmTerminal(_)
             | Menu::ConfirmChatPanels(..)
             | Menu::ConfirmText(..)
             | Menu::ConfirmWithdrawal(..)
             | Menu::ConfirmForceEnd(..) => list,
             Menu::SessionPanels(_) => list.above(p, px(18.)),
-            Menu::Permissions(_) => list.above(p, px(6.)),
+            Menu::Permissions(_) | Menu::WorkspaceActions(..) => list.above(p, px(6.)),
             _ => list.at(point(p.x, p.y.max(px(self.viewport.y)))),
         };
         if m == Menu::Help {
@@ -1510,7 +1551,36 @@ impl Desktop {
                 size(px(250.), px(40.)),
             );
         }
-        if let Menu::ConfirmTerminal(k) = m {
+        if let Menu::ConfirmAction(chat, id) = m {
+            let text = self.action_confirmation(chat, id).unwrap_or_else(|| {
+                tr(
+                    "配置已更改，请重新选择。",
+                    "Configuration changed. Select the action again.",
+                )
+                .into()
+            });
+            let bounds = size(
+                (w.rem_size() * 32.).min(w.viewport_size().width * 0.86),
+                (w.rem_size() * 9.).min(w.viewport_size().height * 0.5),
+            );
+            list = list.header(
+                column()
+                    .id("action-review")
+                    .w(bounds.width)
+                    .h(bounds.height)
+                    .overflow_y_scroll()
+                    .p(px(10.))
+                    .text_size(type_size(13.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .whitespace_normal()
+                            .child(text),
+                    ),
+                bounds,
+            );
+        } else if let Menu::ConfirmTerminal(k) = m {
             list = list.header(
                 div().p(px(10.)).child(format!(
                     "{} · {}",

@@ -58,6 +58,14 @@ With **Include recent dialogue and draft** on (the default when opting in), Desk
 
 Desktop waits up to five seconds from final recognition. It inserts the correction once, or the raw recognition on correction failure or timeout. An unchanged initial selection is replaced. Otherwise insert at the current caret without overwriting new text. Wait for active IME composition to end. Never submit, target a different conversation or write into a replacement editor. Cancellation prevents insertion and abandons pending work; it does not recall a request the provider already received.
 
+## Desktop workspace actions
+
+Desktop refreshes the local [action file](configuration-and-storage.md#desktop-workspace-actions) without running it. A click is required to start each job. On first use and after changes to execution settings, review the command, working directory and environment overrides with Cancel selected. A changed definition cannot inherit a pending confirmation. Approvals are in memory only.
+
+A command runs once and reports its outcome. Click a process to start it, then click its Stop icon to stop its owned job. Ignore duplicate launches and clicks during startup or shutdown. Restore the idle control on exit and report failures without restarting. Keep live controls available after a configuration edit or removal. Conversations in the same execution directory share the job. Switching projects or closing a conversation does not stop it. Quitting Desktop stops managed jobs.
+
+Right-click a button or choose **View output** in the overflow menu to inspect the latest run in a terminal panel. Unlike an interactive terminal, closing this panel detaches the view, and process exit leaves the output available. Actions do not submit messages, depend on agent availability or publish output to conversation history.
+
 ## Desktop terminals
 
 Press Ctrl+T or use **+** at the bottom of the [side panel](presentation.md#native-desktop-workspace) to open and focus a terminal in the conversation. From outside a conversation, Ctrl+T targets the most recently active open conversation. It is unavailable when none is open. Ctrl+Shift+T opens a terminal in a workspace dock instead. Each new terminal starts its own shell in the source conversation’s execution directory, including its worktree. A new dock terminal launched from a terminal uses that terminal’s launch directory. With no workspace use the desktop startup directory.

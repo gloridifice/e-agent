@@ -18,6 +18,10 @@ pub trait Host: Clone + Send + Sync + 'static {
         view
     }
 
+    fn open_svg(&self, _image: Arc<RenderImage>, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+
     fn block_view(&self, _offset: usize, _view: BlockView, _cx: &mut App) {}
 
     fn reveal(&self, _line: Bounds<Pixels>, _window: &mut Window, _cx: &mut App) {}
@@ -373,6 +377,16 @@ impl<H: Host> MarkdownPlugin for Block<H> {
                     .markdown(raw.to_owned()),
             );
         }
+        if let Node::Code(code) = node
+            && let Some(raw) = cx.node_source(node)
+            && svg::is_graph(code, raw)
+        {
+            return Some(
+                MarkdownNode::new(self.name(), svg::Graph)
+                    .text(code.value.clone())
+                    .markdown(raw.to_owned()),
+            );
+        }
         let (lang, body) = match node {
             Node::Code(code) => (Some(code.lang.clone().unwrap_or_default()), &code.value),
             Node::Math(math) => (None, &math.value),
@@ -399,6 +413,9 @@ impl<H: Host> MarkdownPlugin for Block<H> {
     }
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ("fence", node.source_range().map_or(0, |range| range.start));
+        if node.data::<svg::Graph>().is_some() {
+            return svg::view(&self.0, id.1, node.as_text(), window, cx);
+        }
         if let Some(chart) = node.data::<super::chart::Chart>() {
             return controls::block_copy(
                 id,
@@ -421,7 +438,7 @@ impl<H: Host> MarkdownPlugin for Block<H> {
                 )
                 .into_any_element();
             }
-            let code = fence::fence(id.into(), language, node.as_text(), window, cx);
+            let code = fence::fence(id.into(), language, node.as_text(), false, window, cx);
             self.0.block_view(id.1, BlockView::Code(code.clone()), cx);
             code.into_any_element()
         } else {

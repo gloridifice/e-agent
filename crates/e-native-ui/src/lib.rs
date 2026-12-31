@@ -18,6 +18,12 @@ use yummy_gpui::kit::*;
 mod icons;
 pub use icons::Glyph;
 use icons::NativeIcons;
+#[cfg(feature = "lucide-catalog")]
+pub use icons::lucide_path;
+#[cfg(feature = "lucide-catalog")]
+use yummy_gpui::kit::assets::AllAssets as BundledAssets;
+#[cfg(not(feature = "lucide-catalog"))]
+use yummy_gpui::kit::assets::Assets as BundledAssets;
 
 macro_rules! key_icon {
     ($name:literal, $path:literal) => {
@@ -79,12 +85,12 @@ impl AssetSource for NativeAssets {
         }
         match NativeIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
-            None => assets::Assets.load(path),
+            None => BundledAssets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        let mut names = assets::Assets.list(path)?;
+        let mut names = BundledAssets.list(path)?;
         for name in NativeIcons.list(path)? {
             if !names.contains(&name) {
                 names.push(name);

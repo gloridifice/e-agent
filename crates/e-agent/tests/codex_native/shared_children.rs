@@ -189,6 +189,21 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     assert!(ok && nested["fields"]["read"]["fields"]["id"]["required"] == true);
     assert!(!help(json!({"name":"e_command"})).0);
     assert!(!help(json!({"name":"e_delegate","operation":"launch"})).0);
+    let (ok, config) = tool(endpoint, 42, "e_workspace_config_help", json!({}));
+    assert!(ok && config["path"] == ".eagent/actions.toml", "{config}");
+    assert!(config["reference"]
+        .as_str()
+        .unwrap()
+        .contains("[[actions]]"));
+    assert!(
+        !tool(
+            endpoint,
+            43,
+            "e_workspace_config_help",
+            json!({"command":"echo fixture"})
+        )
+        .0
+    );
     let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
     assert!(ok && caps["targets"][0]["available"] == true);
     assert!(caps.get("commands").is_none());
@@ -697,6 +712,14 @@ pub(super) async fn background() {
     )
     .await;
     assert!(fs::read_to_string(&config).unwrap().contains("full"));
+    a.send(&ClientMessage::SvgPalette {
+        palette: e_runtime::shared_session::SvgPalette {
+            light: true,
+            colors: [("accent".into(), 0x0123ab)].into(),
+        },
+    })
+    .await
+    .unwrap();
     request(
         &mut a,
         control,
@@ -715,6 +738,14 @@ pub(super) async fn background() {
             .unwrap(),
         e_runtime::PermissionLevel::Manual
     );
+    let (ok, guide) = tool(&bridge, 18, "e_svg", json!({}));
+    assert!(ok && guide["theme"] == "light", "{guide}");
+    assert_eq!(guide["colors"]["accent"], "#0123AB");
+    assert!(guide["example"]
+        .as_str()
+        .unwrap()
+        .starts_with("```svg graph\n"));
+    assert!(!tool(&bridge, 19, "e_svg", json!({"source":"<svg/>"})).0);
     assert!(!tool(&bridge, 20, "e_command", json!({"command":"echo disabled"})).0);
     request(
         &mut a,

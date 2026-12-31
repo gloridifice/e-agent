@@ -895,7 +895,9 @@ impl Actor {
         let allowed = match &action {
             Action::Bot { .. } => self.bot_turn(),
             Action::Capabilities
+            | Action::Svg {}
             | Action::ToolHelp { .. }
+            | Action::WorkspaceConfigHelp {}
             | Action::Receipt { .. }
             | Action::RefreshAliases => true,
             Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
@@ -1083,6 +1085,11 @@ impl Actor {
     ) -> anyhow::Result<Value> {
         let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
         match action {
+            Action::WorkspaceConfigHelp {} => Ok(json!({
+                "path": ".eagent/actions.toml",
+                "reference": include_str!("workspace_actions.txt"),
+            })),
+            Action::Svg {} => Ok(delegation::svg::guide(self.subscriptions.svg_palette())),
             Action::ToolHelp { name, operation } => {
                 bridge.catalog().help(&name, operation.as_deref())
             }

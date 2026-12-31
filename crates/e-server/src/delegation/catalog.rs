@@ -205,6 +205,11 @@ impl Catalog {
         let mut tools = vec![];
         if shared {
             tools.push(tool(
+                "e_svg",
+                "Get the viewer's semantic colors and a guide to drawing static SVG diagrams in replies.",
+                vec![],
+            ));
+            tools.push(tool(
                 "e_tool_help",
                 "Describe an E tool's arguments and defaults.",
                 vec![
@@ -231,6 +236,11 @@ impl Catalog {
             tools.extend(delegation());
         }
         if shared {
+            tools.push(tool(
+                "e_workspace_config_help",
+                "Look up .eagent/actions.toml for local Desktop command and process buttons.",
+                vec![],
+            ));
             tools.extend(history::tools(bot));
             if !bot {
                 if pi {

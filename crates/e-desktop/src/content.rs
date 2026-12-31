@@ -59,6 +59,9 @@ pub(crate) fn install(cx: &mut App) {
         copy_formula: || tr("复制公式", "Copy formula"),
         copy_chart: || tr("复制图表源码", "Copy chart source"),
         copy_mermaid: || tr("复制 Mermaid 源码", "Copy Mermaid source"),
+        copy_svg: || tr("复制 SVG 源码", "Copy SVG source"),
+        show_source: || tr("查看源码", "Show source"),
+        show_graph: || tr("查看图形", "Show graph"),
         truncated: || {
             tr(
                 "预览已截断，复制可获取完整原文",

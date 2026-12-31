@@ -469,6 +469,18 @@ impl SessionClient {
         Ok(key)
     }
 
+    pub async fn svg_palette(&mut self, light: bool, roles: &[(&str, u32)]) -> io::Result<()> {
+        self.ready()?;
+        let palette = crate::shared_session::SvgPalette {
+            light,
+            colors: roles
+                .iter()
+                .map(|&(role, rgb)| (role.to_owned(), rgb))
+                .collect(),
+        };
+        self.write(&ClientMessage::SvgPalette { palette }).await
+    }
+
     pub async fn assignment_input(&mut self, pending: bool) -> io::Result<()> {
         self.ready()?;
         let control = self.requests.control;

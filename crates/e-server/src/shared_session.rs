@@ -784,7 +784,7 @@ impl Service {
                             departure.explicit = true;
                             return Ok(());
                         }
-                        Some(message @ (ClientMessage::Act { .. } | ClientMessage::Older { .. } | ClientMessage::TakeControl { .. })) => {
+                        Some(message @ (ClientMessage::Act { .. } | ClientMessage::Older { .. } | ClientMessage::TakeControl { .. } | ClientMessage::SvgPalette { .. })) => {
                             tx.send(Command::Message { client, message }).await.map_err(closed)?;
                         }
                         Some(message @ (ClientMessage::ReleaseLocalShell { .. } | ClientMessage::AssignmentInput { .. })) if !visitor => {

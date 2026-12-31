@@ -1,0 +1,25 @@
+Local e Desktop only. Edit .eagent/actions.toml relative to the conversation's execution directory (each Git worktree is separate). Inspect the project's scripts and any existing file first. Use ordinary file tools with their existing permissions. Preserve unrelated actions and comments. The file can be committed; never put secrets in it.
+
+Add one [[actions]] table per button, in display order. Required strings: name (unique), type (command or process), command (shell text: PowerShell on Windows, default shell on Unix). Use command for a one-shot task such as a build. Use process for a foreground service the user can stop. Don't detach or background it.
+Optional: cwd (relative subdirectory, default workspace root), env (string-to-string table), icon (default terminal for command, play for process), running_icon (loader-circle), running_animation (spin, pulse or none; default spin), stop_icon (square). Use lowercase Lucide names from https://lucide.dev/icons/ such as hammer, flask-conical, server, activity or circle-stop. Unknown icons fall back to defaults.
+
+Desktop reloads edits without running anything. The user clicks to run and reviews new or changed execution settings. Hovering a running process shows Stop. Right-click a button to inspect output. Jobs are shared across conversations in the same directory and end on Desktop exit. This tool cannot write, start or stop anything.
+
+Example (adapt commands and directories to this project):
+
+[[actions]]
+name = "Build"
+type = "command"
+command = "cargo build"
+icon = "hammer"
+
+[[actions]]
+name = "Start frontend"
+type = "process"
+command = "pnpm dev"
+cwd = "frontend"
+env = { PORT = "3000" }
+icon = "server"
+running_icon = "activity"
+running_animation = "pulse"
+stop_icon = "circle-stop"

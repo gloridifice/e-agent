@@ -6,6 +6,7 @@ pub(crate) mod command;
 mod delivery;
 mod interaction;
 mod native_launch;
+pub(crate) mod svg;
 
 pub(crate) use bridge::stdio as mcp_stdio;
 pub use bridge::{Action, BotRequest, Bridge, Caller, Request, Response};

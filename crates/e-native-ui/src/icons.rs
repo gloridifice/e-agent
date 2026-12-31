@@ -1,5 +1,25 @@
 use yummy_gpui::kit::{SharedString, assets};
 
+#[cfg(feature = "lucide-catalog")]
+#[allow(clippy::disallowed_types)]
+pub fn lucide_path(name: &str) -> Option<SharedString> {
+    use std::{collections::HashMap, sync::LazyLock};
+    static PATHS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+        assets::IconName::ALL
+            .iter()
+            .map(|icon| {
+                let path = icon.path();
+                let name = path
+                    .trim_start_matches("icons/")
+                    .trim_end_matches(".svg")
+                    .to_owned();
+                (name, path)
+            })
+            .collect()
+    });
+    PATHS.get(name).cloned()
+}
+
 macro_rules! define_icons {
     ($($name:ident),+ $(,)?; $($custom:ident => $path:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

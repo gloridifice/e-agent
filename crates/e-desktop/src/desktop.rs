@@ -19,6 +19,7 @@ use yummy_gpui::kit::{
     *,
 };
 
+pub(crate) mod actions;
 pub(crate) mod alerts;
 mod bots;
 mod notifications;
@@ -124,6 +125,7 @@ pub struct Desktop {
     pub layout: Layout,
     pub chats: BTreeMap<Key, Chat>,
     pub(crate) panels: BTreeMap<Key, MovablePanel>,
+    pub(crate) actions: actions::WorkspaceActions,
     recent_chats: Vec<Key>,
     terminal_count: usize,
     pub(crate) menu_terminal_focus: Option<Key>,
@@ -201,6 +203,12 @@ impl Desktop {
             return Some(tr(
                 "请先完成当前操作。",
                 "Finish the current Desktop operation first.",
+            ));
+        }
+        if self.actions.busy() {
+            return Some(tr(
+                "请先停止工作区任务。",
+                "Stop running workspace actions first.",
             ));
         }
         if !self.panels.is_empty() {
@@ -538,6 +546,7 @@ impl Desktop {
             layout: Layout::new(vec![]),
             chats: BTreeMap::new(),
             panels: BTreeMap::new(),
+            actions: Default::default(),
             recent_chats: Vec::new(),
             terminal_count: 0,
             menu_terminal_focus: None,
@@ -1829,6 +1838,7 @@ impl Desktop {
         if action == RowAction::Delete {
             if (c.composer.editor.is_some() && (!c.session.connected || !c.session.controller))
                 || !c.panels.instances.is_empty()
+                || self.actions.busy_under(&c.session.info.cwd)
                 || self
                     .panels
                     .values()
