@@ -21,6 +21,61 @@ const CHUNK_BYTES: usize = 4096;
 const TRUNCATED: &str = "\n[Stream truncated for reattachment]\n";
 
 #[derive(Default)]
+pub(super) enum ContextUsage {
+    #[default]
+    Unknown,
+    Current(u64),
+    Stale,
+}
+
+impl ContextUsage {
+    pub(super) fn charge_input(&mut self, tokens: u64) {
+        if let Self::Current(used) = self {
+            *used = used.saturating_add(tokens);
+        }
+    }
+
+    pub(super) fn observe(&mut self, update: &Update) {
+        let (Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record)))
+        | Update::SubmissionEcho { record, .. }) = update
+        else {
+            return;
+        };
+        match metadata(record) {
+            TimelineFact::AssistantChunk { usage, .. }
+            | TimelineFact::AssistantMessage { usage, .. } => {
+                if let Some(usage) = usage.filter(|u| {
+                    u.input_tokens != 0 || u.cache_read_tokens != 0 || u.cache_write_tokens != 0
+                }) {
+                    *self = Self::Current(usage.context_tokens());
+                    return;
+                }
+            }
+            TimelineFact::UserMessage { text, content, .. }
+                if content.iter().all(|part| {
+                    matches!(part, e_runtime::agent::timeline::ContentBlock::Text(_))
+                }) =>
+            {
+                self.charge_input(crate::history::context::estimated_tokens(text));
+                return;
+            }
+            // Tool and subagent bodies may already have been moved to private previews.
+            TimelineFact::UserMessage { .. }
+            | TimelineFact::ToolPreparation { .. }
+            | TimelineFact::ToolCall(_)
+            | TimelineFact::ToolResult { .. }
+            | TimelineFact::SubagentStarted { .. }
+            | TimelineFact::SubagentFinished { .. }
+            | TimelineFact::CommandFinished { .. } => {}
+            _ => return,
+        }
+        if matches!(self, Self::Current(_)) {
+            *self = Self::Stale;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct LiveState {
     attached: Option<Wire>,
     status: Option<Wire>,
@@ -36,7 +91,7 @@ pub(super) struct LiveState {
     awaiting_model: Option<Wire>,
     retry: Option<Wire>,
     compaction: Option<(String, Wire)>,
-    pub(super) context_used: Option<u64>,
+    pub(super) context: ContextUsage,
     approval: Option<Wire>,
     question: Option<Wire>,
     rows: Vec<TimelineRecord>,
@@ -66,20 +121,10 @@ impl LiveState {
             .collect()
     }
 
-    pub(super) fn charge_input(&mut self, tokens: u64) {
-        if let Some(used) = &mut self.context_used {
-            *used = used.saturating_add(tokens);
-        }
-    }
-
     pub(super) fn observe(&mut self, backend: BackendId, update: &Update, bytes: usize) {
         let Update::Agent(event) = update else {
             if matches!(update, Update::Binding(None)) {
                 *self = Self::default();
-            } else if let Update::SubmissionEcho { record, .. } = update {
-                if let TimelineFact::UserMessage { text, .. } = &record.fact {
-                    self.charge_input(crate::history::context::estimated_tokens(text));
-                }
             }
             return;
         };
@@ -160,7 +205,7 @@ impl LiveState {
                     {
                         self.compaction = None;
                         if error.is_none() {
-                            self.context_used = None;
+                            self.context = ContextUsage::Unknown;
                         }
                     }
                     return;
@@ -173,18 +218,6 @@ impl LiveState {
                     return;
                 }
                 _ => {
-                    if let TimelineFact::AssistantChunk {
-                        usage: Some(usage), ..
-                    }
-                    | TimelineFact::AssistantMessage {
-                        usage: Some(usage), ..
-                    } = &record.fact
-                    {
-                        let tokens = usage.context_tokens();
-                        if tokens > 0 {
-                            self.context_used = Some(tokens);
-                        }
-                    }
                     self.row(record, bytes);
                     return;
                 }

@@ -1221,6 +1221,8 @@ impl Actor {
                 registry.catalog_changed(&self.cwd);
             }
         }
+        // A dropped display frame can still change the native context.
+        self.live.context.observe(&update);
         let optional = matches!(
             &update,
             Update::Agent(AgentEvent::Timeline(_) | AgentEvent::Catalog(_))

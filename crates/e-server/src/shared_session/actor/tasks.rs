@@ -39,7 +39,7 @@ use crate::{
     worktrees,
 };
 
-use super::{activation, scheduler::Delivery, Actor};
+use super::{activation, scheduler::Delivery, snapshot::ContextUsage, Actor};
 
 pub type Startup = Option<Result<Value, String>>;
 
@@ -1771,7 +1771,7 @@ impl Actor {
         receipt: &str,
     ) -> anyhow::Result<()> {
         let entry = self.tasks.coordinator.enter_pi_callback(task, receipt);
-        self.live.charge_input(entry.tokens);
+        self.live.context.charge_input(entry.tokens);
         let rows = self.tasks.displays.entered(entry.previews);
         self.observe_assignment_callback();
         self.publish_callbacks(rows).await
@@ -1994,7 +1994,7 @@ impl Actor {
             parent,
             &mut self.tasks.delivery,
         )?;
-        self.live.charge_input(entry.tokens);
+        self.live.context.charge_input(entry.tokens);
         let rows = self.tasks.displays.entered(entry.previews);
         self.publish_callbacks(rows).await
     }
@@ -2021,6 +2021,23 @@ impl Actor {
         }
     }
 
+    fn child_budget(&self, mode: Delivery) -> Option<delegation::ChildBudget> {
+        if self.bot.is_some() || self.assignment.is_some() {
+            return None;
+        }
+        let used = match self.live.context {
+            ContextUsage::Unknown => None,
+            ContextUsage::Current(tokens) => Some(tokens),
+            ContextUsage::Stale => return None,
+        };
+        Some(delegation::ChildBudget::new(
+            self.backend,
+            mode == Delivery::Input,
+            crate::history::context::model_budget(&self.models, self.live_model.as_ref()),
+            used,
+        ))
+    }
+
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
         if self.scheduler.foreground().is_none() || self.tasks.repairing_returns() {
             self.reconcile_callback_writes().await;
@@ -2039,14 +2056,7 @@ impl Actor {
         };
         let parent = self.task_parent()?;
         let lease = self.lease.as_ref().expect("committed lease");
-        let children = (self.bot.is_none() && self.assignment.is_none()).then(|| {
-            delegation::ChildBudget::new(
-                self.backend,
-                mode == Delivery::Input,
-                crate::history::context::model_budget(&self.models, self.live_model.as_ref()),
-                self.live.context_used,
-            )
-        });
+        let children = self.child_budget(mode);
         if mode == Delivery::Input && self.backend == BackendId::Pi && self.bot.is_none() {
             if self.tasks.coordinator.can_offer() {
                 let log = self.log.as_mut().expect("callback transcript");
@@ -2144,7 +2154,7 @@ impl Actor {
         }
         if let Some(delivery) = self.tasks.delivery.as_mut() {
             let entry = delivery.enter(operation, event);
-            self.live.charge_input(entry.tokens);
+            self.live.context.charge_input(entry.tokens);
             let rows = self.tasks.displays.entered(entry.previews);
             self.publish_callbacks(rows).await?;
         }

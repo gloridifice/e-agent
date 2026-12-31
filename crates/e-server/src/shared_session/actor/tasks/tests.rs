@@ -821,85 +821,96 @@ async fn idle_pi_command_authority_requires_a_matching_live_callback() -> anyhow
     actor.stop_tasks().await
 }
 
+fn pi_run_batch(binding: Binding, sequence: u64, facts: Vec<(OperationId, Fact)>) -> RuntimeEvent {
+    RuntimeEvent {
+        binding,
+        operation: None,
+        kind: RuntimeEventKind::Operations(Batch {
+            sequence,
+            facts: facts
+                .into_iter()
+                .map(|(operation, fact)| Projection {
+                    key: Some(Attempt {
+                        binding,
+                        operation,
+                        run: Some(RunKey(1)),
+                    }),
+                    fact,
+                })
+                .collect(),
+        }),
+    }
+}
+
+async fn start_pi_steering(
+    actor: &mut Actor,
+    peer: &mut DispatchEndpoint,
+) -> anyhow::Result<OperationId> {
+    use e_runtime::operation::Condition;
+    let agent = |event| Fact::evidence(RuntimeEventKind::Agent(event));
+    actor.steering = true;
+    send_pi(actor, "start").await?;
+    let parent = peer.ports.ordinary.try_recv()?.envelope.operation;
+    actor
+        .native(pi_run_batch(
+            actor.binding().unwrap(),
+            1,
+            vec![
+                (parent, Fact::Reserved),
+                (
+                    parent,
+                    agent(AgentEvent::Interaction(
+                        InteractionEvent::PromptDispatched {
+                            request_id: "start".into(),
+                            session_id: "native".into(),
+                            record_id: None,
+                        },
+                    )),
+                ),
+                (parent, agent(timeline(TimelineFact::RunStarted))),
+                (
+                    parent,
+                    agent(timeline(TimelineFact::UserMessage {
+                        text: "start".into(),
+                        content: vec![],
+                        source_kind: Some("user".into()),
+                        source: Default::default(),
+                    })),
+                ),
+                (
+                    parent,
+                    agent(AgentEvent::Session(SessionEvent::Status(
+                        AgentStatus::Running,
+                    ))),
+                ),
+                (
+                    parent,
+                    Fact::ReadinessChanged {
+                        condition: Condition::Steering,
+                        revision: 1,
+                        ready: true,
+                    },
+                ),
+            ],
+        ))
+        .await?;
+    Ok(parent)
+}
+
 #[tokio::test]
 async fn unresolved_pi_callback_holds_the_next_result_but_quarantined_skip_does_not(
 ) -> anyhow::Result<()> {
-    use e_runtime::operation::Condition;
-
     for outcome in [
         RuntimeEventKind::SteerSkipped,
         RuntimeEventKind::SteerUnresolved,
     ] {
         let temp = tempfile::tempdir()?;
-        let (mut actor, first, peer, _) = ready_callback(&temp, BackendId::Pi).await?;
-        let mut ports = peer.ports;
-        let binding = actor.binding().unwrap();
+        let (mut actor, first, mut peer, _) = ready_callback(&temp, BackendId::Pi).await?;
         let lease = actor.lease.clone().unwrap();
-        let batch = |sequence, facts: Vec<(OperationId, Fact)>| RuntimeEvent {
-            binding,
-            operation: None,
-            kind: RuntimeEventKind::Operations(Batch {
-                sequence,
-                facts: facts
-                    .into_iter()
-                    .map(|(operation, fact)| Projection {
-                        key: Some(Attempt {
-                            binding,
-                            operation,
-                            run: Some(RunKey(1)),
-                        }),
-                        fact,
-                    })
-                    .collect(),
-            }),
-        };
         let agent = |event| Fact::evidence(RuntimeEventKind::Agent(event));
         let sibling = child(&mut actor, BackendId::Codex, Some("second")).await?;
-        actor.steering = true;
-        send_pi(&mut actor, "start").await?;
-        let parent = ports.ordinary.try_recv()?.envelope.operation;
-        actor
-            .native(batch(
-                1,
-                vec![
-                    (parent, Fact::Reserved),
-                    (
-                        parent,
-                        agent(AgentEvent::Interaction(
-                            InteractionEvent::PromptDispatched {
-                                request_id: "start".into(),
-                                session_id: "native".into(),
-                                record_id: None,
-                            },
-                        )),
-                    ),
-                    (parent, agent(timeline(TimelineFact::RunStarted))),
-                    (
-                        parent,
-                        agent(timeline(TimelineFact::UserMessage {
-                            text: "start".into(),
-                            content: vec![],
-                            source_kind: Some("user".into()),
-                            source: Default::default(),
-                        })),
-                    ),
-                    (
-                        parent,
-                        agent(AgentEvent::Session(SessionEvent::Status(
-                            AgentStatus::Running,
-                        ))),
-                    ),
-                    (
-                        parent,
-                        Fact::ReadinessChanged {
-                            condition: Condition::Steering,
-                            revision: 1,
-                            ready: true,
-                        },
-                    ),
-                ],
-            ))
-            .await?;
+        let parent = start_pi_steering(&mut actor, &mut peer).await?;
+        let mut ports = peer.ports;
         actor.offer_task_result().await?;
         let steer = ports.ordinary.try_recv()?.envelope;
         assert!(
@@ -913,7 +924,8 @@ async fn unresolved_pi_callback_holds_the_next_result_but_quarantined_skip_does_
         let mut idle = pi_request(&mut actor, Action::Receive).await;
         let skipped = matches!(outcome, RuntimeEventKind::SteerSkipped);
         actor
-            .native(batch(
+            .native(pi_run_batch(
+                actor.binding().unwrap(),
                 2,
                 vec![
                     (

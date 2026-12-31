@@ -107,6 +107,62 @@ async fn queued_children_enter_in_ready_order_with_one_still_running() -> anyhow
 }
 
 #[tokio::test]
+async fn pi_steering_does_not_spend_pre_tool_headroom_until_usage_refreshes() -> anyhow::Result<()>
+{
+    use e_runtime::{agent::ActivityState, tool_observation::ToolResult};
+
+    for refreshed in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let (mut actor, first, mut peer, _) = ready_callback(&temp, BackendId::Pi).await?;
+        let second = child(&mut actor, BackendId::Codex, Some("second")).await?;
+        let parent = start_pi_steering(&mut actor, &mut peer).await?;
+        context(&mut actor, 8192)?;
+        let result = ToolResult {
+            output: Some("large tool result\n".repeat(1000)),
+            ..Default::default()
+        }
+        .project("read".into(), ActivityState::Success, false);
+        actor
+            .native(pi_run_batch(
+                actor.binding().unwrap(),
+                2,
+                vec![(
+                    parent,
+                    Fact::evidence(RuntimeEventKind::Agent(timeline(result))),
+                )],
+            ))
+            .await?;
+        if refreshed {
+            context(&mut actor, 8192)?;
+        }
+        actor.offer_task_result().await?;
+        let RuntimeCommand::Agent(AgentRequest::Steer { prompt }) =
+            peer.ports.ordinary.try_recv()?.envelope.command
+        else {
+            panic!("expected steering")
+        };
+        let wire = prompt.plain_text().unwrap();
+        assert_eq!(wire.matches(first.as_str()).count(), 1);
+        assert_eq!(wire.contains(second.as_str()), refreshed);
+        if !refreshed {
+            assert_eq!(
+                actor
+                    .lease
+                    .as_ref()
+                    .unwrap()
+                    .task(second)
+                    .await?
+                    .unwrap()
+                    .delivery_state,
+                Pending
+            );
+        }
+        actor.stop_worker().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn queued_children_do_not_cross_a_local_watch_command_or_explicit_group() -> anyhow::Result<()>
 {
     use crate::storage::{ReturnMode, WATCH_TARGET};
