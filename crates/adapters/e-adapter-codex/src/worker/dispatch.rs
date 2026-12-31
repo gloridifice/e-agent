@@ -403,7 +403,7 @@ async fn run(
         biased;
         _ = endpoint.shutdown.wait_for(|b| *b) => None,
         result = timeout_at(budget.deadline().into(), async {
-            startup.start(&mut wire, &launch, factory.delegated_child).await?;
+            startup.start(&mut wire, &launch, &factory).await?;
             startup.output.send(None, RuntimeEventKind::Ready(startup.capabilities())).await
         }) => {
             Some(result.map_err(|_| uncertain("Codex startup deadline elapsed")).and_then(|r| r))

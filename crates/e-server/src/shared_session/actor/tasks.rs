@@ -1290,6 +1290,7 @@ impl Actor {
                 label,
                 cwd,
                 worktree,
+                profile,
                 model,
                 reasoning_effort,
                 call_id,
@@ -1300,14 +1301,34 @@ impl Actor {
                     !crate::acceptance::active() || model.is_some() || backend == BackendId::Dsh,
                     "Acceptance requires explicit child models"
                 );
+                let (route, profile) = if let Some(name) = profile {
+                    ensure!(
+                        backend == BackendId::Codex
+                            && self.local_controller()
+                            && self.assignment.is_none(),
+                        "Profiles require a local Codex delegation outside Bot assignments"
+                    );
+                    ensure!(
+                        model.is_none() && reasoning_effort.is_none(),
+                        "Specify a profile or model and effort, not both"
+                    );
+                    (
+                        None,
+                        Some(crate::backends::codex::CodexProfile::named(name)?),
+                    )
+                } else {
+                    (
+                        child_route(
+                            self.backend,
+                            self.live_model.as_ref().or(self.send_model.as_ref()),
+                            backend,
+                            model.as_deref(),
+                            reasoning_effort,
+                        )?,
+                        None,
+                    )
+                };
                 let (cwd, branch) = self.child_workspace(cwd, worktree).await?;
-                let route = child_route(
-                    self.backend,
-                    self.live_model.as_ref().or(self.send_model.as_ref()),
-                    backend,
-                    model.as_deref(),
-                    reasoning_effort,
-                )?;
                 let scope = if let Some(callback) = self.tasks.active_callback() {
                     format!("callback:{}", callback.as_str())
                 } else {
@@ -1339,10 +1360,14 @@ impl Actor {
                 } else {
                     None
                 };
+                let mut launch = self.child_launch(backend, cwd, route, execution)?;
+                if let Launch::Native(native, _) = &mut launch {
+                    native.codex_profile = profile;
+                }
                 let result = self
                     .admit_child(
                         parent,
-                        self.child_launch(backend, cwd, route, execution)?,
+                        launch,
                         ChildTask::new(id.clone(), label, prompt)?,
                         branch,
                     )

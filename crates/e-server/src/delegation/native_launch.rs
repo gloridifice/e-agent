@@ -11,6 +11,7 @@ pub struct NativeLaunch {
     pub cwd: PathBuf,
     pub(crate) execution: e_runtime::ExecutionBoundary,
     pub(crate) delegated_child: bool,
+    pub(crate) codex_profile: Option<crate::backends::codex::CodexProfile>,
     pub(crate) codex_policy: Option<crate::backends::codex::CodexPermissions>,
     executable: Option<PathBuf>,
     pub(crate) guidance: Option<crate::backends::Guidance>,
@@ -23,6 +24,7 @@ impl NativeLaunch {
             cwd,
             execution: e_runtime::ExecutionBoundary::Native,
             delegated_child: false,
+            codex_profile: None,
             codex_policy: None,
             guidance: None,
             executable: match backend {
@@ -167,6 +169,10 @@ impl NativeLaunch {
                     factory.for_delegated_child()
                 } else {
                     factory
+                };
+                let factory = match self.codex_profile {
+                    Some(profile) => factory.with_profile(profile),
+                    None => factory,
                 };
                 match self.codex_policy {
                     Some(policy) => factory.open_dispatch_managed(launch, policy)?,

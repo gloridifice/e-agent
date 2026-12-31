@@ -253,6 +253,21 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
         !ok && reason.as_str().unwrap().contains("read_only"),
         "{reason}"
     );
+    let mut conflict = args;
+    conflict["profile"] = json!("work");
+    let (ok, reason) = tool(endpoint, 33, "e_delegate", conflict);
+    assert!(
+        !ok && reason.as_str().unwrap().contains("profile"),
+        "{reason}"
+    );
+    let args = json!({"agent":"codex","prompt":"fixture-scoped-second","label":"Managed","profile":"work"});
+    let mut invalid = args.clone();
+    invalid["profile"] = json!("../work");
+    let (ok, reason) = tool(endpoint, 34, "e_delegate", invalid);
+    assert!(
+        !ok && reason.as_str().unwrap().contains("profile"),
+        "{reason}"
+    );
     let (ok, result) = tool(endpoint, 5, "e_delegate", args.clone());
     assert!(ok && result["next"].is_string(), "{result}");
     let (ok, repeated) = tool(endpoint, 5, "e_delegate", args);
@@ -838,7 +853,19 @@ pub(super) async fn scoped_handoff() {
         "permissions.auto_approve = false",
     )
     .unwrap();
+    fs::write(
+        temp.path().join("work.config.toml"),
+        r#"
+model_provider = "test"
+model = "fixture-model"
+model_reasoning_effort = "high"
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+"#,
+    )
+    .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
+        .env("CODEX_HOME", temp.path())
         .env("EAGENT_CONFIG_DIR", temp.path().join("config"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())

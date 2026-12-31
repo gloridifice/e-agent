@@ -125,6 +125,8 @@ pub enum Action {
         label: Option<String>,
         cwd: Option<String>,
         worktree: Option<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        profile: Option<String>,
         model: Option<String>,
         reasoning_effort: Option<String>,
         call_id: String,

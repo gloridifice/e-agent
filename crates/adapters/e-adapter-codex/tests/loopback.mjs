@@ -19,7 +19,8 @@ let count = 0;
 let failure;
 const server = createServer(async (req, res) => {
     try {
-        if (req.method !== 'POST' || req.url !== '/v1/responses' || req.headers.authorization) {
+        const profile = !probe && count >= 3;
+        if (req.method !== 'POST' || req.url !== (profile ? '/work/responses' : '/v1/responses') || req.headers.authorization !== (profile ? 'Bearer mock-work-key' : undefined)) {
             throw new Error(`Unexpected request: ${req.method} ${req.url}`);
         }
         let body = '';
@@ -28,7 +29,15 @@ const server = createServer(async (req, res) => {
             if (body.length > 1024 * 1024) throw new Error('Oversized request');
         }
         if (probe) return probe.reply(res, JSON.parse(body));
-        const { model, stream, input } = JSON.parse(body);
+        const { model, stream, input, reasoning } = JSON.parse(body);
+        if (profile) {
+            const prompt = ['Profile start', 'Profile resume'][count - 3];
+            if (!prompt || !JSON.stringify(input).includes(prompt) || model !== 'gpt-5.4' || reasoning?.effort !== 'high') {
+                throw new Error(`Incorrect profile request ${count + 1}`);
+            }
+            count++;
+            return respond(res, 'Profile answer');
+        }
         const text = JSON.stringify(input);
         const expected = ['Staged loopback input one', 'Staged loopback input two'];
         const matches = count === 2 ? expected.every(s => text.includes(s)) : text.includes(expected[count]);
@@ -72,6 +81,18 @@ requires_openai_auth = false
 supports_websockets = false
 ${probe?.mcp ?? ''}
 `);
+    await writeFile(join(home, 'invalid.config.toml'), 'model_provider = private-marker');
+    await writeFile(join(home, 'work.config.toml'), `
+model_provider = "work_only"
+model = "gpt-5.4"
+model_reasoning_effort = "high"
+[model_providers.work_only]
+name = "Work"
+base_url = "${base}/work"
+env_key = "MOCK_WORK_KEY"
+wire_api = "responses"
+supports_websockets = false
+`);
     const env = {};
     if (probe) {
         for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP',
@@ -90,14 +111,14 @@ ${probe?.mcp ?? ''}
         }
     }
     Object.assign(env, {
-        CODEX_HOME: home, E_CODEX_LOOPBACK: base,
+        CODEX_HOME: home, E_CODEX_LOOPBACK: base, MOCK_WORK_KEY: 'mock-work-key',
         HTTP_PROXY: base, HTTPS_PROXY: base, ALL_PROXY: base, NO_PROXY: '127.0.0.1,localhost,::1',
     });
     const worker = spawn(executable, [probe ? 'policy-loopback' : 'loopback'], { stdio: 'inherit', env });
     const [exit] = await once(worker, 'exit');
     if (failure) throw failure;
     if (probe && exit === 0) await probe.verify(home);
-    else if (exit !== 0 || count !== 3) throw new Error(`Worker exit ${exit}; ${count}/3 loopback requests`);
+    else if (exit !== 0 || count !== 5) throw new Error(`Worker exit ${exit}; ${count}/5 loopback requests`);
 } finally {
     server.close();
     server.closeAllConnections();

@@ -12,6 +12,8 @@ mod mcp;
 mod policy;
 pub use policy::CodexPermissions;
 mod process;
+mod profile;
+pub use profile::CodexProfile;
 mod protocol;
 mod wire;
 pub use wire::MAX_OUTBOUND_FRAME as MAX_CONTEXT_FRAME;
@@ -43,6 +45,7 @@ pub struct CodexFactory {
     command_approvals: bool,
     shared_steering: bool,
     delegated_child: bool,
+    profile: Option<CodexProfile>,
 }
 
 impl CodexFactory {
@@ -101,6 +104,11 @@ impl CodexFactory {
         self
     }
 
+    pub fn with_profile(mut self, profile: CodexProfile) -> Self {
+        self.profile = Some(profile);
+        self
+    }
+
     pub fn for_delegated_child(mut self) -> Self {
         self.delegated_child = true;
         self
@@ -153,6 +161,12 @@ impl CodexFactory {
     fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {
         use RuntimeErrorKind::{Rejected, Unsupported};
         self.validate_paths(&launch.cwd)?;
+        if self.profile.is_some() && launch.initial_route.is_some() {
+            return Err(RuntimeError::new(
+                Rejected,
+                "Specify a Codex profile or an explicit route, not both",
+            ));
+        }
         if launch.continuation.as_ref().is_some_and(|reference| {
             reference.backend != BackendId::Codex
                 || reference.resume_ref != reference.source_id

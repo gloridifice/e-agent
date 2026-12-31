@@ -106,7 +106,7 @@ impl Actor {
         &mut self,
         wire: &mut Wire,
         launch: &LaunchRequest,
-        delegated_child: bool,
+        factory: &crate::CodexFactory,
     ) -> Result<(), RuntimeError> {
         use e_runtime::LaunchPolicy;
 
@@ -155,7 +155,7 @@ impl Actor {
                 params["approvalPolicy"] = json!("never");
             }
             self.system_guidance.clone_from(&launch.system_guidance);
-            if delegated_child || launch.host_mcp.is_some() {
+            if factory.delegated_child || launch.host_mcp.is_some() {
                 params["config"]["agents.enabled"] = json!(false);
                 params["config"]["features.multi_agent"] = json!(false);
                 params["config"]["features.multi_agent_v2"] = json!(false);
@@ -177,12 +177,18 @@ impl Actor {
                 });
             }
         }
-        if let Some(route) = &launch.initial_route {
+        let profile = match &factory.profile {
+            Some(name) => Some(name.load().await?),
+            None => None,
+        };
+        if launch.continuation.is_none() && (profile.is_some() || launch.initial_route.is_some()) {
+            params["allowProviderModelFallback"] = json!(false);
+        }
+        if let Some(profile) = &profile {
+            profile.configure(&mut params);
+        } else if let Some(route) = &launch.initial_route {
             params["model"] = json!(route.model);
             params["modelProvider"] = json!(route.provider);
-            if launch.continuation.is_none() {
-                params["allowProviderModelFallback"] = json!(false);
-            }
             if let Some(effort) = &route.reasoning_effort {
                 params["config"]["model_reasoning_effort"] = json!(effort);
             }
@@ -290,24 +296,31 @@ impl Actor {
         if !protocol::valid_id(&current.provider) || !protocol::valid_id(&current.model) {
             return Err(fault("Codex reported an invalid native model route"));
         }
-        if launch.initial_route.as_ref().is_some_and(|requested| {
-            requested.provider != current.provider
-                || requested.model != current.model
-                || (requested.reasoning_effort.is_some()
-                    && requested.reasoning_effort != current.reasoning_effort)
-        }) {
+        if profile.as_ref().is_some_and(|p| !p.confirms(&current))
+            || launch.initial_route.as_ref().is_some_and(|requested| {
+                requested.provider != current.provider
+                    || requested.model != current.model
+                    || (requested.reasoning_effort.is_some()
+                        && requested.reasoning_effort != current.reasoning_effort)
+            })
+        {
             return Err(RuntimeError::new(
                 Rejected,
                 "Codex did not confirm the requested provider, model and effort",
             ));
         }
-        let models = catalog::live_models(wire, &current.provider).await?;
+        // model/list sees the process catalog, not a thread-local provider definition.
+        let models = if profile.as_ref().is_some_and(|p| p.thread_only()) {
+            None
+        } else {
+            Some(catalog::live_models(wire, &current.provider).await?)
+        };
         if let Some(effort) = launch
             .initial_route
             .as_ref()
             .and_then(|route| route.reasoning_effort.as_ref())
         {
-            let qualified = models.models.iter().any(|model| {
+            let qualified = models.iter().flat_map(|p| &p.models).any(|model| {
                 model.id == current.model
                     && model.reasoning.as_ref().is_some_and(|reasoning| {
                         reasoning.efforts.iter().any(|choice| &choice.id == effort)
@@ -322,7 +335,7 @@ impl Actor {
         }
         self.thread = reply.thread.id.clone();
         self.cwd.clone_from(&reply.thread.cwd);
-        self.models = vec![models];
+        self.models = models.into_iter().collect();
         self.current = Some(current);
         let (records, truncated) = if launch.continuation.is_some() {
             match history::snapshot(wire, &self.thread).await {

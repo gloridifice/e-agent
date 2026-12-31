@@ -923,7 +923,47 @@ async fn loopback() {
         "compact settlement must carry the completed native item"
     );
     clean(handle).await;
-    println!("Installed Codex managed dispatch: two owned turns and explicit native compaction over loopback");
+    let child = CodexFactory::new(CodexFactory::locate_executable().unwrap()).for_delegated_child();
+    for name in ["missing", "invalid"] {
+        let mut worker = child
+            .clone()
+            .with_profile(e_adapter_codex::CodexProfile::named(name.into()).unwrap())
+            .open_dispatch(launch(&dir))
+            .unwrap();
+        assert!(
+            matches!(event(&mut worker).await.kind, RuntimeEventKind::Error(error)
+            if error.kind == RuntimeErrorKind::Rejected && error.message.contains("profile")
+                && !error.message.contains("private-marker"))
+        );
+        assert!(worker.shutdown().await.is_err());
+    }
+    let factory = child.with_profile(e_adapter_codex::CodexProfile::named("work".into()).unwrap());
+    let mut continuation = None;
+    for prompt in ["Profile start", "Profile resume"] {
+        let mut request = launch(&dir);
+        request.continuation = continuation.clone();
+        let mut worker = factory
+            .open_dispatch_managed(request, CodexPermissions::new(PermissionLevel::Manual))
+            .unwrap();
+        loop {
+            match event(&mut worker).await.kind {
+                RuntimeEventKind::Continuation(next) => {
+                    if let Some(previous) = &continuation {
+                        assert_eq!(previous.resume_ref, next.resume_ref);
+                    }
+                    continuation = Some(next);
+                }
+                RuntimeEventKind::Ready(_) => break,
+                RuntimeEventKind::Error(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        assert!(continuation.is_some());
+        submit(&worker, 1, input(prompt), Target::BindingOnly);
+        until(&mut worker, |p| has(p, 1, is_idle)).await;
+        clean(worker).await;
+    }
+    println!("Installed Codex managed dispatch: turns, compaction and profile start/resume over loopback");
 }
 
 fn review_command(key: ApprovalKey, decision: ApprovalDecision) -> RuntimeCommand {
