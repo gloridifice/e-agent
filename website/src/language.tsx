@@ -22,6 +22,8 @@ const messages = {
   copied: ['已复制', 'Copied', 'コピー済み', 'Copié'],
   copyError: ['请手动复制', 'Copy manually', '手動でコピー', 'Copiez manuellement'],
   retry: ['重试', 'Retry', '再試行', 'Réessayer'],
+  source: ['下载源', 'Download source', 'ダウンロード元', 'Source de téléchargement'],
+  autoSource: ['自动', 'Auto', '自動', 'Auto'],
   offline: ['暂时无法获取版本列表，当前显示的是已核实的旧快照。', 'Could not refresh releases. Showing a saved version.', '更新できないため、保存済みのバージョンを表示しています。', 'Actualisation impossible. Affichage d’une version enregistrée.'],
   loading: ['正在获取版本列表…', 'Loading releases…', 'バージョンを取得中…', 'Chargement des versions…'],
   unavailable: ['该版本没有对应的包，请切换平台、版本或客户端。', 'No matching package. Try another platform, version or edition.', '該当するパッケージがありません。別の OS、バージョン、種類を選択してください。', 'Aucun fichier correspondant. Changez de système, de version ou d’édition.'],

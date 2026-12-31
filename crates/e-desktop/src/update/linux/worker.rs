@@ -83,26 +83,8 @@ impl Prepared {
         };
         let path = dir.path().join(PAYLOAD);
         let mut out = files::create(&path).map_err(|e| PrepareError::Transfer(e.into()))?;
-        let source = plan
-            .source
-            .archive(&new.tag, name)
-            .map_err(PrepareError::Transfer)?;
-        let mut last = 0;
-        asset
-            .transfer(source, &mut out, |done| {
-                let percent = (done * 100 / asset.size) as u8;
-                if percent != last {
-                    progress(Progress::Transfer(percent));
-                    last = percent;
-                }
-            })
-            .map_err(|e| {
-                if e.is::<io::Error>() {
-                    PrepareError::Transfer(e)
-                } else {
-                    PrepareError::Unavailable(e)
-                }
-            })?;
+        plan.source
+            .download(&new.tag, name, asset, &mut out, &mut progress)?;
         progress(Progress::Verify);
         if kind == UpdateKind::FullBundle {
             out.set_permissions(Permissions::from_mode(0o700))

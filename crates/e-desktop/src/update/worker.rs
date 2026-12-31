@@ -62,26 +62,8 @@ impl Prepared {
         let (name, asset) = new.archive_for(kind)?;
         let path = dir.path().join(ARCHIVE);
         let mut zip = files::new_file(&path).map_err(PrepareError::Transfer)?;
-        let source = plan
-            .source
-            .archive(&new.tag, &name)
-            .map_err(PrepareError::Transfer)?;
-        let mut last = 0;
-        asset
-            .transfer(source, &mut zip, |done| {
-                let percent = (done * 100 / asset.size) as u8;
-                if percent != last {
-                    progress(Progress::Transfer(percent));
-                    last = percent;
-                }
-            })
-            .map_err(|error| {
-                if error.is::<io::Error>() {
-                    PrepareError::Transfer(error)
-                } else {
-                    PrepareError::Unavailable(error)
-                }
-            })?;
+        plan.source
+            .download(&new.tag, &name, asset, &mut zip, &mut progress)?;
         zip.sync_all()
             .map_err(|error| PrepareError::Transfer(error.into()))?;
         drop(zip);

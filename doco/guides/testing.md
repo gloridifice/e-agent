@@ -29,6 +29,10 @@ When changing `e-server` production module dependencies, run `cargo test --locke
 
 Tests must not depend on external configuration or theme files. Do not add tests for theme styling.
 
+### Public update mirror
+
+For a Windows distribution smoke check, set `UPDATE_PUBLIC_KEY` to the trusted Stable public key used by publication and run `cargo test --locked -p e-desktop public_mirror_serves_the_publishers_signed_client -- --ignored`. This requests both public copies of the latest mirrored Stable manifest, verifies their identity and signature, then downloads and checks the client archive in a temporary file. It does not install or launch the package.
+
 ## Client composition
 
 Run [the composition check](../../tools/acceptance/client-composition.mjs) separately for each production target. A workspace build can unify Cargo features that an isolated app must not enable. The check follows normal dependency edges, rejects local IPC and sharing features on mobile and rejects the direct visitor on Desktop. It then builds the selected package unless `--graph-only` is supplied.

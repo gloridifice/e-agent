@@ -1,0 +1,52 @@
+name: Gitee mirror
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (empty for master only)
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      best_effort:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-${{ inputs.tag || 'master' }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: >-
+      github.repository == 'gloridifice/e-agent' &&
+      (github.ref == 'refs/heads/master' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: ${{ inputs.best_effort == true }}
+    environment: gitee-mirror
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Gitee CLI
+        run: cargo install --locked gitee-cli-rs --version '=0.2.3'
+      - name: Mirror public refs and verify original attachments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          : "${GITEE_TOKEN:?Configure GITEE_TOKEN in gitee-mirror}"
+          python -I tools/distribution/gitee.py --tag "$TAG"

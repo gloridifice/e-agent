@@ -1,4 +1,4 @@
-//! Shared release identities and bounded GitHub reads. Only the Windows updater verifies packages.
+//! Shared release identities and bounded reads from the publisher and its mirror.
 use anyhow::{Context as _, Result, ensure};
 use chrono::NaiveDate;
 use semver::Version;
@@ -91,6 +91,88 @@ pub(crate) enum ManualCheck {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    GitHub,
+    Gitee,
+}
+
+impl Origin {
+    pub(crate) fn release(self, tag: &str) -> String {
+        let host = match self {
+            Self::GitHub => "github.com",
+            Self::Gitee => "gitee.com",
+        };
+        format!("https://{host}/{REPO}/releases/download/{tag}")
+    }
+
+    pub(crate) fn tag(self, channel: Channel) -> Result<Option<String>> {
+        match (self, channel) {
+            (Self::GitHub, Channel::Preview) => latest_preview(),
+            (Self::GitHub, Channel::Stable) => {
+                let raw = small_remote(
+                    &format!("{}/{STABLE_MANIFEST}", stable_download()),
+                    METADATA_LIMIT,
+                )?;
+                stable_release(&raw).map(Some)
+            }
+            (Self::Gitee, _) => {
+                let raw = small_remote(
+                    &format!("https://gitee.com/api/v5/repos/{REPO}/releases?per_page=100"),
+                    4 * METADATA_LIMIT,
+                )?;
+                mirror_tag(&raw, channel)
+            }
+        }
+    }
+}
+
+fn mirror_tag(raw: &[u8], channel: Channel) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        prerelease: bool,
+        assets: Vec<Asset>,
+    }
+    let releases: Vec<Release> = serde_json::from_slice(raw)?;
+    Ok(releases
+        .into_iter()
+        .filter(|r| {
+            r.prerelease == (channel == Channel::Preview)
+                && r.assets.iter().any(|a| a.name == "SHA256SUMS")
+        })
+        .filter_map(|r| Some((ReleaseId::parse(channel, &r.tag_name).ok()?, r.tag_name)))
+        .max()
+        .map(|(_, tag)| tag))
+}
+
+pub(crate) fn newest<T: Send>(
+    lookup: impl Fn(Origin) -> Result<Option<(ReleaseId, T)>> + Sync,
+) -> Result<Option<T>> {
+    let (github, mirror) = std::thread::scope(|scope| {
+        let mirror = std::thread::Builder::new().spawn_scoped(scope, || lookup(Origin::Gitee));
+        let primary = lookup(Origin::GitHub);
+        let secondary = mirror.map_err(anyhow::Error::from).and_then(|thread| {
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Mirror lookup failed"))?
+        });
+        (primary, secondary)
+    });
+    match (github, mirror) {
+        (Ok(Some((a, primary))), Ok(Some((b, secondary)))) => {
+            Ok(Some(if b > a { secondary } else { primary }))
+        }
+        (Ok(Some((_, value))), _) | (_, Ok(Some((_, value)))) => Ok(Some(value)),
+        (Err(error), _) => Err(error),
+        (Ok(None), _) => Ok(None),
+    }
+}
+
 pub(crate) fn stable_download() -> String {
     format!("https://github.com/{REPO}/releases/latest/download")
 }
@@ -112,19 +194,15 @@ fn stable_release(raw: &[u8]) -> Result<String> {
 }
 
 pub(crate) fn newer_release() -> Result<Option<String>> {
-    let (channel, current, latest) = if let Some(tag) = PREVIEW_TAG {
-        (
-            Channel::Preview,
-            tag,
-            latest_preview()?.context("No published Preview found")?,
-        )
-    } else {
-        let data = small_remote(
-            &format!("{}/{STABLE_MANIFEST}", stable_download()),
-            METADATA_LIMIT,
-        )?;
-        (Channel::Stable, STABLE_TAG, stable_release(&data)?)
-    };
+    let (channel, current) =
+        PREVIEW_TAG.map_or((Channel::Stable, STABLE_TAG), |tag| (Channel::Preview, tag));
+    let latest = newest(|origin| {
+        let Some(tag) = origin.tag(channel)? else {
+            return Ok(None);
+        };
+        Ok(Some((ReleaseId::parse(channel, &tag)?, tag)))
+    })?
+    .context("No published release found")?;
     Ok(
         (ReleaseId::parse(channel, &latest)? > ReleaseId::parse(channel, current)?)
             .then_some(latest),
@@ -155,7 +233,7 @@ fn preview_from_feed(raw: &[u8]) -> Result<Option<String>> {
 
 pub(crate) fn small_remote(url: &str, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    remote(url, Duration::from_secs(20))?
+    remote(url, Duration::from_secs(8))?
         .take(limit + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit, "Update response is too large");
@@ -164,13 +242,16 @@ pub(crate) fn small_remote(url: &str, limit: u64) -> Result<Vec<u8>> {
 
 pub(crate) fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>> {
     let mut url = Url::parse(url)?;
-    let api = url.host_str() == Some("api.github.com");
+    let mirror = url.host_str() == Some("gitee.com");
+    let api =
+        url.host_str() == Some("api.github.com") || (mirror && url.path().starts_with("/api/"));
     let api_path = format!("/repos/{REPO}/releases");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_redirects_will_error(false)
         .timeout_global(Some(deadline))
-        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_recv_response(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .build()
         .into();
@@ -184,10 +265,18 @@ pub(crate) fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>>
         );
         ensure!(
             match url.host_str() {
-                Some("api.github.com") => api && url.path() == api_path,
-                Some("github.com") => !api && url.path().starts_with(&format!("/{REPO}/releases/")),
+                Some("gitee.com") if mirror && api => url.path() == format!("/api/v5{api_path}"),
+                Some("gitee.com") if mirror =>
+                    url.path()
+                        .starts_with(&format!("/{REPO}/releases/download/"))
+                        || url.path().starts_with(&format!("/{REPO}/attach_files/")),
+                Some("foruda.gitee.com") =>
+                    mirror && !api && url.path().starts_with("/attach_file/"),
+                Some("api.github.com") => !mirror && api && url.path() == api_path,
+                Some("github.com") =>
+                    !mirror && !api && url.path().starts_with(&format!("/{REPO}/releases/")),
                 Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com") =>
-                    !api,
+                    !mirror && !api,
                 _ => false,
             },
             "Untrusted update redirect"
@@ -196,7 +285,7 @@ pub(crate) fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>>
             .get(url.as_str())
             .header("User-Agent", "e-desktop-updater")
             .header("Accept-Encoding", "identity");
-        if api {
+        if api && !mirror {
             request = request.header("Accept", "application/vnd.github+json");
         }
         let response = request.call()?;
@@ -218,6 +307,44 @@ pub(crate) fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>>
         }
     }
     anyhow::bail!("Too many update redirects")
+}
+
+#[test]
+fn mirror_ignores_incomplete_and_wrong_channel_releases() -> Result<()> {
+    let feed = br#"[
+        {"tag_name":"v2.0.0","prerelease":false,"assets":[{"name":"latest.json"}]},
+        {"tag_name":"v1.12.0","prerelease":true,"assets":[{"name":"SHA256SUMS"}]},
+        {"tag_name":"v1.9.0","prerelease":false,"assets":[{"name":"SHA256SUMS"}]},
+        {"tag_name":"v1.10.0","prerelease":false,"assets":[{"name":"SHA256SUMS"}]}
+    ]"#;
+    assert_eq!(
+        mirror_tag(feed, Channel::Stable)?.as_deref(),
+        Some("v1.10.0")
+    );
+    assert_eq!(mirror_tag(feed, Channel::Preview)?, None);
+    Ok(())
+}
+
+#[test]
+fn discovery_prefers_newest_verified_candidate_and_tolerates_one_outage() -> Result<()> {
+    for (github, mirror, expected) in [
+        ("v1.10.0", "v1.9.0", "v1.10.0"),
+        ("v1.9.0", "v1.10.0", "v1.10.0"),
+        ("invalid", "v1.9.0", "v1.9.0"),
+        ("v1.9.0", "invalid", "v1.9.0"),
+    ] {
+        let selected = newest(|origin| {
+            let tag = if origin == Origin::GitHub {
+                github
+            } else {
+                mirror
+            };
+            Ok(Some((ReleaseId::parse(Channel::Stable, tag)?, tag)))
+        })?;
+        assert_eq!(selected, Some(expected));
+    }
+    assert!(newest::<()>(|_| anyhow::bail!("offline")).is_err());
+    Ok(())
 }
 
 #[test]

@@ -156,6 +156,8 @@ jobs:
           retention-days: 7
 
   publish:
+    outputs:
+      published_tag: ${{ steps.publish.outputs.published_tag }}
     needs: [validate, build, sign]
     if: >-
       ${{ !cancelled() && needs.sign.result == 'success' &&
@@ -194,7 +196,16 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r tools/distribution/requirements.txt
       - name: Verify and publish draft
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python -I tools/package.py publish --mode "$MODE" --artifacts-dir dist
+
+  mirror:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published_tag != '' }}
+    uses: ./.github/workflows/gitee-sync.yml
+    with:
+      tag: ${{ needs.publish.outputs.published_tag }}
+      best_effort: true

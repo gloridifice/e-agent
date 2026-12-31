@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, Check, Copy, Download, Monitor, Terminal, X } from 'lucide-react'
-import { detectedPlatform, discover, installers, offlineRelease, platforms, repository, type Edition, type Platform, type Release } from './releases'
+import { detectedPlatform, discover, downloadBase, fastest, installers, offlineRelease, platforms, repository, type Edition, type Platform, type Release, type Source } from './releases'
 import type { Translate } from './language'
 import './downloads.css'
 
@@ -62,20 +62,42 @@ function Packages({ releases, fallback, retry, t }: {
   const [tag, setTag] = useState(releases[0].tag)
   const release = releases.find(r => r.tag === tag)!
   const latest = !fallback && release === releases[0] && tag.startsWith('v')
+  const [preference, setPreference] = useState<Source | 'auto'>('auto')
+  const [probe, setProbe] = useState<{ tag: string; source: Source }>()
+  const automatic = probe?.tag === tag ? probe.source : release.preferred
+  const source = !release.mirrored ? 'GitHub' : preference === 'auto' ? automatic : preference
+  const base = downloadBase(tag, source)
+  useEffect(() => {
+    if (!release.mirrored || release.preferred === 'Gitee' || preference !== 'auto') return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3000)
+    fastest(tag, controller.signal).then(source => {
+      if (!controller.signal.aborted) setProbe({ tag, source })
+    }).catch(() => {}).finally(() => { clearTimeout(timer); controller.abort() })
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [release, tag, preference])
   return <>
     <div className="download-options">
       <Choices className="editions">
         <button aria-pressed={edition === 'desktop'} onClick={() => setEdition('desktop')}><Monitor />{t('desktop')}</button>
         <button aria-pressed={edition === 'terminal'} onClick={() => setEdition('terminal')}><Terminal />{t('terminal')}</button>
       </Choices>
-      <select aria-label={t('version')} value={tag} onChange={event => setTag(event.target.value)}>
-        {['Stable', 'Preview'].map(channel => {
-          const group = releases.filter(r => r.tag.startsWith(channel === 'Stable' ? 'v' : 'preview-'))
-          return group.length > 0 && <optgroup label={channel} key={channel}>
-            {group.map(r => <option key={r.tag} value={r.tag}>{r.tag}</option>)}
-          </optgroup>
-        })}
-      </select>
+      <div className="download-selectors">
+        {release.mirrored && <select aria-label={t('source')} value={preference}
+          onChange={event => setPreference(event.target.value as Source | 'auto')}>
+          <option value="auto">{t('autoSource')} · {automatic}</option>
+          <option>GitHub</option>
+          <option>Gitee</option>
+        </select>}
+        <select aria-label={t('version')} value={tag} onChange={event => setTag(event.target.value)}>
+          {['Stable', 'Preview'].map(channel => {
+            const group = releases.filter(r => r.tag.startsWith(channel === 'Stable' ? 'v' : 'preview-'))
+            return group.length > 0 && <optgroup label={channel} key={channel}>
+              {group.map(r => <option key={r.tag} value={r.tag}>{r.tag}</option>)}
+            </optgroup>
+          })}
+        </select>
+      </div>
     </div>
     {fallback && <p role="status">{t('offline')} <button onClick={retry}>{t('retry')}</button></p>}
     <p>{t(edition === 'desktop' ? 'includes' : 'terminalNote')}</p>
@@ -89,26 +111,26 @@ function Packages({ releases, fallback, retry, t }: {
     <div className="platform-pages">
       {platforms.map((name, index) => <div key={name} inert={platform !== name}
         data-side={index < platforms.indexOf(platform) ? 'left' : 'right'}>
-        <PlatformPage platform={name} release={release} edition={edition} latest={latest} t={t} />
+        <PlatformPage platform={name} release={release} base={base} edition={edition} latest={latest} t={t} />
       </div>)}
     </div>
     <footer>
       <a href={`${repository}/releases/tag/${tag}`} target="_blank" rel="noreferrer">{t('notes')} <ArrowUpRight /></a>
-      {release.checksum && <a href={release.checksum}>SHA256 <Download /></a>}
+      {release.checksum && <a href={base + 'SHA256SUMS'}>SHA256 <Download /></a>}
     </footer>
   </>
 }
 
-function PlatformPage({ platform, release, edition, latest, t }: {
-  platform: Platform; release: Release; edition: Edition; latest: boolean; t: Translate
+function PlatformPage({ platform, release, base, edition, latest, t }: {
+  platform: Platform; release: Release; base: string; edition: Edition; latest: boolean; t: Translate
 }) {
   const [choice, choose] = useState('')
   const files = release.packages.filter(file => file.edition === edition && file.platform === platform)
   const selected = files.find(file => file.name === choice) ?? files[0]
   const direct = platform === 'Windows' ? 'PowerShell' : 'curl'
   const download = selected && (platform === 'Windows'
-    ? `Invoke-WebRequest -Uri '${selected.url}' -OutFile '${selected.name}'`
-    : `curl -fLO '${selected.url}'${selected.format === 'AppImage' ? ` && chmod +x '${selected.name}'` : ''}`)
+    ? `Invoke-WebRequest -Uri '${base + selected.name}' -OutFile '${selected.name}'`
+    : `curl -fLO '${base + selected.name}'${selected.format === 'AppImage' ? ` && chmod +x '${selected.name}'` : ''}`)
   return <>
     <div className="packages">
       {files.map((file, index) => {
@@ -118,12 +140,12 @@ function PlatformPage({ platform, release, edition, latest, t }: {
             <i />{label}{index === 0 && files.length > 1 && <small>{t('recommended')}</small>}
           </button>
           {!!file.size && <small>{(file.size / 1048576).toFixed(1)} MB</small>}
-          <a href={file.url} title={file.name} aria-label={`${t('install')} ${label}`} onClick={() => choose(file.name)}><Download />{t('install')}</a>
+          <a href={base + file.name} title={file.name} aria-label={`${t('install')} ${label}`} onClick={() => choose(file.name)}><Download />{t('install')}</a>
         </div>
       })}
       {!selected && <p role="status">{t('unavailable')}</p>}
     </div>
-    {selected && <Commands key={selected.name} t={t} options={[
+    {selected && <Commands key={base + selected.name} t={t} options={[
       ...(latest && selected.format !== 'portable' ? installers(platform, edition) : []), [direct, download],
     ]} />}
   </>
@@ -137,7 +159,7 @@ export function Downloads({ t, children }: { t: Translate; children: ReactNode }
     if (loading.current) return
     loading.current = true
     set(undefined)
-    try { set(await discover(AbortSignal.timeout(8000))) }
+    try { set(await discover(AbortSignal.timeout(4000))) }
     catch { set([offlineRelease]) }
     finally { loading.current = false }
   }, [])

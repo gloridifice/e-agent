@@ -40,6 +40,8 @@
   & h2 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 24px; line-height: 1; font-weight: 500 }
   & em { font: italic 44px/.8 Instrument, serif; text-box: trim-both ex alphabetic; color: var(--peach) }
   & .download-options { justify-content: space-between; flex-wrap: wrap }
+  & .download-selectors { display: flex; flex-wrap: wrap; gap: 8px }
+  & .download-selectors select { max-width: 180px }
   & .editions { display: flex; padding: 4px; background: #19181b; border-radius: 11px }
   & .editions button { color: var(--muted); padding: 0 14px }
   & .choices { position: relative; isolation: isolate }

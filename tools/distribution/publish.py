@@ -219,3 +219,6 @@ def distribution(phase, folder, build):
                 'Uploaded release differs from verified artifacts; draft retained')
     run('gh', 'release', 'edit', build.tag, '--draft=false',
         *(['--prerelease', '--latest=false'] if build.preview_tag else ['--latest']))
+    if 'GITHUB_OUTPUT' in os.environ:
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
+            print(f'published_tag={build.tag}', file=stream)
