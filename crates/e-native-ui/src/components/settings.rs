@@ -61,10 +61,10 @@ impl SettingsPage {
         cx: &App,
     ) -> Div {
         let c = theme::colors(cx);
-        let (rail_bg, panel_bg) = match theme::selected(cx) {
-            theme::Preset::Ferra => (c.background, c.background),
-            theme::Preset::Dark => (c.background, c.panel),
-            theme::Preset::Light => (c.surface, c.panel),
+        let (rail_bg, panel_bg) = if theme::is_light(cx) {
+            (c.surface, c.panel)
+        } else {
+            (c.panel, c.surface)
         };
         let radius = px(theme::radius(cx).xl.into());
         let top = px(16.);
@@ -103,9 +103,10 @@ const ICON_GAP: Pixels = px(16.);
 pub const BRANCH_INSET: Pixels = px(44.);
 
 pub fn card_fill(cx: &App) -> Rgba {
+    let c = theme::colors(cx);
     match theme::selected(cx) {
-        theme::Preset::Ferra => rgb(0x2f2d31).opacity(0.5),
-        theme::Preset::Dark => rgb(theme::colors(cx).text).opacity(0.06),
+        theme::Preset::Ferra => rgb(c.panel).opacity(0.5),
+        theme::Preset::Dark => rgb(c.panel),
         theme::Preset::Light => rgb(0xffffff).opacity(0.4),
     }
 }

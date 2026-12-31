@@ -56,7 +56,7 @@ impl Desktop {
     }
 
     fn project_memory_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        use crate::ui::project_memory::{explanation, label};
+        use crate::ui::project_memory::label;
         use e_runtime::project_memory::Preference;
         let selected = self.project_memory.value;
         let pending = self.project_memory.pending.is_some();
@@ -64,7 +64,10 @@ impl Desktop {
             "settings-project-memory",
             Glyph::BookOpen,
             label(),
-            None,
+            Some(tr(
+                "按工作区存储的轻量化 Agent 记忆系统，统一工作区不同会话共享记忆。",
+                "Lightweight agent memory stored per workspace and shared across its conversations.",
+            )),
             selected.unwrap_or(false),
             cx,
         )
@@ -81,7 +84,6 @@ impl Desktop {
         column()
             .gap(px(4.))
             .child(control(switch.min_h(px(36.)), cx))
-            .child(description(explanation(), cx))
             .when_some(self.project_memory.error.as_ref(), |d, e| {
                 d.child(description(e.clone(), cx).text_color(rgb(theme::colors(cx).error)))
                     .child(

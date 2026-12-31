@@ -566,6 +566,7 @@
   "Leave off for temporary access.": "임시 액세스를 위해 떠나십시오.",
   "Left-align conversations when the sidebar is expanded": "사이드바가 확장되면 대화를 왼쪽 정렬",
   "Legend shows this bucket": "범례에 이 버킷이 표시됩니다.",
+  "Lightweight agent memory stored per workspace and shared across its conversations.": "작업 공간별로 저장되고 같은 작업 공간의 대화에서 공유되는 경량 에이전트 메모리입니다.",
   "List full. Replace or remove a model.": "목록이 가득 찼습니다. 모델을 교체하거나 제거합니다.",
   "Listening…": "듣는 중…",
   "Load more": "더 로드하기",

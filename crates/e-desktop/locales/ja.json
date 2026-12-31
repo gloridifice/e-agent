@@ -566,6 +566,7 @@
   "Leave off for temporary access.": "一時的なアクセスのためにオフのままにしてください。",
   "Left-align conversations when the sidebar is expanded": "サイドバーが展開されているときに会話を左揃えにする",
   "Legend shows this bucket": "凡例はこのバケットを示しています",
+  "Lightweight agent memory stored per workspace and shared across its conversations.": "ワークスペースごとに保存され、同じワークスペース内の会話で共有される軽量なエージェントメモリです。",
   "List full. Replace or remove a model.": "リストがいっぱいです。モデルを交換または削除します。",
   "Listening…": "聞いています…",
   "Load more": "さらにロードする",

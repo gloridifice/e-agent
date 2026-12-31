@@ -566,6 +566,7 @@
   "Leave off for temporary access.": "Für vorübergehenden Zugang weglassen.",
   "Left-align conversations when the sidebar is expanded": "Konversationen linksbündig ausrichten, wenn die Seitenleiste erweitert ist",
   "Legend shows this bucket": "Die Legende zeigt diesen Eimer",
+  "Lightweight agent memory stored per workspace and shared across its conversations.": "Schlanker Agentenspeicher, der pro Arbeitsbereich gespeichert und von dessen Unterhaltungen gemeinsam genutzt wird.",
   "List full. Replace or remove a model.": "Liste voll. Ersetzen oder entfernen Sie ein Modell.",
   "Listening…": "Zuhören…",
   "Load more": "Mehr laden",
