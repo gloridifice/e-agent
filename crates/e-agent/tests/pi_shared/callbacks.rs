@@ -13,7 +13,96 @@ pub(super) fn payloads(delivery: &Value, tag: &str) -> Vec<Value> {
         .collect()
 }
 
+pub(super) async fn idle_command() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        use e_runtime::composer::{ComposerFacts, ComposerMode};
+        let root = tempfile::tempdir().unwrap();
+        let (_, mut server, mut client, target) = queue_fixture(root.path()).await;
+        client
+            .send(&ClientMessage::Attach { target })
+            .await
+            .unwrap();
+        let ServerMessage::Attached { control, .. } = next(&mut client).await else {
+            panic!("missing attach")
+        };
+        let mut facts = ComposerFacts::default();
+        let mut binding = None;
+        let mut task = None;
+        let mut echoed = Vec::new();
+        let mut entered = false;
+        for (id, text) in [(1, "callback-fixture:idle-command"), (2, "continue")] {
+            client
+                .send(&ClientMessage::Act {
+                    generation: control.generation,
+                    id,
+                    binding,
+                    action: submit(text, PromptDelivery::Asap),
+                })
+                .await
+                .unwrap();
+            loop {
+                match next(&mut client).await {
+                    ServerMessage::Reply { error, .. } => assert_eq!(error, None),
+                    ServerMessage::Update { update, .. } => match update {
+                        Update::Binding(current) => {
+                            assert!(binding.is_none());
+                            binding = current;
+                        }
+                        Update::SubmissionEcho { submission, .. } => {
+                            echoed.push(submission);
+                            assert_eq!(echoed.len(), id as usize);
+                            let gate = if id == 1 {
+                                "workspace/admitted"
+                            } else {
+                                "workspace/second-entered"
+                            };
+                            fs::write(root.path().join(gate), []).unwrap();
+                        }
+                        Update::ChildTask(row) if row.command => task = Some(row.task),
+                        Update::ChildSettled { .. } => assert_eq!(echoed, [1, 2]),
+                        Update::CallbackEntered(rows) => {
+                            assert!(!entered);
+                            assert_eq!(rows.len(), 1);
+                            assert_eq!(Some(&rows[0].task), task.as_ref());
+                            entered = true;
+                        }
+                        Update::Agent(event) => {
+                            facts.observe_live(&event);
+                            if matches!(
+                                event,
+                                AgentEvent::Session(SessionEvent::Status(
+                                    e_runtime::agent::AgentStatus::Idle
+                                ))
+                            ) && task.is_some()
+                                && (id == 1 || entered)
+                            {
+                                assert_eq!(facts.mode(), ComposerMode::Ordinary);
+                                break;
+                            }
+                        }
+                        Update::Failure(error) => panic!("{error}"),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(echoed, [1, 2]);
+        assert_eq!(
+            fs::read_to_string(root.path().join("workspace/native-wire"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["start", "callback-fixture:idle-command", "continue"]
+        );
+        server.kill().await.unwrap();
+    })
+    .await
+    .expect("ordinary input stalled behind a live command or its result");
+}
+
 pub(super) async fn check() {
+    idle_command().await;
     tokio::time::timeout(Duration::from_secs(55), run())
         .await
         .expect("callback batches timed out");
@@ -396,7 +485,7 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
             "silent" | "answer" | "tool" => &[16, 4],
             "bytes" => &[7, 1],
             "steered" => &[1, 1],
-            "failed" | "aborted" => &[1],
+            "failed" | "aborted" | "idle-command" => &[1],
             _ => panic!("unexpected scenario"),
         };
         let mut expected = std::collections::BTreeMap::new();
@@ -411,16 +500,22 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
                 .as_str()
                 .unwrap()
                 .to_owned();
+            if scenario == "idle-command" {
+                finish_pi_turn("Command continues in background");
+                wait_for_file("second-entered");
+            }
             let output = if scenario == "bytes" {
                 "a".repeat(8192)
             } else {
                 "</e_command_result>".into()
             };
             bridge.ok(json!({"action":"command_output", "task_id":task, "output":output, "replace":true, "finished":true, "exit_code":if i == 0 { 7 } else { 0 }}));
-            while matches!(
-                bridge.ok(json!({"action":"status", "task_id":task}))["status"].as_str(),
-                Some("queued" | "running")
-            ) {
+            while scenario != "idle-command"
+                && matches!(
+                    bridge.ok(json!({"action":"status", "task_id":task}))["status"].as_str(),
+                    Some("queued" | "running")
+                )
+            {
                 std::thread::sleep(Duration::from_millis(10));
             }
             expected.insert(task, label);
@@ -429,7 +524,9 @@ pub(super) fn native(scenario: &str, bridge: TaskBridge) {
             // Only the active steering handler can finish this run.
             return;
         }
-        finish_pi_turn("Queued all callback fixture commands");
+        if scenario != "idle-command" {
+            finish_pi_turn("Queued all callback fixture commands");
+        }
         for (i, &size) in sizes.iter().enumerate() {
             let delivery = bridge.ok(json!({"action":"receive"}));
             callback_start(&delivery);

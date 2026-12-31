@@ -888,8 +888,11 @@ impl RuntimeState {
         }
     }
 
+    pub fn ordinary_input(&self) -> bool {
+        self.is_new_conversation() || !self.session.composer.mode().working_keys()
+    }
     pub fn is_compacting(&self) -> bool {
-        self.session.active_compaction.is_some()
+        self.session.composer.mode().compacting()
     }
 
     pub fn is_agent_idle(&self) -> bool {
@@ -1075,7 +1078,12 @@ impl RuntimeState {
     pub fn rebind_projection(&mut self, binding: Option<e_runtime::Binding>) {
         self.update_extension_status(e_runtime::shared_session::ObservationStatus::KEY, None);
         if let Some(identity) = &mut self.identity {
-            if identity.scope.bind(binding).is_none() {
+            let previous = identity.scope.bind(binding);
+            if previous == binding {
+                return;
+            }
+            self.session.composer = Default::default();
+            if previous.is_none() {
                 return;
             }
         }
@@ -1087,7 +1095,7 @@ impl RuntimeState {
         self.session.status = AgentStatus::Idle;
         self.session.response_wait = Default::default();
         self.session.interrupt_pending = false;
-        self.session.active_compaction = None;
+        self.session.composer = Default::default();
         self.session.active_commands = 0;
         self.session.activity_epoch = None;
         self.sending_submission = false;
@@ -1166,7 +1174,7 @@ impl RuntimeState {
         self.session.interrupt_pending = false;
         self.session.active_commands = 0;
         self.session.native_control_pending = false;
-        self.session.active_compaction = None;
+        self.session.composer = Default::default();
         self.session.activity_epoch = None;
         // The title belongs to the session being left (welcome sets the
         // new one right after the switch).

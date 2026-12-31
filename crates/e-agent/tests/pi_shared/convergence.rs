@@ -27,7 +27,7 @@ async fn event(client: &mut SessionClient) -> anyhow::Result<ServerMessage> {
 
 async fn lost_second_reply() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
-    let (endpoint, mut service, connection, target) = queue_fixture(tmp.path()).await;
+    let (endpoint, mut service, connection, target) = queue_across_detach(tmp.path()).await;
     let (mut owner, initial) = attach(connection, target, Advertisement::Standard).await?;
     assert!(initial.control.controller);
     let cwd = initial.cwd;

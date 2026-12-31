@@ -33,7 +33,7 @@ pub struct SessionState {
     pub stopping: bool,
     pub recovery: e_runtime::shared_session::RecoveryState,
     pub force_end: Option<crate::port::EndFence>,
-    pub compacting: bool,
+    pub input_mode: e_runtime::composer::ComposerMode,
     pub row_order: Option<Key>,
     pub settled: Option<Settlement>,
     pub hidden_at_ms: Option<i64>,
@@ -151,7 +151,7 @@ impl Chat {
                 stopping: false,
                 recovery: Default::default(),
                 force_end: None,
-                compacting: false,
+                input_mode: Default::default(),
                 row_order: None,
                 settled: None,
                 hidden_at_ms: None,
@@ -351,7 +351,7 @@ impl SessionState {
     pub(super) fn disconnected(&mut self, error: String) {
         let failed_open = !self.connected
             && matches!(self.status, Status::Idle | Status::Unread | Status::Failed);
-        self.compacting = false;
+        self.input_mode = Default::default();
         self.children.clear();
         self.callbacks_paused = false;
         self.waiting.clear();
@@ -798,7 +798,7 @@ impl Chat {
         });
         self.session.status == Status::Working
             && (self.session.responding || progress)
-            && !self.session.compacting
+            && !self.session.input_mode.compacting()
             && self.viewport.at_end()
     }
 
@@ -816,7 +816,14 @@ impl Chat {
     }
 
     pub(crate) fn follow_up(&self) -> bool {
-        self.session.status == Status::Working
+        self.session.input_mode.working_keys()
+    }
+
+    pub(crate) fn offers_main_stop(&self) -> bool {
+        self.follow_up()
+            && self.session.controller
+            && self.session.connected
+            && self.session.status == Status::Working
     }
 
     pub(super) fn needs_queue_preview(&self) -> bool {

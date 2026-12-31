@@ -2133,13 +2133,23 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
                 update: Update::Agent(AgentEvent::Session(SessionEvent::Status(agent))),
             })
             .await?;
+        let mut input = None;
         loop {
-            if let Event::State(1, status) = next(&events).await
-                && status == expected
-            {
-                break;
+            match next(&events).await {
+                Event::InputMode(1, mode) => input = Some(mode),
+                Event::State(1, status) if status == expected => break,
+                _ => {}
             }
         }
+        use e_runtime::composer::ComposerMode;
+        assert_eq!(
+            input,
+            Some(if sequence == 7 {
+                ComposerMode::FollowUp
+            } else {
+                ComposerMode::Ordinary
+            })
+        );
     }
     commands
         .send(Command::CancelChild(1, "second".into()))

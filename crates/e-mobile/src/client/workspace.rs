@@ -281,7 +281,8 @@ impl Open {
                             })
                         });
                     }
-                    Some(Op::Write(intent,files)) if pending.is_none() && uploads.is_empty() => {
+                    Some(Op::Write(mut intent,files)) if pending.is_none() && uploads.is_empty() => {
+                        chat.prepare(&mut intent);
                         if !files.is_empty() {
                             let files=files.into_iter().enumerate().map(|(i,file)|(i as u64+1,file.kind,UploadSource::Bytes(file.bytes))).collect();
                             uploads.spawn(ws.stage_files(&session,*intent,files));

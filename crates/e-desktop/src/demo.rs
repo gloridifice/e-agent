@@ -454,6 +454,11 @@ fn run(
                         _ = timer.tick(), if !demo.pending.is_empty() || !demo.asides.is_empty() => demo.advance(),
                     };
                     for event in batch {
+                        if let Event::State(key, status) = &event {
+                            use e_runtime::composer::ComposerMode;
+                            let mode = if *status == Status::Working { ComposerMode::FollowUp } else { ComposerMode::Ordinary };
+                            if out.send(Event::InputMode(*key, mode)).await.is_err() { return; }
+                        }
                         if out.send(event).await.is_err() {
                             return;
                         }

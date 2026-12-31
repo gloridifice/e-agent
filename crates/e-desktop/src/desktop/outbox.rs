@@ -233,7 +233,7 @@ impl Desktop {
         } else {
             text.len()
         };
-        let delivery = if chat.session.compacting {
+        let delivery = if chat.session.input_mode.compacting() {
             PromptDelivery::AfterTurn
         } else {
             delivery

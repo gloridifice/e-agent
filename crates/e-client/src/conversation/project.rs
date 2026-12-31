@@ -109,6 +109,7 @@ impl Row {
 
 #[derive(Default)]
 pub struct Transcript {
+    pub composer: e_runtime::composer::ComposerFacts,
     pub presentation: Presentation,
     pub has_older: bool,
     pub origin: TranscriptOrigin,
@@ -734,8 +735,11 @@ impl Transcript {
     }
 
     pub fn rebind(&mut self, binding: Option<Binding>) {
+        if self.scope.bind(binding) == binding {
+            return;
+        }
+        self.composer = Default::default();
         self.idle();
-        self.scope.bind(binding);
         self.cancellation = None;
         self.extensions.clear();
         self.compacting = None;

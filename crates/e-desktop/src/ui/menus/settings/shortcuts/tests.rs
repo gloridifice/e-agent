@@ -106,6 +106,7 @@ fn open_desktop(cx: &mut TestAppContext) -> OpenDesktop {
         Event::Attached(k, session),
         Event::Control(k, true),
         Event::Models(vec![route]),
+        Event::InputMode(k, e_runtime::composer::ComposerMode::FollowUp),
         Event::State(k, Status::Working),
     ] {
         tx.try_send(event).unwrap();
@@ -1091,7 +1092,7 @@ fn new_chat_captures_each_send_before_attach_and_drains_in_order(cx: &mut TestAp
     type_text(cx);
     for (id, route, expected) in [
         (17, first, PromptDelivery::Asap),
-        (19, second, PromptDelivery::AfterTurn),
+        (19, second, PromptDelivery::Asap),
     ] {
         assert!(
             matches!(app.rx.try_recv(), Ok(Command::Send(key, text, target, delivery)) if key == k && text == "same" && target == route && delivery == expected)
@@ -3352,6 +3353,39 @@ fn desktop_workspace_trust_defaults_to_cancel_and_retains_newer_edits(cx: &mut T
 }
 
 #[gpui::test]
+fn working_indicator_alone_does_not_select_follow_up_keys(cx: &mut TestAppContext) {
+    use e_runtime::composer::ComposerMode;
+    let app = open_desktop(cx);
+    let k = app.k;
+    for (mode, key, expected) in [
+        (
+            ComposerMode::Ordinary,
+            "secondary-enter",
+            PromptDelivery::Asap,
+        ),
+        (ComposerMode::AfterTurn, "enter", PromptDelivery::AfterTurn),
+    ] {
+        app.tx.try_send(Event::InputMode(k, mode)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(app.handle, |_, w, cx| {
+            let editor = app.view.read(cx).chats[&k].input_editor().unwrap().clone();
+            editor.update(cx, |e, cx| {
+                e.set_value("next", w, cx);
+                e.focus(w, cx);
+            });
+        })
+        .unwrap();
+        press(app.handle, cx, key, false);
+        assert!(
+            matches!(app.rx.try_recv(), Ok(Command::Send(id, text, _, delivery)) if id == k && text == "next" && delivery == expected)
+        );
+        assert!(app.rx.is_empty());
+        app.tx.try_send(Event::Accepted(k, None)).unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     let OpenDesktop {
         _dir,
@@ -3400,6 +3434,11 @@ fn desktop_keyboard_ownership_and_live_editing(cx: &mut TestAppContext) {
     })
     .unwrap();
     tx.try_send(Event::Accepted(k, None)).unwrap();
+    tx.try_send(Event::InputMode(
+        k,
+        e_runtime::composer::ComposerMode::Ordinary,
+    ))
+    .unwrap();
     tx.try_send(Event::State(k, Status::Idle)).unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(editor.read(cx).value().as_str(), "a\nb\nc"));

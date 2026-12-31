@@ -251,14 +251,13 @@ impl Mobile {
 
     fn submit(&mut self, delivery: PromptDelivery, w: &mut Window, cx: &mut Context<Self>) {
         let r = &self.reader;
-        if r.pending.is_some()
-            || !r
-                .chat
-                .as_ref()
-                .is_some_and(|c| c.controller && !answering(c))
-        {
+        let Some(chat) = r.chat.as_ref().filter(|c| c.controller && !answering(c)) else {
+            return;
+        };
+        if r.pending.is_some() {
             return;
         }
+        let delivery = chat.delivery(delivery);
         let text = r.composer.read(cx).text().to_string();
         if !text.trim().is_empty()
             && let Some(route) = r.route.clone()
@@ -318,18 +317,19 @@ impl Mobile {
             } else {
                 c.accent
             };
-            let (label, symbol, delivery) = if working {
-                bar = bar.child(
-                    icon("after-turn", "Send after this turn", Glyph::Circle, cx)
-                        .text_color(rgb(tint))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.submit(PromptDelivery::AfterTurn, w, cx)
-                        })),
-                );
-                ("Steering", Glyph::Zap, PromptDelivery::Asap)
-            } else {
-                ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
-            };
+            let (label, symbol, delivery) =
+                if chat.mode == e_runtime::composer::ComposerMode::FollowUp {
+                    bar = bar.child(
+                        icon("after-turn", "Send after this turn", Glyph::Circle, cx)
+                            .text_color(rgb(tint))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.submit(PromptDelivery::AfterTurn, w, cx)
+                            })),
+                    );
+                    ("Steering", Glyph::Zap, PromptDelivery::Asap)
+                } else {
+                    ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
+                };
             bar = bar.child(
                 icon("send", label, symbol, cx)
                     .rounded_full()

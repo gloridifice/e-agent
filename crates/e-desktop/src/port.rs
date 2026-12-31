@@ -447,7 +447,7 @@ pub enum Event {
         e_runtime::shared_session::RecoveryState,
         Option<EndFence>,
     ),
-    Compacting(Key, bool),
+    InputMode(Key, e_runtime::composer::ComposerMode),
     Transcript(Key, transcript::Batch),
     Callback(Key, Vec<ChildRow>, transcript::Batch, Vec<String>),
     Children(Key, Vec<ChildRow>),

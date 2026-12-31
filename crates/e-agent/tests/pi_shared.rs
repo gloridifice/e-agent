@@ -69,6 +69,7 @@ async fn main() {
         {
             parity::claude(&args[1..])
         }
+        Some("idle-command") => callbacks::idle_command().await,
         Some("callback-batches") => callbacks::check().await,
         Some("checkpoints") => checkpoints::check().await,
         Some("resume") => checkpoints::resume().await,
@@ -1419,10 +1420,21 @@ async fn interrupted_callbacks(resume: Option<Action>) {
     server.kill().await.unwrap();
 }
 
+async fn queue_across_detach(
+    root: &Path,
+) -> (Endpoint, tokio::process::Child, Connection, AttachTarget) {
+    // Keep the same prompt when the local controller leaves. Revoking memory authority
+    // would require a fresh handoff, not the single-worker path under test.
+    let config = root.join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(config.join("config.toml"), "project_memory = false\n").unwrap();
+    queue_fixture(root).await
+}
+
 async fn queue_after_turn() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
-    let (endpoint, mut server, mut a, target) = queue_fixture(temp.path()).await;
+    let (endpoint, mut server, mut a, target) = queue_across_detach(temp.path()).await;
     a.send(&ClientMessage::Attach { target }).await.unwrap();
     let ServerMessage::Attached {
         conversation,

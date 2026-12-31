@@ -750,19 +750,25 @@ impl InputState {
         width: usize,
         model_hint: Option<&str>,
     ) -> InputAction {
-        self.handle_key_with_macros(key, idle, catalogs, width, model_hint, &Default::default())
+        self.handle_key_with_macros(
+            key,
+            (idle, self.key_scope(idle)),
+            catalogs,
+            width,
+            model_hint,
+            &Default::default(),
+        )
     }
 
     pub(crate) fn handle_key_with_macros(
         &mut self,
         key: &KeyEvent,
-        idle: bool,
+        (idle, scope): (bool, Scope),
         catalogs: &CatalogModel,
         width: usize,
         model_hint: Option<&str>,
         macros: &crate::prompt_macros::PromptMacros,
     ) -> InputAction {
-        let scope = self.key_scope(idle);
         let mapped = self.key_mapping.input(scope, key);
         let repeat = key.kind != crossterm::event::KeyEventKind::Press;
         let previous = std::mem::take(&mut self.navigation);

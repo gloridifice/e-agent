@@ -14,6 +14,7 @@ pub struct Chat {
     pub title: String,
     pub controller: bool,
     pub busy: bool,
+    pub mode: e_runtime::composer::ComposerMode,
     pub responding: bool,
     pub older: bool,
     pub queue: Vec<Submission>,
@@ -22,6 +23,19 @@ pub struct Chat {
     pub tasks: Vec<ChildTaskStatus>,
     pub callbacks_paused: bool,
     pub follow_up: bool,
+}
+
+impl Chat {
+    pub fn delivery(
+        &self,
+        requested: e_runtime::prompt_queue::PromptDelivery,
+    ) -> e_runtime::prompt_queue::PromptDelivery {
+        if self.mode == e_runtime::composer::ComposerMode::FollowUp {
+            requested
+        } else {
+            e_runtime::prompt_queue::PromptDelivery::AfterTurn
+        }
+    }
 }
 
 pub(super) struct Projection {
@@ -57,9 +71,19 @@ impl Projection {
         state.transcript.finish_restore();
         state
     }
+    pub fn prepare(&self, intent: &mut e_runtime::session_client::Intent) {
+        if let e_runtime::session_client::Intent::Act(e_runtime::shared_session::Action::Submit {
+            delivery,
+            ..
+        }) = intent
+        {
+            *delivery = self.chat.delivery(*delivery);
+        }
+    }
     pub fn publish(&mut self, older: bool, reset: bool) -> (Box<Chat>, Batch) {
         self.chat.older = older && self.transcript.has_older;
         self.chat.busy = self.transcript.busy();
+        self.chat.mode = self.transcript.composer.mode();
         self.chat.responding = self.chat.review.is_none()
             && self.chat.children.is_empty()
             && !self.transcript.replaying
@@ -131,6 +155,7 @@ impl Projection {
         }
     }
     fn agent(&mut self, sequence: Option<u64>, event: AgentEvent) {
+        self.transcript.composer.observe_live(&event);
         match event {
             AgentEvent::Session(SessionEvent::Attached(session))
                 if session.status == AgentStatus::Running =>

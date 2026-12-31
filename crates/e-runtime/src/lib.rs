@@ -5,6 +5,7 @@
 pub mod action;
 pub mod agent;
 pub mod bot;
+pub mod composer;
 pub mod delegation_guidance;
 mod duration;
 #[cfg(feature = "local")]

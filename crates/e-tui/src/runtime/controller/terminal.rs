@@ -863,7 +863,7 @@ pub(super) fn apply_ordinary_key(
         return Vec::new();
     }
 
-    let (idle, catalogs, input_width) = {
+    let (idle, ordinary, catalogs, input_width) = {
         let app = state.lock().unwrap();
         (
             app.shell.active.is_none()
@@ -872,6 +872,7 @@ pub(super) fn apply_ordinary_key(
                     || (app.session.status == crate::SessionStatus::Idle
                         && !app.has_active_command()
                         && !app.is_compacting())),
+            app.ordinary_input(),
             app.catalogs.clone(),
             crate::input::layout::text_width(
                 crate::ui::input_bar_width(size.width, &app),
@@ -883,7 +884,7 @@ pub(super) fn apply_ordinary_key(
         && ui
             .config
             .key_mapping
-            .resolve(ui.input.key_scope(idle), &key)
+            .resolve(ui.input.key_scope(ordinary), &key)
             == Some(Action::PreviewPasteFile)
     {
         return preview_paste_file(size, now, state, ui);
@@ -895,7 +896,7 @@ pub(super) fn apply_ordinary_key(
                 || app.pending_backend.is_some()
                 || app.awaiting_first_admission)
     };
-    let scope = ui.input.key_scope(idle);
+    let scope = ui.input.key_scope(ordinary);
     let can_submit = match ui.config.key_mapping.resolve(scope, &key) {
         Some(Action::Send | Action::SendAsap | Action::SendAfterTurn) => true,
         Some(Action::Accept) => scope == Scope::MessageSuggest,
@@ -905,7 +906,7 @@ pub(super) fn apply_ordinary_key(
     let model_hint = ui.input.model_hint(ui.config, &catalogs);
     let action = ui.input.handle_key_with_macros(
         &key,
-        idle,
+        (idle, scope),
         &catalogs,
         input_width,
         model_hint,

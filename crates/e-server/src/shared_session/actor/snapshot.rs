@@ -11,6 +11,9 @@ use e_runtime::{
 
 use super::Wire;
 
+#[cfg(test)]
+mod tests;
+
 // Reserve frames for session recovery and observer health.
 const MAX_ROWS: usize = MAX_SNAPSHOT_ROWS - 2;
 const TOOL_BYTES: usize = 4096;

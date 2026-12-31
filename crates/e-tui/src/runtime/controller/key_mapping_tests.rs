@@ -1171,7 +1171,9 @@ fn model_default_effort_command_persists_and_applies_only_on_selection() {
 #[test]
 fn key_mapping_queue_submission_and_cancel_are_remapped_without_fallback() {
     let mut h = Harness::new("[message.working]\nsend_asap='f2'\nsend_after_turn='f3'\n[message]\ncancel_or_interrupt='f4'");
-    h.state.lock().unwrap().session.status = crate::SessionStatus::Running;
+    h.agent_event(AgentEvent::Session(crate::agent::SessionEvent::Status(
+        crate::agent::AgentStatus::Running,
+    )));
     h.interaction.input.restore_text("first".into());
     h.press(KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(h.interaction.input.buf, "first");
@@ -1192,6 +1194,24 @@ fn key_mapping_queue_submission_and_cancel_are_remapped_without_fallback() {
     assert!(h.press(KeyCode::F(4), KeyModifiers::NONE).is_empty());
     assert_eq!(h.interaction.queue.len(), 1);
     h.press(KeyCode::F(4), KeyModifiers::NONE);
+    h.agent_fact(
+        1,
+        crate::agent::TimelineFact::AutoCompactionStarted { id: "auto".into() },
+    );
+    h.interaction.input.restore_text("during compaction".into());
+    h.press(KeyCode::F(2), KeyModifiers::NONE);
+    assert_eq!(
+        h.interaction.queue.entries()[0].delivery,
+        crate::interaction::PromptDelivery::AfterTurn
+    );
+    h.press(KeyCode::F(4), KeyModifiers::NONE);
+    h.agent_fact(
+        2,
+        crate::agent::TimelineFact::AutoCompactionFinished {
+            id: "auto".into(),
+            error: None,
+        },
+    );
     assert!(matches!(
         h.press(KeyCode::F(4), KeyModifiers::NONE).as_slice(),
         [UiAction::Agent(AgentRequest::Interrupt)]

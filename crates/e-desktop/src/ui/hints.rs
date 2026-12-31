@@ -387,7 +387,7 @@ impl Desktop {
             if chat.follow_up() {
                 let asap = label(Scope::MessageWorking, SendAsap);
                 let after = label(Scope::MessageWorking, SendAfterTurn);
-                if chat.session.compacting {
+                if chat.session.input_mode.compacting() {
                     h.key(
                         [asap, after]
                             .into_iter()

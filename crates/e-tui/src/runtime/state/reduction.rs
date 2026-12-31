@@ -1244,24 +1244,6 @@ impl RuntimeState {
                     self.apply_activity_mutation(mutation);
                 }
                 WorkflowProjection::Compaction { key, mutation } => {
-                    if !self.replaying {
-                        match &event.fact {
-                            TimelineFact::CompactionStarted { id, .. }
-                            | TimelineFact::AutoCompactionStarted { id } => {
-                                self.session.active_compaction = Some(id.clone());
-                            }
-                            TimelineFact::CompactionFinished { id, error, .. }
-                            | TimelineFact::AutoCompactionFinished { id, error }
-                                if self.session.active_compaction.as_ref() == Some(id) =>
-                            {
-                                self.session.active_compaction = None;
-                                if error.is_some() {
-                                    self.session.response_wait.end();
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
                     if matches!(
                         event.fact,
                         TimelineFact::CompactionFinished { error: None, .. }

@@ -56,6 +56,7 @@ fn task_name(kind: &str, id: &str) -> String {
 
 fn has_work(chat: &Chat) -> bool {
     chat.busy
+        || chat.mode.working_keys()
         || chat.review.is_some()
         || !chat.children.is_empty()
         || chat.tasks.iter().any(|t| !t.returning())

@@ -76,6 +76,18 @@ pub(super) fn apply_agent(
                     }
                 }
             }
+            let compacting = app.is_compacting();
+            app.session.composer.timeline(&record.fact);
+            if compacting
+                && !app.is_compacting()
+                && matches!(
+                    &record.fact,
+                    TimelineFact::CompactionFinished { error: Some(_), .. }
+                        | TimelineFact::AutoCompactionFinished { error: Some(_), .. }
+                )
+            {
+                app.session.response_wait.end();
+            }
             app.apply_host_event(&record);
             let pending = app.pending_submissions.clone();
             app.session
@@ -289,6 +301,10 @@ pub(super) fn apply_session(
                 if attached.status == crate::agent::AgentStatus::Idle {
                     app.session.interrupt_pending = false;
                 }
+                if switched {
+                    app.session.composer = Default::default();
+                }
+                app.session.composer.status(&attached.status);
                 app.session.response_wait.observe_status(&attached.status);
                 app.session.status = normalized_session_status(&attached.status);
                 app.session.working = app.session.status == crate::SessionStatus::Running;
@@ -336,6 +352,7 @@ pub(super) fn apply_session(
                 app.session.interrupt_pending = false;
                 app.stop_retry_activities();
             }
+            app.session.composer.status(&status);
             app.session.response_wait.observe_status(&status);
             app.session.status = normalized_session_status(&status);
             let running = app.session.status == crate::SessionStatus::Running;

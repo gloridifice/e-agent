@@ -224,7 +224,7 @@ impl Desktop {
             chat.busy()
                 || chat.session.recovery.blocks_update_restart()
                 || chat.session.stopping
-                || chat.session.compacting
+                || chat.session.input_mode.compacting()
                 || matches!(chat.session.takeover, Takeover::Pending)
                 || chat.composer.queue_edit.is_some()
                 || !chat.composer.attachments.imports.is_empty()
@@ -2572,7 +2572,7 @@ impl Desktop {
                     | ContextUsage(k, _)
                     | Responding(k, _)
                     | ModelProgress(k, _)
-                    | Compacting(k, _)
+                    | InputMode(k, _)
                     | State(k, _)
                     | Recovery(k, ..)
                     | Transcript(k, ..)
@@ -2664,7 +2664,7 @@ impl Desktop {
                     ContextUsage(_, usage) => c.session.context = usage,
                     Responding(_, responding) => c.session.responding = responding,
                     ModelProgress(_, progress) => c.session.model_progress = progress,
-                    Compacting(_, active) => c.session.compacting = active,
+                    InputMode(_, mode) => c.session.input_mode = mode,
                     Route(_, route) => {
                         if c.composer.selection.as_ref() == Some(&route) {
                             c.composer.selection = None;

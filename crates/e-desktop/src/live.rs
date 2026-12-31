@@ -1216,7 +1216,7 @@ struct Client {
     tasks: Vec<ChildTaskStatus>,
     tasks_changed: bool,
     status: Option<Status>,
-    compacting: bool,
+    published_mode: Option<e_runtime::composer::ComposerMode>,
     agent: AgentStatus,
     barrier: bool,
     recovery: Option<RecoveryState>,
@@ -1257,6 +1257,7 @@ impl Client {
         } = attachment;
         let Some(session_client::HistoryPage { before, entries }) = page else {
             let mut client = previous.context(tr("未请求续传", "Resume not requested"))?;
+            client.published_mode = None;
             client.control = control;
             client
                 .out
@@ -1325,7 +1326,7 @@ impl Client {
             tasks: Vec::new(),
             tasks_changed: previous.is_some(),
             status: None,
-            compacting: false,
+            published_mode: None,
             agent: AgentStatus::Idle,
             barrier: false,
             recovery: None,
@@ -1616,11 +1617,10 @@ impl Client {
         } else {
             self.transcript.result
         };
-        if self.compacting != self.transcript.compacting() {
-            self.compacting = self.transcript.compacting();
-            self.out
-                .send(Event::Compacting(self.key, self.compacting))
-                .await?;
+        let mode = self.transcript.composer.mode();
+        if self.published_mode != Some(mode) {
+            self.published_mode = Some(mode);
+            self.out.send(Event::InputMode(self.key, mode)).await?;
         }
         if self.status.replace(status) != Some(status) {
             // Deliver the last coalesced edits and reply before the UI closes its live card.
@@ -1787,7 +1787,7 @@ impl Client {
         let edit = matches!(command, Command::Edit(..));
         let mut text = None;
         let delivery = |requested| {
-            if self.transcript.compacting() {
+            if self.transcript.composer.mode().compacting() {
                 PromptDelivery::AfterTurn
             } else {
                 requested
@@ -2386,6 +2386,7 @@ impl Client {
     }
 
     async fn agent_event(&mut self, event: AgentEvent) -> Result<()> {
+        self.transcript.composer.observe_live(&event);
         match event {
             AgentEvent::Session(SessionEvent::Attached(session)) => {
                 if session.status == AgentStatus::Running {

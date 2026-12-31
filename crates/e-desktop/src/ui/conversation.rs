@@ -1654,7 +1654,7 @@ fn composer(
         .collect();
     let files = deck.draft(k, &c.composer.attachments, &hover, w, cx);
     let editor = c.composer.editor.as_ref().unwrap();
-    let busy = c.session.status == Status::Working && c.session.controller;
+    let busy = c.offers_main_stop();
     let voice_blocks_send = voice.is_some() && !busy;
     let send_blocker = c.send_blocker();
     let sendable = !voice_blocks_send && send_blocker.is_none();
@@ -1849,6 +1849,13 @@ fn composer(
                 .when(t > 0., |el| el.child(icon(Glyph::Square, t)))
                 .when(sendable || busy, |button| {
                     button.cursor_pointer().on_click(click(cx, move |s, w, cx| {
+                        if !s
+                            .chats
+                            .get(&k)
+                            .is_some_and(|c| c.offers_main_stop() == busy)
+                        {
+                            return;
+                        }
                         if busy {
                             s.dispatch(Command::StopMain(k));
                         } else {

@@ -109,6 +109,7 @@ async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run(
         client.install_submissions(entries);
         let state = client.state.lock().unwrap();
         assert!(state.is_agent_idle());
+        assert!(state.ordinary_input());
         assert_eq!(animation_active(&state, Instant::now()), active);
     };
     check(&mut client, vec![entry.clone()], false);
@@ -136,6 +137,7 @@ async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run(
     client.project(AgentEvent::Session(e_runtime::agent::SessionEvent::Status(
         e_runtime::agent::AgentStatus::Running,
     )));
+    assert!(!client.state.lock().unwrap().ordinary_input());
     client
         .inbound(
             ServerMessage::Update {
@@ -146,7 +148,67 @@ async fn shared_send_animates_until_admission_or_failure_without_claiming_a_run(
         )
         .unwrap();
     let state = client.state.lock().unwrap();
+    assert!(state.ordinary_input());
     assert!(state.is_agent_idle() && !animation_active(&state, Instant::now()));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn live_compaction_survives_transcript_replay_until_matching_catch_up() {
+    use e_runtime::agent::{TimelineFact, TimelineRecord};
+    let mut client = Client::detached(
+        ConversationId::random().unwrap(),
+        PathBuf::from("."),
+        BackendId::Pi,
+        PathBuf::from("."),
+        None,
+        Config::default(),
+        Vec::new(),
+    );
+    let record = |fact| TimelineRecord {
+        sequence: None,
+        time_ms: None,
+        surface: None,
+        source_sequences: vec![],
+        fact,
+    };
+    let finish = |id: &str| {
+        record(TimelineFact::AutoCompactionFinished {
+            id: id.into(),
+            error: None,
+        })
+    };
+    client
+        .apply_preamble(
+            HistoryPage {
+                before: None,
+                entries: Vec::new(),
+            },
+            vec![AgentEvent::Timeline(TimelineEvent::Append(record(
+                TimelineFact::AutoCompactionStarted { id: "live".into() },
+            )))],
+        )
+        .await
+        .unwrap();
+    {
+        let mut state = client.state.lock().unwrap();
+        state.apply_snapshot(&[finish("live")], false);
+        assert!(state.is_compacting() && !state.ordinary_input());
+    }
+    for (sequence, id) in [(1, "stale"), (2, "live")] {
+        client
+            .inbound(
+                ServerMessage::Update {
+                    sequence,
+                    update: Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(finish(id)))),
+                },
+                None,
+            )
+            .unwrap();
+        let state = client.state.lock().unwrap();
+        assert_eq!(state.is_compacting(), sequence == 1);
+        assert_eq!(state.ordinary_input(), sequence == 2);
+    }
 }
 
 #[cfg(test)]
@@ -1194,7 +1256,7 @@ impl Client {
         let route = route_terminal_event(event, focus, &self.config.key_mapping);
         let (mapped, compacting) = if let TerminalRoute::Ordinary(ref key) = route {
             let state = self.state.lock().unwrap();
-            let idle = state.is_fully_idle();
+            let idle = state.ordinary_input();
             (
                 state
                     .mcp

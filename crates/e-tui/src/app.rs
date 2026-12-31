@@ -225,7 +225,7 @@ pub struct SessionModel {
     pub interrupt_pending: bool,
     pub active_commands: usize,
     pub native_control_pending: bool,
-    pub active_compaction: Option<String>,
+    pub composer: e_runtime::composer::ComposerFacts,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub temporary_model: Option<TemporaryModel>,
@@ -261,7 +261,7 @@ impl Default for SessionModel {
             interrupt_pending: false,
             active_commands: 0,
             native_control_pending: false,
-            active_compaction: None,
+            composer: Default::default(),
             provider: None,
             model: None,
             temporary_model: None,
@@ -612,7 +612,7 @@ impl TuiApp {
             && self.session.new_conversation.is_none()
             && (self.session.working
                 || self.session.status == SessionStatus::Running
-                || self.session.active_compaction.is_some());
+                || self.session.composer.mode().compacting());
         let visible = !self.side_session_opening
             && self.interaction.input_page.is_none()
             && self.interaction.approval.is_none()
@@ -629,7 +629,7 @@ impl TuiApp {
         let mut prerequisites = Vec::new();
         let facts = [
             (P::CompletedAnswer, self.latest_completed_assistant_markdown().is_some()),
-            (P::AsapAdmission, self.session.active_compaction.is_none() && self.session.temporary_model.is_none()),
+            (P::AsapAdmission, self.session.composer.mode() == e_runtime::composer::ComposerMode::FollowUp && self.session.temporary_model.is_none()),
             (P::PendingQueue, !self.interaction.queue.is_empty()),
             (P::ShellAvailable, self.shell.active.is_none()),
             (P::AttachedSession, self.session.session_id.is_some()),
@@ -640,7 +640,7 @@ impl TuiApp {
             (P::ModelLetters, ('a'..='z').any(|letter| self.config.key_mapping.model_letter_available(letter))),
             (P::ModelMark, ('a'..='z').any(|letter| self.config.key_mapping.model_letter_available(letter) && self.catalogs.marked_model(&self.config, letter).is_some())),
             (P::QuickLinks, !self.link_copy.links.is_empty()),
-            (P::Compaction, self.session.active_compaction.is_some()),
+            (P::Compaction, self.session.composer.mode().compacting()),
             (P::UserMessages, self.transcript.nodes().iter().any(|node| matches!(&node.item, DisplayItem::Card(card) if matches!(card.role, CardRole::User | CardRole::Attachment | CardRole::Skill)))),
             (P::NativeMcp, self.mcp_available),
             (P::ErrorRecovery, error_recovery_available && self.config.error_auto_retry),
@@ -686,7 +686,7 @@ impl TuiApp {
         if self.replaying
             || self.session.interrupt_pending
             || self.session.new_conversation.is_some()
-            || self.session.active_compaction.is_some()
+            || self.session.composer.mode().compacting()
             || self.reading.is_some()
             || self.history_page.is_some()
         {
