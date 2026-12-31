@@ -45,6 +45,7 @@ pub enum TipSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TipPrerequisite {
     CompletedAnswer,
+    FollowUpInput,
     AsapAdmission,
     PendingQueue,
     ShellAvailable,

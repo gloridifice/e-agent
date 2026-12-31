@@ -629,6 +629,7 @@ impl TuiApp {
         let mut prerequisites = Vec::new();
         let facts = [
             (P::CompletedAnswer, self.latest_completed_assistant_markdown().is_some()),
+            (P::FollowUpInput, self.session.composer.mode().working_keys()),
             (P::AsapAdmission, self.session.composer.mode() == e_runtime::composer::ComposerMode::FollowUp && self.session.temporary_model.is_none()),
             (P::PendingQueue, !self.interaction.queue.is_empty()),
             (P::ShellAvailable, self.shell.active.is_none()),

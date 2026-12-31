@@ -39,7 +39,7 @@ pub(super) fn definitions() -> Vec<TipDefinition> {
             "`Ctrl+Enter` 将消息排队，任务结束后发送。",
             "`Ctrl+Enter` to queue a message for after the current task.",
             &[("Ctrl+Enter", S::MessageWorking, A::SendAfterTurn)],
-            vec![],
+            vec![prerequisite(P::FollowUpInput)],
         ),
         TipDefinition::bilingual(
             "shared.newline",
