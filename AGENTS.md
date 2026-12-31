@@ -37,6 +37,8 @@ Exact fields, defaults, registries, and capacities come from source, tests, sche
 
 ## Working policy
 
+- Preserve [observer-first execution](doco/architecture.md#observer-first-execution). The native agent owns execution. Never stop work solely because observation failed or the agent went quiet. Never infer permission or completion from missing evidence, or resend input whose delivery is uncertain. Follow the [recovery contract](doco/specs/runtime-and-adapters.md#observation-and-link-recovery).
+
 - Prioritize long-term maintainability over minimizing the diff. Choose the appropriate scope of change based on the design, not the number of lines modified.
 - Preserve clear module boundaries, low coupling, and high cohesion. Consider performance implications when designing or modifying code.
 - When modifying existing systems, identify worthwhile refactoring opportunities and propose them to the user. Explain the benefits and trade-offs before undertaking broader refactoring outside the requested scope.

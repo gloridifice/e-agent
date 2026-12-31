@@ -5,6 +5,16 @@
 
 Windows and PowerShell are the primary development environment. Run commands from the repository root unless a command changes directory explicitly.
 
+## Changing native agent integrations
+
+Apply [observer-first execution](../architecture.md#observer-first-execution). When reviewing an error path, ask: **Could the agent still be working? Could it already have received this input?**
+
+- If a CLI adds an unfamiliar event, show a generic description or a compatibility warning and keep reading. If the event might affect a decision, wait for matching evidence rather than assuming approval or completion.
+- If saving history fails after a send, retry the local write. Do not resend the prompt to rebuild history: the agent may already have acted on it.
+- If a turn runs long or goes quiet, report elapsed time and keep Stop available. Silence alone does not justify killing the process or starting a replacement.
+
+For confirmed link loss, follow the [recovery contract](../specs/runtime-and-adapters.md#observation-and-link-recovery). Use the [adapter admission checklist](../specs/agent-admission.md) to verify that the original process survives observation faults and the next safe input reaches it exactly once.
+
 ## Prerequisites
 
 Install Git and Rust/Cargo. To run DSH, follow the [DSH ACP installation guide](dsh-integration.md).

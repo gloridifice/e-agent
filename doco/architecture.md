@@ -2,6 +2,12 @@
 
 This document records implemented ownership and data flow. Exact behavior belongs to the linked contracts, source, tests, generated artifacts, and command help.
 
+## Observer-first execution
+
+The native agent owns execution. `e` observes its progress and sends authorized input. The agent can keep working even when `e` cannot decode an event, display a result or save history. Keep execution, observation health, input delivery and process cleanup separate: evidence about one does not establish the others.
+
+`e` still enforces permissions and safety boundaries and keeps Stop available. The [observation and link recovery contract](specs/runtime-and-adapters.md#observation-and-link-recovery) defines when `e` may intervene in ongoing work.
+
 ## System
 
 ```text
