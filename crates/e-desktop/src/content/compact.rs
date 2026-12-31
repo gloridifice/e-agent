@@ -2,6 +2,10 @@ use super::*;
 mod summary;
 use summary::Summary;
 
+pub(super) fn hidden(item: &Item) -> bool {
+    matches!(item, Item::Thinking(t) if !t.timing.active() || t.text.trim().is_empty())
+}
+
 pub(super) fn detail_size(cx: &App) -> Rems {
     mono(cx, 12.)
 }
@@ -46,32 +50,33 @@ pub(super) fn header(
             .preview
             .selected
             .and_then(|t| index.resolve(t))
-            .is_some_and(|at| range.contains(&at));
+            .is_some_and(|at| range.contains(&at) && !hidden(&chat.transcript.items[at]));
     let summary = Summary::new(kind, &chat.transcript.items[range], frame.clock.now());
     let colors = crate::theme::colors(cx);
-    let (over, change) =
-        window.with_element_namespace(("step-hover", key), |w| hover_state(&token.into(), w));
+    let target = reveal::ActivityKey::step(token);
+    let hover = frame.reveal.ink(target);
+    let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(hover));
     let angle =
         window.with_element_namespace(("step-angle", key), |w| fade(token, open, 150., w, cx));
     let busy = summary.active > 0;
     let sweep = Sweep::new(busy, &frame.clock, cx);
-    let emphasis = if over {
-        colors.message
-    } else if busy || selected || open {
+    let emphasis = if busy || selected || open {
         colors.text_secondary
     } else {
         colors.activity_detail
     };
-    let hint_color = if over || busy || selected {
+    let hint_color = if busy || selected {
         colors.message_secondary
     } else {
         colors.activity
     };
-    let fill = (over || (selected && !open))
-        .then(|| rgb(colors.activity).opacity(if over { 0.28 } else { 0.2 }));
     let working = busy.then(|| {
-        let base = rgb(colors.panel);
-        (&frame.clock, fill.map_or(base, |tint| base.blend(tint)))
+        (
+            &frame.clock,
+            frame
+                .reveal
+                .activity_background(target, selected && !open, cx),
+        )
     });
     let marker = kind.compact_marker(working, cx);
     let mut caption = summary.label.clone();
@@ -81,9 +86,6 @@ pub(super) fn header(
             summary.active,
             tr("条运行中", "running")
         ));
-    }
-    if summary.failed > 0 {
-        caption.push_str(&format!(" · {} {}", summary.failed, tr("次失败", "failed")));
     }
     if !summary.hint.is_empty() {
         caption.push_str(" · ");
@@ -96,9 +98,7 @@ pub(super) fn header(
         .px(px(ACTIVITY_PADDING))
         .text_size(type_size(13.))
         .line_height(mono(cx, ACTIVITY_HEIGHT))
-        .text_color(rgb(emphasis))
-        .rounded(px(crate::theme::radius(cx).sm.into()))
-        .when_some(fill, |el, tint| el.bg(tint))
+        .text_color(ink(emphasis, colors.message))
         .child(marker)
         .child(
             h_flex()
@@ -112,21 +112,12 @@ pub(super) fn header(
                         .truncate()
                         .child(sweep.text(summary.label)),
                 )
-                .when(summary.failed > 0, |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_size(type_size(12.))
-                            .text_color(rgb(colors.error))
-                            .child(format!("{} {}", summary.failed, tr("次失败", "failed"))),
-                    )
-                })
                 .when(!summary.hint.is_empty() && !(open && busy), |el| {
                     el.child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(hint_color))
+                            .text_color(ink(hint_color, colors.message_secondary))
                             .when(kind != StepKind::Thought, |hint| {
                                 hint.font(mono_font(cx)).text_size(detail_size(cx))
                             })
@@ -134,13 +125,10 @@ pub(super) fn header(
                     )
                 })
                 .child(
-                    div()
-                        .flex_none()
-                        .opacity(if over || open { 0.8 } else { 0. })
-                        .child(
-                            glyph(Glyph::ChevronRight, 13.)
-                                .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
-                        ),
+                    div().flex_none().opacity(0.8 * hover.max(angle)).child(
+                        glyph(Glyph::ChevronRight, 13.)
+                            .rotate(Radians(std::f32::consts::FRAC_PI_2 * angle)),
+                    ),
                 ),
         )
         .when(summary.active > 1 && !open, |el| {
@@ -155,20 +143,24 @@ pub(super) fn header(
                 elapsed(d, cx)
                     .font(mono_font(cx))
                     .text_size(time_size(cx))
-                    .when(busy || over || selected, |el| {
-                        el.text_color(rgb(colors.message_secondary))
+                    .text_color(if busy || selected {
+                        rgb(colors.message_secondary)
+                    } else {
+                        ink(colors.activity_detail, colors.message_secondary)
                     }),
             )
         });
     if busy && !frame.clock.moving() {
         line = frame.clock.wake_after(line, Duration::from_millis(100));
     }
-    fold_target(line, key, token, open, cx)
+    frame
+        .reveal
+        .activity
+        .item(target, fold_target(line, key, token, open, cx))
         .aria_label(caption.clone())
         .when(!open, |el| {
             el.tooltip(e_native_ui::components::tooltip(caption))
         })
-        .on_hover(change)
 }
 
 // Each virtual row paints its own section of the connector.

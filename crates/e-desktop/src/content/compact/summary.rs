@@ -1,20 +1,19 @@
 use super::{Item, StepKind, tool_label_parts, tr};
 use crate::port::ActivityTiming;
-use e_runtime::shared_session::ToolStatus;
 use std::time::{Duration, Instant};
 
 impl StepKind {
-    fn caption(self, items: &[Item], hint: &str) -> String {
-        let n = items.len();
+    fn caption(self, items: &[Item], n: usize, hint: &str) -> String {
         let plural = |one, many| if n == 1 { one } else { many };
         let template = match self {
-            Self::Thought => tr("思考过程", "Reasoning"),
+            Self::Thought => tr("思考中", "Thinking"),
             Self::Read if n == 1 => return format!("{} {hint}", tr("读取", "Read")),
             Self::Edit if n == 1 => return format!("{} {hint}", tr("编辑", "Edited")),
             Self::Read => {
                 let mut files = std::collections::HashSet::new();
                 if items
                     .iter()
+                    .filter(|item| !super::hidden(item))
                     .all(|it| matches!(it, Item::Tool {label,..} if files.insert(label)))
                 {
                     tr("读取 {n} 个文件", "Read {n} files")
@@ -75,7 +74,6 @@ pub(super) struct Summary {
     pub(super) label: String,
     pub(super) hint: String,
     pub(super) active: usize,
-    pub(super) failed: usize,
     pub(super) duration: Option<Duration>,
 }
 
@@ -83,14 +81,12 @@ impl Summary {
     pub(super) fn new(kind: StepKind, items: &[Item], now: Instant) -> Self {
         let mut duration = Some(Duration::ZERO);
         let mut active = 0;
-        let mut failed = 0;
+        let mut count = 0;
         let mut hints = Vec::new();
-        for item in items {
+        for item in items.iter().filter(|item| !super::hidden(item)) {
+            count += 1;
             let timing = match item {
-                Item::Tool { timing, detail, .. } => {
-                    failed += usize::from(detail.facts.status == ToolStatus::Failed);
-                    *timing
-                }
+                Item::Tool { timing, .. } => *timing,
                 Item::Thinking(thought) => thought.timing,
                 _ => ActivityTiming::Unknown,
             };
@@ -111,19 +107,14 @@ impl Summary {
             }
         }
         let mut hint = hints.join(" · ");
-        let label = if kind == StepKind::Thought && active > 0 {
-            tr("思考中", "Thinking").into()
-        } else {
-            kind.caption(items, &hint)
-        };
-        if items.len() == 1 && matches!(kind, StepKind::Read | StepKind::Edit) {
+        let label = kind.caption(items, count, &hint);
+        if count == 1 && matches!(kind, StepKind::Read | StepKind::Edit) {
             hint.clear();
         }
         Self {
             label,
             hint,
             active,
-            failed,
             duration,
         }
     }
@@ -132,7 +123,10 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use e_runtime::{shared_session::ToolFacts, tool_observation::Operation};
+    use e_runtime::{
+        shared_session::{ToolFacts, ToolStatus},
+        tool_observation::Operation,
+    };
     fn call(label: &str, timing: ActivityTiming, status: ToolStatus) -> Item {
         Item::Tool {
             label: label.into(),
@@ -148,7 +142,7 @@ mod tests {
         }
     }
     #[test]
-    fn concurrent_calls_contribute_independent_clocks_and_keep_failures() {
+    fn concurrent_calls_include_failed_call_time() {
         let now = Instant::now();
         let calls = [
             call(
@@ -168,7 +162,7 @@ mod tests {
             ),
         ];
         let step = Summary::new(StepKind::Command, &calls, now);
-        assert_eq!((step.active, step.failed), (2, 1));
+        assert_eq!(step.active, 2);
         assert_eq!(step.hint, "first · second");
         assert_eq!(step.duration, Some(Duration::from_millis(8125)));
         let item = call("bash old", ActivityTiming::Unknown, ToolStatus::Completed);
@@ -178,26 +172,18 @@ mod tests {
     }
 
     #[test]
-    fn thought_durations_sum_only_observed_intervals() {
+    fn merged_reads_ignore_hidden_reasoning_in_caption_hint_and_duration() {
         let now = Instant::now();
-        let thought = |timing| {
-            Item::Thinking(crate::port::Thought {
-                text: "plan".into(),
-                timing,
-            })
-        };
-        let finished = thought(ActivityTiming::Finished(Duration::from_millis(750)));
-        let live = thought(ActivityTiming::Running(now - Duration::from_secs(2)));
-        let group = Summary::new(StepKind::Thought, &[finished.clone(), live], now);
-        assert_eq!(group.active, 1);
-        assert_eq!(group.duration, Some(Duration::from_millis(2750)));
-        let restored = Summary::new(
-            StepKind::Thought,
-            &[finished, thought(ActivityTiming::Unknown)],
-            now,
-        );
-        assert_eq!(restored.active, 0);
-        assert_eq!(restored.duration, None);
+        let timing = ActivityTiming::Finished(Duration::from_secs(1));
+        let items = [
+            call("Read a", timing, ToolStatus::Completed),
+            Item::Thinking("plan".into()),
+            call("Read b", timing, ToolStatus::Completed),
+        ];
+        let group = Summary::new(StepKind::Read, &items, now);
+        assert_eq!(group.label, tr("读取 2 个文件", "Read 2 files"));
+        assert_eq!(group.hint, "a · b");
+        assert_eq!(group.duration, Some(Duration::from_secs(2)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::{Item, StepKind, foldable_file};
+use super::{Item, StepKind, compact, foldable_file};
 use std::{collections::HashSet, ops::Range};
 
 use e_native_ui::content::activity::{Block, Group, folded_middle, group_len};
@@ -198,11 +198,21 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>, compact: bool) -> Vec<Row
         };
         if kind == MessageKind::Activity(Activity::Work) {
             if compact {
-                let step = StepKind::of(item).unwrap();
-                while i < items.len() && StepKind::of(&items[i]) == Some(step) {
-                    i += 1;
+                if compact::hidden(item) {
+                    continue;
                 }
-                let open = (start..i).any(|at| expanded.contains(&at));
+                let step = StepKind::of(item).unwrap();
+                let mut open = expanded.contains(&start);
+                for (at, next) in items.iter().enumerate().skip(i) {
+                    if compact::hidden(next) {
+                        continue;
+                    }
+                    if StepKind::of(next) != Some(step) {
+                        break;
+                    }
+                    open |= expanded.contains(&at);
+                    i = at + 1;
+                }
                 rows.push(Row {
                     items: start..if open { start } else { i },
                     fold: Some(Fold::Step {
@@ -214,6 +224,9 @@ pub fn rows(items: &[Item], expanded: &HashSet<usize>, compact: bool) -> Vec<Row
                 });
                 if open {
                     for at in start..i {
+                        if compact::hidden(&items[at]) {
+                            continue;
+                        }
                         let gallery_from =
                             (at + 1 == i && step == StepKind::Image).then_some(start);
                         rows.push(Row {
@@ -284,13 +297,17 @@ mod tests {
         let plan = rows(&items, &HashSet::new(), true);
         assert_eq!(
             plan.iter().map(|r| r.items.clone()).collect::<Vec<_>>(),
-            [0..2, 2..3, 3..4, 4..5, 5..6]
+            [0..2, 2..3, 3..4, 5..6]
         );
         let open = HashSet::from([0, 3, 5]);
         items.push(call("bash rg def"));
         items.push(Item::Answer("done".into()));
         let plan = rows(&items, &open, true);
-        assert!(plan.iter().flat_map(|r| r.items.clone()).eq(0..8));
+        assert!(
+            plan.iter()
+                .flat_map(|r| r.items.clone())
+                .eq([0, 1, 2, 3, 5, 6, 7])
+        );
         assert_eq!(plan.iter().filter(|r| r.detail()).count(), 5);
         assert_eq!(plan.iter().filter(|r| r.items.is_empty()).count(), 3);
         assert_eq!(plan[3].items, 2..3);
@@ -353,20 +370,37 @@ mod tests {
     }
 
     #[test]
-    fn compact_separates_temporary_progress_and_thoughts() {
-        let items = [
-            Item::Thinking("thinking".into()),
-            Item::Thinking("more".into()),
-            Item::Progress("sending".into()),
-            Item::Thinking("later".into()),
-            Item::Thinking("  ".into()),
+    fn compact_merges_across_settled_thoughts_but_not_progress() {
+        let mut items = vec![
+            call("bash a"),
+            Item::Thinking(crate::port::Thought {
+                text: "thinking".into(),
+                timing: ActivityTiming::Running(std::time::Instant::now()),
+            }),
         ];
-        let plan = rows(&items, &HashSet::new(), true);
+        let ranges = |items: &[Item], expanded| {
+            rows(items, &expanded, true)
+                .into_iter()
+                .map(|r| r.items)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranges(&items, HashSet::new()), [0..1, 1..2]);
+        if let Item::Thinking(t) = &mut items[1] {
+            t.timing = ActivityTiming::Finished(std::time::Duration::ZERO);
+        }
+        assert_eq!(ranges(&items, HashSet::new()), [0..1]);
+        items.extend([
+            Item::Thinking("restored".into()),
+            call("bash b"),
+            Item::Progress("sending".into()),
+            call("bash c"),
+        ]);
+        assert_eq!(ranges(&items, HashSet::new()), [0..4, 4..5, 5..6]);
+        assert_eq!(ranges(&items, HashSet::from([1])), [0..4, 4..5, 5..6]);
         assert_eq!(
-            plan.iter().map(|r| r.items.clone()).collect::<Vec<_>>(),
-            [0..2, 2..3, 3..4]
+            ranges(&items, HashSet::from([0])),
+            [0..0, 0..1, 3..4, 4..5, 5..6]
         );
-        assert!(plan[1].fold.is_none());
     }
 
     #[test]

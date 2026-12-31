@@ -376,18 +376,12 @@ fn transcript_frame(
     let animate = !std::mem::take(&mut c.viewport.manual_scroll)
         && !c.motion.history_pending
         && !cx.reduce_motion();
-    let reveal = content::Reveal::new(
-        k,
-        c.preview.selected,
-        std::mem::take(&mut c.motion.history_pending),
-        std::mem::replace(
-            &mut c.motion.previous_token,
-            c.transcript.index.next_token(),
-        ),
-        &c.transcript.index,
-        w,
-        cx,
+    let history = std::mem::take(&mut c.motion.history_pending);
+    let previous = std::mem::replace(
+        &mut c.motion.previous_token,
+        c.transcript.index.next_token(),
     );
+    let reveal = content::Reveal::new(k, c, history, previous, w, cx);
     let flight = content::SendFlight::frame(&mut c.motion.flight, w);
     let read_time = bot
         .then(|| {

@@ -82,8 +82,30 @@ impl Replies {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ActivityKey {
+    token: usize,
+    header: bool,
+}
+
+impl ActivityKey {
+    pub(super) fn item(token: usize) -> Self {
+        Self {
+            token,
+            header: false,
+        }
+    }
+
+    pub(super) fn step(token: usize) -> Self {
+        Self {
+            token,
+            header: true,
+        }
+    }
+}
+
 struct InkFade {
-    index: usize,
+    index: ActivityKey,
     progress: crate::motion::Transition<f32>,
     amount: f32,
 }
@@ -91,7 +113,7 @@ struct InkFade {
 pub(crate) struct Reveal {
     pub(super) replies: Entity<Replies>,
     pub key: u64,
-    pub(super) activity: SlidingHighlights<usize>,
+    pub(super) activity: SlidingHighlights<ActivityKey>,
     ink: Rc<std::cell::RefCell<Vec<InkFade>>>,
     live: bool,
     previous_token: usize,
@@ -108,7 +130,7 @@ impl Reveal {
         )
     }
 
-    pub(super) fn activity_background(&self, index: usize, selected: bool, cx: &App) -> Rgba {
+    pub(super) fn activity_background(&self, index: ActivityKey, selected: bool, cx: &App) -> Rgba {
         let (hover, selection, _) = Self::activity_style(cx);
         let base = rgb(crate::theme::colors(cx).panel);
         if selected {
@@ -127,13 +149,28 @@ impl Reveal {
 
     pub fn new(
         key: u64,
-        selected: Option<usize>,
+        chat: &crate::desktop::Chat,
         history: bool,
         previous_token: usize,
-        owners: &Index,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
+        let owners = &chat.transcript.index;
+        let selected = chat.preview.selected.map(|token| {
+            if let Some(at) = owners.resolve(token) {
+                let rows = &chat.transcript.rows;
+                let end = rows.partition_point(|row| row.items.start <= at);
+                if let Some(row) = rows[..end].last()
+                    && matches!(row.fold, Some(Fold::Step { .. }))
+                    && row.items.contains(&at)
+                    && chat.panels.active == crate::desktop::PanelTab::Preview
+                    && !compact::hidden(&chat.transcript.items[at])
+                {
+                    return ActivityKey::step(owners.token(row.items.start));
+                }
+            }
+            ActivityKey::item(token)
+        });
         let activity =
             SlidingHighlights::new(("activity-highlights", key), selected, window).outset_y(px(2.));
         let hovered = activity.hovered();
@@ -192,12 +229,12 @@ impl Reveal {
         })
     }
 
-    pub(super) fn ink(&self, index: usize) -> f32 {
+    pub(super) fn ink(&self, index: ActivityKey) -> f32 {
         self.ink
             .borrow()
             .iter()
             .find(|f| f.index == index)
-            .map_or(0., |f| 0.5 * f.amount)
+            .map_or(0., |f| f.amount)
     }
 
     pub(super) fn reply(

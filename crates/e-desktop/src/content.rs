@@ -44,7 +44,7 @@ use crate::port::{
 };
 use e_native_ui::components::{
     glyph,
-    motion::{entrance, fade, hover_state},
+    motion::{entrance, fade},
     surface::Surface,
 };
 
@@ -317,10 +317,11 @@ fn activity_row(
         } else {
             format!("{verb} {arg}")
         };
+        let activity_key = reveal::ActivityKey::item(index);
         let emphasis = if selected == Some(index) || (nested && active) {
             1.
         } else {
-            reveal.ink(index)
+            0.5 * reveal.ink(activity_key)
         };
         let ink = |base, bright| rgb(base).blend(rgb(bright).opacity(emphasis));
         let detail_color = if nested && failed {
@@ -332,7 +333,7 @@ fn activity_row(
         let separator = offset + 1 < items.len();
         let target = reveal
             .activity
-            .item(index, target(index, preview))
+            .item(activity_key, target(index, preview))
             .when(thinking, |item| item.w_full())
             .when(duration.is_some() || nested, |item| item.flex_1())
             .flex()
@@ -360,7 +361,7 @@ fn activity_row(
                         (
                             clock,
                             reveal.activity_background(
-                                index,
+                                activity_key,
                                 chat.preview.selected == Some(index),
                                 cx,
                             ),
