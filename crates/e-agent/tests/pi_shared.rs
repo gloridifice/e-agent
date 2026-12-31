@@ -3038,6 +3038,7 @@ fn native_fixture(args: &[String]) {
     let steering = cwd.join("steering-fixture").is_file();
     let callback_steering = cwd.join("callback-steering").is_file();
     let mut accept_callback = false;
+    let mut saw_initial = false;
     if steering {
         assert!(
             std::env::var_os("HERDR_PANE_ID").is_none(),
@@ -3227,7 +3228,12 @@ fn native_fixture(args: &[String]) {
                         assert!(text.contains("<historical-reference>"));
                     } else if matches!(original, "second" | "must not start") {
                         assert!(!args.iter().any(|arg| arg == "--session"));
-                        assert!(text.contains("<historical-reference>"));
+                        if original == "second" && saw_initial {
+                            // Convergence keeps the original worker; only a handoff needs history.
+                            assert_eq!(text, "second");
+                        } else {
+                            assert!(text.contains("<historical-reference>"));
+                        }
                     } else {
                         assert!(
                             matches!(text, "initial" | "continue" | "background")
@@ -3300,6 +3306,7 @@ fn native_fixture(args: &[String]) {
                         continue;
                     }
                     if request["message"] == "initial" {
+                        saw_initial = true;
                         emit(json!({"type":"compaction_start","reason":"threshold"}));
                         wait_for_file("release-compaction");
                         emit(json!({"type":"compaction_end","reason":"threshold"}));
