@@ -147,6 +147,9 @@ impl Desktop {
     }
 
     pub(crate) fn invalidate_project_memory(&mut self) {
+        if self.active_menu() == Some(Menu::Settings) {
+            self.memory_preference(Preference::Read);
+        }
         if let Some(sheet) = &mut self.memory_sheet {
             if sheet.pending.is_some() {
                 sheet.dirty = true;

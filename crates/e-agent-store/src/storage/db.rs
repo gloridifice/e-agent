@@ -51,10 +51,13 @@ pub(super) struct Database {
 impl Database {
     #[cfg(test)]
     pub(super) fn open(path: Option<PathBuf>) -> Result<Self> {
-        Self::open_writer(path, false)
+        Self::open_writer(path, None)
     }
 
-    pub(super) fn open_writer(path: Option<PathBuf>, has_existing_settings: bool) -> Result<Self> {
+    pub(super) fn open_writer(
+        path: Option<PathBuf>,
+        settings: Option<&std::path::Path>,
+    ) -> Result<Self> {
         let root = super::resolve_state_root(path)?;
         let mut sql = Connection::open(root.join("history.sqlite3"))?;
         sql.busy_timeout(super::WRITE_LOCK_TIMEOUT)?;
@@ -282,12 +285,22 @@ impl Database {
                 tx.execute_batch(include_str!("app-returns.sql"))?;
             }
             if version < 33 {
-                let has_layout = !matches!(fs::symlink_metadata(root.join("desktop-v1.json")), Err(e) if e.kind() == io::ErrorKind::NotFound);
-                super::project_memory_upgrade::migrate(
-                    &tx,
-                    &root,
-                    version == 0 && !has_existing_settings && !has_layout,
-                )?;
+                let absent = |file: PathBuf| matches!(fs::symlink_metadata(file), Err(e) if e.kind() == io::ErrorKind::NotFound);
+                let fresh = version == 0
+                    && absent(root.join("desktop-v1.json"))
+                    && settings.is_some_and(|dir| {
+                        [
+                            "config.toml",
+                            "desktop-v1.json",
+                            "key_mapping.toml",
+                            "desktop-theme.toml",
+                            "compaction-model.json",
+                            "themes",
+                        ]
+                        .iter()
+                        .all(|name| absent(dir.join(name)))
+                    });
+                super::project_memory_upgrade::migrate(&tx, &root, fresh)?;
                 tx.execute_batch(
                     "ALTER TABLE app_returns ADD COLUMN batch TEXT;
                      ALTER TABLE app_returns ADD COLUMN position INTEGER

@@ -27,7 +27,8 @@ async fn project_memory_upgrade_verifies_hidden_and_other_owners_and_retries_saf
     let b = tmp.path().join("b");
     fs::create_dir(&a)?;
     fs::create_dir(&b)?;
-    let store = Store::open(Some(state.clone())).await?;
+    let settings = tmp.path().join("config");
+    let store = Store::open_with_settings(Some(state.clone()), Some(settings.clone())).await?;
     assert!(store.project_memory_default);
     let first = bot(&store, &a).await?;
     let second = bot(&store, &b).await?;
@@ -136,8 +137,10 @@ async fn project_memory_upgrade_verifies_hidden_and_other_owners_and_retries_saf
     let reopened = Store::open(Some(state)).await?;
     assert!(!reopened.project_memory_default);
     let config_only = tmp.path().join("old-config-no-db");
+    fs::create_dir(&settings)?;
+    fs::write(settings.join("key_mapping.toml"), "")?;
     assert!(
-        !Store::open_with_settings(Some(config_only.clone()), true)
+        !Store::open_with_settings(Some(config_only.clone()), Some(settings))
             .await?
             .project_memory_default
     );
@@ -244,7 +247,7 @@ async fn worktrees_and_later_bot_share_facts_without_creating_a_session() -> any
                 RECALL_LIMIT
             )
             .await?,
-        [pinned.clone()]
+        std::slice::from_ref(&pinned)
     );
     let foreign = store.project_memory_scope(&foreign, None).await?;
     assert!(store

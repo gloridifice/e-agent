@@ -76,13 +76,9 @@ async fn run() -> io::Result<()> {
         crate::acceptance::initialize(endpoint.state_dir()).map_err(io::Error::other)?;
     }
     let config = (!probe).then(|| crate::permissions::path().ok()).flatten();
-    let existing_settings = config
-        .as_deref()
-        .and_then(std::path::Path::parent)
-        .is_some_and(has_existing_settings);
     let store = tokio::select! {
         result = &mut probe_lifetime => return result,
-        store = Store::open_with_settings(Some(endpoint.state_dir().to_owned()), existing_settings) => store.map_err(io::Error::other)?,
+        store = Store::open(Some(endpoint.state_dir().to_owned())) => store.map_err(io::Error::other)?,
     };
     if !probe {
         store.recover_bot_tasks().await.map_err(io::Error::other)?;
@@ -127,11 +123,6 @@ async fn run() -> io::Result<()> {
     handlers.shutdown().await;
     service.shutdown().await;
     result
-}
-
-fn has_existing_settings(dir: &std::path::Path) -> bool {
-    ["config.toml", "desktop-v1.json", "key_mapping.toml", "desktop-theme.toml", "compaction-model.json", "themes"]
-        .iter().any(|file| !matches!(std::fs::symlink_metadata(dir.join(file)), Err(e) if e.kind() == io::ErrorKind::NotFound))
 }
 
 async fn wait_for_probe_parent() -> io::Result<()> {

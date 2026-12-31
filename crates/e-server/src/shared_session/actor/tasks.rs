@@ -593,6 +593,8 @@ impl Actor {
         worktree_branch: Option<String>,
     ) -> anyhow::Result<Value> {
         let (child, display) = self.prepare_child(launch, task, worktree_branch)?;
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::children(std::slice::from_ref(&child))?;
         let lease = self.lease.as_ref().expect("committed lease");
         let (result, started) = self.tasks.coordinator.start(lease, parent, child).await?;
         if started {
@@ -614,14 +616,6 @@ impl Actor {
             "{}",
             delegation::missing_executable(backend)
         );
-        #[cfg(feature = "acceptance")]
-        crate::acceptance::child(
-            launch.cwd(),
-            Route {
-                backend,
-                model: launch.route().cloned(),
-            },
-        )?;
         let label = task.label().to_owned();
         let model = launch.route().map(|route| route.model.clone());
         let binding = self.allocate_binding()?;
@@ -765,6 +759,8 @@ impl Actor {
                 !reply.is_closed(),
                 "Delegation batch caller disconnected before admission"
             );
+            #[cfg(feature = "acceptance")]
+            crate::acceptance::children(&children)?;
             self.tasks
                 .coordinator
                 .start_batch(&lease, parent, batch.clone(), children)
@@ -989,6 +985,7 @@ impl Actor {
                 | Action::CommandOutput { .. }
         );
         if (self.bot.is_some() && managed)
+            || (matches!(action, Action::DelegateBatch { .. }) && self.last_assignment.is_some())
             || (independent && (self.bot.is_some() || self.last_assignment.is_some()))
         {
             let _ = reply.send(Response::error(
@@ -1840,23 +1837,37 @@ impl Actor {
     }
 
     async fn lost_batch_member(&mut self, task: TaskId, stopped: bool) -> anyhow::Result<()> {
-        self.work.note(Outcome::Uncertain);
         let lease = self.lease.as_ref().expect("task lease").clone();
-        let write = delegation::TerminalWrite::lost_child(lease, task.clone());
+        let write = delegation::TerminalWrite::lost_child(lease.clone(), task.clone());
         let persisted = write.retry().await.is_ok();
         if !persisted {
             self.tasks.writes.defer_producer(write, stopped, true);
             self.omission(super::Omission::History);
         }
-        self.settle_child_status(&task, false, None, (!stopped).then(delegation::unix_ms))?;
+        let state = if persisted {
+            lease.task(task.clone()).await?.map(|row| row.child_state)
+        } else {
+            None
+        };
+        let completed = state == Some(TaskChildState::Completed);
+        match state {
+            Some(TaskChildState::Completed) => self.work.note(Outcome::Completed),
+            Some(TaskChildState::Failed | TaskChildState::Cancelled) => {
+                self.work.note(Outcome::Failed)
+            }
+            _ => {
+                self.work.note(Outcome::Uncertain);
+                self.broadcast(Update::Failure(format!(
+                    "Child {} settlement is uncertain. Inspect history tasks.",
+                    &task.as_str()[..8]
+                )))?;
+            }
+        }
+        self.settle_child_status(&task, completed, None, (!stopped).then(delegation::unix_ms))?;
         if persisted && !stopped {
             self.reconcile_batch_displays(&task).await?;
             self.refresh_returns().await?;
         }
-        self.broadcast(Update::Failure(format!(
-            "Child {} settlement is uncertain. Inspect history tasks.",
-            &task.as_str()[..8]
-        )))?;
         self.finish_task_progress().await
     }
 

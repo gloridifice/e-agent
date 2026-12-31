@@ -240,10 +240,25 @@ pub(crate) fn native_fact(
     voxel(kind, (binding, operation.map(|id| id.0)));
 }
 
-pub(crate) fn child(cwd: &Path, route: Route) -> Result<()> {
+pub(crate) fn children(children: &[crate::delegation::ChildLaunch]) -> Result<()> {
     authorize("child", |p, workspace| {
-        ensure!(cwd.canonicalize()? == workspace, "outside test workspace");
-        Policy::take(&mut p.children, &route)
+        let mut remaining = p.children.clone();
+        for child in children {
+            let launch = &child.launch;
+            ensure!(
+                launch.cwd().canonicalize()? == workspace,
+                "outside test workspace"
+            );
+            Policy::take(
+                &mut remaining,
+                &Route {
+                    backend: launch.backend(),
+                    model: launch.route().cloned(),
+                },
+            )?;
+        }
+        p.children = remaining;
+        Ok(())
     })
 }
 

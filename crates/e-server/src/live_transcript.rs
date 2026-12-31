@@ -499,6 +499,9 @@ impl LiveTranscript {
             .ok_or(storage::Error::Invalid("Steering requires text"))?;
         let provider = ordinary_provider_text(text);
         let provider = add_memory(provider, memory);
+        if memory.is_some() {
+            crate::history::context::validate_input(self.backend, &provider, None)?;
+        }
         let input = SteeringInput {
             op,
             delivery: storage::OperationId::random()?,
@@ -680,6 +683,9 @@ impl LiveTranscript {
                 wire_text,
             )
         } else {
+            if matches!(purpose, Purpose::Ordinary(Some(_)) | Purpose::Bot(..)) {
+                crate::history::context::validate_input(self.backend, &provider, None)?;
+            }
             (None, provider.into_owned())
         };
         let mut input = Input {

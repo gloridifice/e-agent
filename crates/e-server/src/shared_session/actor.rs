@@ -2222,7 +2222,7 @@ impl Actor {
         }
         let sample = if (is_input && !task_result)
             || (self.bot.is_some() && is_input)
-            || (!task_result && matches!(request, AgentRequest::Steer { .. }))
+            || (!task_result && matches!(request, AgentRequest::Steer { .. }) && self.memory_run())
         {
             self.memory_reference().await
         } else {

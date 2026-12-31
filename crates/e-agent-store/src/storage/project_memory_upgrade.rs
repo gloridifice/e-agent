@@ -160,7 +160,6 @@ impl LegacyMemory {
             }
             publish(tmp, &path)?;
         }
-        fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
         root::sync_parent(&path)?;
         Ok(())
     }

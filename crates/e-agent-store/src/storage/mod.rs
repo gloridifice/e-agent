@@ -84,20 +84,20 @@ pub struct Store {
 
 impl Store {
     pub async fn open(state_root: Option<PathBuf>) -> Result<Self> {
-        Self::open_with_settings(state_root, false).await
+        Self::open_with_settings(state_root, config_root()).await
     }
 
-    pub async fn open_with_settings(
+    async fn open_with_settings(
         state_root: Option<PathBuf>,
-        has_existing_settings: bool,
+        settings: Option<PathBuf>,
     ) -> Result<Self> {
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE_CAPACITY);
         let (ready, opened) = oneshot::channel();
         thread::Builder::new()
             .name("eagent-history".into())
             .spawn(move || {
-                let mut db = match Database::open_writer(state_root, has_existing_settings)
-                    .and_then(|db| {
+                let mut db =
+                    match Database::open_writer(state_root, settings.as_deref()).and_then(|db| {
                         let default = db.sql.query_row(
                             "SELECT enabled FROM project_memory_defaults WHERE singleton=1",
                             [],
@@ -105,22 +105,22 @@ impl Store {
                         )?;
                         Ok((db, default))
                     }) {
-                    Ok(db) => {
-                        let (db, default) = db;
-                        let counts = tracking::counts(&db).unwrap_or_else(|err| {
-                            eprintln!("Worktree tracking unavailable: {err}");
-                            Default::default()
-                        });
-                        if ready.send(Ok((db.root.clone(), counts, default))).is_err() {
+                        Ok(db) => {
+                            let (db, default) = db;
+                            let counts = tracking::counts(&db).unwrap_or_else(|err| {
+                                eprintln!("Worktree tracking unavailable: {err}");
+                                Default::default()
+                            });
+                            if ready.send(Ok((db.root.clone(), counts, default))).is_err() {
+                                return;
+                            }
+                            db
+                        }
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
                             return;
                         }
-                        db
-                    }
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
+                    };
                 while let Some(work) = rx.blocking_recv() {
                     work(&mut db);
                 }

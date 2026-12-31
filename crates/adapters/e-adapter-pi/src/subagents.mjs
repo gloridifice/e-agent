@@ -112,7 +112,7 @@ function bridgeExecutor(action, stop) {
   return async (callId, args, signal, _update, ctx) => {
     if (action === "command" && (typeof ctx.executeTool !== "function" || !ctx.tools.some(t => t.name === "bash"))) throw new Error("Native nested Bash unavailable.");
     const rawRead = (action === "history_read" && ["arguments", "result"].includes(args.field)) || (action === "session_read" && ["arguments", "result"].includes(args.read?.field));
-    const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : 8000);
+    const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : action === "delegate_batch" ? 20000 : 8000);
     const combined = AbortSignal.any([stop, deadline, ...(signal ? [signal] : [])]);
     const parameters = ["bot", "memory"].includes(action) ? { request: args, call_id: callId }
       : ["delegate", "delegate_batch", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;

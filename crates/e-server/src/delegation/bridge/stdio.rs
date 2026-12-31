@@ -67,11 +67,17 @@ pub(crate) async fn run() -> io::Result<()> {
         {
             return Ok(());
         }
-        if line.pop() != Some(b'\n') || line.len() > BODY_LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid MCP frame",
-            ));
+        if line.pop() != Some(b'\n') {
+            loop {
+                line.clear();
+                let n = (&mut input).take(8192).read_until(b'\n', &mut line).await?;
+                if n == 0 || line.last() == Some(&b'\n') {
+                    break;
+                }
+            }
+            output.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid or oversized MCP frame\"}}\n").await?;
+            output.flush().await?;
+            continue;
         }
         let packet: Value = serde_json::from_slice(&line)?;
         let id = packet.get("id");
@@ -79,14 +85,14 @@ pub(crate) async fn run() -> io::Result<()> {
             id.map(|id| json!({"jsonrpc":"2.0", "id":id, "result":{}}))
         } else {
             // A raw history page can wait for an independent controller review.
-            let limit = if packet["method"] == "tools/call"
-                && matches!(
-                    packet["params"]["name"].as_str(),
-                    Some("e_history_read" | "e_session_read")
-                ) {
-                std::time::Duration::from_secs(60)
-            } else {
-                IO_LIMIT
+            let limit = match (packet["method"].as_str(), packet["params"]["name"].as_str()) {
+                (Some("tools/call"), Some("e_history_read" | "e_session_read")) => {
+                    std::time::Duration::from_secs(60)
+                }
+                (Some("tools/call"), Some("e_delegate_batch")) => {
+                    std::time::Duration::from_secs(20)
+                }
+                _ => IO_LIMIT,
             };
             match timeout(limit, post(address, &token, &line)).await {
                 Ok(Ok(reply)) => reply,

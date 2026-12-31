@@ -305,8 +305,18 @@ pub(super) fn launch_group(endpoint: &Value) {
         (true, group.clone())
     );
     let mut changed = args;
-    changed["tasks"][0]["prompt"] = json!("different work");
-    assert!(!tool(endpoint, 12, "e_delegate_batch", changed).0);
+    changed["tasks"][0]["profile"] = json!("other");
+    let (ok, reason) = tool(endpoint, 12, "e_delegate_batch", changed);
+    assert!(
+        !ok && reason.as_str().unwrap().contains("another batch"),
+        "{reason}"
+    );
+    let large = json!({"tasks":vec![json!({"agent":"codex", "prompt":"<".repeat(16384)}); 8]});
+    let (ok, reason) = tool(endpoint, 12, "e_delegate_batch", large);
+    assert!(
+        !ok && reason.as_str().unwrap().contains("another batch"),
+        "{reason}"
+    );
     let (ok, single) = tool(
         endpoint,
         13,

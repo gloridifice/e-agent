@@ -21,7 +21,8 @@ use tokio::{
 };
 
 const HEADER_LIMIT: usize = 4096;
-const BODY_LIMIT: usize = 100 * 1024;
+// Eight 16 KiB prompts can expand sixfold when escaped as JSON.
+const BODY_LIMIT: usize = 1024 * 1024;
 const IO_LIMIT: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 8 + 2 * crate::storage::COMMAND_LIMIT as usize;
 
