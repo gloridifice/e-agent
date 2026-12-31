@@ -30,10 +30,7 @@ impl Actor {
                 ensure!(
                     self.dsh_recovery.automatic()
                         && !self.scheduler.has_unsent_record()
-                        && !self
-                            .scheduler
-                            .head()
-                            .is_some_and(|s| s.phase == SubmissionPhase::Uncertain)
+                        && !self.scheduler.uncertain()
                         && match &self.lease {
                             Some(lease) => lease.unsettled(None).await?.is_empty(),
                             None => true,
@@ -447,7 +444,10 @@ impl Actor {
         mut text: String,
     ) -> anyhow::Result<()> {
         use crate::shared_session::remote::{expand_edit, retained_body_len};
-        let current = self.scheduler.ordinary(id).filter(|entry| entry.editable());
+        let current = self
+            .scheduler
+            .ordinary(id)
+            .filter(|_| self.scheduler.editable(id));
         let body_len = if self.subscriptions.scope(client).is_some() {
             validate_prompt(&text)?;
             let current = current.context("missing queued prompt")?;
@@ -605,10 +605,7 @@ impl Actor {
                 return self.hold_record(format!("Record preparation could not be confirmed: {error}. Cancel to reconcile; the body will not be replayed."));
             }
             let uncertain = self.log.as_ref().is_some_and(|log| !log.switch_ready())
-                && self
-                    .scheduler
-                    .head()
-                    .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched);
+                && self.scheduler.dispatched();
             if self.bindings.worker().is_none() {
                 self.bindings.require_send();
             }
@@ -713,7 +710,7 @@ impl Actor {
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty()
             {
-                return self.change_head(scheduler::Change::Wait);
+                return self.change_head(scheduler::Change::Requeue);
             }
             Decision::Switch
         } else {

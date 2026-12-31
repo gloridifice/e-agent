@@ -417,7 +417,7 @@ impl Actor {
             if job.stopping.is_none()
                 && (job.run.is_some()
                     || self.scheduler.head().is_some_and(|head| {
-                        head.id == job.submission && head.phase == SubmissionPhase::Dispatched
+                        head.id == job.submission && self.scheduler.dispatched()
                     }))
             {
                 job.stopping = Some(StopSource::User);
@@ -782,12 +782,12 @@ impl Actor {
         if let Some(job) = &self.assignment {
             let uncertain = self.bindings.cleanup_unconfirmed()
                 || job.run.is_some()
-                || self.scheduler.ordinary(job.submission).is_none_or(|entry| {
-                    matches!(
-                        entry.phase,
-                        SubmissionPhase::Dispatched | SubmissionPhase::Uncertain
-                    )
-                });
+                || self.scheduler.ordinary(job.submission).is_none()
+                || (self
+                    .scheduler
+                    .head()
+                    .is_some_and(|s| s.id == job.submission)
+                    && (self.scheduler.dispatched() || self.scheduler.uncertain()));
             if job.run.is_none() {
                 self.scheduler.remove(job.submission);
                 let _ = self.publish_queue();
@@ -842,14 +842,9 @@ impl Actor {
             }
             let job = self.assignment.as_ref().unwrap();
             if job.run.is_none()
-                && self.scheduler.ordinary(job.submission).is_some_and(|s| {
-                    !matches!(
-                        s.phase,
-                        SubmissionPhase::Dispatched
-                            | SubmissionPhase::Uncertain
-                            | SubmissionPhase::Failed
-                    )
-                })
+                && self.scheduler.ordinary(job.submission).is_some()
+                && (self.scheduler.head().is_none_or(|s| s.id != job.submission)
+                    || !(self.scheduler.dispatched() || self.scheduler.blocked()))
             {
                 let id = job.submission;
                 if let Some(route) = self
@@ -871,11 +866,15 @@ impl Actor {
         let Some(run) = &job.run else {
             let id = job.submission;
             let entry = self.scheduler.ordinary(id);
-            let state = match entry.map(|entry| entry.phase) {
-                Some(SubmissionPhase::Uncertain) => Uncertain,
-                Some(SubmissionPhase::Failed) => Failed,
-                None => Stopped,
-                _ => return,
+            let state = if entry.is_none() {
+                Stopped
+            } else if self.scheduler.head().is_none_or(|s| s.id != id) || !self.scheduler.blocked()
+            {
+                return;
+            } else if self.scheduler.uncertain() {
+                Uncertain
+            } else {
+                Failed
             };
             let detail = entry
                 .and_then(|s| s.display.as_ref()?.failure.clone())

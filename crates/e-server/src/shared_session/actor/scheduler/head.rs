@@ -6,6 +6,9 @@ pub(in crate::shared_session::actor) trait Head:
     Send + Sync + 'static
 {
     fn phase(&self) -> Phase;
+    fn editable(&self) -> bool {
+        false
+    }
     fn schedulable(&self) -> bool {
         false
     }
@@ -44,6 +47,7 @@ pub(in crate::shared_session::actor) trait Head:
 
 pub(in crate::shared_session::actor) enum Change {
     Wait,
+    Requeue,
     Prepare,
     Interrupt,
     Configure,
@@ -88,11 +92,14 @@ fn advance(change: Change) -> Option<State> {
         Interrupt => Box::new(Interrupting),
         Configure => Box::new(Configuring),
         Dispatch => Box::new(Dispatched),
-        Wait | Deferred => Box::new(Waiting { queued: false }),
+        Requeue | Deferred => Box::new(Waiting { queued: false }),
         _ => return None,
     })
 }
 impl Head for Waiting {
+    fn editable(&self) -> bool {
+        true
+    }
     fn phase(&self) -> Phase {
         if self.queued {
             Phase::Queued
@@ -108,7 +115,8 @@ impl Head for Waiting {
     }
     fn transition(&mut self, change: Change) -> Option<State> {
         match change {
-            Wait if !self.queued => None,
+            Wait if self.queued => advance(Requeue),
+            Wait | Requeue if !self.queued => None,
             Steer => Some(Box::new(Steering)),
             _ => advance(change),
         }

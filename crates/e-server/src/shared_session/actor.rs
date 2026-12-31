@@ -1760,7 +1760,7 @@ impl Actor {
             let waiting = control.submission.take().or_else(|| {
                 self.scheduler
                     .head()
-                    .filter(|head| head.editable())
+                    .filter(|head| self.scheduler.editable(head.id))
                     .map(|head| head.id)
             });
             if let Some(id) = waiting {

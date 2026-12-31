@@ -241,6 +241,14 @@ impl Scheduler {
         self.queue.first()
     }
 
+    pub fn editable(&self, id: u64) -> bool {
+        self.queue.iter().enumerate().any(|(index, row)| {
+            row.id == id
+                && row.display.is_none()
+                && (index != 0 || self.active.as_ref().is_some_and(|state| state.editable()))
+        })
+    }
+
     pub fn await_user(&mut self) {
         self.await_user = Some(AwaitUser {
             after: self.last_id,
@@ -439,7 +447,7 @@ impl Scheduler {
             .iter()
             .position(|item| {
                 Some(item.id) != selected
-                    && item.editable()
+                    && (replaced.is_some() || self.editable(item.id))
                     && (recovery
                         || answer
                         || (entry.delivery == PromptDelivery::Asap
@@ -509,11 +517,12 @@ impl Scheduler {
         validate: impl FnOnce(&Submission, &str) -> anyhow::Result<()>,
     ) -> anyhow::Result<Undo> {
         self.check_reserved(id)?;
+        let editable = self.editable(id);
         let (index, entry) = self
             .queue
             .iter_mut()
             .enumerate()
-            .find(|(_, entry)| entry.id == id && entry.editable() && entry.text == expected)
+            .find(|(_, entry)| entry.id == id && editable && entry.text == expected)
             .context("Message changed or no longer waiting. Edit not applied.")?;
         validate(entry, &text)?;
         Ok(Undo::Edit {
@@ -568,9 +577,11 @@ impl Scheduler {
     pub fn remove_waiting(&mut self, id: u64, expected: &str) -> anyhow::Result<()> {
         self.check_reserved(id)?;
         ensure!(
-            self.queue
-                .iter()
-                .any(|entry| entry.id == id && entry.editable() && entry.text == expected),
+            self.editable(id)
+                && self
+                    .queue
+                    .iter()
+                    .any(|entry| entry.id == id && entry.text == expected),
             "Message changed or no longer waiting. Not removed."
         );
         self.remove(id);
@@ -683,7 +694,11 @@ impl Scheduler {
         if self.queue[0].id != id {
             return Ok(Cancellation::Waiting);
         }
-        self.active.as_ref().expect("head").cancel()
+        let state = self.active.as_ref().expect("head");
+        if state.editable() && self.queue[0].display.is_some() {
+            return Ok(Cancellation::Head);
+        }
+        state.cancel()
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -691,14 +706,18 @@ impl Scheduler {
             self.discarded = None;
         }
         let old = self.head().map(|s| s.id);
+        let may_rotate = old == Some(id) || old.is_some_and(|head| self.editable(head));
         self.queue.retain(|entry| entry.id != id);
         if let Some(gate) = &mut self.await_user {
             if gate.selected == Some(id) {
                 gate.selected = self.controller_sends.iter().copied().find(|next| {
-                    *next > gate.after && self.queue.iter().any(|s| s.id == *next && s.editable())
+                    *next > gate.after
+                        && self.queue.iter().enumerate().any(|(i, s)| {
+                            s.id == *next && s.display.is_none() && (i != 0 || may_rotate)
+                        })
                 });
                 if let Some(index) = self.queue.iter().position(|e| Some(e.id) == gate.selected) {
-                    if old == Some(id) || self.queue[0].editable() {
+                    if may_rotate {
                         self.queue[..=index].rotate_right(1);
                     }
                 }

@@ -154,10 +154,7 @@ impl Actor {
             || (self.bindings.awaiting_send() && self.native_children_unverified);
         let unresolved_work = self.antigravity_work_unconfirmed()
             || self.orphaned_route()
-            || self
-                .scheduler
-                .head()
-                .is_some_and(|head| head.phase == SubmissionPhase::Uncertain);
+            || self.scheduler.uncertain();
         self.bindings.recovery_state(cleanup_hold, unresolved_work)
     }
 
@@ -197,12 +194,11 @@ impl Actor {
             && self.scheduler.steer().is_none()
             && self.operations.record().is_none()
         {
-            if let Some(head) = self.scheduler.head().filter(|head| {
-                !matches!(
-                    head.phase,
-                    SubmissionPhase::Dispatched | SubmissionPhase::Uncertain
-                )
-            }) {
+            if let Some(head) = self
+                .scheduler
+                .head()
+                .filter(|_| !self.scheduler.dispatched() && !self.scheduler.uncertain())
+            {
                 self.scheduler.remove(head.id);
             }
         }

@@ -28,7 +28,12 @@ async fn uncertain_source_retirement_does_not_authorize_candidate_dispatch() -> 
             Ok(())
         },
     );
+    let destination = candidate.binding();
     assert!(bindings.install(candidate, None).await.is_err());
+    assert_eq!(
+        bindings.worker().map(RuntimeHandle::binding),
+        Some(destination)
+    );
     assert!(!bindings.cleanup_unconfirmed());
     bindings.stop().await?;
     Ok(())

@@ -59,7 +59,7 @@ pub(super) struct Tasks {
     offer_retry: Option<tokio::time::Instant>,
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
-    pending_steer: Option<steer::Pending>,
+    pending_steer: Option<NativeDelivery>,
     delivery: Option<NativeDelivery>,
     callback: Option<CallbackObservation>,
     writes: writes::CallbackWrites,
@@ -219,7 +219,7 @@ impl Tasks {
             && self
                 .delivery
                 .as_ref()
-                .is_some_and(|delivery| delivery.steered)
+                .is_some_and(|delivery| delivery.steered())
     }
 
     pub(super) fn delivering(&self) -> bool {
@@ -349,7 +349,7 @@ impl Tasks {
         };
         match mode {
             Delivery::Input => self.delivery = Some(delivery),
-            Delivery::Steer => self.pending_steer = Some(Box::new(steer::Reserved(delivery))),
+            Delivery::Steer => self.pending_steer = Some(delivery),
         }
         Ok(Some(prompt))
     }
@@ -2002,7 +2002,7 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let delivery = match mode {
             Delivery::Input => self.tasks.delivery.take(),
-            Delivery::Steer => self.tasks.take_steer(),
+            Delivery::Steer => self.tasks.pending_steer.take(),
         }
         .context("Missing callback reservation")?;
         self.commit_callback(delivery.release(evidence)?).await?;
@@ -2014,11 +2014,11 @@ impl Actor {
             .scheduler
             .foreground()
             .context("Missing callback run")?;
-        let pending = self
-            .tasks
-            .take_steer()
-            .context("Missing callback reservation")?;
-        let previews = pending.steer_into(parent.operation, &mut self.tasks.delivery)?;
+        let previews = NativeDelivery::steer_into(
+            &mut self.tasks.pending_steer,
+            parent,
+            &mut self.tasks.delivery,
+        )?;
         let rows = self.tasks.displays.entered(previews);
         self.publish_callbacks(rows).await
     }
@@ -2186,7 +2186,8 @@ impl Actor {
     pub(super) async fn skip_callback_steer(&mut self) -> anyhow::Result<()> {
         let pending = self
             .tasks
-            .take_steer()
+            .pending_steer
+            .take()
             .context("Missing callback reservation")?;
         self.commit_callback(pending.finish(false)).await?;
         self.broadcast(Update::Notice("Pi did not confirm Steering. Result delivery was skipped. Inspect history tasks; results will not be replayed.".into()))
@@ -2195,7 +2196,8 @@ impl Actor {
     pub(super) async fn fail_callback_steer(&mut self) -> anyhow::Result<()> {
         let pending = self
             .tasks
-            .take_steer()
+            .pending_steer
+            .take()
             .context("Missing callback reservation")?;
         self.settle_delivery(pending, false).await
     }
