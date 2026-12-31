@@ -225,6 +225,7 @@ pub enum Action {
     },
     BranchChoices,
     SwitchWorkspace {
+        /// An empty selector requests only a count refresh for the local listing.
         selector: String,
     },
     Submit {

@@ -1329,6 +1329,16 @@ impl Client {
         }
         if let Some(selector) = worktree {
             if selector.is_empty() {
+                if self.control.controller
+                    && self.pending.is_none()
+                    && self.subscription.is_some()
+                    && !self.switching
+                    && !self.waiting_for_models()
+                    && self.state.lock().unwrap().session.worktree_count > 0
+                {
+                    self.request(Some(Action::SwitchWorkspace { selector }), None)
+                        .await?;
+                }
                 match e_server::worktrees::discover(&self.cwd).await {
                     Ok(Some(checkout)) => match e_server::worktrees::describe(
                         &checkout.project,

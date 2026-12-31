@@ -97,7 +97,7 @@ async fn worktree_ownership_follows_verified_operations_not_task_lifetime() -> a
     observe("move1", "git worktree move '../child dir' ../middle", 0);
     observe("move2", "git worktree move ../middle ../renamed", 0);
     git(&root, &["worktree", "remove", "../other"]);
-    store.completed_command(&a, "git worktree remove ../other", &root);
+    observe("remove", "git worktree remove ../other", 0);
     crate::shared_session::Service::new(store.clone())
         .shutdown()
         .await;
@@ -124,6 +124,95 @@ async fn worktree_ownership_follows_verified_operations_not_task_lifetime() -> a
 }
 
 #[tokio::test]
+async fn worktree_scripts_reconcile_git_even_when_the_last_step_fails() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    std::fs::create_dir(&root)?;
+    git(&root, &["init"]);
+    git(&root, &["commit", "--allow-empty", "-m", "base"]);
+    let store = Store::open(Some(tmp.path().join("state"))).await?;
+    let checkout = worktrees::discover(&root).await?.unwrap();
+    let a = ConversationId::random()?;
+    let b = ConversationId::random()?;
+    for id in [&a, &b] {
+        store
+            .create_in_project(
+                id.clone(),
+                root.clone(),
+                "Saved".into(),
+                Some(checkout.clone()),
+            )
+            .await?;
+    }
+    let mut commands = Commands::default();
+    let counts = store.tracking.subscribe();
+    let mut event = |owner: &ConversationId, id: &str, script: Option<&str>, code: i64| {
+        let fact = match script {
+            Some(text) => ToolCall::command(Shell::Bash, Some(text), None)
+                .invoke(id, ActivityState::Running)
+                .fact(),
+            None => ToolResult {
+                exit_code: Some(code),
+                ..Default::default()
+            }
+            .project(id.into(), ActivityState::Success, false),
+        };
+        commands.observe(&fact, &root, &store, owner, None);
+    };
+    git(&root, &["worktree", "add", "--detach", "../old"]);
+    event(&a, "batch", Some("git status; false && git worktree add ../old || true; git worktree add -b first '../one dir' HEAD && git worktree add --detach ../two HEAD"), 0);
+    store.tracking.drain().await;
+    git(
+        &root,
+        &["worktree", "add", "-b", "first", "../one dir", "HEAD"],
+    );
+    git(&root, &["worktree", "add", "--detach", "../two", "HEAD"]);
+    git(&root, &["worktree", "add", "--detach", "../unrelated"]);
+    event(&a, "batch", None, 0);
+    store.tracking.drain().await;
+    assert_eq!(counts.borrow().get(a.as_str()), Some(&2));
+
+    event(
+        &b,
+        "remove",
+        Some("test -d ../two && git worktree remove --force ../two && false"),
+        0,
+    );
+    git(&root, &["worktree", "remove", "../two"]);
+    event(&b, "remove", None, 1);
+    store.tracking.drain().await;
+    assert_eq!(counts.borrow().get(a.as_str()), Some(&1));
+
+    let script = "set -e; w=../three; git worktree add -q --detach \"$w\" HEAD; git status";
+    event(&b, "variable", Some(script), 0);
+    store.tracking.drain().await;
+    git(&root, &["worktree", "add", "--detach", "../three"]);
+    event(&b, "variable", None, 0);
+    store.tracking.drain().await;
+    assert_eq!(counts.borrow().get(b.as_str()), Some(&1));
+
+    event(
+        &a,
+        "ambiguous",
+        Some("test -d ../three || git worktree add \"$other\""),
+        0,
+    );
+    event(&b, "known", Some("cat <<'EOF'\ngit worktree add ../unrelated\nEOF\ngit worktree add -b fourth ../four && git status"), 0);
+    store.tracking.drain().await;
+    git(&root, &["worktree", "add", "-b", "fourth", "../four"]);
+    event(&a, "ambiguous", None, 0);
+    event(&b, "known", None, 0);
+    store.tracking.drain().await;
+    assert_eq!(counts.borrow().get(a.as_str()), Some(&1));
+    assert_eq!(counts.borrow().get(b.as_str()), Some(&2));
+    git(&root, &["worktree", "remove", "../one dir"]);
+    store.refresh_worktrees(&a);
+    store.tracking.drain().await;
+    assert!(!counts.borrow().contains_key(a.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("repo");
@@ -142,9 +231,13 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     git(&root, &["worktree", "add", "--detach", "../one"]);
     git(&root, &["worktree", "move", "../one", "../two"]);
     git(&root, &["worktree", "move", "../two", "../three"]);
-    store.completed_command(&a, "git worktree add --detach ../one", &root);
-    store.completed_command(&b, "git worktree move ../one ../two", &root);
-    store.completed_command(&b, "git worktree move ../two ../three", &root);
+    let completed = |owner: &ConversationId, command: &str| {
+        let observation = store.begin_command(owner, command, &root).unwrap();
+        store.finish_command(owner, None, observation, true);
+    };
+    completed(&a, "git worktree add --detach ../one");
+    completed(&b, "git worktree move ../one ../two");
+    completed(&b, "git worktree move ../two ../three");
     store.tracking.drain().await;
     assert_eq!(
         *store.tracking.subscribe().borrow(),
@@ -154,9 +247,9 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     git(&root, &["worktree", "add", "--detach", "../reused"]);
     git(&root, &["worktree", "move", "../reused", "../moved"]);
     git(&root, &["worktree", "add", "--detach", "../reused"]);
-    store.completed_command(&a, "git worktree add --detach ../reused", &root);
-    store.completed_command(&a, "git worktree move ../reused ../moved", &root);
-    store.completed_command(&b, "git worktree add --detach ../reused", &root);
+    completed(&a, "git worktree add --detach ../reused");
+    completed(&a, "git worktree move ../reused ../moved");
+    completed(&b, "git worktree add --detach ../reused");
     store.tracking.drain().await;
     assert_eq!(
         *store.tracking.subscribe().borrow(),
@@ -166,8 +259,8 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     git(&root, &["worktree", "remove", "../reused"]);
     git(&root, &["worktree", "remove", "../three"]);
     git(&root, &["worktree", "add", "--detach", "../one"]);
-    store.completed_command(&a, "git worktree remove ../three", &root);
-    store.completed_command(&b, "git worktree add --detach ../one", &root);
+    completed(&a, "git worktree remove ../three");
+    completed(&b, "git worktree add --detach ../one");
     store.tracking.drain().await;
     assert_eq!(
         *store.tracking.subscribe().borrow(),
@@ -177,8 +270,8 @@ async fn worktree_first_observation_can_lag_moves_and_name_reuse() -> anyhow::Re
     git(&root, &["worktree", "remove", "../one"]);
     git(&root, &["worktree", "add", "--detach", "../one"]);
     git(&root, &["worktree", "move", "../one", "../new-location"]);
-    store.completed_command(&a, "git worktree add --detach ../one", &root);
-    store.completed_command(&b, "git worktree move ../one ../new-location", &root);
+    completed(&a, "git worktree add --detach ../one");
+    completed(&b, "git worktree move ../one ../new-location");
     store.tracking.drain().await;
     assert_eq!(
         *store.tracking.subscribe().borrow(),
