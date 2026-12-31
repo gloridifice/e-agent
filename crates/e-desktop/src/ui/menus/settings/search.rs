@@ -74,8 +74,8 @@ impl Desktop {
             (
                 APPEARANCE,
                 Some(Group::Activity),
-                "条目显示模式 · 标准 · 精简 · 显示操作图标",
-                "Activity display · Standard · Compact · Show activity icons",
+                "条目显示模式 · 标准 · 精简 · 显示操作图标 · 显示本轮文件变更（仅 Edit 类工具）",
+                "Activity display · Standard · Compact · Show activity icons · Show file changes per turn (Edit tools only)",
             ),
             (
                 APPEARANCE,

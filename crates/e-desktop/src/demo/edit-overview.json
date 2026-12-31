@@ -1,0 +1,22 @@
+{
+  "id": "demo-edit-overview",
+  "cwd": "D:/MyProjects/Rust/e-agent-tui",
+  "title": "本轮文件变更",
+  "route": {"backend": "codex", "model": null},
+  "live": true,
+  "items": [
+    {"User":"把搜索框的防抖时间改成可配置的，默认 250 毫秒。清空输入时立即重置结果。"},
+    {"Tool":{"label":"read src/search.rs","detail":"const DELAY_MS: u64 = 400;","timing":{"Finished":120}}},
+    {"Tool":{"label":"edit src/config.rs","detail":{"path":"src/config.rs","diff":"@@ -8,3 +8,4 @@\n pub struct SearchConfig {\n     pub limit: usize,\n+    pub debounce_ms: u64,\n }"},"timing":{"Finished":210}}},
+    {"Tool":{"label":"edit src/search.rs","detail":{"path":"src/search.rs","diff":"@@ -21,4 +21,3 @@\n fn search(&mut self, query: String) {\n-    const DELAY_MS: u64 = 400;\n-    self.schedule(query, DELAY_MS);\n+    self.schedule(query, self.config.debounce_ms);\n }"},"timing":{"Finished":340}}},
+    {"Tool":{"label":"edit src/config.rs","detail":{"path":"src/config.rs","diff":"@@ -15,5 +16,6 @@\n impl Default for SearchConfig {\n     fn default() -> Self {\n-        Self { limit: 50 }\n+        Self { limit: 50, debounce_ms: 250 }\n     }\n }"},"timing":{"Finished":180}}},
+    {"Tool":{"label":"edit src/search.rs","detail":{"path":"src/search.rs","diff":"@@ -21,3 +21,8 @@\n fn search(&mut self, query: String) {\n+    if query.is_empty() {\n+        self.cancel_pending();\n+        self.results.clear();\n+        return;\n+    }\n     self.schedule(query, self.config.debounce_ms);\n }"},"timing":{"Finished":220}}},
+    {"Tool":{"label":"edit tests/search.rs","detail":{"path":"tests/search.rs","diff":"@@ -12,2 +12,10 @@\n     assert_eq!(search.results.len(), 2);\n }\n+\n+#[test]\n+fn clearing_search_cancels_pending_results() {\n+    let mut search = Search::default();\n+    search.search(\"rust\".into());\n+    search.search(String::new());\n+    assert!(search.results.is_empty());\n+}"},"timing":{"Finished":290}}},
+    {"Tool":{"label":"edit config/default.toml","detail":{"path":"config/default.toml","diff":"@@ -3,2 +3,3 @@\n [search]\n limit = 50\n+debounce_ms = 250"},"timing":{"Finished":130}}},
+    {"Tool":{"label":"edit docs/search.md","detail":{"path":"docs/search.md","diff":"@@ -4,1 +4,2 @@\n-Search waits 400 ms before running.\n+Search waits 250 ms by default.\n+Set `search.debounce_ms` to change this delay."},"timing":{"Finished":140}}},
+    {"Tool":{"label":"edit src/settings.rs","detail":{"path":"src/settings.rs","diff":"@@ -28,2 +28,3 @@\n fn search_settings(ui: &mut Ui, config: &mut SearchConfig) {\n+    ui.number(\"Delay (ms)\", &mut config.debounce_ms);\n }"},"timing":{"Finished":150}}},
+    {"Tool":{"label":"edit tests/config.rs","detail":{"path":"tests/config.rs","diff":"@@ -7,2 +7,3 @@\n     assert_eq!(config.search.limit, 50);\n+    assert_eq!(config.search.debounce_ms, 250);\n }"},"timing":{"Finished":120}}},
+    {"Tool":{"label":"bash cargo test --test search","detail":"running 3 tests\ntest result: ok. 3 passed; 0 failed","timing":{"Finished":1480}}},
+    {"Answer":{"text":"搜索防抖默认改为 **250 毫秒**，可通过 `search.debounce_ms` 调整。清空输入时会立即取消待执行的搜索并清空结果，不再等待防抖计时结束。\n\n3 项搜索测试均已通过。","completed":"14:38"}}
+  ]
+}

@@ -159,6 +159,8 @@ pub struct Saved {
     pub compact_tool_calls: bool,
     #[serde(default)]
     pub show_activity_icons: bool,
+    #[serde(default)]
+    pub edit_overview: bool,
     #[serde(default = "enabled_by_default")]
     pub align_chat_with_sidebar: bool,
     #[serde(flatten)]

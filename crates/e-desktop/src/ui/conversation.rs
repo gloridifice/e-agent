@@ -2085,7 +2085,12 @@ fn detail(k: Key, c: &Chat, full: bool, mask_sensitive: bool, w: &mut Window, cx
             .when(path.is_some(), |s| s.child(tr("读取", "Read")))
             .children(
                 item.filter(|_| path.is_none())
-                    .map(|item| content::title(item, cx)),
+                    .map(|item| match c.preview.edit.as_ref() {
+                        Some(edit) if c.transcript.index.current(edit.owner) == displayed => {
+                            div().child(edit.path.clone()).into_any_element()
+                        }
+                        _ => content::title(item, cx),
+                    }),
             ),
     );
     if let Some(path) = path {

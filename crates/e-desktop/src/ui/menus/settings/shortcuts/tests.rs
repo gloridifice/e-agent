@@ -13,6 +13,7 @@ use yummy_gpui::kit;
 
 mod bot_receipts;
 mod completion;
+mod edit_overview;
 mod images;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod lan_delivery;

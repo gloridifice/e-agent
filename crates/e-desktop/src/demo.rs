@@ -34,9 +34,22 @@ pub fn tool_detail<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolDet
     enum Detail {
         Plain(String),
         Read { path: String, text: String },
+        Edit { path: String, diff: String },
     }
     Ok(match Detail::deserialize(input)? {
         Detail::Plain(text) => text.into(),
+        Detail::Edit { path, diff } => {
+            use e_runtime::tool_observation::Operation;
+            let mut detail = ToolDetail {
+                succeeded: true,
+                ..Default::default()
+            };
+            detail.facts.operation = Some(Operation::Edit);
+            detail.facts.kind = Operation::Edit.kind();
+            detail.facts.status = e_runtime::shared_session::ToolStatus::Completed;
+            detail.push(Section::Diff { path, start: 1 }, &diff);
+            detail
+        }
         Detail::Read { path, text } => {
             use e_runtime::{
                 agent::ActivityState,
@@ -148,6 +161,8 @@ struct Fixture {
     items: Vec<Item>,
     #[serde(default)]
     gallery: bool,
+    #[serde(default)]
+    live: bool,
     #[serde(default)]
     observer: bool,
     approval: Option<DemoApproval>,
@@ -299,13 +314,11 @@ struct Demo {
 type Driver = (Commands, Events, HashMap<String, Status>);
 
 pub fn bundled() -> anyhow::Result<Driver> {
-    run(
-        serde_json::from_str(include_str!("demo.json"))?,
-        None,
-        DeviceScene::Available,
-        Default::default(),
-        true,
-    )
+    let mut rows: Vec<Fixture> = serde_json::from_str(include_str!("demo.json"))?;
+    rows.push(serde_json::from_str(include_str!(
+        "demo/edit-overview.json"
+    ))?);
+    run(rows, None, DeviceScene::Available, Default::default(), true)
 }
 
 #[derive(Default, Deserialize)]
@@ -359,7 +372,9 @@ fn run(
                 task.started_unix_ms = now;
             }
         }
-        row.items.iter_mut().for_each(Item::mark_restored);
+        if !row.live {
+            row.items.iter_mut().for_each(Item::mark_restored);
+        }
     }
     let status: HashMap<_, _> = rows
         .iter()
@@ -523,6 +538,7 @@ impl Demo {
                     questions: None,
                     info: info.clone(),
                     gallery: false,
+                    live: false,
                     observer: false,
                     items: vec![],
                     status: Status::Idle,
@@ -825,6 +841,7 @@ impl Demo {
                             route,
                         },
                         gallery: false,
+                        live: false,
                         observer: false,
                         approval: None,
                         questions: None,
@@ -841,6 +858,8 @@ impl Demo {
                 let r = &mut self.rows[i];
                 let origin = if r.gallery && r.items.is_empty() {
                     self.samples.reply(&mut r.items, "6");
+                    TranscriptOrigin::Live
+                } else if r.live {
                     TranscriptOrigin::Live
                 } else {
                     TranscriptOrigin::History

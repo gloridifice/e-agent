@@ -9,6 +9,7 @@ mod compact;
 pub(crate) use compact::example as compact_example;
 mod step;
 pub(crate) use step::StepKind;
+pub(crate) mod edits;
 mod failure;
 mod file_label;
 mod indicator;
@@ -979,6 +980,11 @@ pub fn transcript(
                 }
             }
         }
+        if !chat.transcript.edits.cards.is_empty()
+            && let Some(card) = chat.transcript.edits.card(key, token, window, cx)
+        {
+            stack = stack.child(card);
+        }
         transcript = transcript.child(stack);
     }
     transcript.into_any_element()
@@ -1033,6 +1039,7 @@ pub(crate) struct PreviewFrame {
     pub path: Option<String>,
     pub scroll: ScrollHandle,
     listing: Option<Rc<code::Listing>>,
+    edit: bool,
     pub remote_copy: Option<RemoteCopy>,
 }
 
@@ -1080,9 +1087,15 @@ pub(crate) fn preview_frame(
         path,
         scroll: chat.preview.detail.clone(),
         listing: None,
+        edit: chat.preview.edit.is_some(),
         remote_copy: None,
     };
     let mut pending = false;
+    let edit = chat
+        .preview
+        .edit
+        .as_ref()
+        .filter(|e| Some(e.owner) == source);
     if next.path.is_none()
         && let Some(Item::Tool {
             label,
@@ -1093,23 +1106,41 @@ pub(crate) fn preview_frame(
     {
         let owner = source.expect("selected tool owner");
         let media = chat.media.as_ref().filter(|_| chat.remote.is_some());
-        let snapshot = if chat.remote.is_some() {
-            &None
-        } else {
-            snapshot
+        let start = |window: &Window, cx: &mut Context<SnapshotBody>| {
+            let request = PreviewRequest {
+                owner,
+                edit: edit.map(|selection| selection.request(chat)),
+                snapshot: if chat.remote.is_some() {
+                    None
+                } else {
+                    snapshot.clone()
+                },
+                label: label.clone(),
+                fallback: ToolDetail {
+                    raw: PreviewRequest::prefix(detail).to_owned(),
+                    sections: detail.sections.clone(),
+                    facts: detail.facts.clone(),
+                    ..Default::default()
+                },
+            };
+            SnapshotBody::start(request, detail, media, window, cx)
         };
-        let state = window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| {
-            SnapshotBody::start(owner, label, detail, snapshot, media, window, cx)
-        });
+        let state =
+            window.use_keyed_state(("tool-snapshot", key), cx, |window, cx| start(window, cx));
         let current = state.read(cx);
         let same_subscription = match (&current.media, media) {
             (None, None) => true,
             (Some(old), Some(new)) => old.0.same_channel(&new.0),
             _ => false,
         };
-        if current.request.owner != owner || !same_subscription {
+        let same_edit = match (&current.request.edit, edit) {
+            (None, None) => true,
+            (Some(old), Some(new)) => Arc::ptr_eq(&old.selection, new),
+            _ => false,
+        };
+        if current.request.owner != owner || !same_subscription || !same_edit {
             state.update(cx, |state, cx| {
-                *state = SnapshotBody::start(owner, label, detail, snapshot, media, window, cx);
+                *state = start(window, cx);
             });
         }
         if !media.is_some_and(|m| m.0.is_closed()) {
@@ -1122,7 +1153,9 @@ pub(crate) fn preview_frame(
     window.with_global_id(("displayed-preview", key).into(), |id, window| {
         window.with_element_state(id, |previous: Option<PreviewFrame>, _| {
             if pending
+                && edit.is_none()
                 && let Some(mut old) = previous
+                && !old.edit
                 && (chat.remote.is_none()
                     || old
                         .remote_copy
@@ -1231,6 +1264,7 @@ fn listing(label: &str, detail: &ToolDetail) -> code::Listing {
 
 struct PreviewRequest {
     owner: Source,
+    edit: Option<edits::Request>,
     snapshot: Option<Arc<Snapshot>>,
     label: String,
     fallback: ToolDetail,
@@ -1243,22 +1277,34 @@ impl PreviewRequest {
     }
 
     fn load(&self) -> code::Listing {
-        let Some(snapshot) = &self.snapshot else {
-            return listing(&self.label, &self.fallback);
-        };
-        let detail = load_snapshot(snapshot).unwrap_or_else(|error| {
-            let mut fallback = self.fallback.clone();
-            fallback.push(
-                Section::Plain,
-                &format!(
-                    "[{}{error}]",
-                    tr("无法读取本地快照：", "Could not read local snapshot: ")
-                ),
-            );
-            fallback
-        });
-        listing(&self.label, &detail)
+        if let Some(edit) = &self.edit {
+            let fragments = edit.load(code::MAX_BYTES);
+            if !fragments.raw.is_empty() {
+                return listing("edit", &fragments);
+            }
+        }
+        listing(
+            &self.label,
+            &preview_body(self.snapshot.as_deref(), &self.fallback),
+        )
     }
+}
+
+fn preview_body<'a>(snapshot: Option<&Snapshot>, fallback: &'a ToolDetail) -> Cow<'a, ToolDetail> {
+    let Some(snapshot) = snapshot else {
+        return Cow::Borrowed(fallback);
+    };
+    Cow::Owned(load_snapshot(snapshot).unwrap_or_else(|error| {
+        let mut fallback = fallback.clone();
+        fallback.push(
+            Section::Plain,
+            &format!(
+                "[{}{error}]",
+                tr("无法读取本地快照：", "Could not read local snapshot: ")
+            ),
+        );
+        fallback
+    }))
 }
 
 // Only the visible Preview owns a job and its bounded, styled rows.
@@ -1272,26 +1318,14 @@ struct SnapshotBody {
 
 impl SnapshotBody {
     fn start(
-        owner: Source,
-        label: &str,
+        request: PreviewRequest,
         detail: &ToolDetail,
-        snapshot: &Option<Arc<Snapshot>>,
         media: Option<&crate::port::Media>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let handle = window.window_handle();
-        let request = Arc::new(PreviewRequest {
-            owner,
-            snapshot: snapshot.clone(),
-            label: label.to_owned(),
-            fallback: ToolDetail {
-                raw: PreviewRequest::prefix(detail).to_owned(),
-                sections: detail.sections.clone(),
-                facts: detail.facts.clone(),
-                ..Default::default()
-            },
-        });
+        let request = Arc::new(request);
         let job = request.clone();
         let remote = media.is_some() || detail.remote.is_some();
         let resource = media.cloned().zip(detail.remote.clone());
@@ -1363,6 +1397,18 @@ pub fn copy(
     let Some(index) = chat.transcript.index.current(source) else {
         return;
     };
+    if let Some(edit) = chat.preview.edit.as_ref().filter(|e| e.owner == source) {
+        let request = edit.request(chat);
+        cx.spawn(async move |cx| {
+            let body = cx
+                .background_executor()
+                .spawn(async move { request.load(usize::MAX) })
+                .await;
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(body.raw)));
+        })
+        .detach();
+        return;
+    }
     let item = &chat.transcript.items[index];
     if chat.remote.is_some() && matches!(item, Item::Tool { .. }) {
         if let Some(copy) = remote.filter(|copy| copy.current(chat)) {

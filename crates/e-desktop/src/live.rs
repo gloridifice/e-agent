@@ -1223,6 +1223,12 @@ struct Client {
     published_recovery: Option<(RecoveryState, Option<EndFence>)>,
 }
 
+static EDIT_OVERVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_edit_overview(enabled: bool) {
+    EDIT_OVERVIEW.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Client {
     async fn attach(
         attachment: Attachment,
@@ -1617,6 +1623,13 @@ impl Client {
                 .await?;
         }
         if self.status.replace(status) != Some(status) {
+            // Deliver the last coalesced edits and reply before the UI closes its live card.
+            if !matches!(status, Status::Working | Status::Blocked)
+                && self.transcript.deadline.is_some()
+                && EDIT_OVERVIEW.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                self.flush().await?;
+            }
             self.out.send(Event::State(self.key, status)).await?;
         }
         Ok(())

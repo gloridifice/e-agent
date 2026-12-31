@@ -165,6 +165,8 @@ Settings → Appearance → Activity display switches tool and thinking groups i
 
 In Standard, Show activity icons switches the leading markers immediately. Desktop saves `show_activity_icons` independently on normal shutdown. The default is off for fresh setups and existing layouts without this field. Explicitly saved values take precedence. Compact always shows type icons.
 
+Activity display also offers **Show file changes per turn (Edit tools only)** in both modes. The local layout saves `edit_overview`, off by default. Only the preference persists, not the [overview cards](presentation.md#reveal-and-preview).
+
 Settings → Appearance → Show keyboard shortcut hints controls the [window hint row](presentation.md#native-desktop-workspace). It takes effect immediately. Desktop state saves `show_key_hints` on normal shutdown; a missing value means enabled. Menu shortcuts remain visible independently.
 
 In Settings > Appearance, select Ferra, Dark or Light. The desktop saves `theme` (`ferra`, `dark` or `light`) in its [desktop state](#desktop-state) and applies the choice immediately. Missing or unknown names select Ferra. Live and demo state keep separate choices. Both use the [Desktop Light palette](../../crates/e-desktop/assets/themes/light.toml) over the shared Light preset, before user overrides. The terminal theme is unaffected.

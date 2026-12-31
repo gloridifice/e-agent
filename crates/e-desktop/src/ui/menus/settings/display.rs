@@ -152,7 +152,31 @@ impl Desktop {
                         )
                     },
                 );
-                group.child(branch(child, cx))
+                let title = tr(
+                    "显示本轮文件变更（仅 Edit 类工具）",
+                    "Show file changes per turn (Edit tools only)",
+                );
+                let overview = switch_row(
+                    "settings-edit-overview",
+                    title,
+                    div().child(title),
+                    self.edit_overview,
+                    cx,
+                )
+                .on_toggle(
+                    w,
+                    cx,
+                    click(cx, |s, _, _| {
+                        s.edit_overview = !s.edit_overview;
+                        crate::live::set_edit_overview(s.edit_overview);
+                        if !s.edit_overview {
+                            for chat in s.chats.values_mut() {
+                                chat.clear_edit_overviews();
+                            }
+                        }
+                    }),
+                );
+                group.child(branch(child.child(overview), cx))
             })
     }
 

@@ -174,6 +174,7 @@ pub struct Desktop {
     pub mask_sensitive_previews: bool,
     pub compact_tool_calls: bool,
     pub show_activity_icons: bool,
+    pub edit_overview: bool,
     pub align_chat_with_sidebar: bool,
     pub focus: FocusHandle,
     default_dir: PathBuf,
@@ -345,6 +346,8 @@ impl Desktop {
         }
         let system_reduced = cx.reduce_motion();
         let reduced = initial.as_ref().is_some_and(|s| s.reduced);
+        let edit_overview = initial.as_ref().is_some_and(|s| s.edit_overview);
+        crate::live::set_edit_overview(edit_overview);
         cx.set_reduce_motion(system_reduced || reduced);
         let search = cx.new(|cx| InputState::new(window, cx));
         let rename = cx.new(|cx| InputState::new(window, cx));
@@ -597,6 +600,7 @@ impl Desktop {
             mask_sensitive_previews: initial.as_ref().is_none_or(|s| s.mask_sensitive_previews),
             compact_tool_calls: initial.as_ref().is_some_and(|s| s.compact_tool_calls),
             show_activity_icons: initial.as_ref().is_some_and(|s| s.show_activity_icons),
+            edit_overview,
             align_chat_with_sidebar: initial.as_ref().is_none_or(|s| s.align_chat_with_sidebar),
             focus,
             default_dir: cwd,
@@ -769,6 +773,7 @@ impl Desktop {
             mask_sensitive_previews: self.mask_sensitive_previews,
             compact_tool_calls: self.compact_tool_calls,
             show_activity_icons: self.show_activity_icons,
+            edit_overview: self.edit_overview,
             align_chat_with_sidebar: self.align_chat_with_sidebar,
             language: self
                 .setup
@@ -2676,6 +2681,9 @@ impl Desktop {
                         c.session.force_end = fence;
                     }
                     State(_, s) => {
+                        if self.edit_overview && !matches!(s, Status::Working | Status::Blocked) {
+                            c.finish_edit_overview(k, cx);
+                        }
                         if s == Status::Failed {
                             c.motion.read_time = None;
                         }
@@ -2725,6 +2733,14 @@ impl Desktop {
                                 first, inserted, ..
                             } => (first, inserted),
                         };
+                        if self.edit_overview {
+                            if reset {
+                                c.clear_edit_overviews();
+                            }
+                            if origin == TranscriptOrigin::Live {
+                                c.track_edit_rows(&inserted);
+                            }
+                        }
                         if reset {
                             c.viewport.deferred_wheel = px(0.);
                             #[cfg(feature = "tracy")]
@@ -2932,6 +2948,9 @@ impl Desktop {
                         c.motion.read_time = None;
                     }
                     Disconnected(_, err) => {
+                        if self.edit_overview {
+                            c.transcript.edits.pending.clear();
+                        }
                         c.motion.callbacks.cancel();
                         c.media = None;
                         c.motion.read_time = None;

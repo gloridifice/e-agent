@@ -98,17 +98,18 @@ pub(crate) struct Reveal {
 }
 
 impl Reveal {
-    fn activity_fills(cx: &App) -> (Rgba, Rgba) {
+    pub(super) fn activity_style(cx: &App) -> (Rgba, Rgba, Pixels) {
         const SELECTED_ALPHA: f32 = 0.32;
         let colors = crate::theme::colors(cx);
         (
             rgb(colors.activity).opacity(SELECTED_ALPHA * 0.6),
             rgb(colors.panel).blend(rgb(colors.activity).opacity(SELECTED_ALPHA)),
+            px(crate::theme::radius(cx).sm.into()),
         )
     }
 
     pub(super) fn activity_background(&self, index: usize, selected: bool, cx: &App) -> Rgba {
-        let (hover, selection) = Self::activity_fills(cx);
+        let (hover, selection, _) = Self::activity_style(cx);
         let base = rgb(crate::theme::colors(cx).panel);
         if selected {
             selection
@@ -120,9 +121,8 @@ impl Reveal {
     }
 
     pub fn activity_layer(&self, cx: &App) -> impl IntoElement + use<> {
-        let (hover, selection) = Self::activity_fills(cx);
-        self.activity
-            .layer(hover, selection, px(crate::theme::radius(cx).sm.into()))
+        let (hover, selection, radius) = Self::activity_style(cx);
+        self.activity.layer(hover, selection, radius)
     }
 
     pub fn new(

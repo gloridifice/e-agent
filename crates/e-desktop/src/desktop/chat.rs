@@ -89,6 +89,7 @@ pub struct Composer {
 #[derive(Default)]
 pub struct Transcript {
     pub items: Vec<Item>,
+    pub(crate) edits: crate::content::edits::Overviews,
     pub index: Index,
     pub inline: Option<crate::port::transcript::InlineSubmissions>,
     pub rows: Vec<crate::content::Row>,
@@ -114,6 +115,7 @@ pub struct Viewport {
 }
 
 pub struct PreviewPane {
+    pub(crate) edit: Option<std::sync::Arc<crate::content::edits::Selection>>,
     pub selected: Option<usize>,
     pub manual_preview: bool,
     pub sensitive_revealed: bool,
@@ -188,6 +190,7 @@ impl Chat {
                 transcript_scope: base::TextSelectionScopeId::new(),
             },
             preview: PreviewPane {
+                edit: None,
                 selected: None,
                 manual_preview: false,
                 sensitive_revealed: false,
@@ -601,6 +604,12 @@ impl Chat {
         if !self.transcript.expanded_failures.remove(&token) {
             self.transcript.expanded_failures.insert(token);
         }
+        self.remeasure_item(index);
+        self.viewport.manual_scroll = true;
+        self.motion.return_to_bottom = None;
+    }
+
+    pub(crate) fn remeasure_item(&mut self, index: usize) {
         if let Some(row) = Transcript::row_for_item(&self.transcript.rows, index) {
             if let Some(list) = &self.viewport.list {
                 list.remeasure_items(row..row + 1);
@@ -608,8 +617,6 @@ impl Chat {
             self.gallery.heights.remove(&row);
             self.gallery.dirty = true;
         }
-        self.viewport.manual_scroll = true;
-        self.motion.return_to_bottom = None;
     }
 
     pub fn toggle_fold(&mut self, token: usize) {
@@ -933,7 +940,7 @@ impl PreviewPane {
     fn select(&mut self, index: &Index, at: usize) {
         let Some(stamp) = index.stamp(at) else { return };
         let token = index.token(at);
-        if self.selected != Some(token) {
+        if self.edit.take().is_some() || self.selected != Some(token) {
             self.sensitive_revealed = false;
             self.manual_preview = false;
             self.detail = ScrollHandle::new();
@@ -980,6 +987,7 @@ impl PreviewPane {
             self.sensitive_revealed = false;
             self.manual_preview = false;
             self.selected = None;
+            self.edit = None;
             self.prefs.selected_history = None;
             self.detail = ScrollHandle::new();
             if let Some(i) = latest {

@@ -197,6 +197,7 @@ impl Bots {
                         info,
                         items: Vec::new(),
                         gallery: false,
+                        live: false,
                         observer: false,
                         approval: None,
                         questions: None,
