@@ -238,7 +238,7 @@ impl Desktop {
         } else {
             delivery
         };
-        let queued = chat.follow_up() && !(bot && delivery == PromptDelivery::Asap);
+        let queued = chat.needs_queue_preview() && !(bot && delivery == PromptDelivery::Asap);
         let waiting_preview = queued.then(|| {
             let preview = e_runtime::reply_citations::visible_text(&text[..body_len]);
             if preview.trim().is_empty() {

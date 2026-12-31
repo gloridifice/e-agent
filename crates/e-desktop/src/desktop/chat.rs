@@ -814,10 +814,13 @@ impl Chat {
             self.reveal_panels();
         }
     }
+
     pub(crate) fn follow_up(&self) -> bool {
         self.session.status == Status::Working
-            || !self.session.waiting.is_empty()
-            || self.composer.outbox.active()
+    }
+
+    pub(super) fn needs_queue_preview(&self) -> bool {
+        self.follow_up() || !self.session.waiting.is_empty() || self.composer.outbox.active()
     }
 
     pub(crate) fn send_blocker(&self) -> Option<&'static str> {
