@@ -99,7 +99,7 @@ impl NativeDelivery {
         pending: &mut Option<Self>,
         parent: Attempt,
         active: &'a mut Option<Self>,
-    ) -> anyhow::Result<&'a [CallbackPreview]> {
+    ) -> anyhow::Result<CallbackEntry<'a>> {
         anyhow::ensure!(
             pending
                 .as_ref()
@@ -147,13 +147,14 @@ pub struct NativeDelivery {
 }
 
 impl NativeDelivery {
-    pub async fn begin(
+    pub(crate) async fn begin(
         lease: &Conversation,
         destination: ReturnDestination,
         rows: &[ChildTaskStatus],
         managed: bool,
         backend: BackendId,
         mode: ReturnMode,
+        children: Option<ChildBudget>,
     ) -> anyhow::Result<Option<(Self, PromptInput)>> {
         let target = if backend == BackendId::Pi {
             CallbackTarget::Pi
@@ -161,7 +162,7 @@ impl NativeDelivery {
             CallbackTarget::Native { managed }
         };
         let Some((batch, prompt)) =
-            CallbackBatch::reserve(lease, destination, rows, target, mode).await?
+            CallbackBatch::reserve(lease, destination, rows, target, mode, children).await?
         else {
             return Ok(None);
         };
@@ -192,11 +193,11 @@ impl NativeDelivery {
         Ok(self.batch.release(evidence))
     }
 
-    pub fn enter(
+    pub(crate) fn enter(
         &mut self,
         operation: Option<OperationId>,
         event: &AgentEvent,
-    ) -> &[CallbackPreview] {
+    ) -> CallbackEntry<'_> {
         if self.owns(operation)
             && matches!(
                 event,
@@ -208,7 +209,7 @@ impl NativeDelivery {
         {
             self.batch.enter()
         } else {
-            &[]
+            CallbackEntry::default()
         }
     }
 

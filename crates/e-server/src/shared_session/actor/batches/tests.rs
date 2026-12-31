@@ -527,14 +527,22 @@ async fn pending_release_survives_retirement_but_stop_all_wins() -> anyhow::Resu
 #[tokio::test]
 async fn repair_overtaking_an_idle_non_write_allows_one_fresh_offer() -> anyhow::Result<()> {
     let mut f = in_flight(ReturnMode::Idle).await?;
-    let later = completed_child(&f.actor).await?;
+    let sibling = completed_child(&f.actor).await?;
     f.peer.events.report_link(ObservationLink::Restored);
     observe(&mut f.actor, f.operation, None, vec![non_write()]).await?;
     f.actor.offer_task_result().await?;
     f.actor.offer_task_result().await?;
     let next = f.peer.ports.ordinary.try_recv()?.envelope;
     assert_ne!(next.operation, f.operation);
+    let RuntimeCommand::Agent(AgentRequest::Input { prompt }) = next.command else {
+        panic!("expected a fresh callback")
+    };
+    let wire = prompt.plain_text().unwrap();
+    assert_eq!(wire.matches(f.task.as_str()).count(), 1);
+    assert_eq!(wire.matches(sibling.as_str()).count(), 1);
     assert!(f.peer.ports.ordinary.is_empty());
+    let later = completed_child(&f.actor).await?;
+    f.actor.refresh_returns().await?;
 
     // A negative native reply to the fresh offer is not another non-write.
     let rejected = e_runtime::RuntimeError::new(RuntimeErrorKind::Rejected, "native rejection");
@@ -563,6 +571,11 @@ async fn repair_overtaking_an_idle_non_write_allows_one_fresh_offer() -> anyhow:
     };
     let wire = prompt.plain_text().unwrap();
     assert!(wire.starts_with("summarize") && !wire.contains(f.task.as_str()));
+    assert!(!wire.contains(sibling.as_str()));
+    assert_eq!(
+        f.lease.task(sibling).await?.unwrap().delivery_state,
+        Unreconciled
+    );
     assert_eq!(wire.matches(later.as_str()).count(), 1);
     f.actor.stop_worker().await;
     Ok(())

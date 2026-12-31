@@ -164,6 +164,22 @@ use e_native_ui::content::activity::{self, Sweep, marker_inset, progress, skill_
 pub(crate) use e_native_ui::content::activity::{ACTIVITY_HEIGHT, ACTIVITY_PADDING, activity_icon};
 use e_runtime::shared_session::ToolStatus;
 
+fn marker_rule(rem: Pixels, cx: &App) -> Div {
+    div()
+        .absolute()
+        .left(px(ACTIVITY_PADDING) + mono(cx, 7.).to_pixels(rem))
+        .w(px(1.))
+        .bg(rgb(crate::theme::colors(cx).border))
+}
+
+pub(crate) fn connect_markers(line: Div, previous: bool, next: bool, cx: &App) -> Div {
+    let ty = crate::typography::current(cx);
+    let segment = || marker_rule(ty.rem(ty.conversation), cx).h(relative(0.2));
+    line.relative()
+        .when(previous, |line| line.child(segment().top_0()))
+        .when(next, |line| line.child(segment().bottom_0()))
+}
+
 pub(crate) fn activity_text_inset(cx: &App) -> Pixels {
     marker_inset(cx) + px(ACTIVITY_PADDING)
 }
@@ -715,7 +731,17 @@ pub fn transcript(
                         .gap(px(8.))
                         .text_size(mono(cx, 13.))
                         .when(row.grouped_callback(rows.get(index + 1)), |line| {
-                            line.line_height(mono(cx, ACTIVITY_HEIGHT))
+                            let line = line.line_height(mono(cx, ACTIVITY_HEIGHT));
+                            if *command || *watch {
+                                return line;
+                            }
+                            connect_markers(
+                                line,
+                                row.kind.continues_callback(),
+                                rows.get(index + 1)
+                                    .is_some_and(|r| r.kind.continues_callback()),
+                                cx,
+                            )
                         })
                         .child(
                             callback::result_head(

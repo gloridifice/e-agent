@@ -73,7 +73,7 @@ impl MessageKind {
         }
     }
 
-    fn continues_callback(self) -> bool {
+    pub(super) fn continues_callback(self) -> bool {
         matches!(self, Self::Callback { continuation: true })
     }
 

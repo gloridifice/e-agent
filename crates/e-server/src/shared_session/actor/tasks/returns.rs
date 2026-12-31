@@ -55,6 +55,7 @@ impl Actor {
                     None
                 };
                 self.tasks.displays.rows.push(ChildTaskStatus {
+                    group: row.batch.map(|id| id.as_str().into()),
                     task: row.task.id.as_str().into(),
                     label: identity.label,
                     backend: BackendId::from_name(&identity.backend)
@@ -209,6 +210,7 @@ impl Actor {
                 );
                 let preview = delegation::CallbackPreview::from_task(task);
                 rows.push(TaskReturn {
+                    redacted_command: false,
                     task: task.id.as_str().into(),
                     batch: Some(row.batch.as_ref().unwrap_or(&task.id).as_str().into()),
                     label,

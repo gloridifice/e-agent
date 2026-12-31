@@ -52,31 +52,55 @@ impl<'a> Input<'a> {
     }
 
     pub(crate) fn new(text: &'a str, catalog: Option<&CatalogEvent>) -> Self {
-        let window = match catalog {
-            Some(CatalogEvent::Models {
-                providers,
-                current: Some(route),
-            }) => providers
-                .iter()
-                .filter(|provider| provider.id == route.provider)
-                .flat_map(|provider| &provider.models)
-                .filter(|model| model.id == route.model)
-                .filter_map(|model| model.context_window)
-                .filter(|&size| size > 0)
-                .min(),
+        let token_budget = match catalog {
+            Some(CatalogEvent::Models { providers, current }) => {
+                model_budget(providers, current.as_ref())
+            }
             _ => None,
         };
-        // Leave a quarter for native instructions, tools and generation, not a usage receipt.
-        Self {
-            text,
-            token_budget: window.map(|size| size - size.div_ceil(4)),
-        }
+        Self { text, token_budget }
     }
 }
 
-fn estimated_tokens(prompt: &str) -> u64 {
-    let ascii = prompt.bytes().filter(u8::is_ascii).count() as u64;
-    ascii.div_ceil(3) + (prompt.len() as u64 - ascii)
+pub(crate) fn model_budget(
+    providers: &[e_runtime::agent::ModelProvider],
+    current: Option<&e_runtime::agent::ModelSelection>,
+) -> Option<u64> {
+    let route = current?;
+    // Leave a quarter for native instructions, tools and generation, not a usage receipt.
+    providers
+        .iter()
+        .filter(|provider| provider.id == route.provider)
+        .flat_map(|provider| &provider.models)
+        .filter(|model| model.id == route.model)
+        .filter_map(|model| model.context_window)
+        .filter(|&size| size > 0)
+        .min()
+        .map(|size| size - size.div_ceil(4))
+}
+
+#[derive(Default)]
+pub(crate) struct TokenEstimate {
+    ascii: u64,
+    other: u64,
+}
+
+impl TokenEstimate {
+    pub(crate) fn append(&mut self, text: &str) {
+        let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
+        self.ascii += ascii;
+        self.other += text.len() as u64 - ascii;
+    }
+
+    pub(crate) fn tokens(&self) -> u64 {
+        self.ascii.div_ceil(3) + self.other
+    }
+}
+
+pub(crate) fn estimated_tokens(prompt: &str) -> u64 {
+    let mut estimate = TokenEstimate::default();
+    estimate.append(prompt);
+    estimate.tokens()
 }
 
 pub(crate) async fn fallback_turns() -> u32 {
@@ -470,18 +494,22 @@ pub(crate) fn validate_input(
     Ok(())
 }
 
+pub(crate) fn encoded_limit(backend: BackendId) -> Option<usize> {
+    // Leave room for the native JSONL envelope and its qualified identifiers.
+    let frame = match backend {
+        BackendId::Antigravity | BackendId::Cursor => return None,
+        BackendId::Codex => crate::backends::codex::MAX_CONTEXT_FRAME,
+        _ => text_limit(backend),
+    };
+    Some(frame - 16384)
+}
+
 fn validate_transport(backend: BackendId, text: &str) -> Result<()> {
     if text.len() > text_limit(backend) {
         return Err(capacity());
     }
-    if !matches!(backend, BackendId::Antigravity | BackendId::Cursor) {
-        // Leave room for the native JSONL envelope and its qualified identifiers.
-        let frame = if backend == BackendId::Codex {
-            crate::backends::codex::MAX_CONTEXT_FRAME
-        } else {
-            text_limit(backend)
-        };
-        if serde_json::to_vec(text)?.len() > frame - 16384 {
+    if let Some(limit) = encoded_limit(backend) {
+        if serde_json::to_vec(text)?.len() > limit {
             return Err(capacity());
         }
     }

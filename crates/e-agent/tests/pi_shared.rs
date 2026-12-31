@@ -2821,8 +2821,10 @@ fn codex_fixture() {
                     assert_eq!(params["approvalPolicy"], "never");
                 }
                 let prompt = params["input"][0]["text"].as_str().unwrap();
+                let held = prompt
+                    .ends_with("<delegated_task>\nWait for queued callbacks\n</delegated_task>");
                 assert!(
-                    prompt.ends_with(&format!(
+                    held || prompt.ends_with(&format!(
                         "<delegated_task>\n{CHILD_BRIEF}\n</delegated_task>"
                     )),
                     "{prompt}"
@@ -2834,6 +2836,10 @@ fn codex_fixture() {
                     .unwrap();
                 writeln!(wire, "child").unwrap();
                 reply(json!({"turn":{"id":"turn","status":"inProgress","items":[]}}));
+                if held {
+                    fs::write("holding-child", []).unwrap();
+                    wait_for_file("release-child");
+                }
                 emit(
                     json!({"method":"item/completed","params":{"threadId":"child","turnId":"turn",
                     "item":{"id":"assistant","type":"agentMessage","text":CHILD_ANSWER}}}),
@@ -3090,7 +3096,10 @@ fn native_fixture(args: &[String]) {
                         let id = payload["id"].as_str().unwrap();
                         let content = payload["text"].as_str().unwrap();
                         let user = content == "user after callback";
-                        assert!(user || content.contains("<e_command_result>"));
+                        assert!(
+                            user || content.contains("<e_command_result>")
+                                || content.contains("<e_task_result>")
+                        );
                         steer_status(
                             id,
                             if accept_callback {

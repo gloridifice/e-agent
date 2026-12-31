@@ -68,6 +68,7 @@ fn history_keeps_page_bounds_and_outcomes_without_local_authority() {
             HistoryEntry {
                 sequence: 12,
                 fact: HistoryFact::CallbackBatch(vec![TaskReturn {
+                    redacted_command: false,
                     task: "lead".into(),
                     batch: Some("lead".into()),
                     label: "PRIVATE-label".into(),
@@ -97,7 +98,7 @@ fn history_keeps_page_bounds_and_outcomes_without_local_authority() {
         matches!(&entries[2].fact, HistoryFact::Assistant {text: body, completed_unix_ms: Some(1234), interrupted: true} if body == "done")
     );
     assert!(matches!(&entries[3].fact, HistoryFact::CallbackBatch(rows)
-        if rows.len() == 1 && rows[0].batch.as_deref() == Some("lead") && rows[0].succeeded));
+        if rows.len() == 1 && rows[0].redacted_command && rows[0].command_log.is_none() && rows[0].batch.as_deref() == Some("lead") && rows[0].succeeded));
     assert!(matches!(&entries[4].fact, HistoryFact::CallbackSilent));
 }
 

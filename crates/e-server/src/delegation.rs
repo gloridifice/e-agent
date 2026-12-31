@@ -17,7 +17,7 @@ pub(crate) use child::confirm_launch;
 pub use child::{ChildOutcome, Launch};
 pub use command::command_log;
 pub use delivery::{CallbackPreview, NativeDelivery};
-pub(crate) use delivery::{CallbackReceipt, CallbackTarget, TerminalWrite};
+pub(crate) use delivery::{CallbackReceipt, CallbackTarget, ChildBudget, TerminalWrite};
 use interaction::Interactions;
 pub use interaction::{PendingInteraction, CONFIRM_PREFIX, QUESTION_PREFIX};
 pub use native_launch::NativeLaunch;
@@ -506,6 +506,7 @@ impl Delegation {
         lease: &Conversation,
         destination: crate::storage::ReturnDestination,
         rows: &[e_runtime::shared_session::ChildTaskStatus],
+        children: Option<ChildBudget>,
         can_handoff: impl FnOnce(bool) -> bool,
     ) -> anyhow::Result<Option<CallbackReceipt>> {
         if !self.can_offer() {
@@ -517,13 +518,14 @@ impl Delegation {
             rows,
             delivery::CallbackTarget::Pi,
             crate::storage::ReturnMode::Idle,
+            children,
         )
         .await?
         else {
             return Ok(None);
         };
         let receipt = batch.claim.attempt().clone();
-        let body = json!({"task_id": batch.lead(), "receipt": receipt, "content": content});
+        let body = delivery::pi_body(batch.lead().as_str(), receipt.as_str(), &content);
         if !can_handoff(batch.watch) {
             return Ok(Some(
                 batch.release(crate::storage::ReturnEvidence::Unwritten),
@@ -563,7 +565,11 @@ impl Delegation {
         Ok(None)
     }
 
-    pub(crate) fn enter_pi_callback(&mut self, task: &str, receipt: &str) -> &[CallbackPreview] {
+    pub(crate) fn enter_pi_callback(
+        &mut self,
+        task: &str,
+        receipt: &str,
+    ) -> delivery::CallbackEntry<'_> {
         self.offer
             .as_mut()
             .filter(|offer| {
@@ -571,7 +577,8 @@ impl Delegation {
                     && offer.batch.lead().as_str() == task
                     && offer.receipt.as_str() == receipt
             })
-            .map_or(&[], |offer| offer.batch.enter())
+            .map(|offer| offer.batch.enter())
+            .unwrap_or_default()
     }
 
     pub(crate) fn start_pi_followup(&mut self) {

@@ -256,14 +256,7 @@ fn connect_at_rem(
     rem: Pixels,
     cx: &App,
 ) -> Div {
-    let left = px(ACTIVITY_PADDING) + mono(cx, 7.).to_pixels(rem);
-    let rule = || {
-        div()
-            .absolute()
-            .left(left)
-            .w(px(1.))
-            .bg(rgb(crate::theme::colors(cx).border))
-    };
+    let rule = || marker_rule(rem, cx);
     stack
         .relative()
         .when(!detail && previous, |el| {

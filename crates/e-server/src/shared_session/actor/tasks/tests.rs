@@ -84,23 +84,29 @@ async fn ready_callback(
         Bridge::shared_mcp(backend, false, false).await?
     };
     actor.tasks.bridge = Some((binding, bridge));
-    let task = ready_child(&mut actor).await?;
+    let task = child(&mut actor, BackendId::Pi, Some("done")).await?;
     let db = rusqlite::Connection::open(actor.store.root.join("history.sqlite3"))?;
     Ok((actor, task, peer.await?, db))
 }
 
-async fn ready_child(actor: &mut Actor) -> anyhow::Result<TaskId> {
+mod queued;
+
+async fn child(
+    actor: &mut Actor,
+    backend: BackendId,
+    result: Option<&str>,
+) -> anyhow::Result<TaskId> {
     let parent = actor.task_parent()?;
     let lease = actor.lease.as_ref().unwrap();
     let task = TaskId::random()?;
     lease
         .queue_task(TaskAdmission {
-            callback: actor.callback_policy("worker", BackendId::Pi, None, None),
+            callback: actor.callback_policy("worker", backend, None, None),
             id: task.clone(),
             parent_binding: parent.binding,
             parent_epoch: parent.epoch as i64,
-            parent_run: None,
-            target_agent: "pi".into(),
+            parent_run: Some(RunId::random()?),
+            target_agent: backend.name().into(),
             prompt_summary: "check".into(),
             workspace: actor.cwd.clone(),
         })
@@ -108,14 +114,17 @@ async fn ready_child(actor: &mut Actor) -> anyhow::Result<TaskId> {
     lease
         .transition_task_child(task.clone(), Queued, Running, None, None)
         .await?;
-    lease
-        .transition_task_child(task.clone(), Running, Completed, Some("done".into()), None)
-        .await?;
+    if let Some(result) = result {
+        lease
+            .transition_task_child(task.clone(), Running, Completed, Some(result.into()), None)
+            .await?;
+    }
     actor.tasks.started = true;
     actor.tasks.displays.rows.push(ChildTaskStatus {
+        group: None,
         task: task.as_str().into(),
         label: "worker".into(),
-        backend: BackendId::Pi,
+        backend,
         model: None,
         worktree_branch: None,
         command_log: None,
@@ -123,7 +132,7 @@ async fn ready_child(actor: &mut Actor) -> anyhow::Result<TaskId> {
         command: false,
         retrying: false,
         started_unix_ms: 1,
-        finished_unix_ms: Some(2),
+        finished_unix_ms: result.map(|_| 2),
     });
     actor.refresh_returns().await?;
     Ok(task)
@@ -346,15 +355,25 @@ async fn idle_pi_expiry_holds_unsent_results_for_the_next_user_input() -> anyhow
     for settled in [false, true] {
         let temp = tempfile::tempdir()?;
         let (mut actor, first, mut peer, db) = ready_callback(&temp, BackendId::Pi).await?;
-        let later = ready_child(&mut actor).await?;
+        let sibling = child(&mut actor, BackendId::Codex, Some("second")).await?;
         let lease = actor.lease.clone().unwrap();
         let (out, _live) = mpsc::channel(32);
         actor.join(7, None, None, None, out).await?;
         let receipt = offer_pi(&mut actor, &db, &first).await?;
+        assert_eq!(callback_attempt(&db, &sibling)?, receipt);
+        let later = child(&mut actor, BackendId::Pi, Some("later")).await?;
         let mut next = pi_request(&mut actor, Action::Receive).await;
         if settled {
             actor.tasks.coordinator.start_pi_followup();
             actor.observe_pi_callback(first.as_str(), &receipt).await?;
+            pi_request(&mut actor, fixture_command("child-return"))
+                .await
+                .try_recv()?;
+            assert_eq!(
+                lease.active_commands().await?,
+                0,
+                "child batch granted command access"
+            );
             actor.settle_pi_callback().await?;
         }
         tokio::time::pause();
@@ -380,6 +399,11 @@ async fn idle_pi_expiry_holds_unsent_results_for_the_next_user_input() -> anyhow
         };
         let wire = prompt.plain_text().unwrap();
         assert!(wire.starts_with("only summarize") && !wire.contains(first.as_str()));
+        assert!(!wire.contains(sibling.as_str()));
+        assert_eq!(
+            lease.task(sibling).await?.unwrap().delivery_state,
+            Unreconciled
+        );
         assert_eq!(wire.matches(later.as_str()).count(), 1);
         assert!(peer.ports.ordinary.is_empty());
         assert_eq!(
@@ -831,6 +855,7 @@ async fn unresolved_pi_callback_holds_the_next_result_but_quarantined_skip_does_
             }),
         };
         let agent = |event| Fact::evidence(RuntimeEventKind::Agent(event));
+        let sibling = child(&mut actor, BackendId::Codex, Some("second")).await?;
         actor.steering = true;
         send_pi(&mut actor, "start").await?;
         let parent = ports.ordinary.try_recv()?.envelope.operation;
@@ -880,7 +905,7 @@ async fn unresolved_pi_callback_holds_the_next_result_but_quarantined_skip_does_
         let steer = ports.ordinary.try_recv()?.envelope;
         assert!(
             matches!(steer.command, RuntimeCommand::Agent(AgentRequest::Steer { prompt })
-            if prompt.plain_text().unwrap().contains(first.as_str()))
+            if prompt.plain_text().unwrap().contains(first.as_str()) && prompt.plain_text().unwrap().contains(sibling.as_str()))
         );
         let owner = actor.task_parent()?;
         let later = finish_command(&mut actor, &owner, 0).await?;
@@ -918,6 +943,10 @@ async fn unresolved_pi_callback_holds_the_next_result_but_quarantined_skip_does_
         actor.offer_task_result().await?;
         assert_eq!(
             lease.task(first.clone()).await?.unwrap().delivery_state,
+            Unreconciled
+        );
+        assert_eq!(
+            lease.task(sibling).await?.unwrap().delivery_state,
             Unreconciled
         );
         assert!(ports.ordinary.is_empty());
@@ -1282,7 +1311,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
         };
         assert!(actor
             .tasks
-            .offer(&lease, &parent, BackendId::Pi, mode, false)
+            .offer(&lease, &parent, BackendId::Pi, mode, false, None)
             .await?
             .is_some());
         actor.callback_sent(
@@ -1331,7 +1360,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
                 let steer = OperationId(n * 100 + index as u64);
                 let prompt = actor
                     .tasks
-                    .offer(&lease, &parent, BackendId::Pi, mode, false)
+                    .offer(&lease, &parent, BackendId::Pi, mode, false, None)
                     .await?
                     .unwrap();
                 for member in &members {
@@ -1408,7 +1437,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
         assert_eq!(lease.task(id).await?.unwrap().delivery_state, expected);
         assert!(actor
             .tasks
-            .offer(&lease, &parent, BackendId::Pi, mode, false)
+            .offer(&lease, &parent, BackendId::Pi, mode, false, None)
             .await?
             .is_none());
     }

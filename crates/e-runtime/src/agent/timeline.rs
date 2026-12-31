@@ -36,11 +36,15 @@ pub struct TokenUsage {
 }
 
 impl TokenUsage {
-    pub fn context_percent(self, window: u64) -> u64 {
+    pub fn context_tokens(self) -> u64 {
         self.input_tokens
             .saturating_add(self.output_tokens)
             .saturating_add(self.cache_read_tokens)
             .saturating_add(self.cache_write_tokens)
+    }
+
+    pub fn context_percent(self, window: u64) -> u64 {
+        self.context_tokens()
             .saturating_mul(100)
             .saturating_add(window / 2)
             .checked_div(window)

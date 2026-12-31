@@ -10,6 +10,14 @@ use crate::storage::{
 
 use super::{result_prompt, truncate, AppTask, CallbackTiming, Parent, TaskChildState as State};
 
+mod budget;
+pub(crate) use budget::ChildBudget;
+use budget::BATCH_BYTES;
+
+pub(super) fn pi_body(task: &str, receipt: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({"task_id": task, "receipt": receipt, "content": content})
+}
+
 pub(super) struct SessionCallback {
     pub state: State,
     pub result: Option<String>,
@@ -109,9 +117,16 @@ impl TerminalWrite {
 pub(super) struct CallbackBatch {
     pub(super) claim: ReturnClaim,
     previews: Vec<CallbackPreview>,
+    tokens: u64,
     command: bool,
     pub(super) watch: bool,
     entered: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CallbackEntry<'a> {
+    pub(crate) previews: &'a [CallbackPreview],
+    pub(crate) tokens: u64,
 }
 
 pub struct CallbackPreview {
@@ -201,22 +216,32 @@ impl CallbackBatch {
         rows: &[ChildTaskStatus],
         target: CallbackTarget,
         mode: ReturnMode,
+        children: Option<ChildBudget>,
     ) -> anyhow::Result<Option<(Self, String)>> {
         const MAX_COMMANDS: usize = 16;
-        const BATCH_BYTES: usize = 64 * 1024;
-        let mut tasks = lease
-            .ready_returns(
-                Some(destination.clone()),
-                destination.watches,
-                0,
-                None,
-                MAX_COMMANDS,
-            )
-            .await?
-            .rows;
-        let Some(head) = tasks.first() else {
+        const PAGE: usize = 16;
+        // A local-only watch cannot be offered to a visitor. It still separates child batches.
+        let limit = PAGE
+            + if destination.watches {
+                0
+            } else {
+                crate::storage::WATCH_LIMIT as usize
+            };
+        let page = lease
+            .ready_returns(Some(destination.clone()), true, 0, None, limit)
+            .await?;
+        let mut tasks = page.rows;
+        let eligible = |r: &crate::storage::ReadyReturn| {
+            destination.watches || r.task.target_agent != crate::storage::WATCH_TARGET
+        };
+        let Some(start) = tasks.iter().position(eligible) else {
             return Ok(None);
         };
+        tasks.drain(..start);
+        if tasks[0].task.target_agent == "command" {
+            tasks.retain(eligible);
+        }
+        let head = &tasks[0];
         let format = |row: &crate::storage::ReadyReturn| {
             let label = rows
                 .iter()
@@ -244,7 +269,7 @@ impl CallbackBatch {
             }
             debug_assert!(prompt.len() <= BATCH_BYTES);
         } else if command && head.task.parent_run.is_some() {
-            for row in tasks.iter().skip(1) {
+            for row in tasks.iter().take(MAX_COMMANDS).skip(1) {
                 let task = &row.task;
                 if task.target_agent != "command"
                     || task.parent_run != head.task.parent_run
@@ -261,6 +286,47 @@ impl CallbackBatch {
                 prompt.push_str(&member);
                 take += 1;
             }
+        } else if let Some(mut budget) =
+            children.filter(|_| !command && !watch && head.identity.is_some())
+        {
+            // A singleton always retains the existing delivery path, even at the context limit.
+            if budget.take(&prompt) {
+                loop {
+                    if take == tasks.len() {
+                        let after = tasks[take - 1].sequence;
+                        if after >= page.through {
+                            break;
+                        }
+                        let next = lease
+                            .ready_returns(
+                                Some(destination.clone()),
+                                true,
+                                after,
+                                Some(page.through),
+                                PAGE,
+                            )
+                            .await?;
+                        if next.rows.is_empty() {
+                            break;
+                        }
+                        tasks.extend(next.rows);
+                    }
+                    let row = &tasks[take];
+                    if row.batch.is_some()
+                        || row.identity.is_none()
+                        || row.task.child_conversation.is_none()
+                    {
+                        break;
+                    }
+                    let member = format(row);
+                    if !budget.take("\n") || !budget.take(&member) {
+                        break;
+                    }
+                    prompt.push('\n');
+                    prompt.push_str(&member);
+                    take += 1;
+                }
+            }
         }
         tasks.truncate(take);
         let ids = tasks.iter().map(|r| r.task.id.clone()).collect();
@@ -273,6 +339,7 @@ impl CallbackBatch {
             Self {
                 claim,
                 previews,
+                tokens: crate::history::context::estimated_tokens(&prompt),
                 command,
                 watch,
                 entered: false,
@@ -285,11 +352,14 @@ impl CallbackBatch {
         &self.previews[0].id
     }
 
-    pub(super) fn enter(&mut self) -> &[CallbackPreview] {
+    pub(super) fn enter(&mut self) -> CallbackEntry<'_> {
         if std::mem::replace(&mut self.entered, true) {
-            &[]
+            CallbackEntry::default()
         } else {
-            &self.previews
+            CallbackEntry {
+                previews: &self.previews,
+                tokens: self.tokens,
+            }
         }
     }
 
@@ -444,6 +514,7 @@ async fn callback_reservation_does_not_cross_runs_children_or_epochs() -> anyhow
             &[],
             CallbackTarget::Pi,
             ReturnMode::Idle,
+            None,
         )
         .await?
         .unwrap();
@@ -460,7 +531,8 @@ async fn callback_reservation_does_not_cross_runs_children_or_epochs() -> anyhow
         owner.destination(true),
         &[],
         CallbackTarget::Pi,
-        ReturnMode::Idle
+        ReturnMode::Idle,
+        None,
     )
     .await?
     .is_none());

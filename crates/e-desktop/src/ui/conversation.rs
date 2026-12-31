@@ -1351,11 +1351,18 @@ fn child_rows(
     w: &mut Window,
     cx: &Cx,
 ) -> Option<Div> {
-    let live = c
-        .session
-        .children
-        .iter()
-        .map(|child| (child.task.task.clone(), (child.task.clone(), child.waiting)));
+    let live = c.session.children.iter().enumerate().map(|(i, child)| {
+        let siblings = &c.session.children;
+        let group = child.task.group.as_ref();
+        let previous = group.is_some()
+            && siblings[..i].last().and_then(|row| row.task.group.as_ref()) == group;
+        let next =
+            group.is_some() && siblings.get(i + 1).and_then(|row| row.task.group.as_ref()) == group;
+        (
+            child.task.task.clone(),
+            (child.task.clone(), child.waiting, previous, next),
+        )
+    });
     let slots = effects::slots(("children-motion", k), live, true, w, cx);
     if slots.is_empty() && !c.session.callbacks_paused {
         return None;
@@ -1397,7 +1404,7 @@ fn child_rows(
     }
     for effects::SlotFrame {
         key: id,
-        data: (task, waiting),
+        data: (task, waiting, previous, next),
         opacity,
         extent,
         active,
@@ -1467,6 +1474,9 @@ fn child_rows(
                         })
                         .h(type_size(STRIP_ROW_HEIGHT))
                         .text_color(rgb(colors.text_secondary))
+                        .when(active && (previous || next), |line| {
+                            content::connect_markers(line, previous, next, cx)
+                        })
                         .child(content::activity_icon(icon, cx))
                         .child(
                             div()

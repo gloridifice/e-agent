@@ -114,6 +114,7 @@ impl TaskDisplays {
             .filter_map(|preview| {
                 let row = self.remove_callback(&preview.id)?;
                 Some(TaskReturn {
+                    redacted_command: false,
                     task: row.task,
                     batch: Some(lead.id.as_str().into()),
                     label: row.label,
@@ -324,6 +325,7 @@ impl Tasks {
         backend: BackendId,
         mode: Delivery,
         watches: bool,
+        children: Option<delegation::ChildBudget>,
     ) -> anyhow::Result<Option<PromptInput>> {
         ensure!(
             match mode {
@@ -342,6 +344,7 @@ impl Tasks {
                 Delivery::Steer => crate::storage::ReturnMode::Steer,
                 Delivery::Input => crate::storage::ReturnMode::Idle,
             },
+            children,
         )
         .await?
         else {
@@ -621,6 +624,7 @@ impl Actor {
         let callback =
             self.callback_policy(&label, backend, model.clone(), worktree_branch.clone());
         let status = ChildTaskStatus {
+            group: None,
             watch_target: None,
             worktree_branch,
             command_log: None,
@@ -744,13 +748,14 @@ impl Actor {
             let mut children = Vec::with_capacity(tasks.len());
             let mut displays = Vec::with_capacity(tasks.len());
             for (index, (args, id)) in tasks.into_iter().zip(ids.iter().cloned()).enumerate() {
-                let (child, display) = async {
+                let (child, mut display) = async {
                     let (launch, branch) = self.resolve_child_launch(targets, &args).await?;
                     let task = ChildTask::new(id, args.label, args.prompt)?;
                     self.prepare_child(launch, task, branch)
                 }
                 .await
                 .map_err(|error| anyhow::anyhow!("Delegation task {}: {error}", index + 1))?;
+                display.status.group = Some(batch.as_str().into());
                 children.push(child);
                 displays.push(display);
             }
@@ -1401,6 +1406,7 @@ impl Actor {
                     .await?;
                 if started {
                     let status = ChildTaskStatus {
+                        group: None,
                         watch_target: None,
                         task: id.as_str().into(),
                         label,
@@ -1768,10 +1774,9 @@ impl Actor {
         task: &str,
         receipt: &str,
     ) -> anyhow::Result<()> {
-        let rows = self
-            .tasks
-            .displays
-            .entered(self.tasks.coordinator.enter_pi_callback(task, receipt));
+        let entry = self.tasks.coordinator.enter_pi_callback(task, receipt);
+        self.live.charge_input(entry.tokens);
+        let rows = self.tasks.displays.entered(entry.previews);
         self.observe_assignment_callback();
         self.publish_callbacks(rows).await
     }
@@ -1988,12 +1993,13 @@ impl Actor {
             .scheduler
             .foreground()
             .context("Missing callback run")?;
-        let previews = NativeDelivery::steer_into(
+        let entry = NativeDelivery::steer_into(
             &mut self.tasks.pending_steer,
             parent,
             &mut self.tasks.delivery,
         )?;
-        let rows = self.tasks.displays.entered(previews);
+        self.live.charge_input(entry.tokens);
+        let rows = self.tasks.displays.entered(entry.previews);
         self.publish_callbacks(rows).await
     }
 
@@ -2037,6 +2043,14 @@ impl Actor {
         };
         let parent = self.task_parent()?;
         let lease = self.lease.as_ref().expect("committed lease");
+        let children = (self.bot.is_none() && self.assignment.is_none()).then(|| {
+            delegation::ChildBudget::new(
+                self.backend,
+                mode == Delivery::Input,
+                crate::history::context::model_budget(&self.models, self.live_model.as_ref()),
+                self.live.context_used,
+            )
+        });
         if mode == Delivery::Input && self.backend == BackendId::Pi && self.bot.is_none() {
             if self.tasks.coordinator.can_offer() {
                 let log = self.log.as_mut().expect("callback transcript");
@@ -2053,6 +2067,7 @@ impl Actor {
                         lease,
                         parent.destination(watches),
                         &self.tasks.displays.rows,
+                        children,
                         |watch| {
                             self.bindings.idle_confirmed()
                                 && (!watch || subscriptions.local_controller_channel().is_some())
@@ -2083,7 +2098,7 @@ impl Actor {
         }
         let prompt = match self
             .tasks
-            .offer(lease, &parent, self.backend, mode, watches)
+            .offer(lease, &parent, self.backend, mode, watches, children)
             .await
         {
             Ok(Some(prompt)) => prompt,
@@ -2132,10 +2147,9 @@ impl Actor {
             self.reconcile_callback_writes().await;
         }
         if let Some(delivery) = self.tasks.delivery.as_mut() {
-            let rows = self
-                .tasks
-                .displays
-                .entered(delivery.enter(operation, event));
+            let entry = delivery.enter(operation, event);
+            self.live.charge_input(entry.tokens);
+            let rows = self.tasks.displays.entered(entry.previews);
             self.publish_callbacks(rows).await?;
         }
         self.observe_assignment_callback();

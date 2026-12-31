@@ -1,0 +1,22 @@
+[
+  {
+    "id": "child-callbacks",
+    "cwd": "D:/Projects/atlas",
+    "title": "Child callback groups",
+    "route": {"backend": "pi", "model": null},
+    "items": [
+      {"User": "Check the three independent results, the explicit pair and the last single result."},
+      {"ChildResult": {"batch": "one", "label": "One", "succeeded": true, "summary": "Layout checked"}},
+      {"ChildResult": {"batch": "one", "label": "Two", "succeeded": true, "summary": "Keyboard checked"}},
+      {"ChildResult": {"batch": "one", "label": "Three", "succeeded": false, "summary": "Cancelled"}},
+      {"ChildResult": {"batch": "pair", "label": "Left", "succeeded": true, "summary": "First member"}},
+      {"ChildResult": {"batch": "pair", "label": "Right", "succeeded": true, "summary": "Second member"}},
+      {"ChildResult": {"batch": "single", "label": "Last", "succeeded": true, "summary": "Finished separately"}}
+    ],
+    "children": [
+      {"task": "a", "group": "checks", "label": "Build", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false, "finished_unix_ms": 3000},
+      {"task": "b", "group": "checks", "label": "Test", "backend": "codex", "model": null, "started_unix_ms": 0, "retrying": false},
+      {"task": "c", "label": "Independent", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false}
+    ]
+  }
+]

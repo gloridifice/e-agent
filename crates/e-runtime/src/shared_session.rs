@@ -658,6 +658,9 @@ pub struct Control {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChildTaskStatus {
+    /// Closed delegation group, independent of any later callback delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -736,6 +739,9 @@ pub struct TaskReturn {
     pub label: String,
     pub succeeded: bool,
     pub first_line: Option<String>,
+    /// Visitor projection only: preserve the command marker without its private path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted_command: bool,
     pub command_log: Option<PathBuf>,
 }
 

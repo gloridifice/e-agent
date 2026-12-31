@@ -132,7 +132,7 @@ fn fixture_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Item>
         ChildResult {
             #[serde(skip)]
             task: Option<String>,
-            #[serde(skip)]
+            #[serde(default)]
             batch: Option<String>,
             #[serde(default)]
             watch: bool,

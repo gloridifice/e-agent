@@ -2108,6 +2108,7 @@ async fn stale_click_cannot_answer_a_replacement_and_final_replaces_stream() -> 
             .send(&ServerMessage::Update {
                 sequence,
                 update: Update::ChildTask(ChildTaskStatus {
+                    group: None,
                     watch_target: None,
                     command_log: None,
                     worktree_branch: None,

@@ -109,7 +109,7 @@ pub(super) async fn check() {
     tokio::time::timeout(Duration::from_secs(25), grouped())
         .await
         .expect("grouped Pi delegation timed out");
-    println!("Pi callback batches: named results, 16+4, byte cutoff, silence, grouped delegation and paged replay");
+    println!("Pi callback batches: 16+4 commands, 3+1 children across turns, explicit group reattach, byte cutoff, silence and paged replay");
 }
 
 async fn run() {
@@ -133,6 +133,8 @@ async fn run() {
     let mut live_notices = BTreeSet::new();
     for (i, (scenario, sizes, added, removed)) in [
         ("steered", &[1, 1][..], 0, 0),
+        ("children-first", &[][..], 0, 0),
+        ("children-rest", &[3, 1][..], 0, 0),
         ("silent", &[16, 4][..], 2, 1),
         ("tool", &[16, 4][..], 1, 1),
         ("answer", &[16, 4][..], 1, 1),
@@ -176,9 +178,25 @@ async fn run() {
                 Update::CallbackEntered(rows) => {
                     assert_eq!(rows.len(), sizes[groups], "{scenario}");
                     let lead = &rows[0].task;
-                    assert!(rows.iter().all(|row| row.batch.as_ref() == Some(lead)
-                        && row.label.starts_with("Probe")
-                        && row.command_log.is_some()));
+                    assert!(rows.iter().all(|row| row.batch.as_ref() == Some(lead)));
+                    if scenario == "children-rest" {
+                        let labels = rows
+                            .iter()
+                            .map(|row| row.label.as_str())
+                            .collect::<Vec<_>>();
+                        if groups == 0 {
+                            assert_eq!(labels, ["One", "Two", "Three"]);
+                            fs::write(root.path().join("workspace/release-child"), []).unwrap();
+                        } else {
+                            assert_eq!(labels, ["Four"]);
+                        }
+                    } else {
+                        assert!(
+                            rows.iter()
+                                .all(|row| row.label.starts_with("Probe")
+                                    && row.command_log.is_some())
+                        );
+                    }
                     if scenario == "silent" && groups == 0 {
                         assert!(
                             rows.iter().any(|row| !row.succeeded),
@@ -231,7 +249,7 @@ async fn run() {
                 }
                 Update::Agent(AgentEvent::Session(SessionEvent::Status(
                     e_runtime::agent::AgentStatus::Idle,
-                ))) if finished == runs && groups == sizes.len() => break,
+                ))) if admitted.exists() && finished == runs && groups == sizes.len() => break,
                 _ => {}
             }
         }
@@ -356,6 +374,7 @@ async fn grouped() {
         })
         .await
         .unwrap();
+    let mut members = Vec::new();
     loop {
         let ServerMessage::Update { update, .. } = next(&mut client).await else {
             continue;
@@ -363,6 +382,31 @@ async fn grouped() {
         match update {
             Update::SubmissionEcho { .. } => {
                 fs::write(root.path().join("workspace/admitted"), []).unwrap()
+            }
+            Update::ChildTask(row) if !members.iter().any(|(id, _)| *id == row.task) => {
+                members.push((row.task, row.group.expect("explicit group identity")));
+                if members.len() == 2 {
+                    assert_eq!(members[0].1, members[1].1);
+                    let (_, snapshot) = e_runtime::session_client::attach(
+                        endpoint.connect().await.unwrap(),
+                        AttachTarget::Existing {
+                            conversation: conversation.clone(),
+                            cursor: Some(unretained_cursor()),
+                        },
+                        e_runtime::session_client::Advertisement::Standard,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        snapshot
+                            .child_tasks
+                            .into_iter()
+                            .map(|row| (row.task, row.group.unwrap()))
+                            .collect::<Vec<_>>(),
+                        members
+                    );
+                    fs::write(root.path().join("workspace/group-observed"), []).unwrap();
+                }
             }
             Update::CallbackEntered(rows) => {
                 assert_eq!(
@@ -451,6 +495,7 @@ fn grouped_native(bridge: &TaskBridge) {
         writeln!(file, "{entry}").unwrap();
     }
     finish_pi_turn("Accepted grouped delegation");
+    wait_for_file("group-observed");
     let delivery = bridge.ok(json!({"action":"receive"}));
     let rows = payloads(&delivery, "e_task_result");
     assert_eq!(
@@ -473,10 +518,47 @@ fn grouped_native(bridge: &TaskBridge) {
     finish_pi_turn("Received both children");
 }
 
+fn independent_children(bridge: &TaskBridge, first: bool) {
+    let launch = |label: &str, prompt: &str| {
+        bridge.ok(json!({"action":"delegate", "agent":"codex", "call_id":label, "label":label, "prompt":prompt}))
+    };
+    let labels: &[&str] = if first { &["One"] } else { &["Two", "Three"] };
+    for label in labels {
+        let task = launch(label, CHILD_BRIEF);
+        while bridge.ok(json!({"action":"status", "task_id":task["task_id"]}))["status"]
+            != "completed"
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if first {
+        finish_pi_turn("One child finished before a receiver registered");
+        return;
+    }
+    launch("Four", "Wait for queued callbacks");
+    wait_for_file("holding-child");
+    finish_pi_turn("Waiting for the remaining child");
+    for size in [3, 1] {
+        let delivery = bridge.ok(json!({"action":"receive"}));
+        let rows = payloads(&delivery, "e_task_result");
+        assert_eq!(rows.len(), size);
+        assert!(rows.iter().all(|row| row["result"] == CHILD_ANSWER));
+        callback_start(&delivery);
+        TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
+        emit(json!({"type":"turn_start"}));
+        bridge.ok(json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]}));
+        finish_pi_turn("Received results");
+    }
+}
+
 pub(super) fn native(scenario: &str, bridge: TaskBridge) {
     let scenario = scenario.to_owned();
     std::thread::spawn(move || {
         wait_for_file("admitted");
+        if scenario.starts_with("children-") {
+            independent_children(&bridge, scenario == "children-first");
+            return;
+        }
         if scenario == "grouped" {
             grouped_native(&bridge);
             return;

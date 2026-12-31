@@ -479,6 +479,7 @@ async fn detached_returns_wait_for_discard_or_entry_without_changing_input() -> 
         (
             15,
             Update::CallbackEntered(vec![TaskReturn {
+                redacted_command: false,
                 task: "Beta".into(),
                 batch: Some("Beta".into()),
                 label: "Beta".into(),

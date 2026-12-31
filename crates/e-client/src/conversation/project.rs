@@ -192,7 +192,10 @@ fn history_tool(
 fn callback_result(row: TaskReturn, tasks: &[ChildTaskStatus]) -> Item {
     // Visitor callbacks omit log paths. Use the live task identity before eviction.
     let task = tasks.iter().find(|task| task.task == row.task);
-    let command = task.map_or_else(|| row.command_log.is_some(), |task| task.command);
+    let command = task.map_or_else(
+        || row.command_log.is_some() || row.redacted_command,
+        |task| task.command,
+    );
     Item::ChildResult {
         task: Some(row.task),
         batch: row.batch,
@@ -781,7 +784,7 @@ impl Transcript {
         if self.remote {
             row.label = "Task".into();
             row.first_line = None;
-            row.command_log = None;
+            row.redacted_command |= row.command_log.take().is_some();
         }
         Some(row)
     }
@@ -1936,6 +1939,7 @@ mod tests {
     #[test]
     fn callback_kind_follows_task_identity_even_without_a_log() {
         let task = |id: &str, command| ChildTaskStatus {
+            group: None,
             watch_target: None,
             task: id.into(),
             label: "Task".into(),
@@ -1950,6 +1954,7 @@ mod tests {
         };
         let tasks = [task("agent", false), task("command", true)];
         let result = |id: &str, command_log| TaskReturn {
+            redacted_command: false,
             task: id.into(),
             batch: Some("batch".into()),
             label: "Task".into(),
@@ -1980,6 +1985,7 @@ mod tests {
     #[test]
     fn callback_replay_keeps_one_return_per_task_and_visitor_copy_private() {
         let result = |id: &str| TaskReturn {
+            redacted_command: false,
             task: id.into(),
             batch: Some(id.into()),
             label: "private label".into(),
@@ -2010,7 +2016,7 @@ mod tests {
         for (item, id) in items[1..].iter().zip(["one", "two"]) {
             assert!(matches!(item, Item::ChildResult {
                 task: Some(task), batch: Some(batch), label, succeeded: false,
-                summary, command_log: None, ..
+                summary, command: true, command_log: None, ..
             } if task == id && batch == id && label == "Task" && summary.is_empty()));
         }
         assert_eq!(transcript.result, crate::conversation::Status::Idle);
