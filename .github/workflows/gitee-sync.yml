@@ -8,14 +8,6 @@ on:
       tag:
         description: Published release tag (empty for master only)
         type: string
-  workflow_call:
-    inputs:
-      tag:
-        required: true
-        type: string
-      best_effort:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -26,21 +18,30 @@ concurrency:
 
 jobs:
   mirror:
-    if: >-
-      github.repository == 'gloridifice/e-agent' &&
-      (github.ref == 'refs/heads/master' ||
-       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    if: github.repository == 'gloridifice/e-agent' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    continue-on-error: ${{ inputs.best_effort == true }}
     environment: gitee-mirror
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        id: cli
+        with:
+          path: ~/.cargo/bin/gitee
+          key: gitee-cli-rs-0.2.3-${{ runner.os }}-${{ runner.arch }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.cli.outputs.cache-hit != 'true'
       - name: Install Gitee CLI
+        if: steps.cli.outputs.cache-hit != 'true'
         run: cargo install --locked gitee-cli-rs --version '=0.2.3'
+      - name: Add installed or cached CLI to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Mirror public refs and verify original attachments
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,8 +1,8 @@
 export const repository = 'https://github.com/gloridifice/e-agent'
 const mirror = 'https://gitee.com/gloridifice/e-agent'
 export type Source = 'GitHub' | 'Gitee'
-export function downloadBase(tag: string, source: Source) {
-  return `${source === 'Gitee' ? mirror : repository}/releases/download/${tag}/`
+export function releasesPage(source: Source) {
+  return `${source === 'Gitee' ? mirror : repository}/releases`
 }
 export const platforms = ['Windows', 'macOS', 'Linux'] as const
 export type Platform = (typeof platforms)[number]
@@ -50,47 +50,47 @@ export type Release = ReturnType<typeof packages> & { mirrored: boolean; preferr
 // Bundled snapshot, verified anonymously on both hosts.
 export const offlineRelease: Release = { ...packages('v0.5.3'), mirrored: true, preferred: 'GitHub' }
 
-async function catalog(source: Source, signal: AbortSignal) {
-  const github = source === 'GitHub'
-  const api = github ? 'https://api.github.com/repos' : 'https://gitee.com/api/v5/repos'
-  const results = new Map<string, ReturnType<typeof packages>>()
-  for (let page = 1; ; page++) {
-    const response = await fetch(`${api}/gloridifice/e-agent/releases?per_page=100&page=${page}`, { signal })
-    if (!response.ok) throw Error(response.statusText)
-    const releases: Published[] = await response.json()
-    for (const { tag_name: tag, draft, prerelease, assets } of releases) {
-      if (draft || !(prerelease ? /^preview-\d{8}\.\d+$/ : /^v\d+\.\d+\.\d+$/).test(tag)) continue
-      const release = packages(tag, assets)
-      if (release.packages.length && (github || release.checksum)) results.set(tag, release)
+type Listing = ReturnType<typeof packages>
+
+// An opaque download response can be a fast HTTP error. Race readable, validated
+// catalog entries instead, retaining good pages if a later request fails.
+export async function discover(signal: AbortSignal, publish: (entries: Release[]) => void) {
+  const listings = new Map<string, Partial<Record<Source, Listing>> & { first: Source }>()
+  async function catalog(source: Source) {
+    const github = source === 'GitHub'
+    const api = github ? 'https://api.github.com/repos' : 'https://gitee.com/api/v5/repos'
+    for (let page = 1; page <= 10; page++) {
+      const response = await fetch(`${api}/gloridifice/e-agent/releases?per_page=100&page=${page}&direction=desc`, { signal })
+      if (!response.ok) return
+      const releases: Published[] = await response.json()
+      if (!Array.isArray(releases) || !releases.length) return
+      for (const entry of releases) {
+        if (!entry || !Array.isArray(entry.assets) || !entry.assets.every(a => typeof a?.name === 'string')) continue
+        const { tag_name: tag, draft, prerelease, assets } = entry
+        if (draft || typeof prerelease !== 'boolean' || typeof tag !== 'string' ||
+          !(prerelease ? /^preview-\d{8}\.\d+$/ : /^v\d+\.\d+\.\d+$/).test(tag)) continue
+        const release = packages(tag, assets)
+        if (!release.packages.length || (!github && !release.checksum)) continue
+        const listing = listings.get(tag) ?? { first: source }
+        listing[source] = release
+        listings.set(tag, listing)
+      }
+      if (listings.size) {
+        const entries = [...listings.values()].map(({ GitHub, Gitee, first }) => {
+          const release = GitHub ?? Gitee!
+          const mirrored = !!Gitee && release.packages.every(file => Gitee.packages.some(other => file.name === other.name))
+          return { ...release, mirrored, preferred: mirrored ? first : 'GitHub' as const }
+        })
+        publish(entries.sort((a, b) => b.tag.localeCompare(a.tag, 'en', { numeric: true })))
+      }
+      const pages = Number(response.headers.get('total_page'))
+      const more = github ? response.headers.get('Link')?.includes('rel="next"')
+        : pages > 0 ? page < pages : releases.length === 100
+      if (!more) return
     }
-    if (!response.headers.get('Link')?.includes('rel="next"')) break
   }
-  return results
-}
-
-export async function discover(signal: AbortSignal): Promise<Release[]> {
-  const [primary, secondary] = await Promise.all((['GitHub', 'Gitee'] as const).map(source =>
-    catalog(source, signal).catch(() => new Map<string, ReturnType<typeof packages>>())
-  ))
-  const tags = new Set([...primary.keys(), ...secondary.keys()])
-  if (!tags.size) throw Error('No packages')
-  return [...tags].sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map(tag => {
-    const release = primary.get(tag) ?? secondary.get(tag)!
-    const copy = secondary.get(tag)
-    const mirrored = !!copy && release.packages.every(file => copy.packages.some(other => file.name === other.name))
-    return { ...release, mirrored, preferred: primary.has(tag) ? 'GitHub' : 'Gitee' }
-  })
-}
-
-// Release redirects are opaque to browsers. The catalog establishes availability;
-// the checksum request only measures latency and never authorizes a package.
-export async function fastest(tag: string, signal: AbortSignal) {
-  return Promise.any((['GitHub', 'Gitee'] as const).map(async source => {
-    await fetch(downloadBase(tag, source) + 'SHA256SUMS', {
-      mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal,
-    })
-    return source
-  }))
+  await Promise.allSettled([catalog('GitHub'), catalog('Gitee')])
+  if (!listings.size) publish([offlineRelease])
 }
 
 export function installers(platform: Platform, edition: Edition) {

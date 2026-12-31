@@ -202,10 +202,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: python -I tools/package.py publish --mode "$MODE" --artifacts-dir dist
 
-  mirror:
+  queue-mirror:
     needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published_tag != '' }}
-    uses: ./.github/workflows/gitee-sync.yml
-    with:
-      tag: ${{ needs.publish.outputs.published_tag }}
-      best_effort: true
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published_tag != '' && github.repository == 'gloridifice/e-agent' }}
+    permissions:
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    continue-on-error: true
+    steps:
+      - name: Request an independent mirror run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish.outputs.published_tag }}
+        run: gh workflow run gitee-sync.yml --repo "$GITHUB_REPOSITORY" --ref master -f tag="$TAG"

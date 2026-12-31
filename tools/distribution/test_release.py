@@ -477,7 +477,8 @@ class ReleaseContract(unittest.TestCase):
                   patch.object(publish, 'github') as api, redirect_stdout(io.StringIO()) as log,
                   patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REF_PROTECTED='true',
                              GITHUB_REF=f'refs/tags/v{build.version}', GITHUB_EVENT_NAME='push',
-                             GITHUB_SHA='not-the-checked-out-commit', MACOS_SIGNING_MODE='adhoc')):
+                             GITHUB_SHA='not-the-checked-out-commit', MACOS_SIGNING_MODE='adhoc',
+                             GITHUB_OUTPUT=str(root / 'outputs'))):
                 newer = 'preview-20261219.3'
                 responses = {'releases?per_page=100': [{'tag_name': newer, 'draft': False, 'prerelease': True}],
                              'git/matching-refs/tags/preview-': [],
@@ -505,8 +506,10 @@ class ReleaseContract(unittest.TestCase):
                 self.assertFalse((out / 'SHA256SUMS').exists())
 
                 baseline_version = build.version
+                self.assertFalse((root / 'outputs').exists())
                 publish.distribution('publish', out, build)
                 ref, create, download, edit = calls
+                self.assertEqual((root / 'outputs').read_text(), f'published_tag={build.tag}\n')
                 self.assertEqual(ref[:5], ('gh', 'api', 'repos/test/repository/git/refs', '--method', 'POST'))
                 self.assertIn(f'ref=refs/tags/{build.tag}', ref)
                 self.assertIn(f'sha={source}', ref)
@@ -518,6 +521,7 @@ class ReleaseContract(unittest.TestCase):
 
                 # A lost response after publishing must not cause a second release on a job retry.
                 (out / 'SHA256SUMS').unlink()
+                (root / 'outputs').unlink()
                 calls.clear()
                 responses['releases?per_page=100'][0]['tag_name'] = build.tag
                 responses[f'git/ref/tags/{build.tag}'] = {'object': {'type': 'commit', 'sha': source}}
@@ -525,3 +529,4 @@ class ReleaseContract(unittest.TestCase):
                 with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/master'):
                     publish.distribution('publish', out, build)
                 self.assertEqual(calls, [])
+                self.assertFalse((root / 'outputs').exists())

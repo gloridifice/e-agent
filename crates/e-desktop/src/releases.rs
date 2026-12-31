@@ -3,8 +3,8 @@ use anyhow::{Context as _, Result, ensure};
 use chrono::NaiveDate;
 use semver::Version;
 use serde::Deserialize;
-use std::{io::Read, time::Duration};
-use url::Url;
+mod http;
+pub(crate) use http::{Remote, run};
 
 pub(crate) const REPO: &str = "gloridifice/e-agent";
 pub(crate) const METADATA_LIMIT: u64 = 1024 * 1024;
@@ -74,13 +74,6 @@ pub(crate) fn version(value: &str) -> Result<Version> {
     Ok(parsed)
 }
 
-#[derive(Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-}
-
 #[derive(Default)]
 pub(crate) enum ManualCheck {
     #[default]
@@ -98,6 +91,7 @@ pub(crate) enum Origin {
 }
 
 impl Origin {
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn release(self, tag: &str) -> String {
         let host = match self {
             Self::GitHub => "github.com",
@@ -106,28 +100,54 @@ impl Origin {
         format!("https://{host}/{REPO}/releases/download/{tag}")
     }
 
-    pub(crate) fn tag(self, channel: Channel) -> Result<Option<String>> {
-        match (self, channel) {
-            (Self::GitHub, Channel::Preview) => latest_preview(),
-            (Self::GitHub, Channel::Stable) => {
-                let raw = small_remote(
+    pub(crate) async fn tag(self, remote: &Remote, channel: Channel) -> Result<Option<String>> {
+        if self == Self::GitHub && channel == Channel::Stable {
+            let raw = remote
+                .small(
                     &format!("{}/{STABLE_MANIFEST}", stable_download()),
                     METADATA_LIMIT,
-                )?;
-                stable_release(&raw).map(Some)
-            }
-            (Self::Gitee, _) => {
-                let raw = small_remote(
-                    &format!("https://gitee.com/api/v5/repos/{REPO}/releases?per_page=100"),
-                    4 * METADATA_LIMIT,
-                )?;
-                mirror_tag(&raw, channel)
+                )
+                .await?;
+            return stable_release(&raw).map(Some);
+        }
+        let (api, per_page) = match self {
+            Self::GitHub => ("api.github.com", 30),
+            Self::Gitee => ("gitee.com/api/v5", 100),
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut best = None;
+        for page in 1..=10 {
+            let url = format!(
+                "https://{api}/repos/{REPO}/releases?per_page={per_page}&direction=desc&page={page}"
+            );
+            let next = async {
+                let raw = remote.small(&url, 4 * METADATA_LIMIT).await?;
+                feed(&raw, channel, self)
+            };
+            match tokio::time::timeout_at(deadline, next).await {
+                Ok(Ok(batch)) => {
+                    best = best.max(batch.best);
+                    // Preview numbers advance in publication order on GitHub.
+                    // Mirror repairs can backfill older tags out of order.
+                    if batch.count < per_page || (self == Self::GitHub && best.is_some()) {
+                        break;
+                    }
+                }
+                _ if best.is_some() => break,
+                Ok(Err(error)) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
+        Ok(best.map(|(_, tag)| tag))
     }
 }
 
-fn mirror_tag(raw: &[u8], channel: Channel) -> Result<Option<String>> {
+struct Page {
+    best: Option<(ReleaseId, String)>,
+    count: usize,
+}
+
+fn feed(raw: &[u8], channel: Channel, origin: Origin) -> Result<Page> {
     #[derive(Deserialize)]
     struct Asset {
         name: String,
@@ -136,40 +156,43 @@ fn mirror_tag(raw: &[u8], channel: Channel) -> Result<Option<String>> {
     struct Release {
         tag_name: String,
         prerelease: bool,
-        assets: Vec<Asset>,
+        draft: Option<bool>,
+        assets: Option<Vec<Asset>>,
     }
     let releases: Vec<Release> = serde_json::from_slice(raw)?;
-    Ok(releases
+    let count = releases.len();
+    let best = releases
         .into_iter()
         .filter(|r| {
             r.prerelease == (channel == Channel::Preview)
-                && r.assets.iter().any(|a| a.name == "SHA256SUMS")
+                && match origin {
+                    Origin::GitHub => r.draft == Some(false),
+                    Origin::Gitee => {
+                        r.draft != Some(true)
+                            && r.assets.iter().flatten().any(|a| a.name == "SHA256SUMS")
+                    }
+                }
         })
         .filter_map(|r| Some((ReleaseId::parse(channel, &r.tag_name).ok()?, r.tag_name)))
-        .max()
-        .map(|(_, tag)| tag))
+        .max();
+    Ok(Page { best, count })
 }
 
-pub(crate) fn newest<T: Send>(
-    lookup: impl Fn(Origin) -> Result<Option<(ReleaseId, T)>> + Sync,
+pub(crate) async fn newest<T>(
+    lookup: impl AsyncFn(Origin) -> Result<Option<(ReleaseId, T)>>,
 ) -> Result<Option<T>> {
-    let (github, mirror) = std::thread::scope(|scope| {
-        let mirror = std::thread::Builder::new().spawn_scoped(scope, || lookup(Origin::Gitee));
-        let primary = lookup(Origin::GitHub);
-        let secondary = mirror.map_err(anyhow::Error::from).and_then(|thread| {
-            thread
-                .join()
-                .map_err(|_| anyhow::anyhow!("Mirror lookup failed"))?
-        });
-        (primary, secondary)
-    });
+    let (github, mirror) = tokio::join!(lookup(Origin::GitHub), lookup(Origin::Gitee));
     match (github, mirror) {
         (Ok(Some((a, primary))), Ok(Some((b, secondary)))) => {
             Ok(Some(if b > a { secondary } else { primary }))
         }
         (Ok(Some((_, value))), _) | (_, Ok(Some((_, value)))) => Ok(Some(value)),
-        (Err(error), _) => Err(error),
-        (Ok(None), _) => Ok(None),
+        (Err(primary), Err(mirror)) => {
+            Err(mirror.context(format!("GitHub: {primary:#}; Gitee failed")))
+        }
+        (Err(error), Ok(None)) => Err(error.context("GitHub failed")),
+        (Ok(None), Err(error)) => Err(error.context("Gitee failed")),
+        (Ok(None), Ok(None)) => Ok(None),
     }
 }
 
@@ -196,11 +219,14 @@ fn stable_release(raw: &[u8]) -> Result<String> {
 pub(crate) fn newer_release() -> Result<Option<String>> {
     let (channel, current) =
         PREVIEW_TAG.map_or((Channel::Stable, STABLE_TAG), |tag| (Channel::Preview, tag));
-    let latest = newest(|origin| {
-        let Some(tag) = origin.tag(channel)? else {
-            return Ok(None);
-        };
-        Ok(Some((ReleaseId::parse(channel, &tag)?, tag)))
+    let latest = run(async |remote| {
+        newest(async |origin| {
+            let Some(tag) = origin.tag(remote, channel).await? else {
+                return Ok(None);
+            };
+            Ok(Some((ReleaseId::parse(channel, &tag)?, tag)))
+        })
+        .await
     })?
     .context("No published release found")?;
     Ok(
@@ -209,141 +235,54 @@ pub(crate) fn newer_release() -> Result<Option<String>> {
     )
 }
 
-pub(crate) fn latest_preview() -> Result<Option<String>> {
-    let raw = small_remote(
-        &format!("https://api.github.com/repos/{REPO}/releases?per_page=20"),
-        4 * METADATA_LIMIT,
-    )?;
-    preview_from_feed(&raw)
-}
-
-fn preview_from_feed(raw: &[u8]) -> Result<Option<String>> {
-    let releases: Vec<GithubRelease> = serde_json::from_slice(raw)?;
-    Ok(releases
-        .into_iter()
-        .filter(|r| r.prerelease && !r.draft)
-        .filter_map(|r| {
-            ReleaseId::parse(Channel::Preview, &r.tag_name)
-                .ok()
-                .map(|id| (id, r.tag_name))
-        })
-        .max_by(|a, b| a.0.cmp(&b.0))
-        .map(|(_, tag)| tag))
-}
-
-pub(crate) fn small_remote(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    remote(url, Duration::from_secs(8))?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= limit, "Update response is too large");
-    Ok(bytes)
-}
-
-pub(crate) fn remote(url: &str, deadline: Duration) -> Result<impl Read + use<>> {
-    let mut url = Url::parse(url)?;
-    let mirror = url.host_str() == Some("gitee.com");
-    let api =
-        url.host_str() == Some("api.github.com") || (mirror && url.path().starts_with("/api/"));
-    let api_path = format!("/repos/{REPO}/releases");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .timeout_global(Some(deadline))
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_recv_response(Some(Duration::from_secs(10)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    for _ in 0..=4 {
-        ensure!(
-            url.scheme() == "https"
-                && url.port().is_none()
-                && url.username().is_empty()
-                && url.password().is_none(),
-            "Unsafe update URL"
-        );
-        ensure!(
-            match url.host_str() {
-                Some("gitee.com") if mirror && api => url.path() == format!("/api/v5{api_path}"),
-                Some("gitee.com") if mirror =>
-                    url.path()
-                        .starts_with(&format!("/{REPO}/releases/download/"))
-                        || url.path().starts_with(&format!("/{REPO}/attach_files/")),
-                Some("foruda.gitee.com") =>
-                    mirror && !api && url.path().starts_with("/attach_file/"),
-                Some("api.github.com") => !mirror && api && url.path() == api_path,
-                Some("github.com") =>
-                    !mirror && !api && url.path().starts_with(&format!("/{REPO}/releases/")),
-                Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com") =>
-                    !mirror && !api,
-                _ => false,
-            },
-            "Untrusted update redirect"
-        );
-        let mut request = agent
-            .get(url.as_str())
-            .header("User-Agent", "e-desktop-updater")
-            .header("Accept-Encoding", "identity");
-        if api && !mirror {
-            request = request.header("Accept", "application/vnd.github+json");
-        }
-        let response = request.call()?;
-        if response.status().is_redirection() {
-            url = url.join(
-                response
-                    .headers()
-                    .get("location")
-                    .context("Missing update redirect location")?
-                    .to_str()?,
-            )?;
-        } else {
-            ensure!(
-                response.status() == 200,
-                "Update download returned HTTP {}",
-                response.status()
-            );
-            return Ok(response.into_body().into_reader());
-        }
-    }
-    anyhow::bail!("Too many update redirects")
-}
-
 #[test]
 fn mirror_ignores_incomplete_and_wrong_channel_releases() -> Result<()> {
-    let feed = br#"[
+    let data = br#"[
         {"tag_name":"v2.0.0","prerelease":false,"assets":[{"name":"latest.json"}]},
         {"tag_name":"v1.12.0","prerelease":true,"assets":[{"name":"SHA256SUMS"}]},
         {"tag_name":"v1.9.0","prerelease":false,"assets":[{"name":"SHA256SUMS"}]},
         {"tag_name":"v1.10.0","prerelease":false,"assets":[{"name":"SHA256SUMS"}]}
     ]"#;
     assert_eq!(
-        mirror_tag(feed, Channel::Stable)?.as_deref(),
+        feed(data, Channel::Stable, Origin::Gitee)?
+            .best
+            .map(|v| v.1)
+            .as_deref(),
         Some("v1.10.0")
     );
-    assert_eq!(mirror_tag(feed, Channel::Preview)?, None);
+    assert_eq!(feed(data, Channel::Preview, Origin::Gitee)?.best, None);
     Ok(())
 }
 
-#[test]
-fn discovery_prefers_newest_verified_candidate_and_tolerates_one_outage() -> Result<()> {
+#[tokio::test]
+async fn discovery_prefers_newest_verified_candidate_and_tolerates_one_outage() -> Result<()> {
     for (github, mirror, expected) in [
         ("v1.10.0", "v1.9.0", "v1.10.0"),
         ("v1.9.0", "v1.10.0", "v1.10.0"),
         ("invalid", "v1.9.0", "v1.9.0"),
         ("v1.9.0", "invalid", "v1.9.0"),
     ] {
-        let selected = newest(|origin| {
+        let selected = newest(async |origin| {
             let tag = if origin == Origin::GitHub {
                 github
             } else {
                 mirror
             };
             Ok(Some((ReleaseId::parse(Channel::Stable, tag)?, tag)))
-        })?;
+        })
+        .await?;
         assert_eq!(selected, Some(expected));
     }
-    assert!(newest::<()>(|_| anyhow::bail!("offline")).is_err());
+    let error = newest::<()>(async |origin| match origin {
+        Origin::GitHub => anyhow::bail!("timeout"),
+        Origin::Gitee => anyhow::bail!("HTTP 502"),
+    })
+    .await
+    .unwrap_err();
+    let reason = format!("{error:#}");
+    for detail in ["GitHub", "timeout", "Gitee", "HTTP 502"] {
+        assert!(reason.contains(detail), "missing {detail} in {reason}");
+    }
     Ok(())
 }
 
@@ -372,7 +311,10 @@ fn preview_feed_uses_numeric_order_and_only_published_preview_tags() -> Result<(
         {"tag_name":"preview-20260530.12","prerelease":true,"draft":false}
     ]"#;
     assert_eq!(
-        preview_from_feed(data)?.as_deref(),
+        feed(data, Channel::Preview, Origin::GitHub)?
+            .best
+            .map(|v| v.1)
+            .as_deref(),
         Some("preview-20260531.10")
     );
     Ok(())

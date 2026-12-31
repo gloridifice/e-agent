@@ -153,6 +153,42 @@ pub(super) struct Artifact {
     pub(super) sha256: String,
 }
 
+#[derive(Default)]
+pub(super) struct Transfer {
+    hash: Sha256,
+    total: u64,
+}
+
+impl Transfer {
+    pub(super) fn append(
+        &mut self,
+        asset: &Artifact,
+        chunk: &[u8],
+        out: &mut impl Write,
+    ) -> Result<u64> {
+        self.total += chunk.len() as u64;
+        ensure!(self.total <= asset.size, "Update file exceeds signed size");
+        self.hash.update(chunk);
+        out.write_all(chunk)?;
+        Ok(self.total)
+    }
+
+    pub(super) fn finish(self, asset: &Artifact) -> Result<()> {
+        if self.total < asset.size {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Truncated update file",
+            )
+            .into());
+        }
+        ensure!(
+            hex(&self.hash.finalize()) == asset.sha256,
+            "Update file SHA-256 mismatch"
+        );
+        Ok(())
+    }
+}
+
 impl Artifact {
     fn valid(&self) -> bool {
         (1..=FILE_LIMIT).contains(&self.size) && is_digest(&self.sha256)
@@ -165,25 +201,16 @@ impl Artifact {
         mut progress: impl FnMut(u64),
     ) -> Result<()> {
         let mut source = source.take(self.size + 1);
-        let mut hash = Sha256::new();
+        let mut transfer = Transfer::default();
         let mut buffer = vec![0; 256 * 1024];
-        let mut total = 0;
         loop {
             let n = source.read(&mut buffer)?;
             if n == 0 {
                 break;
             }
-            total += n as u64;
-            ensure!(total <= self.size, "Update file exceeds signed size");
-            hash.update(&buffer[..n]);
-            out.write_all(&buffer[..n])?;
-            progress(total);
+            progress(transfer.append(self, &buffer[..n], &mut out)?);
         }
-        ensure!(
-            self.size == total && hex(&hash.finalize()) == self.sha256,
-            "Update file SHA-256 or size mismatch"
-        );
-        Ok(())
+        transfer.finish(self)
     }
 
     #[cfg(windows)]
