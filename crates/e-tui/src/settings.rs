@@ -70,6 +70,11 @@ const THINKING_OPTIONS: &[ChoiceOption] = &[
 const LANGUAGE_OPTIONS: &[ChoiceOption] = &[
     ("en", "settings.choice.language.en"),
     ("zh-CN", "settings.choice.language.zh_cn"),
+    ("fr", "settings.choice.language.fr"),
+    ("ja", "settings.choice.language.ja"),
+    ("de", "settings.choice.language.de"),
+    ("es", "settings.choice.language.es"),
+    ("ko", "settings.choice.language.ko"),
 ];
 
 pub static ITEMS: &[ItemDef] = &[

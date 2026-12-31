@@ -18,15 +18,38 @@ pub enum Language {
     English,
     #[serde(rename = "zh-CN")]
     SimplifiedChinese,
+    #[serde(rename = "fr")]
+    French,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "de")]
+    German,
+    #[serde(rename = "es")]
+    Spanish,
+    #[serde(rename = "ko")]
+    Korean,
 }
 
 impl Language {
-    pub const ALL: [Self; 2] = [Self::English, Self::SimplifiedChinese];
+    pub const ALL: [Self; 7] = [
+        Self::English,
+        Self::SimplifiedChinese,
+        Self::French,
+        Self::Japanese,
+        Self::German,
+        Self::Spanish,
+        Self::Korean,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::SimplifiedChinese => "zh-CN",
+            Self::French => "fr",
+            Self::Japanese => "ja",
+            Self::German => "de",
+            Self::Spanish => "es",
+            Self::Korean => "ko",
         }
     }
 }
@@ -41,11 +64,10 @@ impl FromStr for Language {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "en" => Ok(Self::English),
-            "zh-CN" => Ok(Self::SimplifiedChinese),
-            _ => Err(format!("unsupported language: {value}")),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|lang| lang.as_str() == value)
+            .ok_or_else(|| format!("unsupported language: {value}"))
     }
 }
 
@@ -87,8 +109,8 @@ mod tests {
                 Document { language }
             );
         }
-        assert!("fr".parse::<Language>().is_err());
-        assert!(toml::from_str::<Document>("language = \"fr\"").is_err());
+        assert!("invalid".parse::<Language>().is_err());
+        assert!(toml::from_str::<Document>("language = \"invalid\"").is_err());
     }
 
     #[test]
@@ -110,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn simplified_chinese_contains_every_english_key() {
+    fn shipped_locales_cover_the_english_catalog() {
         let backend = crate::_rust_i18n_backend();
         let keys = |locale| {
             backend
@@ -121,9 +143,14 @@ mod tests {
                 .collect::<BTreeSet<_>>()
         };
         let english = keys("en");
-        let chinese = keys("zh-CN");
-        let missing = english.difference(&chinese).cloned().collect::<Vec<_>>();
-        assert!(missing.is_empty(), "zh-CN is missing keys: {missing:?}");
+        for language in Language::ALL {
+            let localized = keys(language.as_str());
+            let missing = english.difference(&localized).collect::<Vec<_>>();
+            assert!(
+                missing.is_empty(),
+                "{language} is missing keys: {missing:?}"
+            );
+        }
     }
 
     fn assert_no_global_locale_mutation(path: &Path, needle: &str) {

@@ -362,7 +362,13 @@ impl Desktop {
         let compact = width < px(760.) || w.rem_size() > px(21.);
         let rail = if compact {
             px(58.)
-        } else if self.language == crate::i18n::Language::English {
+        } else if matches!(
+            self.language,
+            crate::i18n::Language::English
+                | crate::i18n::Language::French
+                | crate::i18n::Language::German
+                | crate::i18n::Language::Spanish
+        ) {
             px(72.) + w.rem_size() * 9.
         } else {
             px(200.)

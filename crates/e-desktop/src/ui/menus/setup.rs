@@ -350,16 +350,18 @@ impl Desktop {
         let mut choices = row()
             .w_full()
             .max_w(px(476.))
+            .flex_wrap()
+            .justify_center()
             .mt(px(29.))
             .gap(px(14.))
             .text_size(type_size(16.));
-        for (lang, label) in [
-            (Language::Chinese, "简体中文"),
-            (Language::English, "English"),
-        ] {
+        for lang in Language::ALL {
+            let label = lang.name();
             choices = choices.child(
                 choice(label, label, self.language == lang, w, cx)
-                    .min_h(px(64.))
+                    .flex_none()
+                    .min_w(px(136.))
+                    .min_h(px(44.))
                     .justify_center()
                     .on_click(click(cx, move |s, w, cx| s.preview_language(lang, w, cx))),
             );
@@ -374,9 +376,6 @@ impl Desktop {
                     .child(glyph(Glyph::Globe, 36.)),
             )
             .child(title(tr("选择语言", "Choose your language")))
-            .child(
-                description(tr("Choose your language", "选择语言"), cx).text_size(type_size(15.)),
-            )
             .child(choices)
     }
 

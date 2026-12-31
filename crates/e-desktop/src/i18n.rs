@@ -1,35 +1,116 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
     #[default]
     #[serde(rename = "zh-CN")]
     Chinese,
     #[serde(rename = "en")]
     English,
+    #[serde(rename = "fr")]
+    French,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "de")]
+    German,
+    #[serde(rename = "es")]
+    Spanish,
+    #[serde(rename = "ko")]
+    Korean,
 }
 
-// The single desktop window and the driver threads share one UI language.
-static ENGLISH: AtomicBool = AtomicBool::new(false);
+// The single Desktop window and its driver share one locale.
+static ACTIVE: AtomicU8 = AtomicU8::new(Language::Chinese as u8);
 
 impl Language {
+    pub const ALL: [Self; 7] = [
+        Self::Chinese,
+        Self::English,
+        Self::French,
+        Self::Japanese,
+        Self::German,
+        Self::Spanish,
+        Self::Korean,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chinese => "简体中文",
+            Self::English => "English",
+            Self::French => "Français",
+            Self::Japanese => "日本語",
+            Self::German => "Deutsch",
+            Self::Spanish => "Español",
+            Self::Korean => "한국어",
+        }
+    }
+
     pub fn activate(self) {
-        ENGLISH.store(self == Self::English, Ordering::Relaxed);
+        ACTIVE.store(self as u8, Ordering::Relaxed);
+    }
+
+    fn active() -> Self {
+        match ACTIVE.load(Ordering::Relaxed) {
+            x if x == Self::Chinese as u8 => Self::Chinese,
+            x if x == Self::French as u8 => Self::French,
+            x if x == Self::Japanese as u8 => Self::Japanese,
+            x if x == Self::German as u8 => Self::German,
+            x if x == Self::Spanish as u8 => Self::Spanish,
+            x if x == Self::Korean as u8 => Self::Korean,
+            _ => Self::English,
+        }
+    }
+
+    fn translated(self, source: &str) -> Option<&'static str> {
+        let catalog = match self {
+            Self::Chinese | Self::English => return None,
+            Self::French => &*FR,
+            Self::Japanese => &*JA,
+            Self::German => &*DE,
+            Self::Spanish => &*ES,
+            Self::Korean => &*KO,
+        };
+        catalog.get(source).map(String::as_str)
+    }
+
+    pub(crate) fn text(self, zh: &'static str, en: &'static str) -> &'static str {
+        if self == Self::Chinese {
+            zh
+        } else {
+            self.translated(en).unwrap_or(en)
+        }
     }
 }
 
+macro_rules! catalog {
+    ($name:ident, $code:literal) => {
+        static $name: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!(concat!("../locales/", $code, ".json")))
+                .expect("invalid embedded Desktop locale")
+        });
+    };
+}
+catalog!(FR, "fr");
+catalog!(JA, "ja");
+catalog!(DE, "de");
+catalog!(ES, "es");
+catalog!(KO, "ko");
+
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
-    if ENGLISH.load(Ordering::Relaxed) {
-        en
-    } else {
-        zh
-    }
+    Language::active().text(zh, en)
 }
 
 pub fn session_failure(message: &str) -> std::borrow::Cow<'_, str> {
     use e_runtime::agent::dsh_notice as dsh;
-    if ENGLISH.load(Ordering::Relaxed) {
+    let language = Language::active();
+    if language == Language::English {
         return message.into();
     }
     let detail = message
@@ -39,6 +120,21 @@ pub fn session_failure(message: &str) -> std::borrow::Cow<'_, str> {
         .strip_suffix(dsh::INSTALL)
         .unwrap_or(detail)
         .trim_end();
+    if language != Language::Chinese {
+        return match diagnostic {
+            dsh::MISSING | dsh::INCOMPATIBLE | dsh::STARTUP => language
+                .translated(diagnostic)
+                .map(|translated| format!("{translated} {}", dsh::INSTALL))
+                .map_or_else(|| message.into(), Into::into),
+            dsh::AUTH
+            | dsh::DISCONNECTED
+            | dsh::TIMEOUT
+            | e_runtime::shared_session::RecoveryState::DISCONNECTED => {
+                language.translated(diagnostic).unwrap_or(message).into()
+            }
+            _ => message.into(),
+        };
+    }
     let hint = match diagnostic {
         dsh::MISSING => "未找到 DSH，请检查 EAGENT_DSH_ACP_EXECUTABLE 或安装 DSH：",
         dsh::INCOMPATIBLE => "当前 DSH 与 ACP v1 不兼容，请更新到兼容版本：",
@@ -104,5 +200,32 @@ pub fn scope_name(scope: e_frontend::key_mapping::Scope) -> &'static str {
         MessageIdle => tr("空闲时", "Idle"),
         MessageWorking => tr("处理时", "Working"),
         _ => scope.name(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+    use e_runtime::ApprovalReason;
+
+    #[test]
+    fn new_locales_persist_and_translate_settings_and_approval_reasons() {
+        for (language, code, label) in [
+            (Language::French, "fr", "Langue"),
+            (Language::Japanese, "ja", "言語"),
+            (Language::German, "de", "Sprache"),
+            (Language::Spanish, "es", "Idioma"),
+            (Language::Korean, "ko", "언어"),
+        ] {
+            let wire = serde_json::to_value(language).unwrap();
+            assert_eq!(wire, code);
+            assert_eq!(serde_json::from_value::<Language>(wire).unwrap(), language);
+            assert_eq!(language.text("语言", "Language"), label);
+            let policy = ApprovalReason::ManualPolicy;
+            assert_ne!(
+                language.text(policy.explanation(true), policy.explanation(false)),
+                policy.explanation(false)
+            );
+        }
     }
 }

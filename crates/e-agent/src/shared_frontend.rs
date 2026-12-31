@@ -735,10 +735,15 @@ async fn new_client(
             state.push_system_message(CALLBACKS_PAUSED);
         }
     }
-    client.notice(format!(
-        "Shared {} session {conversation} · {} · F12: take control",
-        backend.name(),
-        role(control)
+    let language = client.config.language;
+    client.notice(e_tui::i18n::tr_args(
+        language,
+        "controller.shared_attached",
+        &[
+            ("agent", backend.name().into()),
+            ("conversation", conversation.to_string()),
+            ("role", role(language, control)),
+        ],
     ));
     Ok(client)
 }
@@ -779,12 +784,15 @@ fn route_intent(backend: BackendId, model: Option<ModelSelection>) -> ModelRoute
     }
 }
 
-fn role(control: Control) -> &'static str {
-    if control.controller {
-        "controller"
-    } else {
-        "observer"
-    }
+fn role(language: e_tui::Language, control: Control) -> String {
+    e_tui::i18n::tr(
+        language,
+        if control.controller {
+            "controller.role_controller"
+        } else {
+            "controller.role_observer"
+        },
+    )
 }
 
 fn queue_projection(entries: &[Submission]) -> Vec<PendingPrompt> {
@@ -1582,8 +1590,12 @@ impl Client {
             ServerMessage::Update { update, .. } => match update {
                 Update::Control(control) => {
                     if self.control.controller != control.controller {
-                        let message =
-                            format!("Shared session: {} · F12: take control", role(control));
+                        let language = self.config.language;
+                        let message = e_tui::i18n::tr_args(
+                            language,
+                            "controller.shared_control",
+                            &[("role", role(language, control))],
+                        );
                         self.state
                             .lock()
                             .unwrap()

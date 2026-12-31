@@ -436,21 +436,22 @@ fn title(module: &Module, language: Language) -> String {
     if language == Language::English {
         return module.title.clone();
     }
+    let tr = |zh, en| language.text(zh, en);
     match module.id.as_str() {
-        "identity" => "身份与操作规则",
-        "communication" => "沟通风格",
-        "clarification" => "需求澄清",
-        "research" => "主动调研",
-        "history" => "历史查询",
-        "memory" => "记忆管理",
-        "delegation" => "任务执行与委派",
-        "continuity" => "会话复用",
-        "model_selection" => "模型调度",
-        "parallelism" => "并行调度",
-        "quality" => "质量管理",
-        "acceptance" => "独立验收",
-        "coordination" => "静默协调",
-        "custom" => "自定义指令",
+        "identity" => tr("身份与操作规则", "Identity and operating rules"),
+        "communication" => tr("沟通风格", "Communication style"),
+        "clarification" => tr("需求澄清", "Clarification"),
+        "research" => tr("主动调研", "Research"),
+        "history" => tr("历史查询", "History lookup"),
+        "memory" => tr("记忆管理", "Memory management"),
+        "delegation" => tr("任务执行与委派", "Task execution and delegation"),
+        "continuity" => tr("会话复用", "Conversation reuse"),
+        "model_selection" => tr("模型调度", "Model selection"),
+        "parallelism" => tr("并行调度", "Parallel scheduling"),
+        "quality" => tr("质量管理", "Quality management"),
+        "acceptance" => tr("独立验收", "Independent acceptance"),
+        "coordination" => tr("静默协调", "Silent coordination"),
+        "custom" => tr("自定义指令", "Custom instructions"),
         _ => &module.title,
     }
     .into()

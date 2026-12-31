@@ -844,9 +844,15 @@ mod tests {
             Language::SimplifiedChinese
         );
 
-        assert!(Config::from_user_toml("language = \"fr\"").is_err());
         assert_eq!(
-            Config::user_toml_or_default("language = \"fr\"").language,
+            Config::from_user_toml("language = \"fr\"")
+                .unwrap()
+                .language,
+            Language::French
+        );
+        assert!(Config::from_user_toml("language = \"invalid\"").is_err());
+        assert_eq!(
+            Config::user_toml_or_default("language = \"invalid\"").language,
             Language::English
         );
     }

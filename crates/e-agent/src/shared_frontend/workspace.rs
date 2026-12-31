@@ -270,9 +270,11 @@ impl<'a> Pane<'a> {
                 match result {
                     Ok(attachment) => {
                         client.install_reconnect(attachment).await?;
-                        client.notice(format!(
-                            "Shared session reconnected · {}",
-                            role(client.control)
+                        let language = client.config.language;
+                        client.notice(e_tui::i18n::tr_args(
+                            language,
+                            "controller.shared_reconnected",
+                            &[("role", role(language, client.control))],
                         ));
                     }
                     Err(error) => client.error(format!(

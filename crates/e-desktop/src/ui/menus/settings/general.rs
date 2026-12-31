@@ -3,10 +3,8 @@ use super::*;
 impl Desktop {
     pub(super) fn general_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let mut languages = choice_buttons();
-        for (lang, name) in [
-            (Language::Chinese, "简体中文"),
-            (Language::English, "English"),
-        ] {
+        for lang in Language::ALL {
+            let name = lang.name();
             languages = languages.child(
                 choice_button(name, name, lang == self.language, w, cx)
                     .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
@@ -46,7 +44,7 @@ impl Desktop {
             )
         };
         surface::list()
-            .child(property(language, languages, narrow, cx))
+            .child(property(language, languages, true, cx))
             .child(control(mask.min_h(px(36.)), cx))
             .child(self.project_memory_settings(w, cx))
             .child(self.paste_settings(narrow, w, cx))

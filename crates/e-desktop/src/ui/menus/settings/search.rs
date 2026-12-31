@@ -140,10 +140,14 @@ impl Desktop {
                 "Current build · Installed via · Check for updates · View releases",
             ),
         ] {
-            if format!("{zh} {en}").to_lowercase().contains(query) {
+            let localized = tr(zh, en);
+            if format!("{localized} {zh} {en}")
+                .to_lowercase()
+                .contains(query)
+            {
                 hits.push(Hit {
                     page,
-                    label: tr(zh, en).into(),
+                    label: localized.into(),
                     group,
                     shortcut: None,
                 });

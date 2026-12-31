@@ -103,10 +103,13 @@ impl Desktop {
 
     fn activity_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let choices = Segments::new("tool-call-mode", usize::from(self.compact_tool_calls), w);
-        let english = self.language == Language::English;
+        let wide_labels = matches!(
+            self.language,
+            Language::English | Language::French | Language::German | Language::Spanish
+        );
         let mut modes = choices
             .container(cx)
-            .w(rems(if english { 17.5 } else { 16. }))
+            .w(rems(if wide_labels { 17.5 } else { 16. }))
             .max_w_full();
         for (i, compact) in [false, true].into_iter().enumerate() {
             modes = modes.child(
@@ -117,7 +120,7 @@ impl Desktop {
                         super::super::activity_mode_label(compact),
                         cx,
                     )
-                    .when(english && compact, |item| item.min_w(type_size(172.)))
+                    .when(wide_labels && compact, |item| item.min_w(type_size(172.)))
                     .on_click(click(cx, move |s, w, _| {
                         s.set_compact_tool_calls(compact, w)
                     })),

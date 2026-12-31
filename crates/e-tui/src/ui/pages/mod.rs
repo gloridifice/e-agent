@@ -768,12 +768,8 @@ mod tests {
                 page.pos[1] = 1;
             }
             settings.rebuild_focus();
-            let language_label = if language == crate::Language::English {
-                "Language"
-            } else {
-                "语言"
-            };
-            assert_page_keeps_values(settings, language, &[language_label]);
+            let language_label = crate::i18n::tr(language, "settings.item.language.label");
+            assert_page_keeps_values(settings, language, &[&language_label]);
         }
     }
 

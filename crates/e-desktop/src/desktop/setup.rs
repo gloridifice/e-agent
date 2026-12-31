@@ -57,15 +57,21 @@ impl Setup {
 }
 
 fn system_language() -> Language {
-    if sys_locale::get_locale().is_some_and(|locale| {
-        locale
-            .split(['-', '_'])
-            .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
-    }) {
-        Language::Chinese
-    } else {
-        Language::English
+    let locale = sys_locale::get_locale().unwrap_or_default();
+    match locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "zh" => Language::Chinese,
+        "fr" => Language::French,
+        "ja" => Language::Japanese,
+        "de" => Language::German,
+        "es" => Language::Spanish,
+        "ko" => Language::Korean,
+        _ => Language::English,
     }
 }
 
