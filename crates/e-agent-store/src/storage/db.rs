@@ -288,6 +288,13 @@ impl Database {
                     &root,
                     version == 0 && !has_existing_settings && !has_layout,
                 )?;
+                tx.execute_batch(
+                    "ALTER TABLE app_returns ADD COLUMN batch TEXT;
+                     ALTER TABLE app_returns ADD COLUMN position INTEGER
+                         CHECK ((batch IS NULL AND position IS NULL) OR
+                                (batch IS NOT NULL AND position IS NOT NULL AND position >= 0));
+                     CREATE UNIQUE INDEX app_returns_batch ON app_returns(batch, position) WHERE batch IS NOT NULL;",
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -829,7 +836,7 @@ impl Database {
                 "Callback admission does not match input claim",
             ));
         }
-        for row in returns {
+        for group in returns.chunk_by(|a, b| a.batch == b.batch) {
             append_record(
                 &tx,
                 &dir,
@@ -839,7 +846,9 @@ impl Database {
                     binding: binding.clone(),
                     run: None,
                     native_item: None,
-                    content: RecordContent::CallbackBatch { rows: vec![row] },
+                    content: RecordContent::CallbackBatch {
+                        rows: group.to_vec(),
+                    },
                     attachments: Vec::new(),
                 },
             )?;

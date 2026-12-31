@@ -13,6 +13,7 @@ struct ProducerWrite {
     retry_at: Instant,
     wake_budget: u8,
     retire: bool,
+    grouped: bool,
 }
 
 struct BatchWrite {
@@ -41,12 +42,13 @@ pub(super) struct CallbackWrites {
 }
 
 impl CallbackWrites {
-    pub(super) fn defer_producer(&mut self, terminal: TerminalWrite, retire: bool) {
+    pub(super) fn defer_producer(&mut self, terminal: TerminalWrite, retire: bool, grouped: bool) {
         self.producers.push_back(ProducerWrite {
             terminal,
             retry_at: Instant::now(),
             wake_budget: 5,
             retire,
+            grouped,
         });
     }
 
@@ -297,7 +299,9 @@ impl Actor {
                         }
                     } else {
                         self.tasks.writes.refresh = true;
-                        continue;
+                        if !write.grouped || self.reconcile_batch_displays(id).await.is_ok() {
+                            continue;
+                        }
                     }
                 }
                 Err(crate::storage::Error::Conflict(_)) => {

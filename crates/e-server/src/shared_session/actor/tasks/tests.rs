@@ -1037,10 +1037,12 @@ async fn producer_write_cancelled_child_stays_private() -> anyhow::Result<()> {
         .start(
             &lease,
             &parent,
-            Launch::Native(launch, None),
-            binding,
-            ChildTask::new(id.clone(), None, "cancel before launch".into())?,
-            crate::storage::CallbackPolicy::Endpoint,
+            ChildLaunch {
+                launch: Launch::Native(launch, None),
+                binding,
+                task: ChildTask::new(id.clone(), None, "cancel before launch".into())?,
+                callback: crate::storage::CallbackPolicy::Endpoint,
+            },
         )
         .await?;
     actor.tasks.coordinator.stop();

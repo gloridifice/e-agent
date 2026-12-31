@@ -923,6 +923,7 @@ async fn start_queue_server(root: &Path) -> (Endpoint, tokio::process::Child, Co
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .env("EAGENT_PI_EXECUTABLE", std::env::current_exe().unwrap())
+        .env("EAGENT_CODEX_EXECUTABLE", std::env::current_exe().unwrap())
         .env("EAGENT_CONFIG_DIR", root.join("config"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())

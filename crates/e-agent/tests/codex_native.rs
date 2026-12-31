@@ -131,6 +131,8 @@ async fn main() {
         shared_children::background().await;
     } else if mode.as_deref() == Some("shared-children") {
         shared_children::scoped_handoff().await;
+    } else if mode.as_deref() == Some("grouped-delegation") {
+        shared_children::grouped_delegation().await;
     } else if mode.as_deref() == Some("callback-delegation") {
         shared_children::callback_delegation().await;
     } else {
@@ -154,6 +156,7 @@ async fn main() {
         shared_children::background().await;
         shared_children::scoped_handoff().await;
         shared_children::callback_delegation().await;
+        shared_children::grouped_delegation().await;
         workspace_bot::run().await;
         workspace_bot::control::run().await;
         session_watch::run().await;
@@ -1494,6 +1497,7 @@ fn server() {
     let mut managed_bridge = Value::Null;
     let managed_fixture = std::path::Path::new("managed-fixture").exists();
     let callback_fixture = std::path::Path::new("callback-fixture").exists();
+    let grouped_fixture = std::path::Path::new("grouped-fixture").exists();
     let bot_fixture = std::path::Path::new("workspace-bot").exists();
     let queue_fixture = std::path::Path::new("queue-fixture").exists();
     let route_fixture = std::path::Path::new("routed-submission-fixture").exists();
@@ -1575,7 +1579,7 @@ fn server() {
                     }
                 } else {
                     assert!(p["config"].get("mcp_servers.e-agent").is_none());
-                    if callback_fixture || bot_fixture {
+                    if callback_fixture || grouped_fixture || bot_fixture {
                         if bot_fixture {
                             assert_eq!(p["modelProvider"], "test");
                             assert_eq!(p["model"], "fixture-model");
@@ -1959,6 +1963,62 @@ fn server() {
                     notify(
                         "turn/completed",
                         json!({"threadId":thread,"turn":turn("completed")}),
+                    );
+                    continue;
+                }
+                if grouped_fixture {
+                    let followup = text.contains("<e_task_result>");
+                    let turn = if followup {
+                        result_turns += 1;
+                        let labels: Vec<String> = text
+                            .split("<e_task_result>\n")
+                            .skip(1)
+                            .map(|part| {
+                                let row: Value = serde_json::from_str(
+                                    part.split_once("\n</e_task_result>").unwrap().0,
+                                )
+                                .unwrap();
+                                row["label"].as_str().unwrap().into()
+                            })
+                            .collect();
+                        mark(&format!("grouped-callback:{}", labels.join(",")));
+                        format!("result-{result_turns}")
+                    } else {
+                        "turn".into()
+                    };
+                    let details = |status| json!({"id":turn,"status":status,"items":[]});
+                    reply(id, json!({"turn":details("inProgress")}));
+                    notify(
+                        "item/completed",
+                        json!({"threadId":thread,"turnId":turn,"item":{
+                            "id":"user","type":"userMessage","clientId":p["clientUserMessageId"],"content":p["input"]
+                        }}),
+                    );
+                    if text == shared_children::GROUPED_PARENT {
+                        wait_for_gate("ordinary-admitted");
+                        shared_children::launch_group(&managed_bridge);
+                    } else if text.contains("hold grouped child") {
+                        fs::write("group-slow-started", []).unwrap();
+                        continue;
+                    } else if !followup {
+                        if text.contains("finish independent child") {
+                            wait_for_gate("group-ordinary-settled");
+                        } else {
+                            assert!(
+                                text.contains("finish grouped child"),
+                                "unexpected child prompt: {text}"
+                            );
+                        }
+                        notify(
+                            "item/completed",
+                            json!({"threadId":thread,"turnId":turn,"item":{
+                                "id":"answer","type":"agentMessage","text":"batch child answer"
+                            }}),
+                        );
+                    }
+                    notify(
+                        "turn/completed",
+                        json!({"threadId":thread,"turn":details("completed")}),
                     );
                     continue;
                 }

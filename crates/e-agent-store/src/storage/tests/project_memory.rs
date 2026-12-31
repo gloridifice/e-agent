@@ -41,6 +41,8 @@ async fn project_memory_upgrade_verifies_hidden_and_other_owners_and_retries_saf
     let db_path = state.join("history.sqlite3");
     let sql = rusqlite::Connection::open(&db_path)?;
     recreate_legacy_bot_facts(&sql)?;
+    sql.execute_batch("DROP TABLE app_returns;")?;
+    sql.execute_batch(include_str!("../app-returns.sql"))?;
     sql.pragma_update(None, "user_version", 32)?;
     let id = |seq| format!("{seq:032x}");
     let insert = |seq, owner: &str, body, pinned| {
@@ -93,6 +95,7 @@ async fn project_memory_upgrade_verifies_hidden_and_other_owners_and_retries_saf
     sql.execute_batch("DROP INDEX project_facts_order")?;
     let store = Store::open(Some(state.clone())).await?;
     assert!(!store.project_memory_default);
+    sql.prepare("SELECT batch, position FROM app_returns")?;
     let rows = store
         .project_memory(project(Target::Workspace(a), None))
         .await?;

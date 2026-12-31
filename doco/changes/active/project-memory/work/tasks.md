@@ -14,4 +14,4 @@
 - [ ] 4.1 Synchronize contracts and verify integrated behavior with disposable data.
   Dependencies: 1.1, 2.1, 3.1
   Acceptance: Record scoped checks, user workflow evidence, any gaps and #42 integration risks.
-  Verification: Current contracts synchronized. Formatting, dependency checks and Clippy ran; no hosted credentials or non-disposable state used. Reconcile schema v33 and local IPC v72 with #42, then rerun combined migration and upgrade acceptance.
+  Verification: Current contracts synchronized. Formatting, dependency checks and Clippy ran; no hosted credentials or non-disposable state used. Combined schema v33 adds memory and grouped returns atomically. Local IPC v72 includes memory; grouping needs no additional IPC change. Combined v31/v32 upgrade, rollback, worktree recall, grouped and single Codex delegation, Pi callback and architecture checks passed.

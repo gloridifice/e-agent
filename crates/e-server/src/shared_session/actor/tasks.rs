@@ -26,11 +26,14 @@ use serde_json::{json, Value};
 use crate::{
     backends::pi::process::PiLaunchOptions,
     delegation::{
-        self, Action, Bridge, Caller, ChildTask, Delegation, Launch, NativeDelivery, NativeLaunch,
-        Parent, PendingInteraction, Progress, Request, Response, Targets,
+        self, Action, Bridge, Caller, ChildArgs, ChildLaunch, ChildTask, Delegation, Launch,
+        NativeDelivery, NativeLaunch, Parent, PendingInteraction, Progress, Request, Response,
+        Targets,
     },
     model_aliases::Snapshot,
-    storage::{AppTask, Conversation, ReturnEvidence, TaskChildState, TaskId},
+    storage::{
+        AppTask, Conversation, ReturnEvidence, TaskChildState, TaskId, DELEGATION_BATCH_LIMIT,
+    },
     worktrees,
 };
 
@@ -67,6 +70,11 @@ pub(super) struct Tasks {
     stopping: std::collections::HashSet<String>,
     user_cancelled: std::collections::HashSet<TaskId>,
     started: bool,
+}
+
+struct ChildDisplay {
+    status: ChildTaskStatus,
+    tracked: Option<PathBuf>,
 }
 
 struct AwaitingRun {
@@ -584,14 +592,21 @@ impl Actor {
         task: ChildTask,
         worktree_branch: Option<String>,
     ) -> anyhow::Result<Value> {
-        #[cfg(feature = "acceptance")]
-        crate::acceptance::child(
-            launch.cwd(),
-            e_runtime::shared_session::Route {
-                backend: launch.backend(),
-                model: launch.route().cloned(),
-            },
-        )?;
+        let (child, display) = self.prepare_child(launch, task, worktree_branch)?;
+        let lease = self.lease.as_ref().expect("committed lease");
+        let (result, started) = self.tasks.coordinator.start(lease, parent, child).await?;
+        if started {
+            self.present_children(vec![display])?;
+        }
+        Ok(result)
+    }
+
+    fn prepare_child(
+        &mut self,
+        launch: Launch,
+        task: ChildTask,
+        worktree_branch: Option<String>,
+    ) -> anyhow::Result<(ChildLaunch, ChildDisplay)> {
         let tracked = worktree_branch.as_ref().map(|_| launch.cwd().to_owned());
         let backend = launch.backend();
         ensure!(
@@ -599,39 +614,171 @@ impl Actor {
             "{}",
             delegation::missing_executable(backend)
         );
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::child(
+            launch.cwd(),
+            Route {
+                backend,
+                model: launch.route().cloned(),
+            },
+        )?;
         let label = task.label().to_owned();
         let model = launch.route().map(|route| route.model.clone());
         let binding = self.allocate_binding()?;
-        let lease = self.lease.as_ref().expect("committed lease");
         let callback =
             self.callback_policy(&label, backend, model.clone(), worktree_branch.clone());
-        let (result, started) = self
-            .tasks
-            .coordinator
-            .start(lease, parent, launch, binding, task, callback)
-            .await?;
-        if started {
-            self.tasks.started = true;
-            if let Some(path) = tracked {
-                self.store.adopt_worktree(&self.id, path);
-            }
-            let status = ChildTaskStatus {
-                watch_target: None,
-                worktree_branch,
-                command_log: None,
-                task: result["task_id"].as_str().expect("accepted task ID").into(),
-                label,
-                backend,
-                model,
-                started_unix_ms: delegation::unix_ms(),
-                retrying: false,
-                command: false,
-                finished_unix_ms: None,
-            };
-            self.tasks.displays.rows.push(status.clone());
+        let status = ChildTaskStatus {
+            watch_target: None,
+            worktree_branch,
+            command_log: None,
+            task: task.id().as_str().into(),
+            label,
+            backend,
+            model,
+            started_unix_ms: delegation::unix_ms(),
+            retrying: false,
+            command: false,
+            finished_unix_ms: None,
+        };
+        Ok((
+            ChildLaunch {
+                launch,
+                binding,
+                task,
+                callback,
+            },
+            ChildDisplay { status, tracked },
+        ))
+    }
+
+    fn present_children(&mut self, displays: Vec<ChildDisplay>) -> anyhow::Result<()> {
+        self.tasks.started = true;
+        let statuses: Vec<_> = displays
+            .into_iter()
+            .map(|display| {
+                if let Some(path) = display.tracked {
+                    self.store.adopt_worktree(&self.id, path);
+                }
+                display.status
+            })
+            .collect();
+        self.tasks.displays.rows.extend(statuses.iter().cloned());
+        for status in statuses {
             self.broadcast(Update::ChildTask(status))?;
         }
-        Ok(result)
+        Ok(())
+    }
+
+    fn delegation_scope(&self, parent: &Parent) -> anyhow::Result<String> {
+        Ok(if let Some(callback) = self.tasks.active_callback() {
+            format!("callback:{}", callback.as_str())
+        } else {
+            parent
+                .run
+                .as_ref()
+                .context("No active parent run")?
+                .as_str()
+                .to_owned()
+        })
+    }
+
+    async fn resolve_child_launch(
+        &self,
+        targets: Targets,
+        args: &ChildArgs,
+    ) -> anyhow::Result<(Launch, Option<String>)> {
+        let backend = targets.resolve_child(&args.agent, args.execution)?;
+        #[cfg(feature = "acceptance")]
+        ensure!(
+            !crate::acceptance::active() || args.model.is_some() || backend == BackendId::Dsh,
+            "Acceptance requires explicit child models"
+        );
+        let (cwd, branch) = self
+            .child_workspace(args.cwd.clone(), args.worktree.clone())
+            .await?;
+        let launch = if let Some(name) = &args.profile {
+            ensure!(
+                backend == BackendId::Codex && self.local_controller() && self.assignment.is_none(),
+                "Profiles require a local Codex delegation outside Bot assignments"
+            );
+            ensure!(
+                args.model.is_none() && args.reasoning_effort.is_none(),
+                "Specify a profile or model and effort, not both"
+            );
+            let mut launch = self.child_launch(backend, cwd, None, args.execution)?;
+            let Launch::Native(native, _) = &mut launch else {
+                anyhow::bail!("Expected a native Codex child");
+            };
+            native.codex_profile = Some(crate::backends::codex::CodexProfile::named(name.clone())?);
+            launch
+        } else {
+            let route = child_route(
+                self.backend,
+                self.live_model.as_ref().or(self.send_model.as_ref()),
+                backend,
+                args.model.as_deref(),
+                args.reasoning_effort.clone(),
+            )?;
+            self.child_launch(backend, cwd, route, args.execution)?
+        };
+        Ok((launch, branch))
+    }
+
+    async fn admit_child_batch(
+        &mut self,
+        parent: &Parent,
+        caller: &Caller,
+        call_id: &str,
+        tasks: Vec<ChildArgs>,
+        reply: &tokio::sync::oneshot::Sender<Response>,
+    ) -> anyhow::Result<Value> {
+        ensure!(
+            (2..=DELEGATION_BATCH_LIMIT).contains(&tasks.len()),
+            "Provide 2–{DELEGATION_BATCH_LIMIT} delegation tasks in one call"
+        );
+        let scope = self.delegation_scope(parent)?;
+        let (_, bridge) = self.tasks.bridge.as_ref().context("Task bridge retired")?;
+        let batch = bridge.scoped_id(&format!("delegate_batch:{scope}"), caller, call_id)?;
+        let targets = bridge.targets;
+        let ids = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, args)| Bridge::batch_member_id(&batch, i, args))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let lease = self.lease.as_ref().expect("task lease").clone();
+        let accepted = lease.batch_members(batch.clone()).await?;
+        if accepted.is_empty() {
+            let mut children = Vec::with_capacity(tasks.len());
+            let mut displays = Vec::with_capacity(tasks.len());
+            for (index, (args, id)) in tasks.into_iter().zip(ids.iter().cloned()).enumerate() {
+                let (child, display) = async {
+                    let (launch, branch) = self.resolve_child_launch(targets, &args).await?;
+                    let task = ChildTask::new(id, args.label, args.prompt)?;
+                    self.prepare_child(launch, task, branch)
+                }
+                .await
+                .map_err(|error| anyhow::anyhow!("Delegation task {}: {error}", index + 1))?;
+                children.push(child);
+                displays.push(display);
+            }
+            ensure!(
+                !reply.is_closed(),
+                "Delegation batch caller disconnected before admission"
+            );
+            self.tasks
+                .coordinator
+                .start_batch(&lease, parent, batch.clone(), children)
+                .await?;
+            self.present_children(displays)?;
+        } else {
+            ensure!(
+                accepted == ids,
+                "Application tool call identity was already used with another batch"
+            );
+        }
+        Ok(
+            json!({"batch_id":batch, "task_ids":ids, "next":"Continue or end your turn without polling. One callback arrives after all members settle."}),
+        )
     }
 
     fn command_log(&self, id: &TaskId) -> PathBuf {
@@ -650,12 +797,13 @@ impl Actor {
     pub(super) async fn discard_queued_callback(&mut self, task: &str) -> anyhow::Result<()> {
         let task = TaskId::parse(task)?;
         let lease = self.lease.as_ref().context("No saved application tasks")?;
+        let discarded = lease.discard_pending_callback(task).await?;
         ensure!(
-            lease.discard_pending_callback(task.clone()).await?,
+            !discarded.is_empty(),
             "Callback is no longer queued and cannot be discarded"
         );
         self.refresh_returns().await?;
-        self.discard_callbacks(vec![task])
+        self.discard_callbacks(discarded)
     }
 
     pub(super) async fn stop_assignment_children(
@@ -826,7 +974,10 @@ impl Actor {
         } = request;
         let managed = matches!(
             action,
-            Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. }
+            Action::Delegate { .. }
+                | Action::DelegateBatch { .. }
+                | Action::Status { .. }
+                | Action::Cancel { .. }
         );
         let independent = matches!(
             action,
@@ -911,9 +1062,10 @@ impl Actor {
             | Action::WorkspaceConfigHelp {}
             | Action::Receipt { .. }
             | Action::RefreshAliases => true,
-            Action::Delegate { .. } | Action::Status { .. } | Action::Cancel { .. } => {
-                ordinary_run || self.tasks.active_callback().is_some()
-            }
+            Action::Delegate { .. }
+            | Action::DelegateBatch { .. }
+            | Action::Status { .. }
+            | Action::Cancel { .. } => ordinary_run || self.tasks.active_callback().is_some(),
             Action::SpawnSession { .. } => ordinary_run,
             Action::SessionList(_)
             | Action::SessionStatus { .. }
@@ -1075,7 +1227,14 @@ impl Actor {
         };
         #[cfg(feature = "acceptance")]
         let tool = crate::acceptance::tool(&action);
-        let response = match self.bridge_action(&parent, &caller, action).await {
+        let result = match action {
+            Action::DelegateBatch { tasks, call_id } => {
+                self.admit_child_batch(&parent, &caller, &call_id, tasks, &reply)
+                    .await
+            }
+            action => self.bridge_action(&parent, &caller, action).await,
+        };
+        let response = match result {
             Ok(body) => {
                 #[cfg(feature = "acceptance")]
                 if let Some(tool) = tool {
@@ -1221,6 +1380,7 @@ impl Actor {
                 if self.backend == BackendId::Pi {
                     result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
                 }
+                result["delegate_batch_limit"] = json!(DELEGATION_BATCH_LIMIT);
                 result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
                 result["observation"] = json!(bridge.catalog().names_with_prefix("e_session_"));
                 result["watch_limit"] = json!(crate::storage::WATCH_LIMIT);
@@ -1310,6 +1470,7 @@ impl Actor {
             }
             Action::Bot { .. }
             | Action::SpawnSession { .. }
+            | Action::DelegateBatch { .. }
             | Action::CommandWatch { .. }
             | Action::CommandOutput { .. } => anyhow::bail!("Invalid bridge action"),
             Action::Delegate {
@@ -1324,50 +1485,19 @@ impl Actor {
                 reasoning_effort,
                 call_id,
             } => {
-                let backend = bridge.targets.resolve_child(&agent, execution)?;
-                #[cfg(feature = "acceptance")]
-                ensure!(
-                    !crate::acceptance::active() || model.is_some() || backend == BackendId::Dsh,
-                    "Acceptance requires explicit child models"
-                );
-                let (route, profile) = if let Some(name) = profile {
-                    ensure!(
-                        backend == BackendId::Codex
-                            && self.local_controller()
-                            && self.assignment.is_none(),
-                        "Profiles require a local Codex delegation outside Bot assignments"
-                    );
-                    ensure!(
-                        model.is_none() && reasoning_effort.is_none(),
-                        "Specify a profile or model and effort, not both"
-                    );
-                    (
-                        None,
-                        Some(crate::backends::codex::CodexProfile::named(name)?),
-                    )
-                } else {
-                    (
-                        child_route(
-                            self.backend,
-                            self.live_model.as_ref().or(self.send_model.as_ref()),
-                            backend,
-                            model.as_deref(),
-                            reasoning_effort,
-                        )?,
-                        None,
-                    )
+                let args = ChildArgs {
+                    agent,
+                    execution,
+                    prompt,
+                    label,
+                    cwd,
+                    worktree,
+                    profile,
+                    model,
+                    reasoning_effort,
                 };
-                let (cwd, branch) = self.child_workspace(cwd, worktree).await?;
-                let scope = if let Some(callback) = self.tasks.active_callback() {
-                    format!("callback:{}", callback.as_str())
-                } else {
-                    parent
-                        .run
-                        .as_ref()
-                        .context("No active parent run")?
-                        .as_str()
-                        .to_owned()
-                };
+                let (launch, branch) = self.resolve_child_launch(bridge.targets, &args).await?;
+                let scope = self.delegation_scope(parent)?;
                 let id = bridge.scoped_id(&scope, caller, &call_id)?;
                 self.tasks.limits.retain(|_, (owner, _)| owner == &scope);
                 ensure!(
@@ -1378,10 +1508,10 @@ impl Actor {
                     "Application tool call identity was already used with another execution limit"
                 );
                 let assigned_route = if let Some(job) = &self.assignment {
-                    ensure!(model.is_some(), "Specify an exact enabled agent, provider/model-id and effort from e_capabilities");
+                    ensure!(args.model.is_some(), "Specify an exact enabled agent, provider/model-id and effort from e_capabilities");
                     let selection = Route {
-                        backend,
-                        model: route.clone(),
+                        backend: launch.backend(),
+                        model: launch.route().cloned(),
                     };
                     job.check_child_route(&id, &selection)?;
                     self.require_enabled_route(&selection).await?;
@@ -1389,15 +1519,11 @@ impl Actor {
                 } else {
                     None
                 };
-                let mut launch = self.child_launch(backend, cwd, route, execution)?;
-                if let Launch::Native(native, _) = &mut launch {
-                    native.codex_profile = profile;
-                }
                 let result = self
                     .admit_child(
                         parent,
                         launch,
-                        ChildTask::new(id.clone(), label, prompt)?,
+                        ChildTask::new(id.clone(), args.label, args.prompt)?,
                         branch,
                     )
                     .await?;
@@ -1703,6 +1829,37 @@ impl Actor {
         Ok(consumed && committed)
     }
 
+    pub(super) async fn reconcile_batch_displays(&mut self, member: &TaskId) -> anyhow::Result<()> {
+        let abandoned = self
+            .lease
+            .as_ref()
+            .expect("task lease")
+            .unreconciled_batch_members(member.clone())
+            .await?;
+        self.discard_callbacks(abandoned)
+    }
+
+    async fn lost_batch_member(&mut self, task: TaskId, stopped: bool) -> anyhow::Result<()> {
+        self.work.note(Outcome::Uncertain);
+        let lease = self.lease.as_ref().expect("task lease").clone();
+        let write = delegation::TerminalWrite::lost_child(lease, task.clone());
+        let persisted = write.retry().await.is_ok();
+        if !persisted {
+            self.tasks.writes.defer_producer(write, stopped, true);
+            self.omission(super::Omission::History);
+        }
+        self.settle_child_status(&task, false, None, (!stopped).then(delegation::unix_ms))?;
+        if persisted && !stopped {
+            self.reconcile_batch_displays(&task).await?;
+            self.refresh_returns().await?;
+        }
+        self.broadcast(Update::Failure(format!(
+            "Child {} settlement is uncertain. Inspect history tasks.",
+            &task.as_str()[..8]
+        )))?;
+        self.finish_task_progress().await
+    }
+
     pub(super) async fn task_progress(&mut self, progress: Progress) -> anyhow::Result<()> {
         match progress {
             Progress::Interaction(event) => {
@@ -1712,11 +1869,12 @@ impl Actor {
                 }
             }
             Progress::Child(Ok((task, backend, result))) => {
-                self.tasks.coordinator.settled(&task);
+                let grouped = self.tasks.coordinator.settled(&task);
                 let stopped = self.tasks.stopping.remove(task.as_str());
                 let user_cancelled = self.tasks.user_cancelled.remove(&task);
                 let outcome = match result {
                     Ok(outcome) => outcome,
+                    Err(_) if grouped => return self.lost_batch_member(task, stopped).await,
                     Err(error) => {
                         self.settle_child_status(&task, false, None, None)?;
                         return Err(error);
@@ -1727,7 +1885,7 @@ impl Actor {
                 {
                     registry.log_dispatch_failure(backend, Some(&task), fault);
                 }
-                let reportable = matches!(
+                let confirmed = matches!(
                     outcome.state,
                     TaskChildState::Completed | TaskChildState::Failed | TaskChildState::Cancelled
                 );
@@ -1739,21 +1897,25 @@ impl Actor {
                 });
                 let pending = outcome.pending_write.is_some();
                 if let Some(write) = outcome.pending_write {
-                    self.tasks.writes.defer_producer(*write, stopped);
+                    self.tasks.writes.defer_producer(*write, stopped, grouped);
                     self.omission(super::Omission::History);
                 }
                 self.settle_child_status(
                     &task,
                     outcome.state == TaskChildState::Completed,
                     outcome.first_line,
-                    (reportable && !stopped).then_some(outcome.finished_unix_ms),
+                    ((confirmed || grouped) && !stopped).then_some(outcome.finished_unix_ms),
                 )?;
-                if !reportable {
+                if !confirmed {
                     self.broadcast(Update::Failure(format!(
                         "{} Settlement is uncertain. Inspect history tasks.",
                         delegation::label(&task, backend.name())
                     )))?;
-                } else if !pending {
+                }
+                if (confirmed || grouped) && !pending {
+                    if grouped && !stopped {
+                        self.reconcile_batch_displays(&task).await?;
+                    }
                     if stopped {
                         self.lease
                             .as_ref()
@@ -1766,12 +1928,15 @@ impl Actor {
                 }
             }
             Progress::Child(Err(error)) => {
-                self.work.note(Outcome::Uncertain);
-                if let Some(task) = self.tasks.coordinator.lost_child(error.id()) {
-                    self.tasks.stopping.remove(task.as_str());
+                if let Some((task, grouped)) = self.tasks.coordinator.lost_child(error.id()) {
+                    let stopped = self.tasks.stopping.remove(task.as_str());
                     self.tasks.user_cancelled.remove(&task);
+                    if grouped {
+                        return self.lost_batch_member(task, stopped).await;
+                    }
                     self.settle_child_status(&task, false, None, None)?;
                 }
+                self.work.note(Outcome::Uncertain);
                 return Err(error.into());
             }
             Progress::ReceiverRegistrationExpired => {
@@ -1788,6 +1953,10 @@ impl Actor {
             }
             Progress::ActivityChanged => return self.sync_child_activity(),
         }
+        self.finish_task_progress().await
+    }
+
+    async fn finish_task_progress(&mut self) -> anyhow::Result<()> {
         if self.tasks.callbacks_paused
             && !self.tasks.has_callback_work()
             && !self.bot_has_work().await?
