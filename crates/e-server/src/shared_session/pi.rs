@@ -50,6 +50,7 @@ impl Plan {
         aliases: &Path,
         project_approval: Option<bool>,
         fresh: bool,
+        memory: bool,
         guidance: Vec<String>,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         let cwd = cwd.canonicalize()?;
@@ -84,7 +85,9 @@ impl Plan {
             std::env::var("PI_CODING_AGENT_DIR").ok(),
         ]);
         let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&("pi", &cwd, profile))?).into();
-        let compatibility = format!("pi-v3:{digest:02x?}");
+        // Never resume memory-bearing native context on a binding without memory access.
+        let version = if memory { "pi-v3-memory" } else { "pi-v3" };
+        let compatibility = format!("{version}:{digest:02x?}");
         let watermark = lease.watermark().await?;
         let mut reuse = None;
         if !fresh {

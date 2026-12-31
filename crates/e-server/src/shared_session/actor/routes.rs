@@ -47,13 +47,13 @@ impl Actor {
             "Saved workspace is unavailable or changed"
         );
         let binding = self.allocate_binding()?;
+        let prompts = self.prompt_inputs().await?;
         let lease = self.lease.as_ref().context("Missing source lease")?;
         ensure!(
             lease.unsettled(None).await?.is_empty(),
             "Unsettled input; inspect history pending and do not replay uncertain work"
         );
         let mut timing = PreparationTiming::new(true);
-        let prompts = self.prompt_inputs().await?;
         self.preparing_prompts = prompts.key;
         let prepared = activation::Plan::open(
             route.backend,
@@ -200,7 +200,15 @@ impl Actor {
                 return Err(error);
             }
         };
-        let provider = ordinary_provider_text(&head.text);
+        let memory = if self.memory.preparing {
+            self.sample_project_memory().await
+        } else {
+            None
+        };
+        let provider = crate::live_transcript::add_memory(
+            ordinary_provider_text(&head.text),
+            memory.as_deref(),
+        );
         let combined = returns
             .as_ref()
             .map(|bundle| bundle.provider_text(&provider));
@@ -252,6 +260,8 @@ impl Actor {
                 self.scheduler.await_handoff();
             }
         }
+        self.memory.applied = self.memory.preparing;
+        self.memory.run = None;
         self.log = Some(ready.log);
         self.tasks
             .replace_parent(binding, ready.bridge, ready.aliases);

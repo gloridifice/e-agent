@@ -114,7 +114,7 @@ function bridgeExecutor(action, stop) {
     const rawRead = (action === "history_read" && ["arguments", "result"].includes(args.field)) || (action === "session_read" && ["arguments", "result"].includes(args.read?.field));
     const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : 8000);
     const combined = AbortSignal.any([stop, deadline, ...(signal ? [signal] : [])]);
-    const parameters = action === "bot" ? { request: args, call_id: callId }
+    const parameters = ["bot", "memory"].includes(action) ? { request: args, call_id: callId }
       : ["delegate", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
     const owner = sessionKey(ctx);
     for (let attempt = 0;; attempt++) {

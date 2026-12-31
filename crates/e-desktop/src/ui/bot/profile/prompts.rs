@@ -1,5 +1,6 @@
 use super::*;
 use crate::i18n::Language;
+use e_native_ui::components::input::form_textarea;
 use e_native_ui::components::{
     action::disabled_button,
     form::{Segments, section},
@@ -7,6 +8,7 @@ use e_native_ui::components::{
 use e_runtime::bot::prompts::{
     Action, Edit, Group, Layer, Module, Override, Page as Catalog, Request as Query, Settings,
 };
+use yummy_gpui::kit::component::input::TextareaState;
 
 #[derive(Default)]
 pub(super) struct Editor {

@@ -71,6 +71,7 @@ pub(super) struct Scheduler {
     trust_owners: Vec<(u64, (u64, u64))>,
     controller_sends: Vec<u64>,
     frontends: Vec<(u64, e_runtime::prompt::Frontend)>,
+    local_memory_origins: Vec<(u64, super::memory::Origin)>,
     declined_trust: Option<u64>,
 }
 
@@ -294,6 +295,19 @@ impl Scheduler {
         }
     }
 
+    pub fn remember_memory_origin(&mut self, id: u64, origin: super::memory::Origin) {
+        self.local_memory_origins
+            .retain(|(key, _)| self.queue.iter().any(|s| s.id == *key));
+        self.local_memory_origins.push((id, origin));
+    }
+
+    pub fn memory_origin(&self) -> Option<super::memory::Origin> {
+        let head = self.head()?;
+        self.local_memory_origins
+            .iter()
+            .find_map(|(id, origin)| (*id == head.id).then_some(*origin))
+    }
+
     pub fn head_frontend(&self) -> Option<e_runtime::prompt::Frontend> {
         let id = self.head()?.id;
         self.frontends
@@ -382,6 +396,10 @@ impl Scheduler {
                     SubmissionPhase::Failed | SubmissionPhase::Uncertain
                 )
         })
+    }
+
+    pub fn last_queued_id(&self) -> u64 {
+        self.last_id
     }
 
     pub fn next_id(&self, restart: bool) -> anyhow::Result<u64> {

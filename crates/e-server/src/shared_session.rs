@@ -43,6 +43,7 @@ mod local_frontend;
 mod outgoing;
 mod pi;
 mod presence;
+mod project_memory;
 mod remote;
 use local_frontend::LocalFrontend;
 use remote::Remote;
@@ -68,9 +69,9 @@ fn parent_mcp(
     e_agent_adapter::mcp::ParentMcp<crate::delegation::Bridge>,
     oneshot::Receiver<Option<crate::delegation::Bridge>>,
 ) {
-    let bot = guidance.bot;
+    let (bot, memory) = (guidance.bot, guidance.memory);
     e_agent_adapter::mcp::ParentMcp::new(guidance.for_backend(backend), move || {
-        crate::delegation::Bridge::shared_mcp(backend, bot)
+        crate::delegation::Bridge::shared_mcp(backend, bot, memory)
     })
 }
 
@@ -109,6 +110,7 @@ struct Registry {
     bot_log: std::sync::OnceLock<mpsc::Sender<String>>,
     dispatch_log: std::sync::OnceLock<mpsc::Sender<String>>,
     store: Store,
+    memory_policy: Arc<project_memory::Policy>,
     sessions: Mutex<Sessions>,
     lifecycle: Arc<lifecycle::Lifecycle>,
     activity: Arc<activity::Hub>,
@@ -166,6 +168,7 @@ enum Command {
     BotManage(Box<actor::BotManage>),
     Start {
         assignment: Option<Box<e_runtime::bot::Task>>,
+        local_origin: bool,
         prompt: String,
         title: Option<String>,
         route: e_runtime::shared_session::Route,
@@ -305,6 +308,7 @@ impl Registry {
         prompt: String,
         title: Option<String>,
         assignment: Option<Box<e_runtime::bot::Task>>,
+        local_origin: bool,
     ) -> anyhow::Result<watch::Receiver<actor::Startup>> {
         let id = match &assignment {
             Some(task) => ConversationId::parse(&task.target)?,
@@ -334,6 +338,7 @@ impl Registry {
             )?;
             tx.try_send(Command::Start {
                 assignment,
+                local_origin,
                 prompt,
                 title,
                 route,
@@ -376,6 +381,11 @@ impl Registry {
 
 impl Service {
     pub fn new(store: Store) -> Self {
+        Self::with_project_memory(store, None)
+    }
+
+    pub(crate) fn with_project_memory(store: Store, path: Option<std::path::PathBuf>) -> Self {
+        let memory_policy = project_memory::Policy::new(path, store.project_memory_default);
         Self(Arc::new(Registry {
             #[cfg(feature = "lan")]
             gateway: Default::default(),
@@ -387,6 +397,7 @@ impl Service {
             bot_log: Default::default(),
             dispatch_log: Default::default(),
             store,
+            memory_policy,
             sessions: Mutex::default(),
             lifecycle: lifecycle::Lifecycle::new(),
             activity: Default::default(),

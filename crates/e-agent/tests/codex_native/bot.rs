@@ -315,6 +315,7 @@ async fn admitted(client: &mut Connection) {
                     assert!(matches!(
                         text.as_str(),
                         "coordinate"
+                            | "Coordinate the review. When it finishes, remember: confirmed Pi callback."
                             | "coordinate next"
                             | "human handover"
                             | "resume review"
@@ -474,7 +475,15 @@ pub(super) async fn pi() {
         },
         delivery: PromptDelivery::AfterTurn,
     };
-    request(&mut client, control, None, 1, action("coordinate"), None).await;
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        action("Coordinate the review. When it finishes, remember: confirmed Pi callback."),
+        None,
+    )
+    .await;
     let binding = shared_routes::binding(&mut client).await;
     for n in 0..5 {
         if n == 3 {
@@ -495,6 +504,15 @@ pub(super) async fn pi() {
             settled(&mut client).await;
         }
     }
+    use e_runtime::project_memory::{Request as MemoryRequest, Target as MemoryTarget};
+    let facts = store
+        .project_memory(MemoryRequest {
+            target: MemoryTarget::Bot(id.clone()),
+            operation: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(facts[0].text, "confirmed Pi callback");
     let state = store.bot_request(Request::Get { id }).await.unwrap();
     assert_eq!(state.tasks.len(), 3);
     assert_eq!(state.tasks[0].state, TaskState::Completed);
@@ -513,7 +531,7 @@ pub(super) async fn pi() {
             .collect::<Vec<_>>(),
         ["new brief", "finish review"]
     );
-    assert_eq!(state.facts[0].text, "confirmed Pi callback");
+
     let children = Store::read_task_list(
         endpoint.state_dir().into(),
         ConversationId::parse(&state.tasks[0].target).unwrap(),
@@ -627,7 +645,7 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
                     await new Promise(resolve=>setTimeout(resolve,10));
                 }
             };
-            const remember = key => tools.get('e_bot').execute(key,{operation:'remember',text:key},undefined,null,ctx);
+            const remember = key => tools.get('e_memory').execute(key,{operation:'remember',text:key},undefined,null,ctx);
             await remember('pi-first');
             await gate('disconnect');
             await remember('pi-second');
@@ -651,7 +669,7 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             for (const forbidden of ['e_spawn_session','e_delegate','e_command']) assert(!tools.has(forbidden));
             const describe = args => tools.get('e_tool_help').execute('help', args, undefined, null, ctx);
             await assert.rejects(describe({name:'e_delegate'}), /not registered/);
-            const details = JSON.parse((await describe({name:'e_bot',operation:'remember'})).content[0].text);
+            const details = JSON.parse((await describe({name:'e_memory',operation:'remember'})).content[0].text);
             assert.equal(details.operations.remember.fields.text.required, true);
             assert.equal(details.operations.remember.fields.pinned.required, false);
             if (role === 'watch' || role === 'watch-return') {
@@ -712,8 +730,13 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
                     }
                 }
             }
-            const result = await botCall('call-1',args);
-            assert(JSON.parse(result.content[0].text)[role === 'wake' ? 'saved' : 'queued']);
+            if (role === 'wake') {
+                const result = await tools.get('e_memory').execute('call-1',args,undefined,null,ctx);
+                assert(JSON.parse(result.content[0].text).saved);
+            } else {
+                const result = await botCall('call-1',args);
+                assert(JSON.parse(result.content[0].text).queued);
+            }
         }
     "#]).arg(std::path::Path::new(hook).with_file_name("pie-subagents.mjs")).arg(session)
         .arg(role).arg(if text == "finish review" { "delegate" } else { watch.unwrap_or("direct") }).spawn().unwrap();
@@ -878,11 +901,16 @@ pub(super) async fn run() {
         .selected
         .unwrap();
     let owner = ConversationId::parse(&id).unwrap();
+    use e_runtime::project_memory::{
+        Operation as MemoryOp, Request as MemoryRequest, Target as MemoryTarget,
+    };
     store
-        .bot_request(Request::Remember {
-            id: id.clone(),
-            text: "first-note".into(),
-            pinned: true,
+        .project_memory(MemoryRequest {
+            target: MemoryTarget::Bot(id.clone()),
+            operation: Some(MemoryOp::Remember {
+                text: "first-note".into(),
+                pinned: true,
+            }),
         })
         .await
         .unwrap();
@@ -1018,14 +1046,15 @@ pub(super) async fn run() {
         .0
     );
     assert!(!tool(&bridge, 4, "e_session_list", json!({"all_workspaces":true})).0);
-    let (ok, recall) = bot(5, json!({"operation":"recall","query":"first"}));
+    let memory = |id, args| tool(&bridge, id, "e_memory", args);
+    let (ok, recall) = memory(5, json!({"operation":"recall","query":"first"}));
     assert!(ok, "{recall}");
     let change = json!({"operation":"update","fact_id":recall["facts"][0]["id"],"text":"updated-note","pinned":true});
-    assert!(bot(6, change).0);
-    assert!(bot(26, json!({"operation":"remember", "text":"temporary"})).0);
-    let (_, remembered) = bot(27, json!({"operation":"recall", "query":"temporary"}));
+    assert!(memory(6, change).0);
+    assert!(memory(26, json!({"operation":"remember", "text":"temporary"})).0);
+    let (_, remembered) = memory(27, json!({"operation":"recall", "query":"temporary"}));
     assert!(
-        bot(
+        memory(
             28,
             json!({"operation":"forget", "fact_id":remembered["facts"][0]["id"]})
         )
@@ -1584,7 +1613,7 @@ pub(super) async fn run() {
     );
     fs::write(cwd.join("release-7"), []).unwrap();
     settled(&mut client).await;
-    assert!(!bot(18, json!({"operation":"remember","text":"idle"})).0);
+    assert!(!memory(18, json!({"operation":"remember","text":"idle"})).0);
     let state = store
         .bot_request(Request::Get { id: id.clone() })
         .await
@@ -1593,8 +1622,15 @@ pub(super) async fn run() {
         .profiles
         .iter()
         .any(|p| p.id == owner.as_str() && p.hidden));
-    assert_eq!(state.facts.len(), 1);
-    assert_eq!(state.facts[0].text, "updated-note");
+    let facts = store
+        .project_memory(MemoryRequest {
+            target: MemoryTarget::Bot(id.clone()),
+            operation: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].text, "updated-note");
     assert_eq!(state.tasks.len(), 9);
     assert!(state.tasks.iter().all(|task| task.summary.is_empty()));
     for (assignment, outcome) in [

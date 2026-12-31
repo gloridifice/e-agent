@@ -1,6 +1,7 @@
 //! The registration, directory and argument reference for one kind of parent.
 mod bot;
 mod history;
+mod memory;
 
 use super::{Targets, LABEL_LIMIT, LIMITS, MAX_SUMMARY_BYTES};
 use e_runtime::BackendId;
@@ -107,6 +108,32 @@ fn tool(name: &'static str, summary: &'static str, fields: Vec<Field>) -> Tool {
     }
 }
 
+fn operations(name: &'static str, summary: &'static str, operations: Vec<Operation>) -> Tool {
+    let names: Vec<_> = operations.iter().map(|op| op.name).collect();
+    let mut fields = vec![field(
+        "operation",
+        json!({"type":"string","enum":names}),
+        "Supply only the selected operation's fields; never null.",
+    )
+    .required()];
+    for param in operations.iter().flat_map(|op| &op.fields) {
+        if let Some(existing) = fields.iter().find(|f| f.name == param.name) {
+            debug_assert_eq!(existing.schema, param.schema);
+        } else {
+            fields.push(Field {
+                required: false,
+                ..param.clone()
+            });
+        }
+    }
+    Tool {
+        name,
+        summary,
+        fields,
+        operations,
+    }
+}
+
 impl Tool {
     pub(super) fn input_schema(&self) -> Value {
         Field::input_schema(&self.fields)
@@ -148,22 +175,21 @@ impl Tool {
 }
 
 impl Catalog {
-    pub(crate) fn parent(backend: BackendId, bot: bool) -> &'static Self {
-        static PI: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(true, false, true));
-        static MCP: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(false, false, true));
-        static PI_BOT: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(true, true, true));
-        static MCP_BOT: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(false, true, true));
-        match (backend, bot) {
-            (BackendId::Pi, false) => &PI,
-            (BackendId::Pi, true) => &PI_BOT,
-            (_, false) => &MCP,
-            (_, true) => &MCP_BOT,
-        }
+    pub(crate) fn parent(backend: BackendId, bot: bool, memory: bool) -> &'static Self {
+        static PARENTS: LazyLock<[Catalog; 8]> = LazyLock::new(|| {
+            std::array::from_fn(|key| {
+                Catalog::build(key & 4 != 0, key & 2 != 0, true, key & 1 != 0)
+            })
+        });
+        &PARENTS[(usize::from(backend == BackendId::Pi) << 2)
+            | (usize::from(bot) << 1)
+            | usize::from(memory)]
     }
 
     pub(super) fn runner(pi: bool) -> &'static Self {
-        static PI: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(true, false, false));
-        static MCP: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(false, false, false));
+        static PI: LazyLock<Catalog> = LazyLock::new(|| Catalog::build(true, false, false, false));
+        static MCP: LazyLock<Catalog> =
+            LazyLock::new(|| Catalog::build(false, false, false, false));
         if pi {
             &PI
         } else {
@@ -201,7 +227,7 @@ impl Catalog {
             .help(operation)
     }
 
-    fn build(pi: bool, bot: bool, shared: bool) -> Self {
+    fn build(pi: bool, bot: bool, shared: bool, memory: bool) -> Self {
         let mut tools = vec![];
         if shared {
             tools.push(tool(
@@ -236,6 +262,9 @@ impl Catalog {
             tools.extend(delegation());
         }
         if shared {
+            if memory {
+                tools.push(memory::spec());
+            }
             tools.push(tool(
                 "e_workspace_config_help",
                 "Look up .eagent/actions.toml for local Desktop command and process buttons.",

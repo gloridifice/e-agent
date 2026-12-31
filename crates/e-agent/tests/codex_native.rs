@@ -31,6 +31,8 @@ use serde_json::{json, Value};
 mod idle_shutdown;
 #[path = "codex_native/policy_loopback.rs"]
 mod policy_loopback;
+#[path = "codex_native/project_memory.rs"]
+mod project_memory;
 #[path = "codex_native/session_watch.rs"]
 mod session_watch;
 #[path = "codex_native/shared_children.rs"]
@@ -113,6 +115,10 @@ async fn main() {
         steering_test().await;
     } else if mode.as_deref() == Some("session-watch") {
         session_watch::run().await;
+    } else if mode.as_deref() == Some("project-memory") {
+        tokio::time::timeout(Duration::from_secs(60), project_memory::run())
+            .await
+            .expect("project memory fixture timed out");
     } else if mode.as_deref() == Some("workspace-bot-control") {
         workspace_bot::control::run().await;
     } else if mode.as_deref() == Some("workspace-bot-reconnect") {
@@ -244,7 +250,7 @@ async fn start_shared_server(
     if !config.join("config.toml").exists() && !endpoint.state_dir().join("unattended").exists() {
         fs::write(
             config.join("config.toml"),
-            "[permissions]\nauto_approve = false\n",
+            "project_memory = false\n[permissions]\nauto_approve = false\n",
         )
         .unwrap();
     }
@@ -1563,7 +1569,7 @@ fn server() {
                         response["model"] = p["model"].clone();
                         response["reasoningEffort"] = json!("persistent");
                     }
-                    if managed_fixture {
+                    if managed_fixture || std::path::Path::new("memory-fixture").exists() {
                         managed_bridge = mcp.clone();
                         fs::write("managed-endpoint.json", mcp.to_string()).unwrap();
                     }
@@ -1777,6 +1783,9 @@ fn server() {
                     "turn/completed",
                     scoped(&thread, if failure { "failed" } else { "completed" }),
                 );
+            }
+            Some("turn/start") if std::path::Path::new("memory-fixture").exists() => {
+                project_memory::codex_start(id, p, &thread);
             }
             Some("turn/start") if std::path::Path::new("watch-fixture").exists() => {
                 session_watch::native_start(id, p, &thread, &managed_bridge);

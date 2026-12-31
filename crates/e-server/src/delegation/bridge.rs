@@ -57,6 +57,10 @@ pub enum Action {
         call_id: String,
         request: BotRequest,
     },
+    Memory {
+        call_id: String,
+        request: e_runtime::project_memory::Operation,
+    },
     RefreshAliases,
     ResolveModelAlias {
         letter: char,
@@ -204,22 +208,6 @@ pub enum BotRequest {
         #[serde(default, deserialize_with = "supplied")]
         dispatch_id: Option<String>,
     },
-    Remember {
-        text: String,
-        #[serde(default)]
-        pinned: bool,
-    },
-    Update {
-        fact_id: String,
-        text: String,
-        pinned: bool,
-    },
-    Forget {
-        fact_id: String,
-    },
-    Recall {
-        query: String,
-    },
 }
 
 // Never forward serde diagnostics: even an unknown field name can contain private input.
@@ -234,11 +222,7 @@ fn bot_argument_error(args: &Value) -> &'static str {
         Some("launch") => "launch requires agent, provider, model, title and prompt strings; optional reasoning_effort, workspace, work and role only.",
         Some("status") => "status accepts no fields or one filter: task_id, conversation, or work with optional role (strings).",
         Some("stop") => "stop requires task_id and accepts only optional dispatch_id (strings).",
-        Some("remember") => "remember requires text (string) and accepts only optional pinned (boolean).",
-        Some("update") => "update requires only fact_id and text (strings) and pinned (boolean).",
-        Some("forget") => "forget requires only fact_id (string).",
-        Some("recall") => "recall requires only query (string).",
-        _ => "Provide operation: launch, status, takeover, recover, follow_up, stop, remember, update, forget or recall.",
+        _ => "Provide operation: launch, status, takeover, recover, follow_up or stop.",
     }
 }
 
@@ -287,21 +271,21 @@ pub struct Bridge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     DefaultRunner,
-    SharedMcp(e_runtime::BackendId, bool),
-    SharedPi(bool),
+    SharedMcp(e_runtime::BackendId, bool, bool),
+    SharedPi(bool, bool),
 }
 
 impl Scope {
     fn catalog(self, pi_runner: bool) -> &'static Catalog {
         match self {
             Self::DefaultRunner => Catalog::runner(pi_runner),
-            Self::SharedMcp(backend, bot) => Catalog::parent(backend, bot),
-            Self::SharedPi(bot) => Catalog::parent(e_runtime::BackendId::Pi, bot),
+            Self::SharedMcp(backend, bot, memory) => Catalog::parent(backend, bot, memory),
+            Self::SharedPi(bot, memory) => Catalog::parent(e_runtime::BackendId::Pi, bot, memory),
         }
     }
 
     fn bot(self) -> bool {
-        matches!(self, Self::SharedMcp(_, true) | Self::SharedPi(true))
+        matches!(self, Self::SharedMcp(_, true, _) | Self::SharedPi(true, _))
     }
 }
 
@@ -310,20 +294,31 @@ impl Bridge {
         Self::open(Scope::DefaultRunner).await
     }
 
-    pub(crate) async fn shared_mcp(backend: e_runtime::BackendId, bot: bool) -> io::Result<Self> {
+    pub(crate) async fn shared_mcp(
+        backend: e_runtime::BackendId,
+        bot: bool,
+        memory: bool,
+    ) -> io::Result<Self> {
         use e_runtime::BackendId::*;
         if !matches!(backend, Codex | Antigravity | Dsh | Claude | Cursor) {
             return Err(io::Error::other("No qualified application MCP transport"));
         }
-        Self::open(Scope::SharedMcp(backend, bot)).await
+        Self::open(Scope::SharedMcp(backend, bot, memory)).await
     }
 
     pub(crate) fn owns_mcp(&self, backend: e_runtime::BackendId) -> bool {
-        matches!(self.scope, Scope::SharedMcp(owner, _) if owner == backend)
+        matches!(self.scope, Scope::SharedMcp(owner, _, _) if owner == backend)
     }
 
-    pub(crate) async fn shared_pi(bot: bool) -> io::Result<Self> {
-        Self::open(Scope::SharedPi(bot)).await
+    pub(crate) async fn shared_pi(bot: bool, memory: bool) -> io::Result<Self> {
+        Self::open(Scope::SharedPi(bot, memory)).await
+    }
+
+    pub(crate) fn has_memory(&self) -> bool {
+        matches!(
+            self.scope,
+            Scope::SharedPi(_, true) | Scope::SharedMcp(_, _, true)
+        )
     }
 
     async fn open(scope: Scope) -> io::Result<Self> {
@@ -409,7 +404,7 @@ impl Bridge {
         PiAppBridge::new(
             self.url.clone(),
             self.token.clone(),
-            matches!(self.scope, Scope::SharedPi(_)),
+            matches!(self.scope, Scope::SharedPi(..)),
             tools,
         )
     }
@@ -466,7 +461,7 @@ async fn serve(
 ) {
     let response = match timeout(IO_LIMIT, parse(&mut socket, &auth)).await {
         Ok(Ok((Route::Tasks, _)))
-            if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi(_)) =>
+            if !matches!(scope, Scope::DefaultRunner | Scope::SharedPi(..)) =>
         {
             Response::error(403, "The companion route is available only to Pi parents")
         }
@@ -475,6 +470,12 @@ async fn serve(
                 action: Action::Bot { .. },
                 ..
             }) if !scope.bot() => Response::error(403, "Workspace Bot required"),
+            Ok(Call {
+                action: Action::Memory { .. },
+                ..
+            }) if scope.catalog(true).find("e_memory").is_none() => {
+                Response::error(403, "Project memory is not registered")
+            }
             Ok(Call {
                 action: Action::ResolveModelAlias { .. },
                 ..
@@ -494,7 +495,7 @@ async fn serve(
                     | Action::SessionSearch { .. }
                     | Action::SessionRead { .. },
                 ..
-            }) if !matches!(scope, Scope::SharedPi(_)) => {
+            }) if !matches!(scope, Scope::SharedPi(..)) => {
                 Response::error(403, "This tool requires a shared conversation binding")
             }
             Ok(Call { session_id, action }) => {
@@ -512,7 +513,7 @@ async fn serve(
                 Response::error(400, reason)
             }
         },
-        Ok(Ok((Route::Mcp, _))) if matches!(scope, Scope::SharedPi(_)) => {
+        Ok(Ok((Route::Mcp, _))) if matches!(scope, Scope::SharedPi(..)) => {
             Response::error(403, "MCP is not registered for shared Pi parents")
         }
         Ok(Ok((Route::Mcp, body))) => {

@@ -306,6 +306,7 @@ pub fn is_history_tool_name(name: &str) -> bool {
     [
         "e_history_search",
         "e_history_read",
+        "e_memory",
         "e_session_list",
         "e_session_status",
         "e_session_search",

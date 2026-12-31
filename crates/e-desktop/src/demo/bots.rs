@@ -1,9 +1,13 @@
 use super::*;
-use e_runtime::bot::{Fact, Profile, Request, Snapshot, prompts};
+use e_runtime::{
+    bot::{Profile, Request, Snapshot, prompts},
+    project_memory::{self, Fact, Operation, Target},
+};
+use std::path::PathBuf;
 
 pub(super) struct Bots {
     snapshot: Snapshot,
-    facts: HashMap<String, Vec<Fact>>,
+    facts: HashMap<PathBuf, Vec<Fact>>,
     global: prompts::Layer,
     local: HashMap<String, prompts::Layer>,
     next: u64,
@@ -11,17 +15,80 @@ pub(super) struct Bots {
 
 impl Bots {
     pub(super) fn new(mut snapshot: Snapshot) -> Self {
-        let mut facts = HashMap::new();
-        if let Some(id) = snapshot.selected.take() {
-            facts.insert(id, std::mem::take(&mut snapshot.facts));
-        }
+        snapshot.selected = None;
         Self {
             snapshot,
-            facts,
+            facts: Default::default(),
             global: Default::default(),
             local: Default::default(),
             next: 0,
         }
+    }
+
+    pub(super) fn memory(&mut self, request: project_memory::Request) -> Result<Vec<Fact>, String> {
+        let path = match request.target {
+            Target::Workspace(path) => path,
+            Target::Bot(id) => self
+                .snapshot
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or("Bot not found")?
+                .root
+                .clone(),
+        };
+        let facts = self.facts.entry(path).or_default();
+        let fact = match request.operation {
+            Some(Operation::Remember { text, pinned }) => {
+                if facts.len() >= usize::from(project_memory::FACT_LIMIT) {
+                    return Err("Project memory is full".into());
+                }
+                self.next += 1;
+                let fact = Fact {
+                    id: format!("demo-fact-{}", self.next),
+                    text,
+                    pinned,
+                };
+                facts.insert(0, fact.clone());
+                Some(fact)
+            }
+            Some(Operation::Update {
+                fact_id,
+                text,
+                pinned,
+            }) => {
+                let saved = facts
+                    .iter_mut()
+                    .find(|f| f.id == fact_id)
+                    .ok_or("Fact not found")?;
+                saved.text = text;
+                saved.pinned = pinned;
+                Some(saved.clone())
+            }
+            Some(Operation::Forget { fact_id }) => {
+                facts.retain(|f| f.id != fact_id);
+                return Ok(vec![]);
+            }
+            Some(Operation::Recall { query }) => {
+                let mut result: Vec<_> = facts
+                    .iter()
+                    .filter(|f| f.text.contains(&query))
+                    .cloned()
+                    .collect();
+                result.sort_by_key(|f| !f.pinned);
+                result.truncate(usize::from(project_memory::RECALL_LIMIT));
+                return Ok(result);
+            }
+            None => None,
+        };
+        Ok(fact.map_or_else(
+            || {
+                let mut result = facts.clone();
+                result.sort_by_key(|f| !f.pinned);
+                result
+            },
+            |fact| vec![fact],
+        ))
     }
 
     pub(super) fn prompts(&mut self, request: prompts::Request) -> Result<prompts::Page, String> {
@@ -151,7 +218,7 @@ impl Bots {
                     Some(id)
                 }
             }
-            Request::Get { id } | Request::Recall { id, .. } => Some(id.clone()),
+            Request::Get { id } => Some(id.clone()),
             Request::Visibility { id, hidden } => {
                 if let Some(profile) = self.snapshot.profiles.iter_mut().find(|p| &p.id == id) {
                     profile.hidden = *hidden;
@@ -171,42 +238,8 @@ impl Bots {
                 }
                 Some(id.clone())
             }
-            Request::Remember { id, text, pinned } => {
-                self.next += 1;
-                self.facts.entry(id.clone()).or_default().insert(
-                    0,
-                    Fact {
-                        id: format!("demo-fact-{}", self.next),
-                        text: text.clone(),
-                        pinned: *pinned,
-                    },
-                );
-                Some(id.clone())
-            }
-            Request::Update { id, fact } => {
-                if let Some(value) = self
-                    .facts
-                    .get_mut(id)
-                    .and_then(|items| items.iter_mut().find(|f| f.id == fact.id))
-                {
-                    value.clone_from(fact);
-                }
-                Some(id.clone())
-            }
-            Request::Forget { id, fact_id } => {
-                if let Some(items) = self.facts.get_mut(id) {
-                    items.retain(|f| &f.id != fact_id);
-                }
-                Some(id.clone())
-            }
         };
         let mut snapshot = self.snapshot.clone();
-        snapshot.facts = selected
-            .as_ref()
-            .and_then(|id| self.facts.get(id))
-            .cloned()
-            .unwrap_or_default();
-        snapshot.facts.sort_by_key(|f| !f.pinned);
         snapshot.created = created;
         snapshot.selected = selected;
         Event::Bots(request, Ok(snapshot))

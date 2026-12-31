@@ -537,6 +537,7 @@ mod tests {
                 prompt: PromptInput::text("edit"),
             },
             vec![],
+            None,
         )
         .await?;
         for event in [

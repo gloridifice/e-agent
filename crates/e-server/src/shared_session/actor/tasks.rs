@@ -437,7 +437,14 @@ impl Actor {
             project_approval: None,
         };
         let registry = self.registry.upgrade().context("Session service stopped")?;
-        let monitor = registry.start_independent(&self.id, new, plan.prompt, plan.title, None)?;
+        let monitor = registry.start_independent(
+            &self.id,
+            new,
+            plan.prompt,
+            plan.title,
+            None,
+            self.local_controller(),
+        )?;
         self.tasks
             .remember_session(plan.key, plan.run, monitor.clone());
         Ok(monitor)
@@ -892,7 +899,11 @@ impl Actor {
         let ordinary_run = self.tasks.delivery.is_none()
             && !self.tasks.coordinator.awaiting_receipt()
             && log.ordinary_admitted();
+        let memory = matches!(action, Action::Memory { .. })
+            || matches!(&action, Action::ToolHelp { name, .. } if name == "e_memory");
         let allowed = match &action {
+            _ if memory && self.bot.is_some() => self.bot_turn(),
+            _ if memory => ordinary_run,
             Action::Bot { .. } => self.bot_turn(),
             Action::Capabilities
             | Action::Svg {}
@@ -932,7 +943,7 @@ impl Actor {
             _ => !self.tasks.coordinator.awaiting_receipt() && log.admitted(),
         };
         if !allowed {
-            if matches!(action, Action::Bot { .. }) {
+            if matches!(action, Action::Bot { .. }) || (memory && self.bot.is_some()) {
                 self.defer_bot_call(
                     binding,
                     issued,
@@ -1091,7 +1102,25 @@ impl Actor {
             })),
             Action::Svg {} => Ok(delegation::svg::guide(self.subscriptions.svg_palette())),
             Action::ToolHelp { name, operation } => {
+                if name == "e_memory" {
+                    ensure!(
+                        self.memory_run(),
+                        "Project memory is unavailable on this turn"
+                    );
+                }
                 bridge.catalog().help(&name, operation.as_deref())
+            }
+            Action::Memory { request, call_id } => {
+                let key = if request.is_edit() && self.bot.is_some() {
+                    Some(bridge.task_id(
+                        parent.run.as_ref().context("Missing admitted run")?,
+                        caller,
+                        &call_id,
+                    )?)
+                } else {
+                    None
+                };
+                self.memory_action(request, key).await
             }
             Action::SessionList(list) => Ok(crate::storage::Inspection::new(Some(
                 self.store.root.clone(),

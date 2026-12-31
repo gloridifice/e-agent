@@ -21,6 +21,8 @@ pub struct Window {
 pub enum Request {
     Bot(crate::bot::Request),
     BotPrompts(crate::bot::prompts::Request),
+    ProjectMemory(crate::project_memory::Request),
+    ProjectMemoryPreference(crate::project_memory::Preference),
     Installed,
     Models {
         backend: BackendId,
@@ -41,6 +43,8 @@ pub enum Request {
 pub enum Reply {
     Bot(Result<crate::bot::Snapshot, String>),
     BotPrompts(Result<crate::bot::prompts::Page, String>),
+    ProjectMemory(Result<Vec<crate::project_memory::Fact>, String>),
+    ProjectMemoryPreference(Result<bool, String>),
     Installed(Vec<BackendId>),
     Models(Result<Vec<ModelProvider>, RuntimeErrorKind>),
     Usage(Option<Vec<Window>>),

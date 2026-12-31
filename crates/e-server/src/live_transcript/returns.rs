@@ -23,6 +23,7 @@ impl LiveTranscript {
         request: &mut AgentRequest,
         (bundle, destination): (ReturnContext, storage::ReturnDestination),
         catalog: &e_runtime::agent::CatalogEvent,
+        memory: Option<&str>,
     ) -> storage::Result<()> {
         if !self.switch_ready()
             || !matches!(request, AgentRequest::Input { .. })
@@ -36,7 +37,7 @@ impl LiveTranscript {
             op,
             request,
             Vec::new(),
-            Purpose::Recovery(bundle, destination, catalog),
+            Purpose::Recovery(bundle, destination, catalog, memory),
         )
         .await
         .map(drop)

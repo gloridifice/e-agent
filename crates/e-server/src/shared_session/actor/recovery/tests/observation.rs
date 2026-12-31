@@ -112,9 +112,9 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
             actor.tasks.bridge = Some((
                 binding,
                 if backend == BackendId::Pi {
-                    Bridge::shared_pi(false).await?
+                    Bridge::shared_pi(false, false).await?
                 } else {
-                    Bridge::shared_mcp(backend, false).await?
+                    Bridge::shared_mcp(backend, false, false).await?
                 },
             ));
             let (tx, mut out) = mpsc::channel(128);

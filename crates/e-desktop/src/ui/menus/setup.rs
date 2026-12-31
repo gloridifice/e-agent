@@ -92,6 +92,7 @@ impl Setup {
             tr("语言", "Language"),
             "Agents",
             tr("外观", "Appearance"),
+            tr("记忆", "Memory"),
             tr("完成", "Finish"),
         ]
         .into_iter()
@@ -282,8 +283,8 @@ impl Setup {
     }
 
     fn footer(&self, loaded: bool, w: &mut Window, cx: &Cx) -> Div {
-        let finish = self.step == 3;
-        let can_save = loaded && self.ready();
+        let finish = self.step == 4;
+        let can_save = loaded && self.ready() && self.memory.is_some();
         let next = if self.retry_publish {
             tr("重试", "Retry")
         } else if self.saving() {
@@ -295,7 +296,10 @@ impl Setup {
         } else {
             tr("保存设置", "Save changes")
         };
-        let busy = self.saving() || (self.step == 1 && !self.ready()) || (finish && !can_save);
+        let busy = self.saving()
+            || (self.step == 1 && !self.ready())
+            || (self.step == 3 && self.memory.is_none())
+            || (finish && !can_save);
         row()
             .w_full()
             .gap(px(8.))
@@ -433,6 +437,37 @@ impl Desktop {
             .child(modes)
     }
 
+    fn setup_memory(&self, setup: &Setup, w: &mut Window, cx: &Cx) -> Div {
+        use crate::ui::project_memory::{explanation, label};
+        let value = setup.memory;
+        column()
+            .gap(px(12.))
+            .child(title(label()))
+            .child(description(explanation(), cx))
+            .child(
+                Toggle::new("setup-project-memory", label(), value.unwrap_or(false))
+                    .disabled(value.is_none() || setup.saving())
+                    .on_toggle(
+                        w,
+                        cx,
+                        click(cx, move |s, _, _| {
+                            if let Some(setup) = &mut s.setup {
+                                setup.memory = value.map(|enabled| !enabled);
+                            }
+                        }),
+                    ),
+            )
+            .when_some(self.project_memory.error.as_ref(), |d, error| {
+                d.child(description(error.clone(), cx)).child(
+                    ghost_button(w, cx, "setup-memory-retry")
+                        .child(tr("重试", "Retry"))
+                        .on_click(click(cx, |s, _, _| {
+                            s.memory_preference(e_runtime::project_memory::Preference::Read)
+                        })),
+                )
+            })
+    }
+
     fn setup_summary(&self, setup: &Setup, cx: &Cx) -> Div {
         let c = theme::colors(cx);
         let mut rows = column().w_full().max_w(px(440.)).mt(px(18.));
@@ -456,6 +491,16 @@ impl Desktop {
                 Glyph::PanelLeft,
                 tr("工具与思考条目", "Tools and thinking"),
                 super::activity_mode_label(setup.compact).into(),
+            ),
+            (
+                Glyph::BookOpen,
+                crate::ui::project_memory::label(),
+                if setup.memory == Some(true) {
+                    tr("开启", "On")
+                } else {
+                    tr("关闭", "Off")
+                }
+                .into(),
             ),
         ] {
             rows = rows.child(
@@ -528,6 +573,7 @@ impl Desktop {
             0 => self.setup_language(w, cx),
             1 => setup.agents_page(narrow, w, cx),
             2 => self.setup_appearance(setup, narrow, w, cx),
+            3 => self.setup_memory(setup, w, cx),
             _ => self.setup_summary(setup, cx),
         };
         let t = effects::changed("setup-page", setup.step, 160., w, cx);

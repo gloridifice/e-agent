@@ -7,6 +7,8 @@ pub mod agent;
 pub mod bot;
 pub mod delegation_guidance;
 mod duration;
+#[cfg(feature = "local")]
+pub mod project_memory;
 pub use duration::format_duration_ms;
 pub mod host_catalog;
 #[cfg(feature = "lan")]

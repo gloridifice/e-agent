@@ -415,6 +415,13 @@ fn unconfigured_dictation_preserves_spaces_and_opens_voice_settings_without_send
         assert!(matches!(s.menu, Some((Menu::Settings, _))));
         assert_eq!(s.menu_index, 4);
         assert!(matches!(rx.try_recv(), Ok(Command::ReadPermissions)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::ProjectMemoryPreference(
+                _,
+                e_runtime::project_memory::Preference::Read
+            ))
+        ));
         assert!(rx.is_empty());
     });
 }

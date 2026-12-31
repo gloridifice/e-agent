@@ -170,6 +170,7 @@ async fn v31_migration_is_atomic_and_does_not_infer_unsent_callbacks() -> Result
     drop(chat);
     drop(store);
     let db = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    recreate_legacy_bot_facts(&db)?;
     db.execute_batch("DROP TABLE app_returns; PRAGMA user_version=31; CREATE INDEX app_returns_ready ON app_tasks(id);")?;
     let rows = Store::inspect_tasks(Some(state.clone()), id.clone(), None).await?;
     assert_eq!(rows[0].delivery_state, Pending);

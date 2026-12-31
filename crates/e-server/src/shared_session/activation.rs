@@ -50,7 +50,7 @@ impl Plan {
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
         match backend {
             BackendId::Codex => {
-                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let (plan, worker) = codex::Plan::open(
                     lease,
                     cwd,
@@ -64,7 +64,7 @@ impl Plan {
                 Ok((Self::Codex(plan, bridge), worker))
             }
             BackendId::Pi => {
-                let bridge = Bridge::shared_pi(prompts.bot).await?;
+                let bridge = Bridge::shared_pi(prompts.bot, prompts.memory).await?;
                 let aliases = Snapshot::new().await?;
                 let (plan, worker) = pi::Plan::open(
                     lease,
@@ -76,13 +76,14 @@ impl Plan {
                     aliases.path(),
                     pi_approval,
                     !matches!(launch, Launch::Continue),
+                    prompts.memory,
                     prompts.compose(backend, true).map_err(anyhow::Error::msg)?,
                 )
                 .await?;
                 Ok((Self::Pi(plan, bridge, aliases), worker))
             }
             BackendId::Antigravity => {
-                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let (plan, worker) = antigravity::Plan::open(
                     lease,
                     cwd,
@@ -106,7 +107,7 @@ impl Plan {
                 Ok((Self::Claude(plan), worker))
             }
             BackendId::Dsh => {
-                let bridge = Bridge::shared_mcp(backend, prompts.bot).await?;
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let (plan, worker) = dsh::Plan::open(
                     lease,
                     cwd,

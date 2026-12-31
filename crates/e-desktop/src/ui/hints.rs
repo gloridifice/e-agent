@@ -61,6 +61,7 @@ impl Desktop {
     fn menu_hints(&self, menu: Menu, h: &mut Hints, w: &Window) {
         match menu {
             Menu::Setup => h.name = tr("初始设置", "Initial setup"),
+            Menu::ProjectMemory => h.name = super::project_memory::label(),
             Menu::Bot => {
                 if let Some(models) = self.bot_picking() {
                     h.name = tr("委派模型", "Assignment model");

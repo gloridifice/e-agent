@@ -224,7 +224,6 @@ impl Desktop {
         let created =
             std::mem::take(&mut snapshot.created) && matches!(request, Request::Create { .. });
         let selected = snapshot.selected.take();
-        let facts = std::mem::take(&mut snapshot.facts);
         let changed = snapshot.profiles != self.bots.profiles;
         let previous = std::mem::replace(&mut self.bots, std::rc::Rc::new(snapshot));
         if !self.loaded {
@@ -277,7 +276,7 @@ impl Desktop {
             self.history.retain(|k| !hidden.contains(k));
             self.position = self.position.min(self.history.len().saturating_sub(1));
         }
-        self.update_bot_sheet(&request, selected.as_deref(), facts, w, cx);
+        self.update_bot_sheet(&request, selected.as_deref(), w, cx);
         if !matches!(
             request,
             Request::Create { .. } | Request::Visibility { hidden: false, .. }

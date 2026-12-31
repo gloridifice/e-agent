@@ -48,12 +48,50 @@ impl Desktop {
         surface::list()
             .child(property(language, languages, narrow, cx))
             .child(control(mask.min_h(px(36.)), cx))
+            .child(self.project_memory_settings(w, cx))
             .child(self.paste_settings(narrow, w, cx))
             .child(self.directory_settings(narrow, w, cx))
             .child(self.permission_settings(narrow, w, cx))
             .child(self.alert_settings(narrow, w, cx))
             .child(section(tr("服务", "Service"), cx).mt(px(8.)))
             .child(secondary_label(service, cx))
+    }
+
+    fn project_memory_settings(&self, w: &mut Window, cx: &Cx) -> Div {
+        use crate::ui::project_memory::{explanation, label};
+        use e_runtime::project_memory::Preference;
+        let selected = self.project_memory.value;
+        let pending = self.project_memory.pending.is_some();
+        let switch = toggle(
+            "settings-project-memory",
+            Glyph::BookOpen,
+            label(),
+            None,
+            selected.unwrap_or(false),
+            cx,
+        )
+        .disabled(selected.is_none() || pending)
+        .on_toggle(
+            w,
+            cx,
+            click(cx, move |s, _, _| {
+                if let Some(enabled) = selected {
+                    s.memory_preference(Preference::Save { enabled: !enabled });
+                }
+            }),
+        );
+        column()
+            .gap(px(4.))
+            .child(control(switch.min_h(px(36.)), cx))
+            .child(description(explanation(), cx))
+            .when_some(self.project_memory.error.as_ref(), |d, e| {
+                d.child(description(e.clone(), cx).text_color(rgb(theme::colors(cx).error)))
+                    .child(
+                        ghost_button(w, cx, "reload-project-memory")
+                            .child(tr("重新读取", "Reload setting"))
+                            .on_click(click(cx, |s, _, _| s.memory_preference(Preference::Read))),
+                    )
+            })
     }
 
     fn permission_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {

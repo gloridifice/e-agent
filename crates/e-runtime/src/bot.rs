@@ -78,15 +78,6 @@ pub struct Profile {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg(feature = "local")]
-pub struct Fact {
-    pub id: String,
-    pub text: String,
-    pub pinned: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg(feature = "local")]
 pub struct Choice {
     pub route: Route,
     /// Only meaningful for an exact model without a fixed effort. Not a native route.
@@ -268,9 +259,7 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub live: std::collections::HashMap<String, Target>,
-    /// Only the requested coordinator's facts are returned.
     pub selected: Option<String>,
-    pub facts: Vec<Fact>,
 }
 
 // Older local readers reject unknown Choice fields but ignore new snapshot fields.
@@ -347,29 +336,11 @@ pub enum Request {
     Routes {
         routes: Vec<Choice>,
     },
-    Remember {
-        id: String,
-        text: String,
-        pinned: bool,
-    },
-    Update {
-        id: String,
-        fact: Fact,
-    },
-    Forget {
-        id: String,
-        fact_id: String,
-    },
-    Recall {
-        id: String,
-        query: String,
-        limit: u16,
-    },
 }
 
 #[cfg(feature = "local")]
 impl Request {
     pub fn is_edit(&self) -> bool {
-        !matches!(self, Self::List | Self::Get { .. } | Self::Recall { .. })
+        !matches!(self, Self::List | Self::Get { .. })
     }
 }

@@ -41,6 +41,11 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
     let Command::ScanAgents(token) = rx.try_recv().unwrap() else {
         panic!("missing scan")
     };
+    let Command::ProjectMemoryPreference(memory_token, _) = rx.try_recv().unwrap() else {
+        panic!("missing project memory preference read")
+    };
+    tx.try_send(Event::ProjectMemoryPreference(memory_token, Ok(true)))
+        .unwrap();
     let route = |backend| Route {
         backend,
         model: None,
@@ -69,10 +74,19 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
         .unwrap();
         cx.run_until_parked();
     };
-    for _ in 0..4 {
+    for _ in 0..3 {
         next(cx);
     }
-    let Command::ApplySetup(changes) = rx.try_recv().unwrap() else {
+    cx.update(|cx| view.update(cx, |s, _| s.setup.as_mut().unwrap().memory = Some(false)));
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |s, cx| s.setup_escape(w, cx))
+    })
+    .unwrap();
+    next(cx);
+    assert!(rx.is_empty() && !path.exists());
+    next(cx);
+    next(cx);
+    let Command::ApplySetup(changes, false) = rx.try_recv().unwrap() else {
         panic!("missing preferences")
     };
     assert!(changes.contains(&(BackendId::Pi, false)));
@@ -82,10 +96,10 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
     cx.run_until_parked();
     assert!(!path.exists() && rx.is_empty());
     next(cx);
-    assert!(matches!(rx.try_recv(), Ok(Command::ApplySetup(retry)) if retry == changes));
+    assert!(matches!(rx.try_recv(), Ok(Command::ApplySetup(retry, false)) if retry == changes));
     tx.try_send(Event::Models(vec![route(BackendId::Codex)]))
         .unwrap();
-    tx.try_send(Event::SetupSaved(Ok(()))).unwrap();
+    tx.try_send(Event::SetupSaved(Ok(false))).unwrap();
     cx.run_until_parked();
     let saved = Saved::load(&path).unwrap();
     assert!(!saved.compact_tool_calls);

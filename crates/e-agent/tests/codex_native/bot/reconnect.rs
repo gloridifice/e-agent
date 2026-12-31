@@ -109,12 +109,18 @@ async fn scenario(backend: BackendId) {
         .unwrap()
         .selected
         .unwrap();
+    use e_runtime::project_memory::{
+        Operation as MemoryOp, Request as MemoryRequest, Target as MemoryTarget,
+    };
+    let memory = |operation| MemoryRequest {
+        target: MemoryTarget::Bot(id.clone()),
+        operation,
+    };
     store
-        .bot_request(Request::Remember {
-            id: id.clone(),
+        .project_memory(memory(Some(MemoryOp::Remember {
             text: "first-note".into(),
             pinned: true,
-        })
+        })))
         .await
         .unwrap();
     store
@@ -186,19 +192,9 @@ async fn scenario(backend: BackendId) {
         .await;
         fs::write(cwd.join("takeover"), []).unwrap();
         wait_marker(cwd.join("takeover-denied")).await;
-        let snapshot = store
-            .bot_request(Request::Get { id: id.clone() })
-            .await
-            .unwrap();
+        let facts = store.project_memory(memory(None)).await.unwrap();
         for (text, count) in [("pi-first", 1), ("pi-second", 1), ("pi-forbidden", 0)] {
-            assert_eq!(
-                snapshot
-                    .facts
-                    .iter()
-                    .filter(|fact| fact.text == text)
-                    .count(),
-                count
-            );
+            assert_eq!(facts.iter().filter(|fact| fact.text == text).count(), count);
         }
         logged(&endpoint, "bot_grant_revoked").await;
         server.kill().await.unwrap();
@@ -218,7 +214,7 @@ async fn scenario(backend: BackendId) {
             tool(
                 &bridge,
                 n,
-                "e_bot",
+                "e_memory",
                 json!({"operation":"recall","query":"first-note"}),
             )
         })
@@ -226,7 +222,7 @@ async fn scenario(backend: BackendId) {
     let expired = tool(
         &bridge,
         30,
-        "e_bot",
+        "e_memory",
         json!({"operation":"remember","text":"expire-without-commit"}),
     );
     assert!(
@@ -274,8 +270,10 @@ async fn scenario(backend: BackendId) {
         .bot_request(Request::Get { id: id.clone() })
         .await
         .unwrap();
-    assert!(!snapshot
-        .facts
+    assert!(!store
+        .project_memory(memory(None))
+        .await
+        .unwrap()
         .iter()
         .any(|fact| fact.text == "expire-without-commit"));
     assert_eq!(snapshot.tasks.len(), 1);

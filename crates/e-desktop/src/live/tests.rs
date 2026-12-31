@@ -1104,7 +1104,7 @@ async fn shared_history_takeover_and_rejection_without_native_activation() -> Re
             .any(|r| r.model.as_ref().is_some_and(|m| m.model == "stale"))
     );
     assert!(
-        matches!(next(&events).await, Event::Bots(e_runtime::bot::Request::List, Ok(snapshot)) if snapshot.profiles.is_empty() && snapshot.facts.is_empty())
+        matches!(next(&events).await, Event::Bots(e_runtime::bot::Request::List, Ok(snapshot)) if snapshot.profiles.is_empty())
     );
     assert!(matches!(next(&events).await, Event::Activity(_)));
     let Event::Sessions(rows) = next(&events).await else {

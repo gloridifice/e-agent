@@ -11,6 +11,8 @@ pub(crate) struct Setup {
     pub original_language: Language,
     pub original_theme: Preset,
     pub compact: bool,
+    pub memory: Option<bool>,
+    initial_memory: Option<bool>,
     pub agents: AgentRegistry,
     pub installed: Option<Vec<BackendId>>,
     pub scanning: Option<Instant>,
@@ -28,6 +30,13 @@ impl Setup {
 
     pub fn ready(&self) -> bool {
         self.defaults.is_some()
+    }
+
+    pub fn seed_memory(&mut self, enabled: bool) {
+        if self.initial_memory.is_none() {
+            self.initial_memory = Some(enabled);
+            self.memory = Some(enabled);
+        }
     }
 
     fn scanned(&mut self, installed: Option<Vec<BackendId>>, configured: Option<AgentRegistry>) {
@@ -68,6 +77,8 @@ impl Desktop {
             original_language: self.language,
             original_theme: theme::selected(cx),
             compact: self.compact_tool_calls,
+            memory: None,
+            initial_memory: None,
             agents: AgentRegistry::default(),
             installed: None,
             scanning: None,
@@ -82,6 +93,7 @@ impl Desktop {
         }
         self.popup(Menu::Setup, w, cx);
         self.scan_setup();
+        self.memory_preference(e_runtime::project_memory::Preference::Read);
     }
 
     pub(crate) fn scan_setup(&mut self) {
@@ -132,10 +144,12 @@ impl Desktop {
     pub(crate) fn setup_next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(setup) = &mut self.setup else { return };
         if setup.retry_publish {
-            self.setup_saved(Ok(()), w, cx);
+            let memory = setup.memory.unwrap_or(false);
+            self.setup_saved(Ok(memory), w, cx);
         } else if !setup.saving() {
-            if setup.step < 3 {
-                if setup.step != 1 || setup.ready() {
+            if setup.step < 4 {
+                if (setup.step != 1 || setup.ready()) && (setup.step != 3 || setup.memory.is_some())
+                {
                     setup.step += 1;
                 }
             } else {
@@ -153,7 +167,11 @@ impl Desktop {
             let Some(defaults) = setup.defaults.clone() else {
                 return;
             };
+            let Some(memory) = setup.initial_memory else {
+                return;
+            };
             setup.agents = defaults;
+            setup.memory = Some(memory);
             setup.compact = true;
             self.preview_language(system_language(), w, cx);
             theme::apply(Preset::Ferra, cx);
@@ -169,6 +187,9 @@ impl Desktop {
 
     fn save_setup(&mut self, cx: &App) {
         let setup = self.setup.as_ref().unwrap();
+        let Some(memory) = setup.memory else {
+            return;
+        };
         if !self.loaded || !setup.ready() {
             return;
         }
@@ -189,7 +210,7 @@ impl Desktop {
             Ok(file) => {
                 setup.error = None;
                 setup.pending = Some(file);
-                if !self.dispatch(Command::ApplySetup(changes)) {
+                if !self.dispatch(Command::ApplySetup(changes, memory)) {
                     self.setup.as_mut().unwrap().pending = None;
                 }
             }
@@ -199,7 +220,7 @@ impl Desktop {
 
     pub(super) fn setup_saved(
         &mut self,
-        result: Result<(), String>,
+        result: Result<bool, String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -207,9 +228,12 @@ impl Desktop {
         let Some(pending) = setup.pending.take() else {
             return;
         };
-        if let Err(error) = result {
-            setup.error = Some(error);
-            return;
+        match result {
+            Ok(enabled) => self.project_memory.value = Some(enabled),
+            Err(error) => {
+                setup.error = Some(error);
+                return;
+            }
         }
         if let Err(error) = pending.persist(&self.settings_path) {
             setup.error = Some(error.error.to_string());

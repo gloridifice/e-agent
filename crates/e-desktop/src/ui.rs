@@ -75,6 +75,7 @@ mod menus;
 mod navigation;
 mod paging;
 mod project_history;
+pub(crate) mod project_memory;
 pub(crate) use project_history::{HistoryKind, ProjectHistory};
 mod sidebar;
 mod statistics;

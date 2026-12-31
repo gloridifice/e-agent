@@ -46,6 +46,22 @@ impl Actor {
         self.resolve_follow_up("superseded")
     }
 
+    pub(super) async fn submit_independent(
+        &mut self,
+        text: String,
+        route: Route,
+        local_origin: bool,
+    ) -> anyhow::Result<()> {
+        self.submit_ordinary(None, text, route, PromptDelivery::AfterTurn)
+            .await?;
+        if local_origin {
+            let id = self.scheduler.last_queued_id();
+            self.scheduler
+                .remember_memory_origin(id, memory::Origin::Independent);
+        }
+        Ok(())
+    }
+
     pub(super) async fn submit_follow_up(
         &mut self,
         text: String,
@@ -260,8 +276,13 @@ impl Actor {
         let id = entry.id;
         let direct = owner.is_some() && !answer;
         let frontend = owner.and_then(|_| self.subscriptions.frontend());
+        let local = owner.is_some_and(|(client, _)| !self.subscriptions.remote(client));
         let owner = owner.filter(|_| entry.route.backend == BackendId::Cursor);
         self.insert_submission(entry, answer, direct)?;
+        if local {
+            self.scheduler
+                .remember_memory_origin(id, memory::Origin::Controller);
+        }
         if direct {
             self.accept_controller_send(id);
         } else {
@@ -597,10 +618,11 @@ impl Actor {
     }
 
     pub(super) fn stale_preparation(&self) -> bool {
-        self.preparing_prompts
-            != self
-                .prompts
-                .key(self.scheduler.head_frontend(), self.bot_id())
+        self.memory.preparing != self.wants_memory()
+            || self.preparing_prompts
+                != self
+                    .prompts
+                    .key(self.scheduler.head_frontend(), self.bot_id())
     }
 
     pub(super) fn needs_refresh(&self) -> bool {
@@ -618,7 +640,14 @@ impl Actor {
                     | SubmissionPhase::Steering
                     | SubmissionPhase::CancellingSteer
             )
-            && (self.compacted_binding == self.binding()
+            && (self.memory.applied != self.wants_memory()
+                || (self.scheduler.foreground.is_some()
+                    && self
+                        .memory
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| Some(run.authorization) != self.memory_authorization()))
+                || self.compacted_binding == self.binding()
                 || (self.assignment_default(head) && !self.route_matches(head))
                 || self.applied_prompts
                     != self
