@@ -1113,8 +1113,9 @@ fn assert_retired(path: &std::path::Path) {
 
 pub(super) fn native_pi(args: &[String]) {
     let bot_fixture = std::path::Path::new("bot-pi").exists();
-    let _worker = (!bot_fixture).then(|| hold_worker("candidate-lifetime"));
-    if !bot_fixture {
+    let memory_fixture = std::path::Path::new("memory-fixture").exists();
+    let _worker = (!bot_fixture && !memory_fixture).then(|| hold_worker("candidate-lifetime"));
+    if !bot_fixture && !memory_fixture {
         fs::write("pi-started", []).unwrap();
         wait_for_gate(RELEASE);
     }
@@ -1169,6 +1170,10 @@ pub(super) fn native_pi(args: &[String]) {
             "get_commands" => respond(json!({"commands":[]})),
             "get_available_models" => respond(json!({"models":[model]})),
             "get_session_stats" => respond(json!({"sessionId":"routed-fixture","cost":0})),
+            "prompt" if cwd.join("memory-fixture").exists() => {
+                respond(json!({"disposition":"started"}));
+                project_memory::pi_prompt(&session, request["message"].as_str().unwrap());
+            }
             "prompt" if bot_fixture => {
                 respond(json!({"disposition":"started"}));
                 workspace_bot::pi_prompt(hook, &session, &request["message"]);

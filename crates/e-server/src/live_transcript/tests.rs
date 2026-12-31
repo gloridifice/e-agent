@@ -41,7 +41,8 @@ async fn usage_statistics_count_settled_model_calls_and_union_parallel_tools() -
     let mut input = AgentRequest::Input {
         prompt: e_runtime::PromptInput::text("Check two documents"),
     };
-    log.before_send(OperationId(1), &mut input, vec![]).await?;
+    log.before_send(OperationId(1), &mut input, vec![], None)
+        .await?;
     let AgentRequest::Input { prompt } = input else {
         unreachable!()
     };
@@ -225,7 +226,8 @@ async fn transcript_outage_never_replays_or_blocks_the_next_safe_input() -> anyh
         let mut input = AgentRequest::Input {
             prompt: "first".into(),
         };
-        log.before_send(OperationId(1), &mut input, vec![]).await?;
+        log.before_send(OperationId(1), &mut input, vec![], None)
+            .await?;
         let delivery = lease.unsettled(None).await?.remove(0).operation;
         let artifacts = tmp.path().join("state/artifacts");
         let offline = tmp.path().join("state/offline");
@@ -295,7 +297,8 @@ async fn transcript_outage_never_replays_or_blocks_the_next_safe_input() -> anyh
         let mut next = AgentRequest::Input {
             prompt: "next".into(),
         };
-        log.before_send(OperationId(2), &mut next, vec![]).await?;
+        log.before_send(OperationId(2), &mut next, vec![], None)
+            .await?;
         assert!(
             matches!(next, AgentRequest::Input { prompt } if prompt.plain_text() == Some("next"))
         );
@@ -410,7 +413,8 @@ async fn ordinary_slash_input_cannot_run_a_native_command_and_echoes_verbatim() 
     let mut input = AgentRequest::Input {
         prompt: original.into(),
     };
-    log.before_send(OperationId(1), &mut input, vec![]).await?;
+    log.before_send(OperationId(1), &mut input, vec![], None)
+        .await?;
     let AgentRequest::Input { prompt } = input else {
         unreachable!()
     };
@@ -444,7 +448,7 @@ async fn pi_local_handling_requires_both_observations_on_the_same_dispatch() -> 
     let mut input = AgentRequest::Input {
         prompt: e_runtime::PromptInput::text("local"),
     };
-    log.before_send(op, &mut input, vec![]).await?;
+    log.before_send(op, &mut input, vec![], None).await?;
     log.observe(
         Some(op),
         &AgentEvent::Interaction(InteractionEvent::PromptDispatched {

@@ -148,6 +148,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
                 prompt: PromptInput::text(input.clone()),
             },
             Vec::new(),
+            None,
         )
         .await?;
         for event in [

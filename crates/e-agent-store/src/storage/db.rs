@@ -16,7 +16,7 @@ use super::bot;
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -49,7 +49,12 @@ pub(super) struct Database {
 }
 
 impl Database {
+    #[cfg(test)]
     pub(super) fn open(path: Option<PathBuf>) -> Result<Self> {
+        Self::open_writer(path, false)
+    }
+
+    pub(super) fn open_writer(path: Option<PathBuf>, has_existing_settings: bool) -> Result<Self> {
         let root = super::resolve_state_root(path)?;
         let mut sql = Connection::open(root.join("history.sqlite3"))?;
         sql.busy_timeout(super::WRITE_LOCK_TIMEOUT)?;
@@ -275,6 +280,14 @@ impl Database {
             }
             if version < 32 {
                 tx.execute_batch(include_str!("app-returns.sql"))?;
+            }
+            if version < 33 {
+                let has_layout = !matches!(fs::symlink_metadata(root.join("desktop-v1.json")), Err(e) if e.kind() == io::ErrorKind::NotFound);
+                super::project_memory_upgrade::migrate(
+                    &tx,
+                    &root,
+                    version == 0 && !has_existing_settings && !has_layout,
+                )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

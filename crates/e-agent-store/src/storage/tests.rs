@@ -3,13 +3,28 @@ use super::*;
 #[cfg(feature = "host")]
 mod bot;
 mod contention;
+#[cfg(feature = "host")]
+mod project_memory;
 mod returns;
 mod tool_facts;
 
 fn remove_bot_tables(sql: &rusqlite::Connection) -> Result<()> {
     sql.execute_batch(
-        "DROP TABLE app_returns; DROP TABLE bot_prompt_overrides; DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE bot_facts; DROP TABLE workspace_bots;",
+        "DROP TABLE app_returns; DROP TABLE bot_prompt_overrides; DROP TABLE bot_tasks; DROP TABLE bot_routes; DROP TABLE project_facts; DROP TABLE project_memory_defaults; DROP TABLE workspace_bots;",
     )?;
+    Ok(())
+}
+
+fn recreate_legacy_bot_facts(sql: &rusqlite::Connection) -> Result<()> {
+    sql.execute_batch("DROP TABLE project_facts; DROP TABLE project_memory_defaults;")?;
+    let legacy = include_str!("bot.sql")
+        .split_once("CREATE TABLE bot_facts")
+        .unwrap()
+        .1
+        .split_once("CREATE TABLE bot_routes")
+        .unwrap()
+        .0;
+    sql.execute_batch(&format!("CREATE TABLE bot_facts{legacy}"))?;
     Ok(())
 }
 

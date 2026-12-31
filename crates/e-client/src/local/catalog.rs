@@ -40,6 +40,29 @@ impl LocalHost {
         }
     }
 
+    pub async fn project_memory(
+        &self,
+        request: e_runtime::project_memory::Request,
+    ) -> io::Result<Vec<e_runtime::project_memory::Fact>> {
+        match self.catalog(Request::ProjectMemory(request)).await? {
+            Reply::ProjectMemory(result) => result.map_err(io::Error::other),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn project_memory_preference(
+        &self,
+        request: e_runtime::project_memory::Preference,
+    ) -> io::Result<bool> {
+        match self
+            .catalog(Request::ProjectMemoryPreference(request))
+            .await?
+        {
+            Reply::ProjectMemoryPreference(result) => result.map_err(io::Error::other),
+            _ => Err(unexpected()),
+        }
+    }
+
     pub async fn bot_prompts(
         &self,
         request: e_runtime::bot::prompts::Request,

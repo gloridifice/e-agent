@@ -79,9 +79,9 @@ async fn ready_callback(
         .install(worker, (backend == BackendId::Pi).then_some(idle_rx))
         .await?;
     let bridge = if backend == BackendId::Pi {
-        Bridge::shared_pi(false).await?
+        Bridge::shared_pi(false, false).await?
     } else {
-        Bridge::shared_mcp(backend, false).await?
+        Bridge::shared_mcp(backend, false, false).await?
     };
     actor.tasks.bridge = Some((binding, bridge));
     let task = ready_child(&mut actor).await?;

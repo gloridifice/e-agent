@@ -86,6 +86,18 @@ impl Desktop {
         let project = path.clone();
         rows.insert(
             1,
+            Entry::new(crate::ui::project_memory::label(), move |s, w, cx| {
+                s.open_project_memory(
+                    e_runtime::project_memory::Target::Workspace(project.clone()),
+                    w,
+                    cx,
+                );
+            })
+            .icon(Glyph::BookOpen),
+        );
+        let project = path.clone();
+        rows.insert(
+            1,
             Entry::new(label, move |s, _, _| {
                 if s.projects.contains(&project)
                     && !s.hidden_projects.contains_key(&project)

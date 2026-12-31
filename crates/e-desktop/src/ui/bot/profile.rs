@@ -5,20 +5,19 @@ use super::*;
 use e_native_ui::components::{
     action::{Variant, button_with},
     form::{Toggle, description, dialog, dialog_stroke},
-    input::{InputSurface, form_textarea},
+    input::InputSurface,
 };
 use e_runtime::{
     BackendId,
-    bot::{Choice, Fact, Request, Shape, Tone},
+    bot::{Choice, Request, Shape, Tone},
     shared_session::Route,
 };
-use yummy_gpui::kit::component::input::{InputEvent, InputState, TextareaState};
+use yummy_gpui::kit::component::input::{InputEvent, InputState};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Profile,
     Appearance,
-    Memory,
     Routes,
     PickRoute,
     Prompts,
@@ -31,17 +30,10 @@ struct RouteDraft {
     note: Entity<InputState>,
 }
 
-struct FactDraft {
-    id: Option<String>,
-    pinned: bool,
-    text: Entity<TextareaState>,
-}
-
 pub(in crate::ui) struct Sheet {
     profile: Profile,
     name: Entity<InputState>,
-    facts: Option<Vec<Fact>>,
-    editing: Option<FactDraft>,
+    loaded: bool,
     prompts: prompts::Editor,
     original_routes: Vec<Choice>,
     routes: Vec<RouteDraft>,
@@ -108,8 +100,7 @@ impl Desktop {
         self.bot_ui.sheet = Some(Sheet {
             profile,
             name,
-            facts: None,
-            editing: None,
+            loaded: false,
             prompts: Default::default(),
             original_routes: Vec::new(),
             routes: Vec::new(),
@@ -131,7 +122,6 @@ impl Desktop {
         &mut self,
         request: &Request,
         selected: Option<&str>,
-        facts: Vec<Fact>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -174,14 +164,9 @@ impl Desktop {
                         note: input(choice.note.clone(), w, cx),
                     })
                     .collect();
-                sheet.facts = Some(facts);
+                sheet.loaded = true;
             }
             Request::Profile { .. } => self.dismiss_menu(w, cx),
-            Request::Remember { .. } | Request::Update { .. } | Request::Forget { .. } => {
-                sheet.facts = Some(facts);
-                sheet.editing = None;
-                w.focus(&self.focus, cx);
-            }
             _ => {}
         }
     }
@@ -201,26 +186,6 @@ impl Desktop {
         }
     }
 
-    fn edit_fact(&mut self, fact: Option<&Fact>, w: &mut Window, cx: &mut Cx) {
-        let Some(sheet) = &mut self.bot_ui.sheet else {
-            return;
-        };
-        let text = cx.new(|cx| {
-            let mut input = TextareaState::new(w, cx).auto_grow(2, 6);
-            if let Some(f) = fact {
-                input.set_value(f.text.clone(), w, cx);
-            }
-            input
-        });
-        cx.focus_view(&text, w);
-        sheet.editing = Some(FactDraft {
-            id: fact.map(|f| f.id.clone()),
-            pinned: fact.is_some_and(|f| f.pinned),
-            text,
-        });
-        sheet.scroll = ScrollHandle::new();
-    }
-
     fn save_bot(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.bot_ui.sheet else {
             return;
@@ -237,26 +202,6 @@ impl Desktop {
                     name,
                     shape: sheet.profile.shape,
                     tone: sheet.profile.tone,
-                }
-            }
-            Page::Memory => {
-                let Some(draft) = &sheet.editing else { return };
-                let text = draft.text.read(cx).value().trim().to_owned();
-                if text.is_empty() {
-                    return self.local_error(tr("请输入记忆内容", "Enter a fact."));
-                }
-                let pinned = draft.pinned;
-                if let Some(fact_id) = &draft.id {
-                    Request::Update {
-                        id,
-                        fact: Fact {
-                            id: fact_id.clone(),
-                            text,
-                            pinned,
-                        },
-                    }
-                } else {
-                    Request::Remember { id, text, pinned }
                 }
             }
             Page::Routes if sheet.original_routes != self.bots.routes => {
@@ -298,13 +243,6 @@ impl Desktop {
             Page::Appearance => (
                 tr("更换头像", "Change avatar"),
                 tr("选择造型和颜色。", "Choose a shape and color."),
-            ),
-            Page::Memory => (
-                tr("项目记忆", "Project memory"),
-                tr(
-                    "同一项目的工作树共用记忆。忘记一条记忆不会删除聊天记录。",
-                    "Worktrees share this memory. Forgetting a fact keeps the conversation history.",
-                ),
             ),
             Page::Routes => (
                 tr("Bot 委派模型", "Bot assignment models"),
@@ -364,7 +302,7 @@ impl Desktop {
                     .on_click(click(cx, |s, w, cx| s.close_bot_page(w, cx))),
             );
         let loading = self.bot_ui.pending.is_some();
-        let content = if sheet.facts.is_none() {
+        let content = if !sheet.loaded {
             column()
                 .when(loading, |r| r.child(tr("正在读取…", "Loading…")))
                 .when(!loading, |r| {
@@ -416,7 +354,6 @@ impl Desktop {
                     content
                 }
                 Page::Prompts => sheet.prompts.panel(self.language, w, cx),
-                Page::Memory => sheet.memory(w, cx),
                 Page::Routes => sheet.routes(self, w, cx),
                 Page::PickRoute => sheet.picker.panel(sheet, self, w, cx),
             }
@@ -432,7 +369,7 @@ impl Desktop {
             .when(page != Page::Appearance, |r| {
                 r.child(description(help, cx).flex_none())
             });
-        if page == Page::Routes && sheet.facts.is_some() {
+        if page == Page::Routes && sheet.loaded {
             layout = layout.child(sheet.route_actions(self, w, cx));
         }
         layout = if matches!(page, Page::Prompts | Page::PickRoute) {
@@ -447,11 +384,7 @@ impl Desktop {
                     .child(content.flex_none()),
             )
         };
-        if sheet.facts.is_some()
-            && (compact
-                || page == Page::Routes
-                || (page == Page::Memory && sheet.editing.is_some()))
-        {
+        if sheet.loaded && (compact || page == Page::Routes) {
             layout = layout.child(
                 row()
                     .flex_none()
@@ -460,16 +393,7 @@ impl Desktop {
                     .child(
                         ghost_button(w, cx, "bot-cancel")
                             .child(tr("取消", "Cancel"))
-                            .on_click(click(cx, move |s, w, cx| {
-                                if page == Page::Memory {
-                                    if let Some(sheet) = &mut s.bot_ui.sheet {
-                                        sheet.editing = None;
-                                    }
-                                    w.focus(&s.focus, cx);
-                                } else {
-                                    s.dismiss_menu(w, cx);
-                                }
-                            })),
+                            .on_click(click(cx, Desktop::dismiss_menu)),
                     )
                     .child(
                         button_with(w, cx, "bot-save", Variant::Primary)
@@ -589,16 +513,29 @@ impl Sheet {
                     .pt(px(8.))
                     .border_t_1()
                     .border_color(rgb(colors.border));
-                let facts = self.facts.as_ref().map_or(0, Vec::len);
+                let id = self.profile.id.clone();
+                options = options.child(
+                    ghost_button(w, cx, "bot-memory")
+                        .min_h(px(36.))
+                        .gap(px(9.))
+                        .child(glyph(Glyph::BookOpen, 16.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(rgb(colors.text))
+                                .child(crate::ui::project_memory::label()),
+                        )
+                        .child(glyph(Glyph::ChevronRight, 14.))
+                        .on_click(click(cx, move |s, w, cx| {
+                            s.open_project_memory(
+                                e_runtime::project_memory::Target::Bot(id.clone()),
+                                w,
+                                cx,
+                            )
+                        })),
+                );
                 let enabled = self.routes.iter().filter(|r| r.enabled).count();
                 for (id, icon, label, detail, page) in [
-                    (
-                        "bot-memory",
-                        Glyph::BookOpen,
-                        tr("项目记忆", "Project memory"),
-                        facts.to_string(),
-                        Page::Memory,
-                    ),
                     (
                         "bot-routes",
                         Glyph::Cpu,
@@ -634,91 +571,6 @@ impl Sheet {
                 }
                 body.child(options)
             })
-    }
-
-    fn memory(&self, w: &mut Window, cx: &mut Cx) -> Div {
-        if let Some(edit) = &self.editing {
-            return column()
-                .gap(px(10.))
-                .child(form_textarea(&edit.text, cx, |editor| {
-                    editor.context_menu(menus::text_context(cx, edit.text.clone()))
-                }))
-                .child(
-                    Toggle::new("bot-pin", tr("置顶记忆", "Pin memory"), edit.pinned).on_toggle(
-                        w,
-                        cx,
-                        click(cx, |s, _, _| {
-                            if let Some(edit) = s
-                                .bot_ui
-                                .sheet
-                                .as_mut()
-                                .and_then(|sheet| sheet.editing.as_mut())
-                            {
-                                edit.pinned = !edit.pinned;
-                            }
-                        }),
-                    ),
-                );
-        }
-        let facts = self.facts.as_deref().unwrap_or_default();
-        let total = if facts.is_empty() {
-            tr("还没有项目记忆", "No project memory yet").to_owned()
-        } else {
-            format!("{} · {}", tr("已保存", "Saved"), facts.len())
-        };
-        let mut body = column().gap(px(8.)).child(
-            row()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(description(total, cx))
-                .child(
-                    button(w, cx, "bot-add-memory")
-                        .child(glyph(Glyph::Plus, 14.))
-                        .child(tr("添加记忆", "Add memory"))
-                        .on_click(click(cx, |s, w, cx| s.edit_fact(None, w, cx))),
-                ),
-        );
-        for (i, fact) in facts.iter().enumerate() {
-            let draft = fact.clone();
-            let fact_id = fact.id.clone();
-            let id = self.profile.id.clone();
-            body = body.child(
-                row()
-                    .gap(px(6.))
-                    .flex_none()
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(crate::theme::colors(cx).border))
-                    .when(fact.pinned, |r| {
-                        r.child(
-                            glyph(Glyph::Asterisk, 13.)
-                                .text_color(rgb(crate::theme::colors(cx).accent)),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().child(fact.text.clone()))
-                    .child(
-                        tool(
-                            w,
-                            cx,
-                            ("bot-edit-memory", i),
-                            Glyph::Pencil,
-                            tr("编辑记忆", "Edit memory"),
-                        )
-                        .on_click(click(cx, move |s, w, cx| s.edit_fact(Some(&draft), w, cx))),
-                    )
-                    .child(
-                        tool(w, cx, ("bot-forget", i), Glyph::Trash, tr("忘记", "Forget"))
-                            .on_click(click(cx, move |s, _, _| {
-                                s.request_bot(Request::Forget {
-                                    id: id.clone(),
-                                    fact_id: fact_id.clone(),
-                                })
-                            })),
-                    ),
-            );
-        }
-        body
     }
 
     fn route_actions(&self, desktop: &Desktop, w: &mut Window, cx: &mut Cx) -> Div {

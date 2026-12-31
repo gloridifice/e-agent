@@ -40,7 +40,7 @@ async fn attach(actor: &mut Actor, backend: BackendId) -> anyhow::Result<Dispatc
     actor.log = Some(log);
     actor.bindings.install(worker, None).await?;
     actor.publish_confirmed_route(route(backend), None)?;
-    let bridge = crate::delegation::Bridge::shared_mcp(backend, false).await?;
+    let bridge = crate::delegation::Bridge::shared_mcp(backend, false, false).await?;
     actor.tasks.bridge = Some((binding, bridge));
     actor.refresh_returns().await?;
     Ok(rx.await?)

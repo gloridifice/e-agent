@@ -281,6 +281,7 @@ impl View {
 
 struct Demo {
     bots: bots::Bots,
+    project_memory: bool,
     permission_level: e_runtime::PermissionLevel,
     permission_overrides: HashMap<String, e_runtime::PermissionLevel>,
     devices: e_client::devices::Devices,
@@ -407,6 +408,7 @@ fn run(
         .spawn(move || {
             let mut demo = Demo {
                 bots: bots::Bots::new(bots),
+                project_memory: true,
                 permission_level: Default::default(),
                 permission_overrides: HashMap::new(),
                 devices,
@@ -479,6 +481,18 @@ impl Demo {
         let mut batch = Vec::new();
         match command {
             Command::Bot(request) => batch.push(self.bots.apply(request, &mut self.rows)),
+            Command::ProjectMemory(token, request) => {
+                batch.push(Event::ProjectMemory(token, self.bots.memory(request)))
+            }
+            Command::ProjectMemoryPreference(token, preference) => {
+                if let e_runtime::project_memory::Preference::Save { enabled } = preference {
+                    self.project_memory = enabled;
+                }
+                batch.push(Event::ProjectMemoryPreference(
+                    token,
+                    Ok(self.project_memory),
+                ));
+            }
             Command::BotPrompts(request, reply) => {
                 let _ = reply.send(self.bots.prompts(request));
             }
@@ -670,9 +684,10 @@ impl Demo {
             Command::List
             | Command::Preference(..)
             | Command::SetAgent(..)
-            | Command::ApplySetup(_) => {
-                let setup = matches!(command, Command::ApplySetup(_));
-                if let Command::ApplySetup(changes) = &command {
+            | Command::ApplySetup(..) => {
+                let setup = matches!(command, Command::ApplySetup(..));
+                if let Command::ApplySetup(changes, memory) = &command {
+                    self.project_memory = *memory;
                     for &(id, enabled) in changes {
                         self.prefs.agents.set(id, enabled);
                     }
@@ -766,7 +781,7 @@ impl Demo {
                 batch.push(Event::Efforts(efforts));
                 batch.push(prefs);
                 if setup {
-                    batch.push(Event::SetupSaved(Ok(())));
+                    batch.push(Event::SetupSaved(Ok(self.project_memory)));
                 }
                 if list {
                     batch.push(

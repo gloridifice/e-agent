@@ -1,5 +1,7 @@
 //! Local project coordinators. Bot edits do not take over a conversation's live lease.
+mod memory;
 mod project;
+pub use memory::MemoryScope;
 mod prompts;
 pub(super) mod results;
 mod routes;
@@ -7,16 +9,14 @@ mod tasks;
 
 use super::*;
 use e_runtime::{
-    bot::{Choice, Fact, Grant, Profile, Request, Snapshot},
+    bot::{Choice, Grant, Profile, Request, Snapshot},
     shared_session::Route,
 };
 use project::Project;
 use routes::{choices, grants, save_choices, validate_route};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-// Leave room in one local frame for escaped paths, routes, recent tasks and one full memory.
 const MAX_PROFILES: i64 = 96;
-const MAX_FACTS: u16 = 200;
 
 impl Store {
     pub async fn bot_request(&self, request: Request) -> Result<Snapshot> {
@@ -60,8 +60,6 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
         TransactionBehavior::Deferred
     };
     let tx = Transaction::new_unchecked(&db.sql, behavior)?;
-    let mut query = String::new();
-    let mut limit = MAX_FACTS;
     let mut lease = None;
     let selected = match request {
         Request::List => None,
@@ -112,71 +110,6 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
             )?;
             Some(id)
         }
-        Request::Remember { id, text, pinned } => {
-            let id = require_bot(&tx, &id)?;
-            validate_fact(&text)?;
-            let count: i64 =
-                tx.query_row("SELECT count(*) FROM bot_facts WHERE owner=?", [&id], |r| {
-                    r.get(0)
-                })?;
-            if count >= i64::from(MAX_FACTS) {
-                return Err(Error::Limit("Bot memory is full"));
-            }
-            tx.execute(
-                "INSERT INTO bot_facts(id,owner,body,pinned) VALUES(?,?,?,?)",
-                params![RecordId::random()?, id, text, pinned],
-            )?;
-            Some(id)
-        }
-        Request::Update { id, fact } => {
-            let id = require_bot(&tx, &id)?;
-            validate_fact(&fact.text)?;
-            if tx.execute(
-                "UPDATE bot_facts SET body=?, pinned=? WHERE owner=? AND id=?",
-                params![fact.text, fact.pinned, id, RecordId::parse(&fact.id)?],
-            )? != 1
-            {
-                return Err(Error::Missing("Bot memory not found"));
-            }
-            Some(id)
-        }
-        Request::Forget { id, fact_id } => {
-            let id = require_bot(&tx, &id)?;
-            if tx.execute(
-                "DELETE FROM bot_facts WHERE owner=? AND id=?",
-                params![id, RecordId::parse(&fact_id)?],
-            )? != 1
-            {
-                return Err(Error::Missing("Bot memory not found"));
-            }
-            Some(id)
-        }
-        Request::Recall {
-            id,
-            query: search,
-            limit: requested,
-        } => {
-            validate_text(&search, 1024)?;
-            query = search;
-            limit = requested.min(MAX_FACTS);
-            Some(require_bot(&tx, &id)?)
-        }
-    };
-    let facts = if let Some(id) = &selected {
-        tx.prepare(
-            "SELECT id,body,pinned FROM bot_facts WHERE owner=? AND instr(body,?)>0
-             ORDER BY pinned DESC, seq DESC LIMIT ?",
-        )?
-        .query_map(params![id, query, limit], |r| {
-            Ok(Fact {
-                id: r.get::<_, RecordId>(0)?.as_str().into(),
-                text: r.get(1)?,
-                pinned: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?
-    } else {
-        vec![]
     };
     let snapshot = Snapshot {
         created: lease.is_some(),
@@ -185,11 +118,21 @@ fn catalog(db: &Database, request: Request, project: Option<Project>) -> Result<
         tasks: tasks::recent(&tx, None)?,
         live: Default::default(),
         selected: selected.map(|id| id.as_str().to_owned()),
-        facts,
     };
     tx.commit()?;
     drop(lease);
     Ok(snapshot)
+}
+
+fn validate_text(text: &str, bytes: usize) -> Result<()> {
+    if text.len() > bytes
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(Error::Invalid("invalid or oversized Bot text"));
+    }
+    Ok(())
 }
 
 fn require_bot(sql: &Connection, id: &str) -> Result<ConversationId> {
@@ -222,23 +165,4 @@ fn profiles(sql: &Connection, id: Option<&ConversationId>) -> Result<Vec<Profile
         });
     }
     Ok(profiles)
-}
-
-fn validate_fact(text: &str) -> Result<()> {
-    validate_text(text, 1024)?;
-    if text.trim().is_empty() {
-        return Err(Error::Invalid("empty Bot memory"));
-    }
-    Ok(())
-}
-
-fn validate_text(text: &str, bytes: usize) -> Result<()> {
-    if text.len() > bytes
-        || text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Err(Error::Invalid("invalid or oversized Bot text"));
-    }
-    Ok(())
 }

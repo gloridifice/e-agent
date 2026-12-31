@@ -165,7 +165,7 @@ async fn mcp_history_waits_only_for_its_dispatched_prompt() -> anyhow::Result<()
     let root = tempfile::tempdir()?;
     let (mut actor, mut peer) = conversation(root.path(), BackendId::Dsh, Ok(())).await?;
     let binding = actor.binding().unwrap();
-    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Dsh, false).await?;
+    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Dsh, false, false).await?;
     let host = bridge.host_mcp();
     actor.tasks.bridge = Some((binding, bridge));
     submit(&mut actor, "first").await?;
@@ -1127,7 +1127,7 @@ async fn a_local_settlement_outage_does_not_invalidate_a_confirmed_callback() ->
     let root = tempfile::tempdir()?;
     let (mut actor, mut peer) = conversation(root.path(), BackendId::Codex, Ok(())).await?;
     let binding = actor.binding().unwrap();
-    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Codex, false).await?;
+    let bridge = crate::delegation::Bridge::shared_mcp(BackendId::Codex, false, false).await?;
     let lease = actor.lease.clone().unwrap();
     let id = completed_command(&actor, bridge.task_epoch() as i64).await?;
     actor.tasks.bridge = Some((binding, bridge));

@@ -273,6 +273,7 @@ async fn run(
                 continue;
             }
             Ok(()) = catalog_updates.recv() => {
+                out.send(Event::ProjectMemoryChanged).await?;
                 let rows = catalog::recent(&inspection).await;
                 bot_request(&inspection, &host, e_runtime::bot::Request::List, &out).await?;
                 if let Ok(rows) = rows {
@@ -380,15 +381,33 @@ async fn run(
                 });
                 continue;
             }
-            Command::SetAgent(..) | Command::ApplySetup(_) => {
-                let setup = matches!(command, Command::ApplySetup(_));
-                let changes = match command {
-                    Command::SetAgent(id, enabled) => vec![(id, enabled)],
-                    Command::ApplySetup(changes) => changes,
+            Command::SetAgent(..) | Command::ApplySetup(..) => {
+                let (changes, setup) = match command {
+                    Command::SetAgent(id, enabled) => (vec![(id, enabled)], None),
+                    Command::ApplySetup(changes, enabled) => (changes, Some(enabled)),
                     _ => unreachable!(),
                 };
+                let applied = if let Some(enabled) = setup {
+                    match host
+                        .project_memory_preference(
+                            e_runtime::project_memory::Preference::FinishSetup {
+                                enabled,
+                                agents: changes.clone(),
+                            },
+                        )
+                        .await
+                    {
+                        Ok(enabled) => Some(enabled),
+                        Err(error) => {
+                            out.send(Event::SetupSaved(Err(error.to_string()))).await?;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let saved = match tokio::task::spawn_blocking(move || {
-                    if changes.is_empty() {
+                    if changes.is_empty() || applied.is_some() {
                         Ok(Preferences::load(|error| {
                             eprintln!("config.toml: {error:#}")
                         }))
@@ -404,12 +423,7 @@ async fn run(
                             "{}: {error:#}",
                             tr("保存 Agent 设置失败", "Failed to save agent settings")
                         );
-                        out.send(if setup {
-                            Event::SetupSaved(Err(message))
-                        } else {
-                            Event::local_error(None, message)
-                        })
-                        .await?;
+                        out.send(Event::local_error(None, message)).await?;
                         continue;
                     }
                 };
@@ -422,14 +436,14 @@ async fn run(
                     {
                         out.send(Event::Discovery(id, Discovery::Checking)).await?;
                     }
-                } else if first_run && setup {
+                } else if first_run && applied.is_some() {
                     probes = start_probes(&saved, &host, &probe_cwd, &out).await?;
                     first_run = false;
                 }
                 catalog.prefs = saved;
                 catalog.publish(&out).await?;
-                if setup {
-                    out.send(Event::SetupSaved(Ok(()))).await?;
+                if let Some(enabled) = applied {
+                    out.send(Event::SetupSaved(Ok(enabled))).await?;
                 }
                 continue;
             }
@@ -655,6 +669,26 @@ async fn run(
                     })
                     .await?;
                 }
+                continue;
+            }
+            Command::ProjectMemory(token, request) => {
+                out.send(Event::ProjectMemory(
+                    token,
+                    host.project_memory(request)
+                        .await
+                        .map_err(|e| e.to_string()),
+                ))
+                .await?;
+                continue;
+            }
+            Command::ProjectMemoryPreference(token, request) => {
+                out.send(Event::ProjectMemoryPreference(
+                    token,
+                    host.project_memory_preference(request)
+                        .await
+                        .map_err(|e| e.to_string()),
+                ))
+                .await?;
                 continue;
             }
             Command::BotPrompts(request, reply) => {

@@ -160,19 +160,26 @@ mod tests {
                 .selected
                 .expect("create selects the saved coordinator");
             assert_eq!(observer.recv::<()>().await?, Some(()));
+            use e_runtime::project_memory::{Operation, Request as MemoryRequest, Target};
             client
-                .bot(Request::Remember {
-                    id: id.clone(),
-                    text: "Verify the report".into(),
-                    pinned: true,
+                .project_memory(MemoryRequest {
+                    target: Target::Workspace(cwd.clone()),
+                    operation: Some(Operation::Remember {
+                        text: "Verify the report".into(),
+                        pinned: true,
+                    }),
                 })
                 .await?;
             assert_eq!(observer.recv::<()>().await?, Some(()));
             let listed = client.bot(Request::List).await?;
             assert_eq!(listed.profiles[0].id, id);
-            assert!(listed.facts.is_empty());
-            let selected = client.bot(Request::Get { id: id.clone() }).await?;
-            assert_eq!(selected.facts[0].text, "Verify the report");
+            let facts = client
+                .project_memory(MemoryRequest {
+                    target: Target::Bot(id.clone()),
+                    operation: None,
+                })
+                .await?;
+            assert_eq!(facts[0].text, "Verify the report");
             let query = |action| PromptRequest {
                 id: id.clone(),
                 action,
@@ -195,7 +202,10 @@ mod tests {
             for bad in [
                 save("identity", "override"),
                 save("unknown", "test"),
-                save("history", &"🦀".repeat(1001)),
+                save(
+                    "history",
+                    &"🦀".repeat(e_runtime::bot::prompts::MAX_MODULE_BYTES / '🦀'.len_utf8() + 1),
+                ),
             ] {
                 assert!(client.bot_prompts(bad).await.is_err());
             }
@@ -215,8 +225,9 @@ mod tests {
             .await?;
             assert_eq!(attached.conversation, id);
             assert_eq!(
-                attached.cwd, cwd,
-                "independent work must group under the original project"
+                attached.cwd.canonicalize()?,
+                cwd.canonicalize()?,
+                "the coordinator must attach in the original project"
             );
             assert!(attached.binding.is_none() && attached.control.controller);
             Ok::<_, io::Error>(())

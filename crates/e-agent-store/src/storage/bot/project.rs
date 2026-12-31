@@ -14,10 +14,10 @@ fn sample<T: Copy, const N: usize>(values: [T; N]) -> Result<T> {
     }
 }
 
-const INVALID_PROJECT: Error = Error::Invalid("cannot verify Bot project directory");
+const INVALID_PROJECT: Error = Error::Invalid("cannot verify project directory");
 
 pub(super) struct Project {
-    key: String,
+    pub(super) key: String,
     cwd: PathBuf,
     root: PathBuf,
     common_dir: Option<PathBuf>,

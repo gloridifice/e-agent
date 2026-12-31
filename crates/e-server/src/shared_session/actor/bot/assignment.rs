@@ -744,13 +744,8 @@ impl Actor {
         }
         let result = async {
             ensure!(live(), "Bot turn retired");
-            self.submit_ordinary(
-                None,
-                prompt.clone(),
-                next.route.clone(),
-                PromptDelivery::AfterTurn,
-            )
-            .await?;
+            self.submit_independent(prompt.clone(), next.route.clone(), true)
+                .await?;
             Ok::<_, anyhow::Error>(())
         }
         .await;

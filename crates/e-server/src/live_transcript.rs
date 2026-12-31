@@ -76,6 +76,7 @@ struct SteeringInput {
     run: RunId,
     record: RecordId,
     text: String,
+    wire_text: Option<String>,
     receipt: Option<SteerReceipt>,
 }
 
@@ -86,13 +87,24 @@ enum SteerReceipt {
     Rejected,
 }
 
+pub(crate) fn add_memory<'a>(
+    text: std::borrow::Cow<'a, str>,
+    memory: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    match memory {
+        Some(memory) => std::borrow::Cow::Owned(format!("{memory}\n\n{text}")),
+        None => text,
+    }
+}
+
 enum Purpose<'a> {
-    Ordinary,
+    Ordinary(Option<&'a str>),
     Callback,
     Recovery(
         ReturnContext,
         storage::ReturnDestination,
         &'a e_runtime::agent::CatalogEvent,
+        Option<&'a str>,
     ),
     Bot(&'a str, Option<storage::BotOffer>),
 }
@@ -427,6 +439,7 @@ impl LiveTranscript {
         op: OperationId,
         request: &mut AgentRequest,
         artifacts: Vec<storage::ArtifactId>,
+        memory: Option<&str>,
     ) -> storage::Result<Option<String>> {
         if self.context.is_some()
             && matches!(
@@ -447,7 +460,7 @@ impl LiveTranscript {
             || regular_pi
             || (self.backend == BackendId::Pi && matches!(request, AgentRequest::Record { .. }))
         {
-            self.prepare_native_input(op, request, artifacts, Purpose::Ordinary)
+            self.prepare_native_input(op, request, artifacts, Purpose::Ordinary(memory))
                 .await?;
         } else if self.backend == BackendId::Pi {
             // This is attribution for observed finalized messages, not admission.
@@ -473,23 +486,27 @@ impl LiveTranscript {
     pub(crate) async fn prepare_steer(
         &mut self,
         op: OperationId,
-        prompt: &e_runtime::PromptInput,
+        prompt: &mut e_runtime::PromptInput,
+        memory: Option<&str>,
     ) -> storage::Result<()> {
         if !self.can_steer() {
             return Err(storage::Error::Conflict(
                 "No steering slot on the admitted turn",
             ));
         }
+        let text = prompt
+            .plain_text()
+            .ok_or(storage::Error::Invalid("Steering requires text"))?;
+        let provider = ordinary_provider_text(text);
+        let provider = add_memory(provider, memory);
         let input = SteeringInput {
             op,
             delivery: storage::OperationId::random()?,
             run: RunId::random()?,
             record: RecordId::random()?,
             receipt: None,
-            text: prompt
-                .plain_text()
-                .ok_or(storage::Error::Invalid("Steering requires text"))?
-                .into(),
+            text: text.into(),
+            wire_text: memory.map(|_| provider.to_string()),
         };
         self.conversation
             .prepare_delivery(Delivery {
@@ -508,8 +525,28 @@ impl LiveTranscript {
                 DeliveryState::Uncertain,
             )
             .await?;
+        if let std::borrow::Cow::Owned(provider) = provider {
+            *prompt = e_runtime::PromptInput::text(provider);
+        }
         self.pending_steer = Some(input);
         Ok(())
+    }
+
+    pub(crate) fn redact_steering_echo(
+        &self,
+        op: OperationId,
+        record: &mut e_runtime::agent::TimelineRecord,
+    ) {
+        let Some(input) = self.pending_steer.as_ref().filter(|input| input.op == op) else {
+            return;
+        };
+        let TimelineFact::UserMessage { text, content, .. } = &mut record.fact else {
+            return;
+        };
+        if input.wire_text.as_ref() == Some(&*text) {
+            text.clone_from(&input.text);
+            content.clear();
+        }
     }
 
     pub(crate) async fn skip_steer(&mut self, op: OperationId) -> storage::Result<()> {
@@ -617,7 +654,9 @@ impl LiveTranscript {
         };
         let provider = match &purpose {
             Purpose::Bot(data, _) => std::borrow::Cow::Owned(format!("{data}\n\n{provider}")),
-            Purpose::Recovery(bundle, _, catalog) => {
+            Purpose::Ordinary(memory) => add_memory(provider, *memory),
+            Purpose::Recovery(bundle, _, catalog, memory) => {
+                let provider = add_memory(provider, *memory);
                 let combined = bundle.provider_text(&provider);
                 crate::history::context::validate_input(self.backend, &combined, Some(catalog))?;
                 std::borrow::Cow::Owned(combined)
@@ -673,7 +712,7 @@ impl LiveTranscript {
             },
             state: DeliveryState::Prepared,
         };
-        if let Purpose::Recovery(bundle, destination, _) = purpose {
+        if let Purpose::Recovery(bundle, destination, _, _) = purpose {
             let ids = bundle
                 .rows
                 .iter()

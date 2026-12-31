@@ -47,6 +47,7 @@ pub(super) fn permission_label(level: PermissionLevel) -> &'static str {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
     Bot,
+    ProjectMemory,
     Settings,
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     DesktopUpdate,
@@ -464,6 +465,7 @@ impl Desktop {
             self.prompts.discard = false;
             self.prompts.preview = false;
             self.dispatch(Command::ReadPermissions);
+            self.memory_preference(e_runtime::project_memory::Preference::Read);
             self.shortcut_menu = None;
             self.shortcuts.capture = None;
             self.voice.mirror_expanded = false;
@@ -585,6 +587,11 @@ impl Desktop {
         }
     }
     pub(super) fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.active_menu() == Some(Menu::ProjectMemory) {
+            if self.memory_sheet.is_some() {
+                return self.close_project_memory(w, cx);
+            }
+        }
         if self.active_menu() == Some(Menu::Bot) {
             self.bot_ui.sheet = None;
         }
@@ -967,7 +974,7 @@ impl Desktop {
                 }
             }
         } else if let Some(menu) = self.active_menu() {
-            if matches!(menu, Menu::Rename(_) | Menu::Bot) || m.modified() {
+            if matches!(menu, Menu::Rename(_) | Menu::Bot | Menu::ProjectMemory) || m.modified() {
                 return;
             }
             let rows = self.options(menu, cx);
@@ -999,6 +1006,7 @@ impl Desktop {
         let mut add = |text: &str, op| rows.push((text.to_owned(), op));
         match menu {
             Menu::Bot
+            | Menu::ProjectMemory
             | Menu::Settings
             | Menu::UsageStatistics
             | Menu::Setup
@@ -1442,6 +1450,7 @@ impl Desktop {
         let colors = crate::theme::colors(cx);
         match m {
             Menu::Bot => return self.bot_modal(w, cx).into_any_element(),
+            Menu::ProjectMemory => return self.project_memory_modal(w, cx).into_any_element(),
             Menu::Setup => return self.setup_modal(w, cx).into_any_element(),
             Menu::UsageStatistics => return self.statistics_modal(w, cx).into_any_element(),
             Menu::Settings => {

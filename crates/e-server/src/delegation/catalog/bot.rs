@@ -38,8 +38,6 @@ pub(super) fn spec() -> Tool {
         "Current dispatch ID from status after queued promotion; otherwise omit.",
     );
     let task = id("task_id", "Latest assignment ID from status.");
-    let fact = id("fact_id", "Saved fact ID returned by recall.").required();
-    let memory = text("text", "Project fact to store.").required();
     let operations = vec![
         operation("launch", "Start a new assignment using a complete enabled route.", vec![
             agent.clone().required(), provider.clone().required(), model.clone().required(), effort.clone(),
@@ -67,35 +65,10 @@ pub(super) fn spec() -> Tool {
             dispatch.clone(), agent, provider, model, effort,
         ]),
         operation("stop", "Interrupt your admitted assignment.", vec![task.required(), dispatch]),
-        operation("remember", "Save an explicit project fact.", vec![memory.clone(),
-            field("pinned", json!({"type":"boolean"}), "Pin this fact. Default false.")]),
-        operation("update", "Replace an existing project fact.", vec![fact.clone(), memory,
-            field("pinned", json!({"type":"boolean"}), "New pin state.").required()]),
-        operation("forget", "Remove a project fact.", vec![fact]),
-        operation("recall", "Find project facts.", vec![text("query", "Text to search for.").required()]),
     ];
-    let names: Vec<_> = operations.iter().map(|op| op.name).collect();
-    let mut fields = vec![field(
-        "operation",
-        json!({"type":"string","enum":names}),
-        "Select one operation. Supply only its fields and omit unused values, never null.",
-    )
-    .required()];
-    // Keep a flat declaration for native clients. Requiredness beyond the selector depends on the operation.
-    for param in operations.iter().flat_map(|op| &op.fields) {
-        if let Some(existing) = fields.iter().find(|f| f.name == param.name) {
-            debug_assert_eq!(existing.schema, param.schema);
-        } else {
-            fields.push(Field {
-                required: false,
-                ..param.clone()
-            });
-        }
-    }
-    Tool {
-        name: "e_bot",
-        summary: "Manage project assignments, sessions and memory.",
-        fields,
+    super::operations(
+        "e_bot",
+        "Manage project assignments and sessions.",
         operations,
-    }
+    )
 }

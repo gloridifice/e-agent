@@ -90,6 +90,7 @@ pub(crate) struct Inputs {
     sections: Arc<[Section]>,
     pub workspace_changed: bool,
     pub bot: bool,
+    pub memory: bool,
     bot_sections: Arc<[Section]>,
 }
 
@@ -195,6 +196,7 @@ impl Authority {
         Inputs {
             key: state.key(kind, bot),
             bot: bot.is_some(),
+            memory: false,
             bot_sections: Arc::default(),
             config: state.config.clone(),
             workspace_changed,
@@ -311,7 +313,8 @@ impl Inputs {
         if managed {
             registry.add(Section {
                 id: "tools".into(),
-                text: crate::delegation::Catalog::parent(backend, self.bot).directory(),
+                text: crate::delegation::Catalog::parent(backend, self.bot, self.memory)
+                    .directory(),
             })?;
         }
         if managed && !self.bot {

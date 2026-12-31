@@ -146,6 +146,7 @@ fn writer_converts_only_supported_history() -> Result<()> {
             .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))?,
         2
     );
+    recreate_legacy_bot_facts(&writer.sql)?;
     writer.sql.execute_batch(
         "PRAGMA journal_mode = DELETE;
          DROP TABLE app_returns;

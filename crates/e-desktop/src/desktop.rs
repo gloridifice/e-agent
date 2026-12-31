@@ -98,6 +98,8 @@ pub struct Desktop {
     pub marks: Vec<(char, Route)>,
     pub language: Language,
     pub(crate) setup: Option<Setup>,
+    pub(crate) memory_sheet: Option<crate::ui::project_memory::Sheet>,
+    pub(crate) project_memory: crate::ui::project_memory::Setting,
     pub paste_file_bytes: usize,
     pub permission_level: Option<e_runtime::PermissionLevel>,
     pub prompts: crate::prompts::Editor,
@@ -517,6 +519,8 @@ impl Desktop {
             ),
             settings_path: path,
             paste_file_bytes: 4096,
+            memory_sheet: None,
+            project_memory: Default::default(),
             permission_level: None,
             prompts: crate::prompts::Editor::new(window, cx),
             attachment_style,
@@ -910,7 +914,7 @@ impl Desktop {
             match e.into_inner() {
                 Command::Send(..) | Command::RemoteSend(..) => (),
                 Command::Btw(key, ..) | Command::Native(key, ..) => self.input_error(key, msg),
-                Command::ApplySetup(_) => {
+                Command::ApplySetup(..) => {
                     if let Some(setup) = &mut self.setup {
                         setup.error = Some(msg);
                     }
@@ -2286,6 +2290,9 @@ impl Desktop {
             }
             SetupScanFailed(token) => self.setup_scan(token, None, None),
             SetupSaved(result) => self.setup_saved(result, w, cx),
+            ProjectMemoryChanged => self.invalidate_project_memory(),
+            ProjectMemory(token, result) => self.receive_project_memory(token, result, w, cx),
+            ProjectMemoryPreference(token, result) => self.receive_memory_preference(token, result),
             Activity(view) => {
                 let next = view.borrow().clone();
                 self.receive_activity(next, w);

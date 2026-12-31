@@ -32,6 +32,7 @@ impl Desktop {
         for (page, group, zh, en) in [
             (GENERAL, None, "语言 · 初始设置", "Language · Initial setup"),
             (GENERAL, None, "隐私内容遮蔽", "Mask sensitive previews"),
+            (GENERAL, None, "项目记忆", "Project memory"),
             (
                 GENERAL,
                 None,

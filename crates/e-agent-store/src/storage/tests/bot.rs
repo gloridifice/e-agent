@@ -214,7 +214,7 @@ async fn invalid_roots_scratch_and_temporary_descendants_do_not_register() -> Re
 }
 
 #[tokio::test]
-async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -> Result<()> {
+async fn bot_profile_and_global_routes_survive_reopening() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let state = tmp.path().join("state");
     let store = Store::open(Some(state.clone())).await?;
@@ -239,43 +239,6 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
             hidden: true,
         })
         .await?;
-    let saved = store
-        .bot_request(Request::Remember {
-            id: id.clone(),
-            text: "项目 10%".into(),
-            pinned: false,
-        })
-        .await?;
-    let mut fact = saved.facts[0].clone();
-    fact.text = "项目 50%".into();
-    fact.pinned = true;
-    assert!(store
-        .bot_request(Request::Update {
-            id: foreign.clone(),
-            fact: fact.clone()
-        })
-        .await
-        .is_err());
-    assert!(store
-        .bot_request(Request::Forget {
-            id: foreign.clone(),
-            fact_id: fact.id.clone()
-        })
-        .await
-        .is_err());
-    store
-        .bot_request(Request::Update {
-            id: id.clone(),
-            fact: fact.clone(),
-        })
-        .await?;
-    store
-        .bot_request(Request::Remember {
-            id: id.clone(),
-            text: "项目更新".into(),
-            pinned: false,
-        })
-        .await?;
     let mut pi = choice();
     pi.route.backend = BackendId::Pi;
     pi.route.model.as_mut().unwrap().reasoning_effort = None;
@@ -286,11 +249,11 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
             routes: routes.clone(),
         })
         .await?;
-    assert!(global.facts.is_empty() && global.selected.is_none());
+    assert!(global.selected.is_none());
     drop(store);
     let store = Store::open(Some(state.clone())).await?;
     let list = store.bot_request(Request::List).await?;
-    assert!(list.facts.is_empty() && list.selected.is_none());
+    assert!(list.selected.is_none());
     assert_eq!(list.routes, routes);
     let repeat = store
         .bot_request(Request::Create {
@@ -309,31 +272,6 @@ async fn memory_is_explicit_literal_and_owner_scoped_after_edits_and_restart() -
         ),
         ("本地", Shape::Star, Tone::Link, true)
     );
-    assert!(store
-        .bot_request(Request::Get { id: foreign })
-        .await?
-        .facts
-        .is_empty());
-    for query in ["项目", "%"] {
-        let found = store
-            .bot_request(Request::Recall {
-                id: id.clone(),
-                query: query.into(),
-                limit: if query == "%" { 10 } else { 1 },
-            })
-            .await?;
-        assert_eq!(found.facts, [fact.clone()]);
-    }
-    store
-        .bot_request(Request::Forget {
-            id: id.clone(),
-            fact_id: fact.id,
-        })
-        .await?;
-    let store = Store::open(Some(state)).await?;
-    let facts = store.bot_request(Request::Get { id }).await?.facts;
-    assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].text, "项目更新");
     Ok(())
 }
 
@@ -343,27 +281,34 @@ async fn concurrent_memory_writes_respect_both_byte_and_count_limits() -> Result
     let state = tmp.path().join("state");
     let a = Store::open(Some(state.clone())).await?;
     let b = Store::open(Some(state)).await?;
-    let id = create(&a, tmp.path()).await?;
-    let remember = |text| Request::Remember {
-        id: id.clone(),
-        text,
-        pinned: false,
+    use e_runtime::project_memory::{Operation, FACT_LIMIT};
+    let scope = a.project_memory_scope(tmp.path(), None).await?;
+    let remember = |text| {
+        Some(Operation::Remember {
+            text,
+            pinned: false,
+        })
     };
     let full = "好".repeat(341) + "!";
-    assert!(a.bot_request(remember(format!("{full}!"))).await.is_err());
-    a.bot_request(remember(full.clone())).await?;
+    assert!(a
+        .memory(scope.clone(), remember(format!("{full}!")), FACT_LIMIT)
+        .await
+        .is_err());
+    a.memory(scope.clone(), remember(full.clone()), FACT_LIMIT)
+        .await?;
     for n in 1..199 {
-        a.bot_request(remember(n.to_string())).await?;
+        a.memory(scope.clone(), remember(n.to_string()), FACT_LIMIT)
+            .await?;
     }
     let (first, second) = tokio::join!(
-        a.bot_request(remember("one".into())),
-        b.bot_request(remember("two".into()))
+        a.memory(scope.clone(), remember("one".into()), FACT_LIMIT),
+        b.memory(scope.clone(), remember("two".into()), FACT_LIMIT)
     );
     assert!(matches!(
         (&first, &second),
         (Ok(_), Err(Error::Limit(_))) | (Err(Error::Limit(_)), Ok(_))
     ));
-    let facts = a.bot_request(Request::Get { id }).await?.facts;
+    let facts = a.memory(scope, None, FACT_LIMIT).await?;
     assert_eq!(facts.len(), 200);
     assert!(facts.iter().any(|f| f.text == full));
     Ok(())
@@ -972,6 +917,7 @@ async fn legacy_delivery_preserves_the_summary_without_guessing_an_outcome() -> 
     );
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    recreate_legacy_bot_facts(&sql)?;
     sql.execute_batch(
         "DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work;
          DROP INDEX bot_legacy;
@@ -1035,6 +981,7 @@ async fn v27_keeps_the_target_without_inventing_positions_or_user_cancellation()
         .await?;
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    recreate_legacy_bot_facts(&sql)?;
     sql.execute_batch("DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1;")?;
     sql.execute_batch(
         "DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work;
@@ -1088,9 +1035,12 @@ async fn v28_continues_the_same_session_without_inventing_a_responsibility() -> 
             .await?
     );
     drop(store);
-    rusqlite::Connection::open(root.join("history.sqlite3"))?.execute_batch(
+    let sql = rusqlite::Connection::open(root.join("history.sqlite3"))?;
+    recreate_legacy_bot_facts(&sql)?;
+    sql.execute_batch(
         "DROP TABLE bot_result_outbox; UPDATE bot_tasks SET delivered=1; DROP INDEX bot_work; ALTER TABLE bot_tasks DROP COLUMN role; ALTER TABLE bot_tasks DROP COLUMN work; DROP TABLE app_returns; PRAGMA user_version=28;"
     )?;
+    drop(sql);
     let store = Store::open(Some(root.clone())).await?;
     let old = store
         .managed_bot_target(ConversationId::parse(&owner)?, target)

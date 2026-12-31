@@ -49,6 +49,7 @@ mod checkpoint;
 mod controls;
 mod eligibility;
 mod history_access;
+mod memory;
 mod observation;
 mod observer;
 #[cfg(feature = "lan")]
@@ -113,6 +114,7 @@ struct Actor {
     prompts: Arc<crate::prompts::Authority>,
     compacted_binding: Option<Binding>,
     applied_prompts: crate::prompts::Key,
+    memory: memory::State,
     preparing_prompts: crate::prompts::Key,
     operations: Operations,
     title: String,
@@ -462,6 +464,7 @@ async fn serve(
             Event::BotResults => actor.bot_results_changed(),
             Event::Command(Some(Command::Start {
                 assignment,
+                local_origin,
                 prompt,
                 title,
                 route,
@@ -485,7 +488,7 @@ async fn serve(
                             .await?;
                     }
                     actor
-                        .submit_ordinary(None, prompt, route, PromptDelivery::AfterTurn)
+                        .submit_independent(prompt, route, local_origin)
                         .await?;
                     Ok::<_, anyhow::Error>(())
                 }
@@ -946,6 +949,7 @@ impl Actor {
                 .unwrap_or_default(),
             compacted_binding: None,
             applied_prompts: Default::default(),
+            memory: Default::default(),
             preparing_prompts: Default::default(),
             registry,
             id,
@@ -1714,6 +1718,7 @@ impl Actor {
         self.update_subscriptions(SubscriptionSet::workspace_changed);
         self.resources = Default::default();
         self.previous_workspace = Some(std::mem::replace(&mut self.cwd, target.clone()));
+        self.memory = Default::default();
         self.checkout.as_mut().expect("validated checkout").root = target.clone();
         self.broadcast(Update::Binding(None))?;
         self.broadcast(Update::Workspace(target))?;
@@ -2105,21 +2110,27 @@ impl Actor {
         self.bot.as_ref().map(|_| self.id.as_str())
     }
 
-    async fn prompt_inputs(&self) -> anyhow::Result<crate::prompts::Inputs> {
-        self.prompts
+    async fn prompt_inputs(&mut self) -> anyhow::Result<crate::prompts::Inputs> {
+        self.memory.project = self.qualify_memory_project().await;
+        self.memory.preparing = self.wants_memory();
+        let mut inputs = self
+            .prompts
             .binding_inputs(
                 self.scheduler.head_frontend(),
                 self.previous_workspace.is_some(),
                 &self.store,
                 self.bot_id(),
             )
-            .await
+            .await?;
+        inputs.memory = self.memory.preparing;
+        Ok(inputs)
     }
 
     async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
         self.require_no_local_shell()?;
         self.reserve_lease().await?;
         let binding = self.allocate_binding()?;
+        let prompts = self.prompt_inputs().await?;
         let lease = self.lease.as_ref().expect("lease reserved");
         ensure!(
             lease.unsettled(None).await?.is_empty(),
@@ -2133,7 +2144,6 @@ impl Actor {
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
-        let prompts = self.prompt_inputs().await?;
         self.preparing_prompts = prompts.key;
         let (plan, worker) = activation::Plan::open(
             route.backend,
@@ -2210,8 +2220,28 @@ impl Actor {
         if trust_send {
             self.verify_workspace_trust()?;
         }
+        let sample = if (is_input && !task_result)
+            || (self.bot.is_some() && is_input)
+            || (!task_result && matches!(request, AgentRequest::Steer { .. }))
+        {
+            self.memory_reference().await
+        } else {
+            None
+        };
+        let memory_origin = self
+            .scheduler
+            .memory_origin()
+            .filter(|_| {
+                is_input && !task_result && self.binding_has_memory() && self.wants_memory()
+            })
+            .zip(self.memory_authorization());
         let reference = if is_input && self.bot.is_some() {
-            Some(self.bot_reference().await?)
+            let mut reference = self.bot_reference().await?;
+            if let Some(sample) = &sample {
+                reference.push_str("\n\n");
+                reference.push_str(sample);
+            }
+            Some(reference)
         } else {
             None
         };
@@ -2292,12 +2322,8 @@ impl Actor {
                 }
             }
         } else if let AgentRequest::Steer { prompt } = &mut request {
-            log.prepare_steer(operation, prompt).await?;
-            if let Some(std::borrow::Cow::Owned(text)) =
-                prompt.plain_text().map(ordinary_provider_text)
-            {
-                *prompt = PromptInput::text(text);
-            }
+            log.prepare_steer(operation, prompt, sample.as_deref())
+                .await?;
         } else if let Some(bundle) = returns {
             log.prepare_return_input(
                 operation,
@@ -2307,10 +2333,12 @@ impl Actor {
                     providers: self.models.clone(),
                     current: self.live_model.clone(),
                 },
+                sample.as_deref(),
             )
             .await?;
         } else {
-            log.before_send(operation, &mut request, Vec::new()).await?;
+            log.before_send(operation, &mut request, Vec::new(), sample.as_deref())
+                .await?;
         }
         if let Some((_, commands)) = bot_offer {
             let claim = claim.context("Bot delivery was not fenced")?;
@@ -2334,6 +2362,10 @@ impl Actor {
             if trust_send {
                 self.verify_workspace_trust()?;
             }
+            ensure!(
+                sample.is_none() || self.wants_memory(),
+                "Project memory authority changed before dispatch"
+            );
             if !stopping && self.bindings.link_held() {
                 if ordinary_callback {
                     return Ok(None);
@@ -2364,6 +2396,16 @@ impl Actor {
         }
         if is_input {
             self.bot_dispatched(operation, task_result);
+            self.memory.run =
+                memory_origin
+                    .zip(self.binding())
+                    .map(|((origin, authorization), binding)| memory::Run {
+                        authorization,
+                        operation,
+                        binding,
+                        generation: self.subscriptions.generation(),
+                        origin,
+                    });
         }
         if stopping {
             self.invalidate_bot_grants("bot_stopping");
@@ -2582,11 +2624,9 @@ impl Actor {
                     .steer()
                     .filter(|steer| Some(*steer) == operation)
                     .context("Unexpected native steering consumption")?;
-                self.log
-                    .as_mut()
-                    .context("No steering transcript")?
-                    .consume_steer(steer)
-                    .await?;
+                let log = self.log.as_mut().context("No steering transcript")?;
+                log.redact_steering_echo(steer, &mut record);
+                log.consume_steer(steer).await?;
                 let head = self
                     .scheduler
                     .head()

@@ -28,6 +28,10 @@ impl Service {
         let editing = match &request {
             Request::Bot(bot) => bot.is_edit(),
             Request::BotPrompts(request) => matches!(request.action, Action::Save(_)),
+            Request::ProjectMemory(request) => request.is_edit(),
+            Request::ProjectMemoryPreference(preference) => {
+                !matches!(preference, e_runtime::project_memory::Preference::Read)
+            }
             _ => false,
         };
         let reply = tokio::select! {
@@ -36,7 +40,15 @@ impl Service {
             _ = connection.recv::<serde::de::IgnoredAny>(), if !editing => return Ok(()),
             result = timeout(Duration::from_secs(180), self.catalog_reply(request)) => result??,
         };
-        if editing && matches!(reply, Reply::Bot(Ok(_)) | Reply::BotPrompts(Ok(_))) {
+        if editing
+            && matches!(
+                reply,
+                Reply::Bot(Ok(_))
+                    | Reply::BotPrompts(Ok(_))
+                    | Reply::ProjectMemory(Ok(_))
+                    | Reply::ProjectMemoryPreference(Ok(_))
+            )
+        {
             self.0.catalog_changed.send_replace(());
         }
         timeout(WRITE_TIMEOUT, connection.send(&reply)).await?
@@ -50,6 +62,21 @@ impl Service {
             e_runtime::platform::prepare_search_path().await;
         }
         Ok(match request {
+            Request::ProjectMemory(request) => Reply::ProjectMemory(
+                self.0
+                    .store
+                    .project_memory(request)
+                    .await
+                    .map_err(|e| e.to_string()),
+            ),
+            Request::ProjectMemoryPreference(request) => Reply::ProjectMemoryPreference(
+                self.0
+                    .memory_policy
+                    .clone()
+                    .request(request)
+                    .await
+                    .map_err(|e| e.to_string()),
+            ),
             Request::BotPrompts(request) => Reply::BotPrompts(
                 self.prompts()
                     .await?

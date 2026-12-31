@@ -136,6 +136,10 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
             args = json!({"request":args});
             invalid
         }
+        "memory" => {
+            args = json!({"request":args});
+            "Invalid e_memory arguments; see e_tool_help"
+        }
         "delegate" => "e_delegate requires agent and prompt strings; optional execution must be read_only or workspace_write",
         "spawn_session" => "Invalid session arguments",
         "resolve_model_alias" => "Provide one lowercase model letter",
@@ -147,7 +151,7 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
         "workspace_config_help" => "e_workspace_config_help takes no arguments",
         _ => "Invalid session observation arguments",
     };
-    if matches!(action, "bot" | "delegate" | "spawn_session") {
+    if matches!(action, "bot" | "memory" | "delegate" | "spawn_session") {
         let call_id = id.to_string();
         if id.is_null() || call_id.len() > 512 {
             return Err("Invalid tool identity");
