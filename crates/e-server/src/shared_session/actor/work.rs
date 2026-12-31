@@ -71,7 +71,7 @@ impl Actor {
             || self.tasks.in_progress()
             || (!self.scheduler.awaiting_user() && self.tasks.real_work())
             || self.assignment.is_some()
-            || self.scheduler.foreground.is_some()
+            || self.scheduler.foreground().is_some()
             || self.bindings.starting()
             || self.bindings.switching()
             || self.approval.is_some()

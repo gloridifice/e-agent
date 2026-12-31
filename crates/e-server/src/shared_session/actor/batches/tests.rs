@@ -458,7 +458,7 @@ async fn only_an_unwritten_steer_can_follow_the_user() -> anyhow::Result<()> {
     ] {
         let mut f = in_flight(ReturnMode::Steer).await?;
         if portable {
-            let parent = f.actor.scheduler.foreground.unwrap().operation;
+            let parent = f.actor.scheduler.foreground().unwrap().operation;
             observe(&mut f.actor, parent, f.run, vec![Fact::Detached]).await?;
             observe(
                 &mut f.actor,

@@ -27,16 +27,8 @@ pub(super) struct Bindings {
     recovery: Recovery,
 }
 
-enum State {
-    Detached(Intent),
-    Starting(Box<Preparation>, Intent),
-    Active {
-        worker: RuntimeHandle,
-        reader: Box<observer::Reader>,
-        idle: Option<watch::Receiver<bool>>,
-        candidate: Option<Box<Candidate>>,
-    },
-}
+mod state;
+use state::{Active, Detached, State};
 
 struct Candidate {
     source: Binding,
@@ -296,7 +288,7 @@ impl Bindings {
             _ => Intent::Normal,
         };
         Ok(Self {
-            state: State::Detached(intent),
+            state: Box::new(Detached(intent)),
             recovery: Recovery::default(),
         })
     }
@@ -314,133 +306,73 @@ impl Bindings {
         other_cleanup_hold: bool,
         unresolved_work: bool,
     ) -> e_runtime::shared_session::RecoveryState {
-        let intent = match self.state {
-            State::Detached(intent) => intent,
-            _ => Intent::Normal,
-        };
         self.recovery
-            .state(intent, other_cleanup_hold, unresolved_work)
+            .state(self.state.intent(), other_cleanup_hold, unresolved_work)
     }
-
     pub(super) fn starting(&self) -> bool {
-        matches!(self.state, State::Starting(..))
+        self.state.starting()
     }
-
     pub(super) fn switching(&self) -> bool {
-        matches!(
-            self.state,
-            State::Active {
-                candidate: Some(_),
-                ..
-            }
-        )
+        self.reservation().is_some()
     }
-
     pub(super) fn awaiting_send(&self) -> bool {
-        matches!(self.state, State::Detached(Intent::AwaitingSend))
+        matches!(self.state.intent(), Intent::AwaitingSend)
     }
-
     pub(super) fn require_send(&mut self) {
-        debug_assert!(self.worker().is_none());
-        self.state = State::Detached(Intent::AwaitingSend);
+        assert!(self.worker().is_none());
+        self.state = Box::new(Detached(Intent::AwaitingSend));
     }
-
     pub(super) fn fresh_after_retirement(&mut self) {
-        assert!(matches!(self.state, State::Detached(_)));
-        self.state = State::Detached(Intent::Fresh);
+        assert!(self.worker().is_none());
+        self.state = Box::new(Detached(Intent::Fresh));
         self.recovery = Recovery::default();
     }
-
     pub(super) fn confirm_send(&mut self) {
-        if let State::Detached(intent) = &mut self.state {
-            self.recovery.confirm_send(intent);
-        }
+        self.state.confirm_send(&mut self.recovery);
     }
-
     pub(super) fn fresh(&self) -> bool {
-        matches!(self.state, State::Detached(Intent::Fresh))
+        matches!(self.state.intent(), Intent::Fresh)
     }
-
     pub(super) fn worker(&self) -> Option<&RuntimeHandle> {
-        match &self.state {
-            State::Starting(start, _) => Some(&start.worker),
-            State::Active { worker, .. } => Some(worker),
-            _ => None,
-        }
+        self.state.worker()
     }
-
     pub(super) fn idle(&self) -> Option<&watch::Receiver<bool>> {
-        match &self.state {
-            State::Active { idle, .. } => idle.as_ref(),
-            _ => None,
-        }
+        self.state.active()?.idle.as_ref()
     }
-
     pub(super) fn idle_confirmed(&self) -> bool {
         self.idle()
             .is_some_and(|idle| idle.has_changed().is_ok() && *idle.borrow())
     }
 
     pub(super) fn start(&mut self, pending: Preparation) {
-        let intent = match self.state {
-            State::Detached(intent @ (Intent::Normal | Intent::Fresh)) => intent,
-            _ => unreachable!("startup requires an eligible detached binding"),
-        };
-        self.state = State::Starting(Box::new(pending), intent);
+        self.state = self.state.start(pending);
     }
-
     pub(super) fn prepare_switch(
         &mut self,
         source: Binding,
         submission: u64,
         pending: Preparation,
     ) {
-        let State::Active {
-            worker, candidate, ..
-        } = &mut self.state
-        else {
-            unreachable!("missing source")
-        };
-        assert!(candidate.is_none() && worker.binding() == source);
-        *candidate = Some(Box::new(Candidate {
+        self.state.prepare_switch(Candidate {
             source,
             submission,
             pending,
-        }));
+        });
     }
-
     pub(super) fn reservation(&self) -> Option<(Binding, u64)> {
-        match &self.state {
-            State::Active {
-                candidate: Some(candidate),
-                ..
-            } => Some((candidate.source, candidate.submission)),
-            _ => None,
-        }
+        let c = self.state.active()?.candidate.as_ref()?;
+        Some((c.source, c.submission))
     }
-
     pub(super) fn observe(&mut self, event: RuntimeEvent) -> anyhow::Result<bool> {
-        match &mut self.state {
-            State::Starting(start, _) => start.observe(event),
-            State::Active {
-                candidate: Some(candidate),
-                ..
-            } => candidate.pending.observe(event),
-            _ => anyhow::bail!("Native preparation retired"),
-        }
+        self.state
+            .preparation()
+            .context("Native preparation retired")?
+            .observe(event)
     }
-
-    fn preparation_mut(&mut self) -> Option<&mut Preparation> {
-        match &mut self.state {
-            State::Starting(pending, _) => Some(pending),
-            State::Active { candidate, .. } => Some(&mut candidate.as_mut()?.pending),
-            State::Detached(_) => None,
-        }
-    }
-
     pub(super) fn review_trust(&mut self, event: RuntimeEvent) -> anyhow::Result<String> {
         let pending = self
-            .preparation_mut()
+            .state
+            .preparation()
             .context("No workspace trust preparation")?;
         ensure!(
             pending.worker.binding() == event.binding
@@ -463,7 +395,8 @@ impl Bindings {
         cwd: &std::path::Path,
     ) -> anyhow::Result<super::cursor::TrustProof> {
         let pending = self
-            .preparation_mut()
+            .state
+            .preparation()
             .context("No workspace trust preparation")?;
         let activation::Plan::Cursor(plan) = &mut pending.plan else {
             anyhow::bail!("Workspace trust requires a Cursor preparation");
@@ -480,21 +413,11 @@ impl Bindings {
     }
 
     fn take_preparation(&mut self) -> Option<Preparation> {
-        match &mut self.state {
-            State::Active { candidate, .. } => candidate.take().map(|candidate| candidate.pending),
-            State::Starting(_, _) => {
-                let State::Starting(start, intent) =
-                    std::mem::replace(&mut self.state, State::Detached(Intent::Normal))
-                else {
-                    unreachable!()
-                };
-                self.state = State::Detached(intent);
-                Some(*start)
-            }
-            _ => None,
-        }
+        let current = std::mem::replace(&mut self.state, Box::new(Detached(Intent::Normal)));
+        let (next, pending) = current.take();
+        self.state = next;
+        pending
     }
-
     pub(super) async fn commit_preparation(
         &mut self,
         lease: &Conversation,
@@ -536,17 +459,13 @@ impl Bindings {
     }
 
     pub(super) fn health(&self) -> Option<e_runtime::ObservationHealth> {
-        match &self.state {
-            State::Active { reader, .. } => Some(reader.health()),
-            _ => None,
-        }
+        Some(self.state.active()?.reader.health())
     }
-
     pub(super) fn stop_unreachable(&self) -> bool {
         if !self.link_held() {
             return false;
         }
-        if let State::Active { worker, .. } = &self.state {
+        if let Some(Active { worker, .. }) = self.state.active() {
             worker.request_shutdown();
             return true;
         }
@@ -565,7 +484,7 @@ impl Bindings {
     }
 
     pub(super) fn applied(&mut self, binding: Binding) {
-        if let State::Active { worker, reader, .. } = &mut self.state {
+        if let Some(Active { worker, reader, .. }) = self.state.active_mut() {
             if worker.binding() == binding {
                 reader.applied();
             }
@@ -573,7 +492,7 @@ impl Bindings {
     }
 
     pub(super) fn pending_source_event(&mut self) -> anyhow::Result<Option<RuntimeEvent>> {
-        let State::Active { worker, reader, .. } = &mut self.state else {
+        let Some(Active { worker, reader, .. }) = self.state.active_mut() else {
             anyhow::bail!("Source native binding retired")
         };
         reader.pending_source(worker)
@@ -586,20 +505,14 @@ impl Bindings {
     ) -> anyhow::Result<()> {
         let previous = std::mem::replace(
             &mut self.state,
-            State::Active {
+            Box::new(Active {
                 reader: Box::new(observer::Reader::new(&worker)),
                 worker,
                 idle,
                 candidate: None,
-            },
+            }),
         );
-        if let State::Active {
-            mut worker,
-            candidate,
-            ..
-        } = previous
-        {
-            debug_assert!(candidate.is_none());
+        if let Some(mut worker) = previous.retire() {
             if let Err(error) = worker.shutdown().await {
                 let cleanup = cleanup_unconfirmed(&error);
                 if cleanup {
@@ -616,7 +529,7 @@ impl Bindings {
     }
 
     pub(super) async fn stop_active(&mut self) -> anyhow::Result<()> {
-        let State::Active { worker, .. } = &mut self.state else {
+        let Some(Active { worker, .. }) = self.state.active_mut() else {
             anyhow::bail!("No active worker")
         };
         let result = worker.shutdown().await;
@@ -626,9 +539,9 @@ impl Bindings {
 
     pub(super) async fn stop(&mut self) -> Result<(), RuntimeError> {
         let pending = self.cancel_preparation().await;
-        let active = if let State::Active { worker, .. } = &mut self.state {
+        let active = if let Some(Active { worker, .. }) = self.state.active_mut() {
             let result = worker.shutdown().await;
-            self.state = State::Detached(Intent::Normal);
+            self.state = Box::new(Detached(Intent::Normal));
             self.observe_cleanup(result)
         } else {
             Ok(())
@@ -637,18 +550,14 @@ impl Bindings {
     }
 
     pub(super) async fn next(&mut self, accept_source: bool) -> Event {
-        match &mut self.state {
-            State::Detached(_) => std::future::pending().await,
-            State::Starting(start, _) => tokio::select! {
-                _ = e_runtime::wait_for_deadline(start.readiness.deadline()) => Event::Deadline,
-                event = start.worker.recv() => Event::Native(event),
-            },
-            State::Active {
-                worker,
-                reader,
-                idle,
-                candidate,
-            } => tokio::select! {
+        if let Some(Active {
+            worker,
+            reader,
+            idle,
+            candidate,
+        }) = self.state.active_mut()
+        {
+            return tokio::select! {
                 event = reader.next(worker, accept_source && !self.recovery.cleanup_unconfirmed()) => event,
                 _ = idle_changed(idle) => Event::PiIdle,
                 event = async {
@@ -658,7 +567,14 @@ impl Bindings {
                         event = candidate.pending.worker.recv(), if accept_source => Event::Candidate(event),
                     }
                 } => event,
-            },
+            };
+        }
+        let Some(start) = self.state.preparation() else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = e_runtime::wait_for_deadline(start.readiness.deadline()) => Event::Deadline,
+            event = start.worker.recv() => Event::Native(event),
         }
     }
 }

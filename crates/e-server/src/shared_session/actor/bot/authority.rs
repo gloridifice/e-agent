@@ -105,7 +105,7 @@ impl Actor {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let op = self.scheduler.foreground.map_or(0, |a| a.operation.0);
+        let op = self.scheduler.foreground().map_or(0, |a| a.operation.0);
         registry.log_bot_gate(format!(
             "{timestamp} actor={} backend={} generation={} epoch={} operation={op} admitted={} reason={reason}\n",
             self.instance, self.backend.name(), self.subscriptions.generation(), self.epoch,
@@ -143,7 +143,7 @@ impl Actor {
         let local = self.subscriptions.local_frontend(client)?;
         Some(Controller {
             generation,
-            attempt: self.scheduler.foreground,
+            attempt: self.scheduler.foreground(),
             frontend: local.registration.kind,
             pid: local.pid,
             identity: local.continuity.as_ref()?.current,
@@ -221,7 +221,7 @@ impl Actor {
             && self.binding() == Some(turn.binding)
             && old
                 .attempt
-                .is_none_or(|a| self.scheduler.foreground == Some(a))
+                .is_none_or(|a| self.scheduler.foreground() == Some(a))
             && self.stop_attempt.is_none()
             && self.operations.cancellation().is_none()
             && self
@@ -230,7 +230,7 @@ impl Actor {
                 .is_some_and(|log| log.owns(Some(turn.operation)))
             && self
                 .scheduler
-                .foreground
+                .foreground()
                 .is_none_or(|a| a.operation == turn.operation && a.binding == turn.binding);
         if matches {
             let turn = self.bot.as_mut().unwrap().turn.as_mut().unwrap();
@@ -270,7 +270,7 @@ impl Actor {
                 Hold::Uncontrolled
             });
         }
-        if self.scheduler.foreground.is_some_and(|a| {
+        if self.scheduler.foreground().is_some_and(|a| {
             a.operation != turn.operation || a.binding != turn.binding || a.run.is_none()
         }) {
             return Err(Hold::Retired);
@@ -280,7 +280,7 @@ impl Actor {
         if !log.admitted() {
             return Err(Hold::Admission);
         }
-        if self.scheduler.foreground.is_none() {
+        if self.scheduler.foreground().is_none() {
             return Err(Hold::Retired);
         }
         if self.review.is_some()

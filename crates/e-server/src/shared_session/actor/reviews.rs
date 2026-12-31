@@ -192,7 +192,7 @@ impl Actor {
                 ensure!(self.matches_session(session_id), "Invalid question session");
                 if *follow_up {
                     ensure!(
-                        self.scheduler.foreground == Some(owner),
+                        self.scheduler.foreground() == Some(owner),
                         "Unowned follow-up question"
                     );
                     self.withdraw_history_review("superseded");
@@ -237,7 +237,7 @@ impl Actor {
         ensure!(
             self.review.is_none()
                 && (!background || kind == DecisionKind::BackgroundTool)
-                && (background || self.scheduler.foreground == Some(owner)),
+                && (background || self.scheduler.foreground() == Some(owner)),
             "Unowned or overlapping decision"
         );
         if self.backend == BackendId::Pi {

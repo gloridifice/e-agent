@@ -92,7 +92,10 @@ impl Actor {
             .scheduler
             .target(submission, PromptDelivery::Asap)?
             .phase;
-        let run = self.scheduler.foreground.context("Steering run retired")?;
+        let run = self
+            .scheduler
+            .foreground()
+            .context("Steering run retired")?;
         let approved = confirmation.is_some();
         let ids = confirmation
             .map(|token| self.scheduler.confirm_withdrawal(owner, submission, token))
@@ -136,7 +139,7 @@ impl Actor {
 
     pub(super) fn steer_non_recallable(&mut self, key: Attempt) -> anyhow::Result<()> {
         if self.scheduler.steer() != Some(key.operation)
-            || key.run != self.scheduler.foreground.and_then(|k| k.run)
+            || key.run != self.scheduler.foreground().and_then(|k| k.run)
         {
             return Ok(());
         }

@@ -4,14 +4,44 @@ use e_runtime::shared_session::RecoveryState;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum DshRecovery {
-    #[default]
-    Normal,
-    Held,
-    CleanupVerified,
-    ForceEnded,
+pub(super) type DshRecovery = Box<dyn DshDisposition>;
+pub(super) trait DshDisposition: Send + Sync + 'static {
+    fn automatic(&self) -> bool {
+        false
+    }
+    fn holds_cleanup(&self) -> bool {
+        false
+    }
+    fn verified(&self) -> Option<DshRecovery> {
+        None
+    }
+    fn can_retire_stopped(&self) -> bool {
+        false
+    }
 }
+pub(super) struct Normal;
+pub(super) struct Held;
+struct CleanupVerified;
+struct ForceEnded;
+impl DshDisposition for Normal {
+    fn automatic(&self) -> bool {
+        true
+    }
+}
+impl DshDisposition for Held {
+    fn holds_cleanup(&self) -> bool {
+        true
+    }
+    fn verified(&self) -> Option<DshRecovery> {
+        Some(Box::new(CleanupVerified))
+    }
+}
+impl DshDisposition for CleanupVerified {
+    fn can_retire_stopped(&self) -> bool {
+        true
+    }
+}
+impl DshDisposition for ForceEnded {}
 
 // The retired transcript can finish local writes, but is never a live operation owner.
 pub(super) struct RetiredHistory {
@@ -43,7 +73,7 @@ impl Actor {
                     .await
                     .is_ok_and(|entries| entries.is_empty())
             {
-                self.dsh_recovery = DshRecovery::Held;
+                self.dsh_recovery = Box::new(Held);
             }
             if !log.persistence_pending() {
                 lease
@@ -120,7 +150,7 @@ impl Actor {
     }
 
     pub(super) fn recovery_state(&self) -> RecoveryState {
-        let cleanup_hold = self.dsh_recovery == DshRecovery::Held
+        let cleanup_hold = self.dsh_recovery.holds_cleanup()
             || (self.bindings.awaiting_send() && self.native_children_unverified);
         let unresolved_work = self.antigravity_work_unconfirmed()
             || self.orphaned_route()
@@ -189,7 +219,7 @@ impl Actor {
             .await;
         if !self.bindings.cleanup_unconfirmed()
             && !self.native_children_unverified
-            && self.dsh_recovery == DshRecovery::CleanupVerified
+            && self.dsh_recovery.can_retire_stopped()
         {
             if let Some(binding) = force_dsh {
                 self.lease
@@ -197,7 +227,7 @@ impl Actor {
                     .context("Missing DSH conversation lease")?
                     .retire_stopped_dsh(binding)
                     .await?;
-                self.dsh_recovery = DshRecovery::ForceEnded;
+                self.dsh_recovery = Box::new(ForceEnded);
             }
         }
         ensure!(

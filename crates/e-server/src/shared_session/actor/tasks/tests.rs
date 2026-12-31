@@ -1274,7 +1274,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
             operation: op,
             run: Some(RunKey(n)),
         };
-        actor.scheduler.set_foreground(Some(owner));
+        actor.scheduler.reserve_run(owner);
         let mode = if confirmed.is_some() {
             Delivery::Steer
         } else {

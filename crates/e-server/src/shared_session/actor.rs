@@ -593,7 +593,7 @@ async fn serve(
                 if actor.task_progress(progress).await.is_err() {
                     if receiver_expired
                         && actor.assignment.is_some()
-                        && actor.scheduler.foreground.is_none()
+                        && actor.scheduler.foreground().is_none()
                     {
                         actor
                             .retire("Assignment callback receiver registration timed out")
@@ -927,11 +927,12 @@ impl Actor {
             )
         };
         let bindings = bindings::Bindings::open(lease.as_ref()).await?;
-        let dsh_recovery = if backend == BackendId::Dsh && bindings.awaiting_send() {
-            recovery::DshRecovery::Held
-        } else {
-            recovery::DshRecovery::Normal
-        };
+        let dsh_recovery: recovery::DshRecovery =
+            if backend == BackendId::Dsh && bindings.awaiting_send() {
+                Box::new(recovery::Held)
+            } else {
+                Box::new(recovery::Normal)
+            };
         if let Some(lease) = &lease {
             lease.interrupt_orphaned_btw().await?;
         }
@@ -1478,7 +1479,7 @@ impl Actor {
                             confirmation,
                         } => {
                             self.scheduler.target(submission, PromptDelivery::Asap)?;
-                            if self.scheduler.foreground.is_some()
+                            if self.scheduler.foreground().is_some()
                                 && self.scheduler.steer().is_some()
                                 && self.scheduler.head().is_some_and(|h| h.id == submission)
                             {
@@ -2188,7 +2189,7 @@ impl Actor {
             && !self.needs_refresh()
             && self
                 .scheduler
-                .foreground
+                .foreground()
                 .is_some_and(|owner| owner.run.is_some())
             && self.log.as_ref().is_some_and(LiveTranscript::can_steer)
     }
@@ -2213,7 +2214,7 @@ impl Actor {
             AgentRequest::Interrupt | AgentRequest::Steer { .. } => {
                 e_runtime::operation::Target::Run(
                     self.scheduler
-                        .foreground
+                        .foreground()
                         .and_then(|k| k.run)
                         .context("No owned native run")?,
                 )
@@ -2788,7 +2789,7 @@ impl Actor {
                         if is_pi && self.tasks.owns_delivery(operation) =>
                     {
                         self.scheduler
-                            .foreground
+                            .foreground()
                             .is_some_and(|owner| Some(owner.operation) == operation)
                     }
                     AgentEvent::Interaction(
@@ -3059,7 +3060,7 @@ impl Actor {
     }
 
     async fn retire(&mut self, error: &str) {
-        if self.scheduler.foreground.is_some()
+        if self.scheduler.foreground().is_some()
             || self.tasks.delivering()
             || self.tasks.coordinator.has_live_children()
             || self.log.as_ref().is_some_and(|log| !log.switch_ready())
@@ -3146,11 +3147,10 @@ impl Actor {
         self.live_model = None;
         self.status = AgentStatus::Idle;
         self.stop_worker().await;
-        if owned_dsh
-            && self.dsh_recovery == recovery::DshRecovery::Held
-            && !self.bindings.cleanup_unconfirmed()
-        {
-            self.dsh_recovery = recovery::DshRecovery::CleanupVerified;
+        if owned_dsh && !self.bindings.cleanup_unconfirmed() {
+            if let Some(next) = self.dsh_recovery.verified() {
+                self.dsh_recovery = next;
+            }
         }
         self.bindings.require_send();
         self.hold_returns();

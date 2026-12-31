@@ -437,7 +437,7 @@ async fn consumed_steer_write_recovers_before_later_history_and_turn_settlement(
     let (mut actor, mut peer) = queued_for(root.path(), BackendId::Codex).await?;
     let lease = actor.lease.clone().unwrap();
     let binding = actor.binding().unwrap();
-    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let prompt = actor.scheduler.foreground().unwrap().operation;
     let (out, mut updates) = mpsc::channel(32);
     actor.subscriptions.register(7, None, None, out, None);
     let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
@@ -522,7 +522,7 @@ async fn confirmed_steer_survives_parent_exit_during_history_outage() -> anyhow:
             .await?;
         let lease = actor.lease.clone().unwrap();
         let binding = actor.binding().unwrap();
-        let prompt = actor.scheduler.foreground.unwrap().operation;
+        let prompt = actor.scheduler.foreground().unwrap().operation;
         let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
         let consumed = Fact::evidence(RuntimeEventKind::SteerConsumed(user_message("next")));
         let mut facts = vec![(steer, consumed.clone())];
@@ -602,7 +602,7 @@ async fn late_unwritten_steer_write_preserves_the_original_submission_after_run_
         let root = tempfile::tempdir()?;
         let (mut actor, mut peer) = queued_for(root.path(), backend).await?;
         let binding = actor.binding().unwrap();
-        let prompt = actor.scheduler.foreground.unwrap().operation;
+        let prompt = actor.scheduler.foreground().unwrap().operation;
         let id = actor.submission_projection()[0].id;
         let (steer, delivery, db) = failing_steer_write(&mut actor, &mut peer).await?;
         let end = Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
@@ -1203,7 +1203,7 @@ async fn only_the_matching_receipt_repairs_a_missing_display_end() -> anyhow::Re
     let root = tempfile::tempdir()?;
     let (mut actor, mut received) = queued_steer(root.path()).await?;
     let binding = actor.binding().unwrap();
-    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let prompt = actor.scheduler.foreground().unwrap().operation;
     let receipt = |sequence, request_id: &str| {
         run_batch(
             binding,
@@ -1244,7 +1244,7 @@ async fn lost_observer_ack_during_link_repair_never_repeats_the_next_input() -> 
     let (mut actor, mut peer) = queued_steer(root.path()).await?;
     let binding = actor.binding().unwrap();
     let queued = actor.submission_projection()[0].id;
-    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let prompt = actor.scheduler.foreground().unwrap().operation;
     let receipt = run_batch(
         binding,
         2,
@@ -1300,7 +1300,7 @@ async fn refused_steer_closes_only_its_delivery_and_waits_for_new_readiness() ->
     let (mut actor, mut received) = queued_steer(root.path()).await?;
     let binding = actor.binding().unwrap();
     let batch = |sequence, facts| run_batch(binding, sequence, facts);
-    let prompt = actor.scheduler.foreground.unwrap().operation;
+    let prompt = actor.scheduler.foreground().unwrap().operation;
     let ready = |revision| Fact::ReadinessChanged {
         condition: Condition::Steering,
         revision,

@@ -1,3 +1,4 @@
+mod foreground;
 use super::*;
 use e_runtime::operation::{Attempt, Condition, HoldReason, Refusal};
 use e_runtime::{
@@ -60,8 +61,7 @@ pub(super) struct Scheduler {
     flight: Option<Flight>,
     echo: Option<(OperationId, u64, String)>,
     deferred: Option<u64>,
-    pub foreground: Option<Attempt>,
-    readiness: Readiness,
+    run: Box<dyn foreground::Foreground>,
     user_policy: SteeringPolicy,
     callback_policy: SteeringPolicy,
     pub callback_steer: Option<Attempt>,
@@ -606,7 +606,7 @@ impl Scheduler {
             review,
             ids,
             target: self.steer(),
-            run: self.foreground,
+            run: self.foreground(),
             expires: Instant::now() + Duration::from_secs(300),
         });
         Ok(review)
@@ -623,7 +623,7 @@ impl Scheduler {
             .take()
             .filter(|pending| {
                 pending.owner == owner
-                    && pending.run == self.foreground
+                    && pending.run == self.foreground()
                     && pending.target == self.steer()
                     && Instant::now() < pending.expires
                     && pending.review.token == token
@@ -798,7 +798,7 @@ impl Scheduler {
         Attempt {
             operation,
             ..self
-                .foreground
+                .foreground()
                 .expect("Steering requires a live target run")
         }
     }
@@ -810,44 +810,25 @@ impl Scheduler {
         self.expect_admission();
     }
 
-    pub fn set_foreground(&mut self, owner: Option<Attempt>) {
-        self.invalidate_review();
-        self.foreground = owner;
-        self.readiness.clear();
-        self.deferred = None;
-        self.user_policy = Default::default();
-        self.callback_policy = Default::default();
-    }
-
     pub fn can_steer_callback(&self) -> bool {
-        self.readiness
+        self.run
+            .revisions()
             .get(&Condition::Steering)
             .is_some_and(|(_, ready)| *ready)
             && self.flight.is_none()
             && self.interrupt.is_none()
             && self.callback_steer.is_none()
-            && self.callback_policy.allows(&self.readiness)
+            && self.callback_policy.allows(self.run.revisions())
     }
 
     pub fn steering_callback(&mut self, operation: OperationId) {
-        self.callback_policy.start(&self.readiness);
+        self.callback_policy.start(self.run.revisions());
         self.callback_steer = Some(self.steering_key(operation));
     }
 
     pub fn defer_callback(&mut self, reason: Option<&Refusal>) {
         self.callback_steer = None;
         self.callback_policy.defer(reason);
-    }
-
-    pub fn readiness(&mut self, key: Attempt, condition: Condition, revision: u64, ready: bool) {
-        if self.foreground == Some(key)
-            && self
-                .readiness
-                .get(&condition)
-                .is_none_or(|(old, _)| *old < revision)
-        {
-            self.readiness.insert(condition, (revision, ready));
-        }
     }
 
     pub fn refused(&mut self, reason: &Refusal) -> anyhow::Result<()> {
@@ -857,7 +838,7 @@ impl Scheduler {
     }
 
     pub fn steering(&mut self, operation: OperationId) {
-        self.user_policy.start(&self.readiness);
+        self.user_policy.start(self.run.revisions());
         self.flight = Some(Flight::Steer(self.steering_key(operation)));
         self.expect_admission();
     }
@@ -1020,7 +1001,7 @@ impl Scheduler {
                 return Ok(Interrupt);
             }
             if head.display.is_none()
-                && (self.deferred != Some(head.id) || self.user_policy.allows(&self.readiness))
+                && (self.deferred != Some(head.id) || self.user_policy.allows(self.run.revisions()))
                 && conditions.can_steer
                 && conditions.route_matches
             {

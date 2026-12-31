@@ -106,7 +106,7 @@ impl Actor {
                                 && self.subscriptions.generation() == 1
                                 && self.local_controller()))
                         && self.owns_memory_origin(run.origin)
-                        && self.scheduler.foreground.is_some_and(|owner| {
+                        && self.scheduler.foreground().is_some_and(|owner| {
                             owner.operation == run.operation && owner.run.is_some()
                         })
                         && self

@@ -20,13 +20,13 @@ impl Actor {
         self.batch_sequence = 0;
         self.reset_observation(None);
         self.scheduler.callback_steer = None;
-        self.scheduler.set_foreground(None);
+        self.scheduler.reset_binding();
     }
 
     // Validate before even preparing tool artifacts. Recheck after asynchronous publication.
     pub(super) fn scope_batch(&self, binding: Binding, batch: &mut Batch) -> anyhow::Result<()> {
         batch.validate(binding, self.batch_sequence)?;
-        let mut foreground = self.scheduler.foreground;
+        let mut foreground = self.scheduler.foreground();
         let mut keep = 0;
         for i in 0..batch.facts.len() {
             let Projection { key, fact } = &batch.facts[i];
@@ -88,11 +88,7 @@ impl Actor {
             }
         }
         self.batch_sequence = batch.sequence;
-        if let Some(owner) = end
-            .owner
-            .filter(|key| Some(*key) == self.scheduler.foreground)
-        {
-            self.scheduler.set_foreground(None);
+        if let Some(owner) = end.owner.filter(|key| self.scheduler.release_run(*key)) {
             if end.confirmed
                 && self
                     .log
@@ -124,7 +120,9 @@ impl Actor {
         end: &mut BatchEnd,
     ) -> anyhow::Result<()> {
         match fact {
-            Fact::Reserved | Fact::NativeRun => self.scheduler.set_foreground(key),
+            Fact::Reserved | Fact::NativeRun => self
+                .scheduler
+                .reserve_run(key.context("Missing run identity")?),
             Fact::ReadinessChanged {
                 condition,
                 revision,
@@ -159,7 +157,7 @@ impl Actor {
                     return Err(error.into());
                 } else {
                     self.refused(key, reason).await?;
-                    if Some(key) == self.scheduler.foreground {
+                    if Some(key) == self.scheduler.foreground() {
                         end.owner = Some(key);
                     }
                 }
@@ -226,7 +224,7 @@ impl Actor {
                     ensure!(self.backend == BackendId::Pi, "Unexpected steering timeout");
                 }
                 if key.is_some() && key == self.scheduler.callback_steer {
-                    if key.and_then(|k| k.run) != self.scheduler.foreground.and_then(|k| k.run) {
+                    if key.and_then(|k| k.run) != self.scheduler.foreground().and_then(|k| k.run) {
                         return Ok(());
                     }
                     match *kind {
@@ -292,7 +290,7 @@ impl Actor {
                     return Ok(());
                 }
                 let mut receipt = false;
-                if key.is_some() && key == self.scheduler.foreground {
+                if key.is_some() && key == self.scheduler.foreground() {
                     match kind.as_ref() {
                         RuntimeEventKind::Agent(AgentEvent::Interaction(
                             InteractionEvent::PromptSettlement {
@@ -326,7 +324,7 @@ impl Actor {
                     end.confirmed = true;
                 }
             }
-            Fact::Detached if key == self.scheduler.foreground => end.owner = key,
+            Fact::Detached if key == self.scheduler.foreground() => end.owner = key,
             Fact::Detached => (),
             Fact::BranchOffered(_) => self.omission(Omission::Display),
         }

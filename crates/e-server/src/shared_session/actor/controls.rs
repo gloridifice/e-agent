@@ -241,7 +241,7 @@ impl Actor {
     }
     pub(super) async fn reconcile_control(&mut self) -> anyhow::Result<()> {
         ensure!(
-            self.scheduler.foreground.is_some(),
+            self.scheduler.foreground().is_some(),
             "Wait for native control settlement"
         );
         self.dispatch(AgentRequest::Interrupt).await?;

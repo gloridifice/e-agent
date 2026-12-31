@@ -492,10 +492,12 @@ impl Actor {
                 .finish_record(operation, owner.error.is_none())
                 .await?;
             // A local Pi command completes at Record readback, without a model run admission.
-            if self.scheduler.foreground.is_some_and(|key| {
-                key.operation == operation && Some(key.binding) == self.binding()
-            }) {
-                self.scheduler.set_foreground(None);
+            if let Some(key) = self
+                .scheduler
+                .foreground()
+                .filter(|key| key.operation == operation && Some(key.binding) == self.binding())
+            {
+                self.scheduler.release_run(key);
             }
         }
         let owner = self.operations.take_record().expect("owned Record");
@@ -575,7 +577,7 @@ impl Actor {
     }
 
     pub(super) async fn cancel_record(&mut self) -> anyhow::Result<()> {
-        let running = self.scheduler.foreground.is_some();
+        let running = self.scheduler.foreground().is_some();
         if running {
             self.dispatch(AgentRequest::Interrupt).await?;
         }

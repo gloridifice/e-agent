@@ -23,7 +23,7 @@ impl Actor {
             "awaiting_approval": self.approval.is_some() || self.history_access.reviewing(),
             "awaiting_input": self.question.is_some() || self.follow_up_question.is_some(),
             "awaiting_child_decision": !self.tasks.decisions.is_empty(),
-            "main_run": self.scheduler.foreground.is_some(),
+            "main_run": self.scheduler.foreground().is_some(),
             "background_work": self.tasks.real_work(),
             "recovery": recovery,
             "compacting": self.live.compacting(),

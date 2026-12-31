@@ -901,7 +901,7 @@ impl Actor {
             return;
         }
         let owner = wait.owner;
-        if self.scheduler.foreground == Some(owner)
+        if self.scheduler.foreground() == Some(owner)
             && self.operations.cancellation().is_none()
             && self.binding() == Some(owner.binding)
             && tokio::time::Instant::now() < wait.deadline
@@ -1106,7 +1106,7 @@ impl Actor {
             }
             // The first MCP call can beat the same prompt's admission on stdout.
             // Wait for that exact run, never treating the call itself as proof.
-            if let Some(owner) = self.scheduler.foreground.filter(|owner| {
+            if let Some(owner) = self.scheduler.foreground().filter(|owner| {
                 matches!(caller, Caller::Mcp)
                     && self.tasks.awaiting_run.is_none()
                     && owner.binding == binding
@@ -2012,7 +2012,10 @@ impl Actor {
     }
 
     pub(super) async fn enter_steered_callback(&mut self) -> anyhow::Result<()> {
-        let parent = self.scheduler.foreground.context("Missing callback run")?;
+        let parent = self
+            .scheduler
+            .foreground()
+            .context("Missing callback run")?;
         let pending = self
             .tasks
             .pending_steer
@@ -2046,7 +2049,7 @@ impl Actor {
     }
 
     pub(super) async fn offer_task_result(&mut self) -> anyhow::Result<()> {
-        if self.scheduler.foreground.is_none() || self.tasks.repairing_returns() {
+        if self.scheduler.foreground().is_none() || self.tasks.repairing_returns() {
             self.reconcile_callback_writes().await;
         }
         let watches = self.local_controller();

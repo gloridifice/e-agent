@@ -28,7 +28,7 @@ impl Actor {
             );
             if self.bindings.awaiting_send() {
                 ensure!(
-                    self.dsh_recovery == recovery::DshRecovery::Normal
+                    self.dsh_recovery.automatic()
                         && !self.scheduler.has_unsent_record()
                         && !self
                             .scheduler
@@ -96,7 +96,7 @@ impl Actor {
             _ => {}
         }
         ensure!(
-            self.scheduler.foreground.is_none()
+            self.scheduler.foreground().is_none()
                 && self.stop_attempt.is_none()
                 && (!self.operations.busy() || self.orphaned_route())
                 && !self.bindings.starting()
@@ -142,7 +142,7 @@ impl Actor {
         if self.bindings.awaiting_send() {
             self.bindings.fresh_after_retirement();
             self.native_children_unverified = false;
-            self.dsh_recovery = recovery::DshRecovery::Normal;
+            self.dsh_recovery = Box::new(recovery::Normal);
         }
     }
 
@@ -165,7 +165,7 @@ impl Actor {
         );
         if let Some(binding) = binding {
             let lease = self.lease.as_ref().context("Missing recovery lease")?;
-            if self.dsh_recovery == recovery::DshRecovery::CleanupVerified {
+            if self.dsh_recovery.can_retire_stopped() {
                 lease.retire_stopped_dsh(binding).await?;
             } else {
                 lease.retire_failed_binding(binding, true).await?;
@@ -641,7 +641,7 @@ impl Actor {
                     | SubmissionPhase::CancellingSteer
             )
             && (self.memory.applied != self.wants_memory()
-                || (self.scheduler.foreground.is_some()
+                || (self.scheduler.foreground().is_some()
                     && self
                         .memory
                         .run

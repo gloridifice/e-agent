@@ -290,14 +290,14 @@ impl Actor {
                     .is_none_or(|t| t.state != TaskState::Running)
                     && self.shutdown_idle()
                     && self.status == AgentStatus::Idle
-                    && self.scheduler.foreground.is_none()
+                    && self.scheduler.foreground().is_none()
                     && !lease.has_unsettled_tasks().await?,
                 "Wait for safe idle and settled tasks"
             );
             let unsettled = lease.unsettled(None).await?;
             if state == RecoveryState::FreshSend {
                 ensure!(
-                    self.dsh_recovery != recovery::DshRecovery::CleanupVerified,
+                    !self.dsh_recovery.can_retire_stopped(),
                     "DSH recovery requires direct controller review"
                 );
                 ensure!(
@@ -307,7 +307,7 @@ impl Actor {
                 self.retire_recovery_binding(unsettled.first().map(|d| d.binding.clone()))
                     .await?;
                 self.bindings.confirm_send();
-                self.dsh_recovery = recovery::DshRecovery::Normal;
+                self.dsh_recovery = Box::new(recovery::Normal);
             } else {
                 ensure!(
                     unsettled.is_empty(),

@@ -454,7 +454,7 @@ impl Actor {
             .is_some_and(|job| job.has_children() && job.settled.is_some())
             && self.tasks.has_owned_jobs()
             && !self.tasks.delivering()
-            && self.scheduler.foreground.is_none()
+            && self.scheduler.foreground().is_none()
             && self.status == AgentStatus::Idle
     }
 
@@ -484,7 +484,7 @@ impl Actor {
         }
         if !self
             .scheduler
-            .foreground
+            .foreground()
             .is_some_and(|a| log.owns(Some(a.operation)))
         {
             return Err("Assignment foreground changed");
@@ -590,7 +590,7 @@ impl Actor {
                     && self.assignment.is_none()
                     && self.bindings.awaiting_send()
                     && self.log.is_none()
-                    && self.dsh_recovery == recovery::DshRecovery::Normal
+                    && self.dsh_recovery.automatic()
             }
             RecoveryState::NeedsEnd | RecoveryState::CleanupUnconfirmed => false,
         };
@@ -672,7 +672,7 @@ impl Actor {
                     && control.dispatch.is_none()
                     && self.shutdown_idle()
                     && self.status == AgentStatus::Idle
-                    && self.scheduler.foreground.is_none()
+                    && self.scheduler.foreground().is_none()
                     && self.private.is_none()
                     && self.workspace_trust.is_none(),
                 "Wait for safe idle; inspect the latest assignment before continuing"
@@ -890,7 +890,7 @@ impl Actor {
             self.complete_assignment(outcome, &detail).await;
             return;
         };
-        if self.scheduler.foreground.is_some()
+        if self.scheduler.foreground().is_some()
             || !self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
         {
             return;

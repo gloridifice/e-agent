@@ -117,7 +117,7 @@ impl Actor {
             Activity::Failed
         } else if self.status == AgentStatus::Waiting {
             Activity::Blocked
-        } else if self.scheduler.foreground.is_some()
+        } else if self.scheduler.foreground().is_some()
             || facts.starting
             || facts.routing
             || facts.compacting
@@ -180,7 +180,7 @@ impl Actor {
                 || self.follow_up_question.is_some()
                 || self.history_access.reviewing(),
             idle: self.status == AgentStatus::Idle,
-            confirmed: self.scheduler.foreground.is_none()
+            confirmed: self.scheduler.foreground().is_none()
                 && self.stop_attempt.is_none()
                 && self.operations.cancellation().is_none()
                 && !self.antigravity_work_unconfirmed()
