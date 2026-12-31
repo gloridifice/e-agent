@@ -14,8 +14,8 @@
       {"ChildResult": {"batch": "single", "label": "Last", "succeeded": true, "summary": "Finished separately"}}
     ],
     "children": [
-      {"task": "a", "group": "checks", "label": "Build", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false, "finished_unix_ms": 3000},
-      {"task": "b", "group": "checks", "label": "Test", "backend": "codex", "model": null, "started_unix_ms": 0, "retrying": false},
+      {"task": "a", "label": "Build", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false, "finished_unix_ms": 3000},
+      {"task": "b", "label": "Test", "backend": "codex", "model": null, "started_unix_ms": 0, "retrying": false},
       {"task": "c", "label": "Independent", "backend": "pi", "model": null, "started_unix_ms": 0, "retrying": false}
     ]
   }

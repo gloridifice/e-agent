@@ -278,7 +278,6 @@ fn queue(entries: &[Submission], receipts: Receipts<'_>) -> Vec<Submission> {
 
 fn child(task: &ChildTaskStatus) -> ChildTaskStatus {
     ChildTaskStatus {
-        group: task.group.clone(),
         watch_target: None,
         task: task.task.clone(),
         label: "Task".into(),
@@ -352,7 +351,6 @@ fn callback_rows(results: &[TaskReturn]) -> Vec<TaskReturn> {
     results
         .iter()
         .map(|result| TaskReturn {
-            redacted_command: result.command_log.is_some(),
             task: result.task.clone(),
             batch: result.batch.clone(),
             label: "Task".into(),

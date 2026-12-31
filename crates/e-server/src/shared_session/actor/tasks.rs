@@ -114,7 +114,6 @@ impl TaskDisplays {
             .filter_map(|preview| {
                 let row = self.remove_callback(&preview.id)?;
                 Some(TaskReturn {
-                    redacted_command: false,
                     task: row.task,
                     batch: Some(lead.id.as_str().into()),
                     label: row.label,
@@ -624,7 +623,6 @@ impl Actor {
         let callback =
             self.callback_policy(&label, backend, model.clone(), worktree_branch.clone());
         let status = ChildTaskStatus {
-            group: None,
             watch_target: None,
             worktree_branch,
             command_log: None,
@@ -748,14 +746,13 @@ impl Actor {
             let mut children = Vec::with_capacity(tasks.len());
             let mut displays = Vec::with_capacity(tasks.len());
             for (index, (args, id)) in tasks.into_iter().zip(ids.iter().cloned()).enumerate() {
-                let (child, mut display) = async {
+                let (child, display) = async {
                     let (launch, branch) = self.resolve_child_launch(targets, &args).await?;
                     let task = ChildTask::new(id, args.label, args.prompt)?;
                     self.prepare_child(launch, task, branch)
                 }
                 .await
                 .map_err(|error| anyhow::anyhow!("Delegation task {}: {error}", index + 1))?;
-                display.status.group = Some(batch.as_str().into());
                 children.push(child);
                 displays.push(display);
             }
@@ -1406,7 +1403,6 @@ impl Actor {
                     .await?;
                 if started {
                     let status = ChildTaskStatus {
-                        group: None,
                         watch_target: None,
                         task: id.as_str().into(),
                         label,

@@ -151,7 +151,6 @@ impl Actor {
             })
             .await?;
         let row = ChildTaskStatus {
-            group: None,
             task: id.as_str().into(),
             label: title,
             watch_target: Some(target.as_str().into()),

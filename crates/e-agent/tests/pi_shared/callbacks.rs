@@ -383,10 +383,9 @@ async fn grouped() {
             Update::SubmissionEcho { .. } => {
                 fs::write(root.path().join("workspace/admitted"), []).unwrap()
             }
-            Update::ChildTask(row) if !members.iter().any(|(id, _)| *id == row.task) => {
-                members.push((row.task, row.group.expect("explicit group identity")));
+            Update::ChildTask(row) if !members.contains(&row.task) => {
+                members.push(row.task);
                 if members.len() == 2 {
-                    assert_eq!(members[0].1, members[1].1);
                     let (_, snapshot) = e_runtime::session_client::attach(
                         endpoint.connect().await.unwrap(),
                         AttachTarget::Existing {
@@ -401,7 +400,7 @@ async fn grouped() {
                         snapshot
                             .child_tasks
                             .into_iter()
-                            .map(|row| (row.task, row.group.unwrap()))
+                            .map(|row| row.task)
                             .collect::<Vec<_>>(),
                         members
                     );
@@ -415,7 +414,10 @@ async fn grouped() {
                         .collect::<Vec<_>>(),
                     ["First", "Second"]
                 );
-                assert!(rows.iter().all(|row| row.succeeded));
+                assert!(rows.iter().map(|row| &row.task).eq(&members));
+                assert!(rows
+                    .iter()
+                    .all(|row| row.succeeded && row.batch.as_ref() == Some(&members[0])));
                 break;
             }
             Update::Failure(error) => panic!("{error}"),

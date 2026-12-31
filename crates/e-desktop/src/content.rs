@@ -172,7 +172,7 @@ fn marker_rule(rem: Pixels, cx: &App) -> Div {
         .bg(rgb(crate::theme::colors(cx).border))
 }
 
-pub(crate) fn connect_markers(line: Div, previous: bool, next: bool, cx: &App) -> Div {
+fn connect_markers(line: Div, previous: bool, next: bool, cx: &App) -> Div {
     let ty = crate::typography::current(cx);
     let segment = || marker_rule(ty.rem(ty.conversation), cx).h(relative(0.2));
     line.relative()
@@ -732,7 +732,8 @@ pub fn transcript(
                         .text_size(mono(cx, 13.))
                         .when(row.grouped_callback(rows.get(index + 1)), |line| {
                             let line = line.line_height(mono(cx, ACTIVITY_HEIGHT));
-                            if *command || *watch {
+                            // Redacted visitor history cannot distinguish commands from children.
+                            if *command || *watch || chat.remote.is_some() {
                                 return line;
                             }
                             connect_markers(

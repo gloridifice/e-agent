@@ -19,11 +19,13 @@ Verify that three results queued across turns enter as one callback while a four
 
 ## Development verification
 
-The implementation builds on the merged lifecycle and observer changes at `f1d65be4`. It uses the existing delivery claim rather than persisting a second kind of delegation group. Explicit membership travels with task updates and snapshots; transcript rows use the batch that actually entered. The new metadata requires [local IPC 73 and LAN protocol 15](../../../specs/runtime-and-adapters.md#shared-session-ipc), so upgrade the service, clients and LAN peers together. No ledger migration is required.
+The implementation builds on `f1d65be4`. It uses the existing delivery claim and `TaskReturn.batch` at entry and on replay. The [IPC 72 and LAN e-remote/14 contracts](../../../specs/runtime-and-adapters.md#shared-session-ipc) and storage format are unchanged.
 
-The actor and projection checks covered 3+1, a 2+1 context split, multi-page selection, both Pi size limits, watch and command boundaries, reversed explicit-group settlement, non-write repair and uncertain receipts. The isolated Pi `callback-batches` fixture exercised two parent turns, a fourth child blocked until callback entry, snapshot replacement and paged history. Codex `grouped-delegation` exercised the explicit path. In the [hidden Desktop fixture](../../../../crates/e-desktop/fixtures/child-callbacks.json), only Build and Test shared a task-strip line. The three-result and two-result deliveries had separate connectors and Last had none. Typing with background work still offered Send.
+The actor and projection checks covered 3+1, a 2+1 context split, multi-page selection, both Pi size limits, watch and command boundaries, reversed explicit-group settlement, non-write repair and uncertain receipts. The isolated Pi `callback-batches` fixture exercised two parent turns, a fourth child blocked until callback entry, snapshot replacement and paged history. Codex `grouped-delegation` exercised the explicit path. The [Desktop fixture](../../../../crates/e-desktop/fixtures/child-callbacks.json) represents two local transcript deliveries and a singleton. Earlier task-strip screenshots used withdrawn metadata and are not acceptance evidence.
 
-Independent acceptance is pending. Check live entry, reattachment and history reopening in both activity display modes. Fixture evidence does not establish live provider or physical-device behavior.
+**Pending — blocked by the unchanged transport contract:** explicit group connectors in the task strip and visitor connectors where redaction hides the result kind. Task updates do not identify closed groups. Visitor history retains batch boundaries but cannot distinguish command batches from child batches. Do not infer membership or kind from adjacency, labels or timing. These acceptance items remain open pending an approved source of evidence.
+
+Independent acceptance is pending. Check local live entry, reattachment and history reopening in both activity display modes. Fixture evidence does not establish live provider or physical-device behavior.
 
 ## Result
 Pending — not completed.

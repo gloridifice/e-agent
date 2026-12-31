@@ -1511,7 +1511,6 @@ mod tests {
         append_activity_run(&mut state, 0, 1);
         let rows = (0..20)
             .map(|i| e_runtime::shared_session::TaskReturn {
-                redacted_command: false,
                 task: i.to_string(),
                 batch: Some(if i < 16 { "0" } else { "16" }.into()),
                 label: if i == 0 {

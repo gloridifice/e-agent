@@ -146,7 +146,6 @@ async fn expect_send(peer: &mut Connection, expected: &str) -> anyhow::Result<u6
 
 pub fn task(id: &str, label: &str, finished_unix_ms: Option<u64>) -> ChildTaskStatus {
     ChildTaskStatus {
-        group: None,
         watch_target: None,
         task: id.into(),
         label: label.into(),

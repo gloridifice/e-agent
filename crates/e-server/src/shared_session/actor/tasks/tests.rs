@@ -121,7 +121,6 @@ async fn child(
     }
     actor.tasks.started = true;
     actor.tasks.displays.rows.push(ChildTaskStatus {
-        group: None,
         task: task.as_str().into(),
         label: "worker".into(),
         backend,
