@@ -26,7 +26,7 @@ async fn capture(
         source_sequences: vec![],
         fact,
     };
-    let mut event = RuntimeEvent {
+    let event = RuntimeEvent {
         binding: actor.binding().unwrap(),
         operation: None,
         kind: match payload {
@@ -34,12 +34,11 @@ async fn capture(
             None => RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))),
         },
     };
-    if tool_preview::needs_write(&event.kind) {
-        event = tool_preview::start(actor, event)
-            .await
-            .context("publication failed")?;
+    actor.native(event).await?;
+    if let Some(writer) = actor.previews.take() {
+        writer.finish().await;
     }
-    actor.native(event).await
+    Ok(())
 }
 
 #[tokio::test]

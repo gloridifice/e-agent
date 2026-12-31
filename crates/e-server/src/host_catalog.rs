@@ -26,6 +26,8 @@ pub struct HostCatalog {
     inspection: Inspection,
     workers: Arc<Semaphore>,
     hidden: Arc<RwLock<HashSet<ConversationId>>>,
+    #[cfg(feature = "lan")]
+    sharing: tokio::sync::watch::Sender<()>,
 }
 
 const DENIED: &str = "workspace or conversation unavailable";
@@ -153,6 +155,8 @@ impl HostCatalog {
             config_file,
             workers: Arc::new(Semaphore::new(4)),
             hidden: Default::default(),
+            #[cfg(feature = "lan")]
+            sharing: tokio::sync::watch::channel(()).0,
         };
         catalog.refresh().await?;
         Ok(catalog)
@@ -195,8 +199,15 @@ impl HostCatalog {
         .await
     }
 
+    #[cfg(feature = "lan")]
+    pub(crate) fn sharing_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.sharing.subscribe()
+    }
+
     pub async fn set_shared(&self, id: &WorkspaceId, shared: bool) -> Result<()> {
         let id = id.clone();
+        #[cfg(feature = "lan")]
+        let sharing = self.sharing.clone();
         self.registry(move |registry| {
             ensure!(
                 registry.db.execute(
@@ -205,6 +216,8 @@ impl HostCatalog {
                 )? == 1,
                 DENIED
             );
+            #[cfg(feature = "lan")]
+            sharing.send_replace(());
             Ok(())
         })
         .await

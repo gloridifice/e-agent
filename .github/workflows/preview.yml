@@ -41,6 +41,7 @@ jobs:
     if: needs.plan.outputs.tag != ''
     permissions:
       contents: write
+      actions: write
     uses: ./.github/workflows/release.yml
     with:
       preview_tag: ${{ needs.plan.outputs.tag }}

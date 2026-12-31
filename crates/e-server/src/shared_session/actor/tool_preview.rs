@@ -1,125 +1,175 @@
-use std::{path::PathBuf, time::Duration};
-use tokio::time::{timeout_at, Instant};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
+    task::JoinHandle,
+};
 
 use e_runtime::{
     agent::{AgentEvent, TimelineEvent, TimelineFact, ToolActivity, ToolReference},
     tool_data::{literal_tool_path, literal_tool_text, ToolPreviewPrimary},
     tool_snapshot::{self, ToolSnapshot},
-    RuntimeEvent, RuntimeEventKind,
+    Binding, RuntimeEvent, RuntimeEventKind,
 };
 
-use crate::storage::RecordId;
+use crate::storage::{Conversation, RecordId};
 
 use crate::tool_privacy as privacy;
 
-const CAPTURE_BUDGET: Duration = Duration::from_secs(1);
+// One writer per conversation. Only optional bodies queue here, never native evidence.
+const QUEUED_CAPTURES: usize = 8;
+const CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 
-pub(super) type Pending = futures_util::future::BoxFuture<'static, (RuntimeEvent, bool)>;
-
-pub(super) fn prepare(
-    actor: &mut super::Actor,
-    mut event: RuntimeEvent,
-    observed: &mut crate::storage::tracking::Commands,
-) -> anyhow::Result<Result<RuntimeEvent, Pending>> {
-    use e_runtime::operation::{Fact, Projection};
-    let RuntimeEventKind::Operations(batch) = &mut event.kind else {
-        return Ok(Ok(event));
-    };
-    let binding = event.binding;
-    if batch.sequence <= actor.batch_sequence {
-        return Ok(Ok(event));
-    }
-    anyhow::ensure!(
-        event.operation.is_none() && !actor.bindings.starting(),
-        "Unexpected operation batch before readiness"
-    );
-    actor.scope_batch(binding, batch)?;
-    let mut writes = Vec::new();
-    batch.facts.retain(|p| {
-        !p.fact.as_evidence().is_some_and(|kind| {
-            actor
-                .log
-                .as_mut()
-                .is_some_and(|l| l.is_history_tool_event(kind))
-        })
-    });
-    for (i, Projection { key, fact }) in batch.facts.iter_mut().enumerate() {
-        if !fact.as_evidence().is_some_and(needs_write) {
-            continue;
-        }
-        let Fact::Evidence(kind) = std::mem::replace(fact, Fact::Reserved) else {
-            unreachable!()
-        };
-        if let RuntimeEventKind::CapturedTool { record, .. }
-        | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
-            kind.as_ref()
-        {
-            observed.observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
-        }
-        writes.push((
-            i,
-            start(
-                actor,
-                RuntimeEvent {
-                    binding,
-                    operation: key.map(|k| k.operation),
-                    kind: *kind,
-                },
-            ),
-        ));
-    }
-    if writes.is_empty() {
-        return Ok(Ok(event));
-    }
-    Ok(Err(Box::pin(async move {
-        let RuntimeEventKind::Operations(batch) = &mut event.kind else {
-            unreachable!()
-        };
-        let mut missing = false;
-        let mut dropped = Vec::new();
-        let deadline = Instant::now() + CAPTURE_BUDGET;
-        for (i, job) in writes {
-            if let Some(update) = timeout_at(deadline, job).await.ok().flatten() {
-                missing |= needs_write(&update.kind);
-                batch.facts[i].fact = Fact::evidence(update.kind);
-            } else {
-                missing = true;
-                dropped.push(i);
-            }
-        }
-        // A failed Preview job cannot swallow the other facts in this transition.
-        for i in dropped.into_iter().rev() {
-            batch.facts.remove(i);
-        }
-        (event, missing)
-    })))
+struct Capture {
+    binding: Binding,
+    charge: Arc<OwnedSemaphorePermit>,
+    lease: Conversation,
+    blobs: Vec<(RecordId, TimelineFact, Option<serde_json::Value>)>,
+    #[cfg(feature = "lan")]
+    image: Option<super::remote::ImageCapture>,
 }
 
-fn start(
-    actor: &super::Actor,
-    event: RuntimeEvent,
-) -> futures_util::future::BoxFuture<'static, Option<RuntimeEvent>> {
-    let capture = actor.preview_slot.clone();
-    let root = actor.store.root.clone();
-    let conversation = actor.id.as_str().to_owned();
-    #[cfg(feature = "lan")]
-    let image = actor.image_capture(&event);
-    Box::pin(async move {
-        // A timed-out blocking write still owns its permit until the filesystem returns.
-        let permit = capture.try_acquire_owned().ok()?;
-        let event = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            publish(root, conversation, event)
+impl Capture {
+    async fn write(self) -> bool {
+        let Self {
+            lease,
+            blobs,
+            charge,
+            #[cfg(feature = "lan")]
+            image,
+            ..
+        } = self;
+        let saved = tokio::task::spawn_blocking(move || {
+            let _charge = charge;
+            let mut saved = true;
+            for (id, fact, payload) in blobs {
+                saved &= tool_snapshot::write_capture(
+                    &lease.store().root,
+                    lease.id().as_str(),
+                    id.as_str(),
+                    &fact,
+                    payload,
+                )
+                .is_ok();
+            }
+            saved
         })
         .await
-        .ok()?;
+        .unwrap_or(false);
         #[cfg(feature = "lan")]
-        if let Some(image) = image {
-            // Keep native events ordered without holding up the actor's command queue.
-            let _ = image.publish(&event).await;
+        if let Some(image) = image.filter(|_| saved) {
+            let _ = image.publish().await;
         }
-        Some(event)
-    })
+        saved
+    }
+}
+
+pub(super) struct Writer {
+    queue: mpsc::Sender<Capture>,
+    budget: Arc<Semaphore>,
+    transition: Option<Arc<OwnedSemaphorePermit>>,
+    failures: watch::Receiver<Option<Binding>>,
+    worker: JoinHandle<()>,
+}
+
+impl Writer {
+    fn new() -> Self {
+        let (queue, mut jobs) = mpsc::channel::<Capture>(QUEUED_CAPTURES);
+        let (notify, failures) = watch::channel(None);
+        let worker = tokio::spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                let binding = job.binding;
+                if !job.write().await {
+                    notify.send_replace(Some(binding));
+                }
+            }
+        });
+        Self {
+            queue,
+            budget: Arc::new(Semaphore::new(CAPTURE_BYTES)),
+            transition: None,
+            failures,
+            worker,
+        }
+    }
+
+    // Reuse the dispatcher's charge once across all tools in this transition.
+    // Never serialize a second copy on the actor just to measure it.
+    fn reserve(
+        &mut self,
+        bytes: usize,
+    ) -> Option<(mpsc::OwnedPermit<Capture>, Arc<OwnedSemaphorePermit>)> {
+        let slot = self.queue.clone().try_reserve_owned().ok()?;
+        if self.transition.is_none() {
+            let charge = self
+                .budget
+                .clone()
+                .try_acquire_many_owned(bytes.try_into().ok()?)
+                .ok()?;
+            self.transition = Some(Arc::new(charge));
+        }
+        Some((slot, self.transition.clone()?))
+    }
+
+    pub(super) fn end_transition(&mut self) {
+        self.transition = None;
+    }
+
+    pub(super) async fn finish(self) {
+        drop(self.queue);
+        let mut worker = self.worker;
+        if tokio::time::timeout(Duration::from_secs(1), &mut worker)
+            .await
+            .is_err()
+        {
+            worker.abort();
+        }
+    }
+}
+
+pub(super) async fn failure(writer: &mut Option<Writer>) -> Option<Binding> {
+    let failures = &mut writer.as_mut()?.failures;
+    failures.changed().await.ok()?;
+    *failures.borrow_and_update()
+}
+
+pub(super) fn prepare(actor: &mut super::Actor, event: RuntimeEvent) -> RuntimeEvent {
+    if !needs_write(&event.kind) || actor.bindings.starting() {
+        return event;
+    }
+    if let RuntimeEventKind::CapturedTool { record, .. }
+    | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = &event.kind
+    {
+        actor
+            .observer
+            .commands
+            .observe(&record.fact, &actor.cwd, &actor.store, &actor.id, None);
+    }
+    let permit = actor.lease.clone().and_then(|lease| {
+        let writer = actor.previews.get_or_insert_with(Writer::new);
+        let (slot, charge) = writer.reserve(actor.bindings.pending_bytes())?;
+        Some((slot, charge, lease))
+    });
+    let mut blobs = Vec::new();
+    let event = project(actor.id.as_str(), event, |fact, payload| {
+        permit.as_ref()?;
+        let id = RecordId::random().ok()?;
+        let key = id.as_str().to_owned();
+        blobs.push((id, fact.clone(), payload));
+        Some(key)
+    });
+    if needs_write(&event.kind) {
+        actor.preview_omission();
+    } else if let Some((slot, charge, lease)) = permit {
+        slot.send(Capture {
+            binding: event.binding,
+            charge,
+            lease,
+            blobs,
+            #[cfg(feature = "lan")]
+            image: actor.image_capture(&event),
+        });
+    }
+    event
 }
 
 fn needs_write(kind: &RuntimeEventKind) -> bool {
@@ -128,10 +178,10 @@ fn needs_write(kind: &RuntimeEventKind) -> bool {
             if matches!(record.fact, TimelineFact::ToolCall(_) | TimelineFact::ToolResult { .. } | TimelineFact::SubagentStarted{..} | TimelineFact::SubagentFinished{..}))
 }
 
-pub(super) fn publish(
-    root: PathBuf,
-    conversation: String,
+fn project(
+    conversation: &str,
     mut event: RuntimeEvent,
+    mut save: impl FnMut(&TimelineFact, Option<serde_json::Value>) -> Option<String>,
 ) -> RuntimeEvent {
     let mut payload = None;
     event.kind = match event.kind {
@@ -147,11 +197,6 @@ pub(super) fn publish(
     if let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
         &mut event.kind
     {
-        let save = |fact: &TimelineFact, payload| {
-            let id = RecordId::random().ok()?;
-            tool_snapshot::write_capture(&root, &conversation, id.as_str(), fact, payload).ok()?;
-            Some(id.as_str().to_owned())
-        };
         let raw_call = matches!(record.fact, TimelineFact::ToolCall(_)) && payload.is_some();
         let (call, result) = match &record.fact {
             TimelineFact::ToolCall(_) => (save(&record.fact, payload), None),
@@ -222,7 +267,7 @@ pub(super) fn publish(
             record.fact = TimelineFact::ToolSnapshot {
                 fact: Box::new(record.fact.clone()),
                 snapshot: ToolSnapshot {
-                    conversation,
+                    conversation: conversation.to_owned(),
                     raw_call: if raw_call { call.clone() } else { None },
                     call,
                     result,
@@ -353,8 +398,19 @@ mod tests {
     use e_runtime::{
         agent::{ActivityState, TimelineRecord},
         local_ipc::MAX_FRAME_BYTES,
-        Binding,
     };
+
+    fn publish(
+        root: std::path::PathBuf,
+        conversation: String,
+        event: RuntimeEvent,
+    ) -> RuntimeEvent {
+        project(&conversation, event, |fact, payload| {
+            let id = RecordId::random().ok()?;
+            tool_snapshot::write_capture(&root, &conversation, id.as_str(), fact, payload).ok()?;
+            Some(id.as_str().to_owned())
+        })
+    }
 
     #[test]
     fn local_activity_distinguishes_identifiers_from_credentials() {

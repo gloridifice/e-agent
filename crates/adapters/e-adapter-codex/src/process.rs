@@ -15,26 +15,13 @@ pub(crate) fn discover() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub(crate) fn discover() -> Option<PathBuf> {
-    for dir in std::env::split_paths(&e_runtime::platform::search_path()) {
-        let candidate = dir.join("codex.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => Some(("x64", "x86_64-pc-windows-msvc")),
-            "aarch64" => Some(("arm64", "aarch64-pc-windows-msvc")),
-            _ => None,
-        };
-        if let Some((npm_arch, target)) = arch {
-            let candidate = dir.join(format!(
-                "node_modules/@openai/codex/node_modules/@openai/codex-win32-{npm_arch}/vendor/{target}/bin/codex.exe"
-            ));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    let arch = std::env::consts::ARCH;
+    e_runtime::platform::find_node_binary(
+        "codex",
+        "@openai/codex",
+        "bin/codex.js",
+        &format!("vendor/{arch}-pc-windows-msvc/bin/codex.exe"),
+    )
 }
 
 pub(crate) struct Process {

@@ -72,16 +72,19 @@ impl Endpoint {
         self.try_lock(SERVICE_LOCK, fs::File::try_lock)
     }
 
+    /// Fence startup and take exclusive ownership without accepting any handshakes yet.
+    pub fn reserve_service(&self) -> io::Result<ServiceReservation<'_>> {
+        Ok(ServiceReservation {
+            endpoint: self,
+            _startup: self.startup_guard()?,
+            lock: self.try_lock_service()?,
+        })
+    }
+
     /// Acquire the service lock and bind. `WouldBlock` means a service or
     /// maintenance owns the state directory. Keep the listener through shutdown.
     pub fn listen(&self) -> io::Result<Listener> {
-        let _startup = self.startup_guard()?;
-        let lock = self.try_lock_service()?;
-        let inner = self.platform.listen()?;
-        Ok(Listener {
-            inner,
-            lock: Arc::new(lock),
-        })
+        self.reserve_service()?.listen()
     }
 
     /// Connect and negotiate without launching a service.
@@ -197,6 +200,22 @@ impl Endpoint {
                 error.kind(),
                 format!("could not launch {}: {error}", executable.display()),
             )
+        })
+    }
+}
+
+pub struct ServiceReservation<'a> {
+    endpoint: &'a Endpoint,
+    _startup: fs::File,
+    lock: fs::File,
+}
+
+impl ServiceReservation<'_> {
+    /// Publish only when the service can immediately negotiate with clients.
+    pub fn listen(self) -> io::Result<Listener> {
+        Ok(Listener {
+            inner: self.endpoint.platform.listen()?,
+            lock: Arc::new(self.lock),
         })
     }
 }

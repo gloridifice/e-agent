@@ -150,9 +150,12 @@ fn inspect(
 ) -> Option<Evidence> {
     let value = &snapshot.value;
     let load = |result| {
-        value
-            .load_field(&snapshot.root, &value.conversation, result)
-            .ok()
+        if activity.is_some() {
+            value.load_live_field(&snapshot.root, &value.conversation, result)
+        } else {
+            value.load_field(&snapshot.root, &value.conversation, result)
+        }
+        .ok()
     };
     let (TimelineFact::ToolCall(call), Some(args)) = load(false)? else {
         return None;

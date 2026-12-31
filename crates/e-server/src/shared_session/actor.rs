@@ -144,7 +144,7 @@ struct Actor {
     follow_up_question: Option<reviews::FollowUpQuestion>,
     pi_decision_ids: HashSet<String>,
     subscriptions: SubscriptionSet,
-    preview_slot: Arc<tokio::sync::Semaphore>,
+    previews: Option<tool_preview::Writer>,
     live: LiveState,
     tasks: Tasks,
     work: work::Work,
@@ -192,7 +192,7 @@ enum Event {
     Health,
     ReaderGap,
     Native(Option<RuntimeEvent>),
-    Published(RuntimeEvent, bool),
+    PreviewFailed(Binding),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -274,15 +274,12 @@ async fn serve(
     presence.observe(actor.observation());
     let mut detached_deadline = None;
     let mut history_retry = None;
-    let mut pending: Option<tool_preview::Pending> = None;
-    let mut observed = crate::storage::tracking::Commands::default();
-    let mut observed_binding = None;
     let mut count = actor.worktree_count();
     let mut permission_changes = crate::permissions::subscribe();
     loop {
         actor.publish_observation();
         let _ = actor.publish_recovery();
-        let result = actor.publish_work(&presence.work, pending.is_some()).await;
+        let result = actor.publish_work(&presence.work).await;
         let state = actor.activity();
         if let Some(publisher) = &mut publisher {
             if actor.catalogued || actor.assigned_target {
@@ -325,7 +322,7 @@ async fn serve(
             fence.borrow_and_update();
             fence
         });
-        let idle = !actor.subscriptions.reserved() && pending.is_none() && actor.shutdown_idle();
+        let idle = !actor.subscriptions.reserved() && actor.shutdown_idle();
         if idle && actor.subscriptions.can_retire() {
             let grace = if actor.temporary {
                 Duration::from_millis(250)
@@ -348,7 +345,7 @@ async fn serve(
             _ = until(handoff_deadline) => Event::HandoffDeadline,
             _ = until(actor.history_access.deadline()) => Event::HistoryAccessDeadline,
             _ = until(history_retry) => Event::HistoryRetry,
-            event = actor.bindings.next(pending.is_none()) => event,
+            event = actor.bindings.next() => event,
             command = commands.recv() => Event::Command(command),
             _ = bot_results.notified() => Event::BotResults,
             _ = async {
@@ -367,20 +364,19 @@ async fn serve(
             (binding, request) = tasks::receive(&mut actor.tasks.bridge) => Event::Bridge(binding, request),
             progress = actor.tasks.coordinator.next(receiver_deadline) => Event::Task(progress),
             (id, end) = actor.tasks.watches.next() => Event::Watch(id, end),
-            (event, missing) = async { pending.as_mut().expect("pending Preview").await }, if pending.is_some() => Event::Published(event, missing),
+            Some(binding) = tool_preview::failure(&mut actor.previews) => Event::PreviewFailed(binding),
         };
         if !activity.begin() {
             break;
         }
         actor.update_subscriptions(SubscriptionSet::expire);
-        let published = matches!(event, Event::Published(..));
-        if let Event::Published(update, missing) = &event {
-            pending = None;
-            if *missing && actor.binding() == Some(update.binding) {
-                actor.preview_omission();
-            }
-        }
         match event {
+            Event::PreviewFailed(binding) => {
+                if actor.binding() == Some(binding) {
+                    actor.preview_omission();
+                }
+                continue;
+            }
             Event::ReservationEnd => (),
             Event::Observation => presence.observe(actor.observation()),
             Event::Btw(result) => actor.finish_btw(result).await,
@@ -454,9 +450,7 @@ async fn serve(
                 let _ = actor.broadcast(Update::SessionCreated(id));
             }
             Event::Command(Some(Command::BotManage(request))) => {
-                actor
-                    .manage_session(*request, pending.is_some(), &commands)
-                    .await
+                actor.manage_session(*request, &commands).await
             }
             Event::Command(Some(Command::BotControl(control))) => {
                 actor.control_assignment(*control).await
@@ -618,38 +612,14 @@ async fn serve(
                     let _ = actor.broadcast(Update::WorktreeCount(count));
                 }
             }
-            Event::Native(Some(event)) | Event::Published(event, _) => {
+            Event::Native(Some(event)) => {
                 let preparing = actor.bindings.starting();
-                let source = event.binding;
-                let result = async {
-                    let event = if !published
-                        && actor.binding() == Some(event.binding)
-                        && actor.log.is_some()
-                    {
-                        if observed_binding != Some(event.binding) {
-                            observed = Default::default();
-                            observed_binding = Some(event.binding);
-                        }
-                        match tool_preview::prepare(&mut actor, event, &mut observed)? {
-                            Ok(event) => event,
-                            Err(job) => {
-                                pending = Some(job);
-                                return Ok(());
-                            }
-                        }
-                    } else {
-                        event
-                    };
-                    actor.native(event).await
-                }
-                .await;
-                if let Err(error) = result {
+                if let Err(error) = actor.native(event).await {
                     if preparing && actor.workspace_trust.is_some() {
                         actor.fail_workspace_trust(&error.to_string()).await;
                     } else if preparing || actor.bindings.cleanup_unconfirmed() {
                         actor.retire(&error.to_string()).await;
                     } else {
-                        actor.bindings.applied(source);
                         actor.omission(Omission::Delivery);
                     }
                 }
@@ -667,22 +637,15 @@ async fn serve(
                     .await
             }
         }
-        if pending.is_some() && actor.binding() != observed_binding {
-            pending = None;
-        }
         actor.advance_bridge().await;
         if commands.is_empty() || bot_deadline.is_some_and(|d| Instant::now() >= d) {
             actor.advance_bot_call().await;
         }
         actor.expire_history_access();
-        if (pending.is_some() || actor.bindings.switching() || actor.bindings.link_held())
+        if (actor.bindings.switching() || actor.bindings.link_held())
             && actor.tasks.repairing_returns()
         {
             actor.reconcile_callback_writes().await;
-        }
-        // Other wakeups can service stop and deadlines, but cannot advance a split batch.
-        if pending.is_some() {
-            continue;
         }
         actor.advance_assignment().await;
         actor.advance_workspace_trust().await;
@@ -738,9 +701,6 @@ async fn serve(
         }
     }
     drop(presence);
-    if let Some(write) = pending {
-        let _ = write.await;
-    }
     actor.btw.stop();
     actor.stop_worker().await;
     if actor.reconcile_history().await.is_err() {
@@ -751,6 +711,9 @@ async fn serve(
     }
     if let Err(error) = actor.stop_tasks().await {
         eprintln!("Could not reconcile shared tasks: {error}");
+    }
+    if let Some(writer) = actor.previews.take() {
+        writer.finish().await;
     }
     if let Some(lease) = actor.lease {
         let _ = lease.discard_if_empty().await;
@@ -1001,7 +964,7 @@ impl Actor {
             question: None,
             follow_up_question: None,
             pi_decision_ids: HashSet::new(),
-            preview_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            previews: None,
             subscriptions: SubscriptionSet::new(
                 ConversationId::random()?.as_str().to_owned(),
                 initial_history,
@@ -2422,6 +2385,9 @@ impl Actor {
     async fn native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
         let binding = event.binding;
         let result = self.apply_native(event).await;
+        if let Some(writer) = &mut self.previews {
+            writer.end_transition();
+        }
         self.bindings.applied(binding);
         result
     }
@@ -2460,6 +2426,22 @@ impl Actor {
         operation: Option<OperationId>,
         kind: RuntimeEventKind,
     ) -> anyhow::Result<()> {
+        if self
+            .log
+            .as_mut()
+            .is_some_and(|log| log.is_history_tool_event(&kind))
+        {
+            return Ok(());
+        }
+        let kind = tool_preview::prepare(
+            self,
+            RuntimeEvent {
+                binding,
+                operation,
+                kind,
+            },
+        )
+        .kind;
         #[cfg(feature = "acceptance")]
         crate::acceptance::native_fact(binding, operation, &kind);
         match &kind {

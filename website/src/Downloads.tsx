@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, Check, Copy, Download, Monitor, Terminal, X } from 'lucide-react'
-import { detectedPlatform, discover, downloadBase, fastest, installers, offlineRelease, platforms, repository, type Edition, type Platform, type Release, type Source } from './releases'
+import { detectedPlatform, discover, installers, offlineRelease, platforms, releasesPage, type Edition, type Platform, type Release, type Source } from './releases'
 import type { Translate } from './language'
 import './downloads.css'
 
@@ -59,23 +59,14 @@ function Packages({ releases, fallback, retry, t }: {
 }) {
   const [platform, setPlatform] = useState(detectedPlatform)
   const [edition, setEdition] = useState<Edition>('desktop')
-  const [tag, setTag] = useState(releases[0].tag)
-  const release = releases.find(r => r.tag === tag)!
+  const [chosen, setTag] = useState<string>()
+  const release = releases.find(r => r.tag === chosen) ?? releases[0]
+  const { tag } = release
   const latest = !fallback && release === releases[0] && tag.startsWith('v')
   const [preference, setPreference] = useState<Source | 'auto'>('auto')
-  const [probe, setProbe] = useState<{ tag: string; source: Source }>()
-  const automatic = probe?.tag === tag ? probe.source : release.preferred
-  const source = !release.mirrored ? 'GitHub' : preference === 'auto' ? automatic : preference
-  const base = downloadBase(tag, source)
-  useEffect(() => {
-    if (!release.mirrored || release.preferred === 'Gitee' || preference !== 'auto') return
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 3000)
-    fastest(tag, controller.signal).then(source => {
-      if (!controller.signal.aborted) setProbe({ tag, source })
-    }).catch(() => {}).finally(() => { clearTimeout(timer); controller.abort() })
-    return () => { clearTimeout(timer); controller.abort() }
-  }, [release, tag, preference])
+  const source = !release.mirrored || preference === 'auto' ? release.preferred : preference
+  const page = releasesPage(source)
+  const base = `${page}/download/${tag}/`
   return <>
     <div className="download-options">
       <Choices className="editions">
@@ -85,7 +76,7 @@ function Packages({ releases, fallback, retry, t }: {
       <div className="download-selectors">
         {release.mirrored && <select aria-label={t('source')} value={preference}
           onChange={event => setPreference(event.target.value as Source | 'auto')}>
-          <option value="auto">{t('autoSource')} · {automatic}</option>
+          <option value="auto">{t('autoSource')} · {release.preferred}</option>
           <option>GitHub</option>
           <option>Gitee</option>
         </select>}
@@ -115,9 +106,10 @@ function Packages({ releases, fallback, retry, t }: {
       </div>)}
     </div>
     <footer>
-      <a href={`${repository}/releases/tag/${tag}`} target="_blank" rel="noreferrer">{t('notes')} <ArrowUpRight /></a>
+      <a href={`${page}/tag/${tag}`} target="_blank" rel="noreferrer">{t('notes')} <ArrowUpRight /></a>
       {release.checksum && <a href={base + 'SHA256SUMS'}>SHA256 <Download /></a>}
     </footer>
+    <a className="all-releases" href={page} target="_blank" rel="noreferrer">{t('allReleases')} <ArrowUpRight /></a>
   </>
 }
 
@@ -145,7 +137,7 @@ function PlatformPage({ platform, release, base, edition, latest, t }: {
       })}
       {!selected && <p role="status">{t('unavailable')}</p>}
     </div>
-    {selected && <Commands key={base + selected.name} t={t} options={[
+    {selected && <Commands key={`${selected.name}-${latest}`} t={t} options={[
       ...(latest && selected.format !== 'portable' ? installers(platform, edition) : []), [direct, download],
     ]} />}
   </>
@@ -159,7 +151,7 @@ export function Downloads({ t, children }: { t: Translate; children: ReactNode }
     if (loading.current) return
     loading.current = true
     set(undefined)
-    try { set(await discover(AbortSignal.timeout(4000))) }
+    try { await discover(AbortSignal.timeout(4000), set) }
     catch { set([offlineRelease]) }
     finally { loading.current = false }
   }, [])
@@ -176,7 +168,6 @@ export function Downloads({ t, children }: { t: Translate; children: ReactNode }
         </header>
         {releases ? <Packages releases={releases} fallback={releases[0] === offlineRelease} retry={refresh} t={t} />
           : <p role="status">{t('loading')}</p>}
-        <a className="all-releases" href={`${repository}/releases`} target="_blank" rel="noreferrer">{t('allReleases')} <ArrowUpRight /></a>
       </div>
     </dialog>
   </OpenDownloads.Provider>

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -54,6 +55,20 @@ def verify(stream, asset):
         raise ValueError(f"Size or digest mismatch: {asset['name']}; refusing to replace an attachment")
 
 
+def verify_public(tag, asset):
+    url = f"{MIRROR}/releases/download/{tag}/{asset['name']}"
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                verify(response, asset)
+            return
+        except urllib.error.HTTPError as error:
+            if error.code not in (404, 429, 502, 503, 504) or attempt == 3:
+                raise
+            error.close()
+            time.sleep(2 ** attempt)
+
+
 def sync(tag):
     if not re.fullmatch(r'v\d+\.\d+\.\d+|preview-\d{8}\.\d+', tag):
         raise ValueError('Expected a Stable or Preview tag')
@@ -79,8 +94,7 @@ def sync(tag):
                 with path.open('rb') as file:
                     verify(file, assets[name])
                 subprocess.run(['gitee', 'release', 'upload', '--repo', REPO, tag, path], check=True)
-        with urllib.request.urlopen(f'{MIRROR}/releases/download/{tag}/{name}', timeout=60) as response:
-            verify(response, assets[name])
+        verify_public(tag, assets[name])
         print('Verified', name, flush=True)
 
 

@@ -70,7 +70,7 @@ async fn run() -> io::Result<()> {
         crate::storage::resolve_state_root(Some(path)).map_err(io::Error::other)?
     };
     let endpoint = Endpoint::new(path)?;
-    let mut listener = endpoint.listen()?;
+    let reservation = endpoint.reserve_service()?;
     #[cfg(all(feature = "acceptance", windows, debug_assertions))]
     if !probe {
         crate::acceptance::initialize(endpoint.state_dir()).map_err(io::Error::other)?;
@@ -88,6 +88,7 @@ async fn run() -> io::Result<()> {
     } else {
         Service::with_project_memory(store, config)
     };
+    let mut listener = reservation.listen()?;
     let mut handlers = JoinSet::new();
     let shutdown = shutdown();
     let idle = service.stop_when_idle();

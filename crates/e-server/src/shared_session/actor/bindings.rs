@@ -483,6 +483,10 @@ impl Bindings {
         })
     }
 
+    pub(super) fn pending_bytes(&self) -> usize {
+        self.state.active().map_or(0, |a| a.reader.pending_bytes())
+    }
+
     pub(super) fn applied(&mut self, binding: Binding) {
         if let Some(Active { worker, reader, .. }) = self.state.active_mut() {
             if worker.binding() == binding {
@@ -549,7 +553,7 @@ impl Bindings {
         pending.and(active)
     }
 
-    pub(super) async fn next(&mut self, accept_source: bool) -> Event {
+    pub(super) async fn next(&mut self) -> Event {
         if let Some(Active {
             worker,
             reader,
@@ -558,13 +562,13 @@ impl Bindings {
         }) = self.state.active_mut()
         {
             return tokio::select! {
-                event = reader.next(worker, accept_source && !self.recovery.cleanup_unconfirmed()) => event,
+                event = reader.next(worker, !self.recovery.cleanup_unconfirmed()) => event,
                 _ = idle_changed(idle) => Event::PiIdle,
                 event = async {
                     let Some(candidate) = candidate else { return std::future::pending().await };
                     tokio::select! {
                         _ = e_runtime::wait_for_deadline(candidate.pending.readiness.deadline()) => Event::SwitchDeadline,
-                        event = candidate.pending.worker.recv(), if accept_source => Event::Candidate(event),
+                        event = candidate.pending.worker.recv() => Event::Candidate(event),
                     }
                 } => event,
             };

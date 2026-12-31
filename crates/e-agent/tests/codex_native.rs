@@ -1,5 +1,7 @@
 #[path = "support/dispatch.rs"]
 mod direct;
+#[path = "support/service.rs"]
+mod service;
 use direct::Probe;
 use std::{
     fs,
@@ -267,31 +269,7 @@ async fn start_shared_server(
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let client = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            if let Some(status) = server.try_wait().unwrap() {
-                panic!("e-server exited before accepting connections: {status}");
-            }
-            match endpoint.connect().await {
-                Ok(client) => break client,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::ConnectionRefused
-                            | io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    ()
-                }
-                Err(error) => panic!("could not connect to e-server: {error}"),
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("e-server startup timeout");
+    let client = service::connect(endpoint, &mut server).await;
     (server, client)
 }
 

@@ -77,30 +77,25 @@ pub fn main() -> ExitCode {
         }
         Some(flag) => panic!("unknown DSH ACP scenario: {flag}"),
         None => {
-            run(
-                async {
-                    println!("Staged live ACP endpoint");
-                    dispatch::fixture().await;
-                    println!("Detached model discovery and confirmed ACP selection");
-                    model_selection().await;
-                    println!("Unsupported steering, progress and ordinary FIFO delivery");
-                    queued_after_refusal().await;
-                    println!("Routed handoff");
-                    desktop_handoff().await;
-                    println!("Cold reopen, cancellation and fresh activation");
-                    desktop_resume().await;
-                    println!("One-time reviews and prompt refresh");
-                    fixture().await;
-                    println!("Detach and rejoin an active DSH turn");
-                    live_rejoin().await;
-                    println!("Native process loss and mismatched cancellation");
-                    unconfirmed("process-death").await;
-                    unconfirmed("unowned-cancel").await;
-                    println!("Startup failures");
-                    startup_failures().await;
-                },
-                45,
+            scenario("Staged live ACP endpoint", dispatch::fixture());
+            scenario(
+                "Detached model discovery and confirmed ACP selection",
+                model_selection(),
             );
+            scenario(
+                "Unsupported steering, progress and ordinary FIFO delivery",
+                queued_after_refusal(),
+            );
+            scenario("Routed handoff", desktop_handoff());
+            scenario(
+                "Cold reopen, cancellation and fresh activation",
+                desktop_resume(),
+            );
+            scenario("One-time reviews and prompt refresh", fixture());
+            scenario("Detach and rejoin an active DSH turn", live_rejoin());
+            scenario("Native process loss", unconfirmed("process-death"));
+            scenario("Mismatched cancellation", unconfirmed("unowned-cancel"));
+            scenario("Startup failures", startup_failures());
             ExitCode::SUCCESS
         }
     }
@@ -124,6 +119,11 @@ fn isolated_child(exe: &Path) -> Command {
         }
     }
     cmd
+}
+
+fn scenario(name: &str, future: impl std::future::Future<Output = ()>) {
+    println!("{name}");
+    run(future, 45);
 }
 
 fn run(future: impl std::future::Future<Output = ()>, seconds: u64) {
@@ -1283,6 +1283,7 @@ async fn startup_failures() {
         ("session-error", "-32603", false),
         ("missing-launcher", "not usable", true),
     ] {
+        println!("DSH startup rejection: {case}");
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path();
         fs::write(cwd.join(case), "").unwrap();
