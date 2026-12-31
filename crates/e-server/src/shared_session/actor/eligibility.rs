@@ -2,7 +2,7 @@ use std::fmt;
 
 use e_runtime::{agent::AgentStatus, BackendId, Binding};
 
-use super::{Actor, LiveTranscript, SubmissionPhase};
+use super::{Actor, LiveTranscript};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Hold {
@@ -127,14 +127,7 @@ impl Actor {
             || !matches!(self.status, AgentStatus::Idle | AgentStatus::Error)
         {
             Activity::Working
-        } else if self.status == AgentStatus::Error
-            || self.scheduler.head().is_some_and(|s| {
-                matches!(
-                    s.phase,
-                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
-                )
-            })
-        {
+        } else if self.status == AgentStatus::Error || self.scheduler.blocked() {
             Activity::Failed
         } else if facts.queued {
             Activity::Working

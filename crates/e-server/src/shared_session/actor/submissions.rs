@@ -115,7 +115,7 @@ impl Actor {
         if self.bindings.worker().is_some() {
             ensure!(
                 self.scheduler.prompt().is_none()
-                    && !self.scheduler.steering_in_flight()
+                    && !self.steering_in_flight()
                     && matches!(self.status, AgentStatus::Idle | AgentStatus::Error),
                 "The native worker is still running"
             );
@@ -333,10 +333,10 @@ impl Actor {
 
     pub(super) fn begin_submission(
         &mut self,
-        phase: SubmissionPhase,
+        change: scheduler::Change,
         progress: SubmissionProgress,
     ) -> anyhow::Result<()> {
-        if self.scheduler.begin(phase, progress) {
+        if self.scheduler.begin(change, progress) {
             self.publish_queue()?;
         }
         Ok(())
@@ -393,8 +393,8 @@ impl Actor {
         self.broadcast(Update::Agent(event))
     }
 
-    pub(super) fn phase(&mut self, phase: SubmissionPhase) -> anyhow::Result<()> {
-        if self.scheduler.phase(phase) {
+    pub(super) fn change_head(&mut self, change: scheduler::Change) -> anyhow::Result<()> {
+        if self.scheduler.transition(change) {
             self.publish_queue()?;
         }
         Ok(())
@@ -632,14 +632,7 @@ impl Actor {
         self.binding().is_some()
             && head.route.backend == self.backend
             && head.record.is_none()
-            && !matches!(
-                head.phase,
-                SubmissionPhase::Failed
-                    | SubmissionPhase::Uncertain
-                    | SubmissionPhase::Dispatched
-                    | SubmissionPhase::Steering
-                    | SubmissionPhase::CancellingSteer
-            )
+            && self.scheduler.schedulable()
             && (self.memory.applied != self.wants_memory()
                 || (self.scheduler.foreground().is_some()
                     && self
@@ -667,9 +660,7 @@ impl Actor {
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty())
         {
-            if head.phase == SubmissionPhase::Queued {
-                self.phase(SubmissionPhase::Waiting)?;
-            }
+            self.change_head(scheduler::Change::Wait)?;
             return Ok(());
         }
         let route_matches = self.route_matches(head);
@@ -699,9 +690,7 @@ impl Actor {
         match decision {
             Decision::Hold => return Ok(()),
             Decision::Wait => {
-                if head.phase == SubmissionPhase::Queued {
-                    self.phase(SubmissionPhase::Waiting)?;
-                }
+                self.change_head(scheduler::Change::Wait)?;
                 return Ok(());
             }
             Decision::Record => return self.start_record(&head.clone()).await,
@@ -715,9 +704,7 @@ impl Actor {
             "Saved workspace is unavailable or changed"
         );
         if !matches!(decision, Decision::Activate | Decision::Interrupt) && !self.verified_idle() {
-            if head.phase == SubmissionPhase::Queued {
-                self.phase(SubmissionPhase::Waiting)?;
-            }
+            self.change_head(scheduler::Change::Wait)?;
             return Ok(());
         }
         let decision = if !refresh && self.needs_refresh() {
@@ -726,7 +713,7 @@ impl Actor {
                 || self.tasks.delivering()
                 || !self.tasks.decisions.is_empty()
             {
-                return self.phase(SubmissionPhase::Waiting);
+                return self.change_head(scheduler::Change::Wait);
             }
             Decision::Switch
         } else {
@@ -736,25 +723,22 @@ impl Actor {
         let fresh_default = self.assignment_default(&head);
         match decision {
             Decision::Interrupt => {
-                self.begin_submission(
-                    SubmissionPhase::Interrupting,
-                    SubmissionProgress::Switching,
-                )?;
+                self.begin_submission(scheduler::Change::Interrupt, SubmissionProgress::Switching)?;
                 let operation = self.dispatch(AgentRequest::Interrupt).await?;
                 self.scheduler.interrupted(head.id, operation, self.backend);
                 Ok(())
             }
             Decision::Activate => {
-                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Starting)?;
+                self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Starting)?;
                 self.activate(head.route, fresh_default).await
             }
             Decision::Switch => {
-                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
+                self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Switching)?;
                 self.begin_switch(head.route, head.id, fresh_default).await
             }
             Decision::Send => self.send_submission(&head, Delivery::Input).await,
             Decision::Configure if self.dsh_default_reset(&head.route) => {
-                self.begin_submission(SubmissionPhase::Preparing, SubmissionProgress::Switching)?;
+                self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Switching)?;
                 self.begin_switch(head.route, head.id, true).await
             }
             Decision::Configure => self.prepare_live_model(&head).await,
@@ -793,11 +777,11 @@ impl Actor {
         };
         if delivery == Delivery::Steer {
             self.scheduler.steering(operation);
-            return self.phase(SubmissionPhase::Steering);
+            return self.change_head(scheduler::Change::Steer);
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);
-        self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
+        self.begin_submission(scheduler::Change::Dispatch, SubmissionProgress::Sending)?;
         Ok(())
     }
 
@@ -812,7 +796,7 @@ impl Actor {
             model,
             reasoning_effort,
         } = target.clone();
-        self.begin_submission(SubmissionPhase::Configuring, SubmissionProgress::Sending)?;
+        self.begin_submission(scheduler::Change::Configure, SubmissionProgress::Sending)?;
         let operation = self
             .dispatch(AgentRequest::ModelSet {
                 provider,

@@ -63,7 +63,7 @@ impl Parent {
 struct Offer {
     batch: delivery::CallbackBatch,
     receipt: crate::storage::OperationId,
-    followup: PiFollowup,
+    followup: Box<dyn PiFollowup>,
     receipt_received: bool,
     callback_digest: [u8; 32],
     timing: CallbackTiming,
@@ -99,10 +99,56 @@ impl CallbackTiming {
     }
 }
 
-enum PiFollowup {
-    AwaitingStart(Instant),
-    Running,
-    Settled(Instant),
+trait PiFollowup: Send + Sync + 'static {
+    fn running(&self) -> bool {
+        false
+    }
+    fn settled(&self) -> bool {
+        false
+    }
+    fn start(&self) -> Option<Box<dyn PiFollowup>> {
+        None
+    }
+    fn settle(&self, now: Instant) -> Option<Box<dyn PiFollowup>> {
+        Some(Box::new(AwaitingReceipt(now + Duration::from_secs(15))))
+    }
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+    fn resume(&mut self, _: Duration) {}
+}
+struct AwaitingStart(Instant);
+struct Running;
+struct AwaitingReceipt(Instant);
+impl PiFollowup for AwaitingStart {
+    fn start(&self) -> Option<Box<dyn PiFollowup>> {
+        Some(Box::new(Running))
+    }
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.0)
+    }
+    fn resume(&mut self, elapsed: Duration) {
+        self.0 += elapsed;
+    }
+}
+impl PiFollowup for Running {
+    fn running(&self) -> bool {
+        true
+    }
+}
+impl PiFollowup for AwaitingReceipt {
+    fn settled(&self) -> bool {
+        true
+    }
+    fn settle(&self, _: Instant) -> Option<Box<dyn PiFollowup>> {
+        None
+    }
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.0)
+    }
+    fn resume(&mut self, elapsed: Duration) {
+        self.0 += elapsed;
+    }
 }
 
 pub struct ChildTask {
@@ -403,8 +449,7 @@ impl Delegation {
 
     fn active_batch(&self) -> Option<&delivery::CallbackBatch> {
         let offer = self.offer.as_ref()?;
-        (matches!(offer.followup, PiFollowup::Running) && offer.batch.entered_scope().is_some())
-            .then_some(&offer.batch)
+        (offer.followup.running() && offer.batch.entered_scope().is_some()).then_some(&offer.batch)
     }
 
     pub(crate) fn command_callback(&self) -> Option<&TaskId> {
@@ -490,7 +535,7 @@ impl Delegation {
             ),
             batch,
             receipt: receipt.clone(),
-            followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
+            followup: Box::new(AwaitingStart(Instant::now() + Duration::from_secs(60))),
             receipt_received: false,
             timing: CallbackTiming::new(),
         });
@@ -520,7 +565,7 @@ impl Delegation {
         self.offer
             .as_mut()
             .filter(|offer| {
-                !matches!(offer.followup, PiFollowup::Settled(_))
+                !offer.followup.settled()
                     && offer.batch.lead().as_str() == task
                     && offer.receipt.as_str() == receipt
             })
@@ -528,19 +573,16 @@ impl Delegation {
     }
 
     pub(crate) fn start_pi_followup(&mut self) {
-        if let Some(offer) = self
-            .offer
-            .as_mut()
-            .filter(|o| matches!(o.followup, PiFollowup::AwaitingStart(_)))
-        {
-            offer.followup = PiFollowup::Running;
+        if let Some(offer) = self.offer.as_mut() {
+            if let Some(next) = offer.followup.start() {
+                offer.followup = next;
+            }
         }
     }
-
     pub(crate) fn settle_pi_followup(&mut self) -> Option<CallbackReceipt> {
         let offer = self.offer.as_mut()?;
-        if !matches!(offer.followup, PiFollowup::Settled(_)) {
-            offer.followup = PiFollowup::Settled(Instant::now() + Duration::from_secs(15));
+        if let Some(next) = offer.followup.settle(Instant::now()) {
+            offer.followup = next;
         }
         self.finish_pi_offer(false)
     }
@@ -566,7 +608,7 @@ impl Delegation {
 
     pub(crate) fn finish_pi_offer(&mut self, expired: bool) -> Option<CallbackReceipt> {
         let offer = self.offer.as_ref()?;
-        let consumed = offer.receipt_received && matches!(offer.followup, PiFollowup::Settled(_));
+        let consumed = offer.receipt_received && offer.followup.settled();
         if !consumed && !expired {
             return None;
         }
@@ -585,10 +627,8 @@ impl Delegation {
             if let Some(deadline) = receiver {
                 *deadline += elapsed;
             }
-            if let Some(PiFollowup::AwaitingStart(deadline) | PiFollowup::Settled(deadline)) =
-                self.offer.as_mut().map(|offer| &mut offer.followup)
-            {
-                *deadline += elapsed;
+            if let Some(offer) = &mut self.offer {
+                offer.followup.resume(elapsed);
             }
         }
     }
@@ -601,11 +641,9 @@ impl Delegation {
             result = self.jobs.join_next(), if !self.jobs.is_empty() => Progress::Child(result.expect("nonempty job set")),
             _ = self.activity_changed.notified() => Progress::ActivityChanged,
             _ = async {
-                match self.offer.as_ref().map(|offer| &offer.followup) {
-                    Some(PiFollowup::AwaitingStart(deadline) | PiFollowup::Settled(deadline)) => {
-                        tokio::time::sleep_until(*deadline).await
-                    }
-                    Some(PiFollowup::Running) | None => std::future::pending().await,
+                match self.offer.as_ref().and_then(|offer| offer.followup.deadline()) {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
                 }
             }, if timers => Progress::ReceiptExpired,
             _ = async {

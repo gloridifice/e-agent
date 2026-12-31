@@ -19,7 +19,7 @@ impl Actor {
         self.stop_attempt = None;
         self.batch_sequence = 0;
         self.reset_observation(None);
-        self.scheduler.callback_steer = None;
+        self.tasks.retire_attempt();
         self.scheduler.reset_binding();
     }
 
@@ -148,7 +148,7 @@ impl Actor {
                         self.hold_returns();
                         return Ok(());
                     }
-                    if self.scheduler.callback_steer == Some(key) {
+                    if self.tasks.callback_attempt() == Some(key) {
                         return self.fail_callback_steer().await;
                     }
                     if self.scheduler.steer_attempt() == Some(key) {
@@ -223,13 +223,12 @@ impl Actor {
                 if matches!(*kind, RuntimeEventKind::SteerSkipped) {
                     ensure!(self.backend == BackendId::Pi, "Unexpected steering timeout");
                 }
-                if key.is_some() && key == self.scheduler.callback_steer {
+                if key.is_some() && key == self.tasks.callback_attempt() {
                     if key.and_then(|k| k.run) != self.scheduler.foreground().and_then(|k| k.run) {
                         return Ok(());
                     }
                     match *kind {
                         RuntimeEventKind::SteerConsumed(_) => {
-                            self.scheduler.callback_steer = None;
                             self.enter_steered_callback().await?;
                         }
                         RuntimeEventKind::SteerDeferred => {
@@ -360,7 +359,7 @@ impl Actor {
         // The SDK cannot report either refusal after a possible write. A native
         // SteerDeferred, in contrast, came from the original endpoint.
         let unwritten = matches!(reason, Refusal::Unavailable { .. } | Refusal::Unsupported);
-        let callback = self.scheduler.callback_steer == Some(key);
+        let callback = self.tasks.callback_attempt() == Some(key);
         if callback || self.scheduler.steer_attempt() == Some(key) {
             if callback {
                 if !unwritten {

@@ -1,5 +1,6 @@
 mod returns;
 mod session;
+mod steer;
 #[cfg(test)]
 mod tests;
 mod watches;
@@ -58,7 +59,7 @@ pub(super) struct Tasks {
     offer_retry: Option<tokio::time::Instant>,
     pub decisions: Vec<ChildDecision>,
     displays: TaskDisplays,
-    pending_steer: Option<NativeDelivery>,
+    pending_steer: Option<steer::Pending>,
     delivery: Option<NativeDelivery>,
     callback: Option<CallbackObservation>,
     writes: writes::CallbackWrites,
@@ -309,21 +310,12 @@ impl Tasks {
     }
 
     pub(super) fn reserved_watch(&self, input: bool) -> bool {
-        let delivery = if input {
-            &self.delivery
+        if input {
+            self.delivery.as_ref().is_some_and(NativeDelivery::watch)
         } else {
-            &self.pending_steer
-        };
-        delivery.as_ref().is_some_and(NativeDelivery::watch)
-    }
-
-    fn reservation(&mut self, mode: Delivery) -> &mut Option<NativeDelivery> {
-        match mode {
-            Delivery::Input => &mut self.delivery,
-            Delivery::Steer => &mut self.pending_steer,
+            self.pending_steer.as_ref().is_some_and(|p| p.watch())
         }
     }
-
     async fn offer(
         &mut self,
         lease: &Conversation,
@@ -333,7 +325,10 @@ impl Tasks {
         watches: bool,
     ) -> anyhow::Result<Option<PromptInput>> {
         ensure!(
-            self.reservation(mode).is_none(),
+            match mode {
+                Delivery::Input => self.delivery.is_none(),
+                Delivery::Steer => self.pending_steer.is_none(),
+            },
             "Callback already reserved"
         );
         let Some((delivery, prompt)) = NativeDelivery::begin(
@@ -352,7 +347,10 @@ impl Tasks {
             self.pending_result = None;
             return Ok(None);
         };
-        *self.reservation(mode) = Some(delivery);
+        match mode {
+            Delivery::Input => self.delivery = Some(delivery),
+            Delivery::Steer => self.pending_steer = Some(Box::new(steer::Reserved(delivery))),
+        }
         Ok(Some(prompt))
     }
 
@@ -2002,11 +2000,11 @@ impl Actor {
         mode: Delivery,
         evidence: ReturnEvidence,
     ) -> anyhow::Result<()> {
-        let delivery = self
-            .tasks
-            .reservation(mode)
-            .take()
-            .context("Missing callback reservation")?;
+        let delivery = match mode {
+            Delivery::Input => self.tasks.delivery.take(),
+            Delivery::Steer => self.tasks.take_steer(),
+        }
+        .context("Missing callback reservation")?;
         self.commit_callback(delivery.release(evidence)?).await?;
         Ok(())
     }
@@ -2018,8 +2016,7 @@ impl Actor {
             .context("Missing callback run")?;
         let pending = self
             .tasks
-            .pending_steer
-            .take()
+            .take_steer()
             .context("Missing callback reservation")?;
         let previews = pending.steer_into(parent.operation, &mut self.tasks.delivery)?;
         let rows = self.tasks.displays.entered(previews);
@@ -2125,14 +2122,7 @@ impl Actor {
                     .await?
             }
             Ok(Some(operation)) => {
-                if mode == Delivery::Steer {
-                    self.scheduler.steering_callback(operation);
-                }
-                self.tasks
-                    .reservation(mode)
-                    .as_mut()
-                    .expect("reserved delivery")
-                    .dispatched(operation);
+                self.callback_sent(mode, operation);
             }
             Err(error) => {
                 self.release_reservation(mode, ReturnEvidence::Unwritten)
@@ -2196,20 +2186,16 @@ impl Actor {
     pub(super) async fn skip_callback_steer(&mut self) -> anyhow::Result<()> {
         let pending = self
             .tasks
-            .pending_steer
-            .take()
+            .take_steer()
             .context("Missing callback reservation")?;
-        self.scheduler.callback_steer = None;
         self.commit_callback(pending.finish(false)).await?;
         self.broadcast(Update::Notice("Pi did not confirm Steering. Result delivery was skipped. Inspect history tasks; results will not be replayed.".into()))
     }
 
     pub(super) async fn fail_callback_steer(&mut self) -> anyhow::Result<()> {
-        self.scheduler.callback_steer = None;
         let pending = self
             .tasks
-            .pending_steer
-            .take()
+            .take_steer()
             .context("Missing callback reservation")?;
         self.settle_delivery(pending, false).await
     }

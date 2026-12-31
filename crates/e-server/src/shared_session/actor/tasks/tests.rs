@@ -1285,13 +1285,17 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
             .offer(&lease, &parent, BackendId::Pi, mode, false)
             .await?
             .is_some());
-        let delivery = actor.tasks.reservation(mode).as_mut().unwrap();
+        actor.callback_sent(
+            mode,
+            if mode == Delivery::Steer {
+                OperationId(n + 10)
+            } else {
+                op
+            },
+        );
         if mode == Delivery::Steer {
-            delivery.dispatched(OperationId(n + 10));
             actor.enter_steered_callback().await?;
             assert_eq!(actor.tasks.active_callback(), Some(&id));
-        } else {
-            delivery.dispatched(op);
         }
         let tasks = &mut actor.tasks;
         let deadline = tasks.receiver_deadline;
@@ -1333,15 +1337,9 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
                 for member in &members {
                     assert!(prompt.plain_text().unwrap().contains(member.as_str()));
                 }
-                actor
-                    .tasks
-                    .pending_steer
-                    .as_mut()
-                    .unwrap()
-                    .dispatched(steer);
+                actor.callback_sent(mode, steer);
                 assert_eq!(actor.tasks.active_callback(), Some(&id));
                 if let Some(event) = outcome {
-                    actor.scheduler.steering_callback(steer);
                     actor
                         .reduce_batch(
                             binding,
@@ -1391,6 +1389,7 @@ async fn long_native_results_wait_for_settlement_without_replay() -> anyhow::Res
             assert_eq!(actor.tasks.active_callback(), Some(&active));
             actor.observe_task_result(Some(op), &settlement).await?;
             assert_eq!(lease.task(active).await?.unwrap().delivery_state, expected);
+            actor.scheduler.release_run(owner);
         } else {
             actor
                 .reduce_batch(

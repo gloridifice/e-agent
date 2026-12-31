@@ -15,7 +15,6 @@ struct Withdrawal {
     target: OperationId,
     submission: u64,
     approved: bool,
-    prior: SubmissionPhase,
 }
 
 impl Pending {
@@ -88,10 +87,7 @@ impl Actor {
         else {
             anyhow::bail!("No live steering target")
         };
-        let prior = self
-            .scheduler
-            .target(submission, PromptDelivery::Asap)?
-            .phase;
+        self.scheduler.target(submission, PromptDelivery::Asap)?;
         let run = self
             .scheduler
             .foreground()
@@ -116,7 +112,6 @@ impl Actor {
             target,
             submission,
             approved,
-            prior,
         });
         self.bindings
             .worker()
@@ -134,7 +129,7 @@ impl Actor {
         self.private = Some(pending);
         self.scheduler.begin_withdrawal(operation);
         self.scheduler.clearing(ids);
-        self.phase(SubmissionPhase::CancellingSteer)
+        self.change_head(scheduler::Change::Withdraw)
     }
 
     pub(super) fn steer_non_recallable(&mut self, key: Attempt) -> anyhow::Result<()> {
@@ -143,14 +138,7 @@ impl Actor {
         {
             return Ok(());
         }
-        if let Some(withdrawal) = self.private.as_mut().and_then(|p| p.withdrawal.as_mut()) {
-            if withdrawal.target == key.operation {
-                withdrawal.prior = SubmissionPhase::Dispatched;
-            }
-        } else {
-            self.phase(SubmissionPhase::Dispatched)?;
-        }
-        Ok(())
+        self.change_head(scheduler::Change::NonRecallable)
     }
 
     pub(super) fn lost_withdrawal(&mut self) {
@@ -180,7 +168,6 @@ impl Actor {
         else {
             return Ok(());
         };
-        let prior = w.prior;
         match fact {
             Fact::WithdrawalAccepted { target } if target == w.target => {
                 self.private_reply(None);
@@ -231,6 +218,6 @@ impl Actor {
         }
         self.private = None;
         self.scheduler.release_group();
-        self.phase(prior)
+        self.change_head(scheduler::Change::Refused)
     }
 }

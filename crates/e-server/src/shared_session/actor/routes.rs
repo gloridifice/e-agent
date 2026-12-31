@@ -96,7 +96,7 @@ impl Actor {
                 && self
                     .scheduler
                     .head()
-                    .is_some_and(|head| head.id == id && head.phase == SubmissionPhase::Preparing)
+                    .is_some_and(|head| head.id == id && self.scheduler.preparing())
         })
     }
 

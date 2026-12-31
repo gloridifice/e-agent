@@ -21,10 +21,7 @@ impl Actor {
         let entry = self
             .scheduler
             .head()
-            .filter(|entry| {
-                entry.phase == SubmissionPhase::Preparing
-                    && entry.route.backend == BackendId::Cursor
-            })
+            .filter(|entry| self.scheduler.preparing() && entry.route.backend == BackendId::Cursor)
             .context("No owned Cursor submission for workspace trust")?;
         let owner = self.scheduler.trust_owner(entry.id)
             .filter(|&(client, generation)| !self.subscriptions.remote(client) && self.subscriptions.owns_live(client, generation))
@@ -104,7 +101,7 @@ impl Actor {
         self.subscriptions.owns_live(client, generation)
             && (prepared || committed)
             && self.scheduler.head().is_some_and(|entry| {
-                entry.id == pending.key.submission && entry.phase == SubmissionPhase::Preparing
+                entry.id == pending.key.submission && self.scheduler.preparing()
             })
     }
 

@@ -57,11 +57,8 @@ impl Actor {
         split: bool,
     ) -> Option<e_runtime::session_activity::Outcome> {
         use e_runtime::session_activity::Outcome as ResultKind;
-        let head = self.scheduler.head().map(|s| s.phase);
-        let blocked = matches!(
-            head,
-            Some(SubmissionPhase::Failed | SubmissionPhase::Uncertain)
-        );
+        let head = self.scheduler.head();
+        let blocked = self.scheduler.blocked();
         let recovery = self.recovery_state();
         let unknown = matches!(
             recovery,
@@ -108,7 +105,7 @@ impl Actor {
         if unknown
             || self.native_children_unverified
             || self.live.settlement_unconfirmed()
-            || head == Some(SubmissionPhase::Uncertain)
+            || self.scheduler.uncertain()
         {
             work.note(Outcome::Uncertain);
         } else if unavailable {

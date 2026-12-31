@@ -1,10 +1,14 @@
 mod foreground;
+mod head;
+#[cfg(test)]
+mod tests;
 use super::*;
 use e_runtime::operation::{Attempt, Condition, HoldReason, Refusal};
 use e_runtime::{
     session_diagnostics::{Owner, Phase as Diagnostic, Scope, Span},
     shared_session::{SubmissionDisplay, SwitchNotice, WithdrawalReview},
 };
+pub(super) use head::Change;
 
 const MAX_QUEUED_PROMPTS: usize = 4;
 
@@ -51,6 +55,7 @@ impl SteeringPolicy {
 #[derive(Default)]
 pub(super) struct Scheduler {
     queue: Vec<Submission>,
+    active: Option<head::State>,
     pub interrupt_after_steer: bool,
     // Retain correlation for late native evidence, never offer this input again.
     pub discarded: Option<u64>,
@@ -64,7 +69,6 @@ pub(super) struct Scheduler {
     run: Box<dyn foreground::Foreground>,
     user_policy: SteeringPolicy,
     callback_policy: SteeringPolicy,
-    pub callback_steer: Option<Attempt>,
     interrupt: Option<Interrupt>,
     timings: Vec<SubmissionTiming>,
     admission: Option<Span>,
@@ -157,6 +161,7 @@ impl Actor {
                 })
                 .is_ok()
             && self.can_steer()
+            && self.tasks.callback_attempt().is_none()
             && self.scheduler.can_steer_callback())
         .then_some(Delivery::Steer)
     }
@@ -222,6 +227,7 @@ pub(super) enum Undo {
     Insert {
         index: usize,
         replaced: Option<Box<Submission>>,
+        prior: Option<head::State>,
         previous: u64,
     },
     Edit {
@@ -342,7 +348,7 @@ impl Scheduler {
 
     pub fn only_dispatched_prompt(&self) -> bool {
         self.prompt().is_some()
-            && matches!(self.queue.as_slice(), [entry] if entry.phase == SubmissionPhase::Dispatched && entry.record.is_none())
+            && matches!(self.queue.as_slice(), [entry] if self.dispatched() && entry.record.is_none())
     }
 
     pub fn project(&self, mut agent: Option<BackendId>) -> Vec<Submission> {
@@ -389,13 +395,8 @@ impl Scheduler {
     }
 
     fn replacing(&self, restart: bool) -> bool {
-        self.head().is_some_and(|head| {
-            (restart || self.declined_trust == Some(head.id))
-                && matches!(
-                    head.phase,
-                    SubmissionPhase::Failed | SubmissionPhase::Uncertain
-                )
-        })
+        self.head()
+            .is_some_and(|head| (restart || self.declined_trust == Some(head.id)) && self.blocked())
     }
 
     pub fn last_queued_id(&self) -> u64 {
@@ -447,7 +448,13 @@ impl Scheduler {
             .unwrap_or(self.queue.len());
         let previous = std::mem::replace(&mut self.last_id, entry.id);
         self.queue.insert(index, entry);
+        let prior = if index == 0 || replaced.is_some() {
+            self.active.replace(head::promote(&self.queue[0]))
+        } else {
+            None
+        };
         Ok(Undo::Insert {
+            prior,
             index,
             replaced,
             previous,
@@ -520,9 +527,13 @@ impl Scheduler {
             Undo::Insert {
                 index,
                 replaced,
+                prior,
                 previous,
             } => {
                 self.queue.remove(index);
+                if index == 0 || replaced.is_some() {
+                    self.active = prior;
+                }
                 self.last_id = previous;
                 if let Some(head) = replaced {
                     self.queue.insert(0, *head);
@@ -666,31 +677,20 @@ impl Scheduler {
             }
         }
         ensure!(
-            Some(id) != self.discarded
-                && self.queue.iter().any(|entry| entry.id == id
-                    && !matches!(
-                        entry.phase,
-                        SubmissionPhase::Configuring
-                            | SubmissionPhase::Dispatched
-                            | SubmissionPhase::Uncertain
-                            | SubmissionPhase::CancellingSteer
-                    )),
+            Some(id) != self.discarded && self.queue.iter().any(|row| row.id == id),
             "No matching cancellable submission"
         );
-        let head = self.head().expect("cancellable entry");
-        Ok(if head.id != id || head.editable() {
-            Cancellation::Waiting
-        } else if head.phase == SubmissionPhase::Steering {
-            Cancellation::Withdraw(self.steer().context("Missing steering operation")?)
-        } else {
-            Cancellation::Head
-        })
+        if self.queue[0].id != id {
+            return Ok(Cancellation::Waiting);
+        }
+        self.active.as_ref().expect("head").cancel()
     }
 
     pub fn remove(&mut self, id: u64) {
         if self.discarded == Some(id) {
             self.discarded = None;
         }
+        let old = self.head().map(|s| s.id);
         self.queue.retain(|entry| entry.id != id);
         if let Some(gate) = &mut self.await_user {
             if gate.selected == Some(id) {
@@ -698,9 +698,14 @@ impl Scheduler {
                     *next > gate.after && self.queue.iter().any(|s| s.id == *next && s.editable())
                 });
                 if let Some(index) = self.queue.iter().position(|e| Some(e.id) == gate.selected) {
-                    self.queue[..=index].rotate_right(1);
+                    if old == Some(id) || self.queue[0].editable() {
+                        self.queue[..=index].rotate_right(1);
+                    }
                 }
             }
+        }
+        if old != self.head().map(|s| s.id) {
+            self.active = self.head().map(head::promote);
         }
         self.timings.retain(|trace| trace.id != id);
         if self.deferred == Some(id) {
@@ -709,33 +714,56 @@ impl Scheduler {
     }
 
     pub fn consume(&mut self) -> anyhow::Result<()> {
-        ensure!(
-            self.head()
-                .is_some_and(|entry| entry.phase == SubmissionPhase::Dispatched),
-            "Unowned submission consumption"
-        );
+        ensure!(self.dispatched(), "Unowned submission consumption");
         self.remove(self.queue[0].id);
         Ok(())
     }
-
-    pub fn phase(&mut self, phase: SubmissionPhase) -> bool {
-        let Some(head) = self.queue.first_mut() else {
-            return false;
-        };
-        std::mem::replace(&mut head.phase, phase) != phase
+    pub fn dispatched(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.consumable())
     }
-
-    pub fn begin(&mut self, phase: SubmissionPhase, progress: SubmissionProgress) -> bool {
+    pub fn preparing(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.preparing())
+    }
+    pub fn cancelling(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.cancelling())
+    }
+    pub fn retain_on_stop(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.retain_on_stop())
+    }
+    pub fn blocked(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.blocked())
+    }
+    pub fn uncertain(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.uncertain())
+    }
+    pub fn schedulable(&self) -> bool {
+        self.active.as_ref().is_some_and(|s| s.schedulable())
+    }
+    fn install(&mut self, next: head::State) -> bool {
+        let head = self.queue.first_mut().expect("scheduled submission");
+        let changed = head.phase != next.phase();
+        head.phase = next.phase();
+        self.active = Some(next);
+        changed
+    }
+    pub fn transition(&mut self, change: Change) -> bool {
+        let next = self
+            .active
+            .as_mut()
+            .and_then(|state| state.transition(change));
+        next.is_some_and(|state| self.install(state))
+    }
+    pub fn begin(&mut self, change: Change, progress: SubmissionProgress) -> bool {
+        let changed = self.transition(change);
         let head = self.queue.first_mut().expect("scheduled submission");
         if head.display.is_some() {
-            return self.phase(phase);
+            return changed;
         }
         head.display = Some(SubmissionDisplay {
             progress,
             notice: None,
             failure: None,
         });
-        head.phase = phase;
         true
     }
 
@@ -764,11 +792,7 @@ impl Scheduler {
             failure: None,
         });
         display.failure = Some(error.chars().take(512).collect());
-        head.phase = if uncertain {
-            SubmissionPhase::Uncertain
-        } else {
-            SubmissionPhase::Failed
-        };
+        self.install(head::failure(uncertain));
         true
     }
 
@@ -777,10 +801,6 @@ impl Scheduler {
             Some(Flight::Prompt(id)) => Some(id),
             _ => None,
         }
-    }
-
-    pub fn steering_in_flight(&self) -> bool {
-        self.steer().is_some() || self.callback_steer.is_some()
     }
 
     pub fn steer(&self) -> Option<OperationId> {
@@ -817,17 +837,15 @@ impl Scheduler {
             .is_some_and(|(_, ready)| *ready)
             && self.flight.is_none()
             && self.interrupt.is_none()
-            && self.callback_steer.is_none()
             && self.callback_policy.allows(self.run.revisions())
     }
 
-    pub fn steering_callback(&mut self, operation: OperationId) {
+    pub fn steering_callback(&mut self, operation: OperationId) -> Attempt {
         self.callback_policy.start(self.run.revisions());
-        self.callback_steer = Some(self.steering_key(operation));
+        self.steering_key(operation)
     }
 
     pub fn defer_callback(&mut self, reason: Option<&Refusal>) {
-        self.callback_steer = None;
         self.callback_policy.defer(reason);
     }
 
@@ -912,10 +930,11 @@ impl Scheduler {
         } else {
             self.user_policy.defer(None);
             self.deferred = Some(head.id);
-            head.phase = SubmissionPhase::Waiting;
+
             if let Some(timing) = self.timings.iter_mut().find(|timing| timing.id == head.id) {
                 timing.waiting = Some(timing.owner.span(Diagnostic::QueueWait));
             }
+            self.transition(Change::Deferred);
         }
         Ok(())
     }
@@ -953,61 +972,14 @@ impl Scheduler {
         self.interrupt = None;
     }
 
-    pub fn next(&self, conditions: Conditions) -> anyhow::Result<Decision> {
-        use Decision::*;
-        let Some(head) = self.head() else {
-            return Ok(Hold);
+    pub fn next(&self, mut conditions: Conditions) -> anyhow::Result<Decision> {
+        let Some(state) = &self.active else {
+            return Ok(Decision::Hold);
         };
-        if matches!(
-            head.phase,
-            SubmissionPhase::Failed
-                | SubmissionPhase::Uncertain
-                | SubmissionPhase::Dispatched
-                | SubmissionPhase::Steering
-                | SubmissionPhase::CancellingSteer
-        ) {
-            return Ok(Hold);
-        }
-        if !conditions.dispatch || self.interrupt.is_some() {
-            return Ok(Wait);
-        }
-        if head.record.is_some() {
-            return Ok(if conditions.idle { Record } else { Wait });
-        }
-        let Some(source) = conditions.bound else {
-            return Ok(Activate);
-        };
-        let switch = source != head.route.backend;
-        if switch {
-            ensure!(
-                !conditions.collaboration_unconfirmed,
-                "Cannot verify that native collaboration is settled"
-            );
-            if conditions.child_decision {
-                return Ok(Wait);
-            }
-        }
-        if conditions.idle {
-            return Ok(if switch {
-                Switch
-            } else if conditions.route_matches {
-                Send
-            } else {
-                Configure
-            });
-        }
-        if head.delivery == PromptDelivery::Asap && conditions.running {
-            if switch && conditions.can_interrupt {
-                return Ok(Interrupt);
-            }
-            if head.display.is_none()
-                && (self.deferred != Some(head.id) || self.user_policy.allows(self.run.revisions()))
-                && conditions.can_steer
-                && conditions.route_matches
-            {
-                return Ok(Steer);
-            }
-        }
-        Ok(Wait)
+        let head = &self.queue[0];
+        conditions.dispatch &= self.interrupt.is_none();
+        conditions.can_steer &=
+            self.deferred != Some(head.id) || self.user_policy.allows(self.run.revisions());
+        state.decide(head, conditions)
     }
 }

@@ -700,7 +700,7 @@ async fn serve(
             actor.maybe_summarize();
             actor.advance_mcp().await?;
             actor.advance_record().await?;
-            if actor.scheduler.interrupt_after_steer && !actor.scheduler.steering_in_flight() {
+            if actor.scheduler.interrupt_after_steer && !actor.steering_in_flight() {
                 actor.scheduler.interrupt_after_steer = false;
                 if actor.status != AgentStatus::Idle {
                     match actor.act(Action::Interrupt).await {
@@ -1777,14 +1777,11 @@ impl Actor {
             .head()
             .filter(|_| self.operations.record().is_none())
         {
-            match head.phase {
-                // This input is no longer withdrawable. Leave its delivery facts alone.
-                SubmissionPhase::Uncertain | SubmissionPhase::Dispatched => (),
-                SubmissionPhase::Steering | SubmissionPhase::CancellingSteer => (),
-                _ => self.cancel_submission(head.id).await?,
+            if !self.scheduler.retain_on_stop() {
+                self.cancel_submission(head.id).await?;
             }
         }
-        if self.scheduler.steering_in_flight() {
+        if self.steering_in_flight() {
             self.scheduler.interrupt_after_steer = true;
             return children;
         }
@@ -1901,12 +1898,11 @@ impl Actor {
                     return Ok(None);
                 }
                 ensure!(
-                    (stopping || !self.scheduler.steering_in_flight())
+                    (stopping || !self.steering_in_flight())
                         && self.scheduler.interrupt_operation().is_none(),
                     "Wait for outstanding native input or interruption"
                 );
-                let in_flight =
-                    self.scheduler.steering_in_flight() || self.scheduler.prompt().is_some();
+                let in_flight = self.steering_in_flight() || self.scheduler.prompt().is_some();
                 if stopping
                     && !in_flight
                     && self.status == AgentStatus::Idle
@@ -2643,15 +2639,13 @@ impl Actor {
                     .head()
                     .context("Missing steering submission")?;
                 let submission = head.id;
-                if head.phase == SubmissionPhase::CancellingSteer
-                    && self.scheduler.discarded != Some(submission)
-                {
+                if self.scheduler.cancelling() && self.scheduler.discarded != Some(submission) {
                     self.broadcast(Update::Notice(
                         "The agent already consumed this message before it could be withdrawn."
                             .into(),
                     ))?;
                 }
-                self.begin_submission(SubmissionPhase::Dispatched, SubmissionProgress::Sending)?;
+                self.begin_submission(scheduler::Change::Dispatch, SubmissionProgress::Sending)?;
                 if let (
                     Some(head),
                     e_runtime::agent::TimelineFact::UserMessage { text, content, .. },
@@ -3115,7 +3109,7 @@ impl Actor {
         } else if self
             .scheduler
             .head()
-            .is_some_and(|head| head.phase == SubmissionPhase::Preparing)
+            .is_some_and(|_| self.scheduler.preparing())
         {
             self.fail_submission(&format!("Prompt was not sent: {error}"), false);
         }

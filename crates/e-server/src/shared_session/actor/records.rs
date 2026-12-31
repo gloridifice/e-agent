@@ -151,7 +151,7 @@ impl Actor {
                 .is_some_and(LiveTranscript::has_pending_context),
             "Send an ordinary prompt to deliver pending application history first"
         );
-        self.begin_submission(SubmissionPhase::Configuring, SubmissionProgress::Sending)?;
+        self.begin_submission(scheduler::Change::Configure, SubmissionProgress::Sending)?;
         let fence = OperationId(
             self.operation
                 .checked_add(1)
@@ -248,7 +248,7 @@ impl Actor {
             self.first_title(&text);
         }
         self.scheduler.sent(operation, head_id, text);
-        self.phase(SubmissionPhase::Dispatched)
+        self.change_head(scheduler::Change::Dispatch)
     }
 
     pub(super) async fn observe_record(&mut self, event: &AgentEvent) -> anyhow::Result<()> {
