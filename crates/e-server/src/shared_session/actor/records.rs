@@ -11,7 +11,7 @@ enum Phase {
     Body,
     Settling,
     Restoring,
-    Held,
+    Held { restoring: bool },
 }
 
 pub(super) struct Execution {
@@ -301,7 +301,7 @@ impl Actor {
                 session_id,
                 result,
             }) if owner.fence.0 == *record_id
-                && !matches!(owner.phase, Phase::Body | Phase::Held) =>
+                && !matches!(owner.phase, Phase::Body | Phase::Held { .. }) =>
             {
                 if self.matches_session(session_id) {
                     self.record_readback(OperationId(*record_id), result.clone());
@@ -319,7 +319,7 @@ impl Actor {
     ) -> bool {
         let Some(owner) = self.operations.record_mut().filter(|c| {
             c.fence == operation
-                && !matches!(c.phase, Phase::Body | Phase::Held)
+                && !matches!(c.phase, Phase::Body | Phase::Held { .. })
                 && c.readback.is_none()
         }) else {
             return false;
@@ -521,9 +521,25 @@ impl Actor {
         Ok(())
     }
 
+    pub(super) fn holds_record_restoration(&self) -> bool {
+        let (Some(owner), Some(head), Some(binding)) = (
+            self.operations.record(),
+            self.scheduler.head(),
+            self.binding(),
+        ) else {
+            return false;
+        };
+        matches!(owner.phase, Phase::Held { restoring: true })
+            && owner.id == head.id
+            && head.record.as_ref().is_some_and(|r| r.binding == binding)
+            && self.scheduler.uncertain()
+    }
+
     pub(super) fn hold_record(&mut self, message: String) -> anyhow::Result<()> {
         let owner = self.operations.record_mut().expect("owned Record");
-        owner.phase = Phase::Held;
+        owner.phase = Phase::Held {
+            restoring: owner.phase == Phase::Restoring,
+        };
         owner.deadline = None;
         owner.error.get_or_insert_with(|| message.clone());
         self.fail_submission(&message, true);
@@ -586,7 +602,7 @@ impl Actor {
         owner
             .error
             .get_or_insert_with(|| "Record cancelled; its body was not replayed".into());
-        if owner.phase == Phase::Held && !running {
+        if matches!(owner.phase, Phase::Held { .. }) && !running {
             let phase = if owner.baseline.is_some() {
                 Phase::Settling
             } else {

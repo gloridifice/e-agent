@@ -80,7 +80,8 @@ impl Actor {
         self.reconcile_history()
             .await
             .context("Cannot save the previous native receipt; nothing was sent")?;
-        match self.recovery_state() {
+        let recovery = self.recovery_state();
+        match recovery {
             RecoveryState::Ready => return Ok(()),
             // Live ACP background work blocks dispatch, not queue admission.
             RecoveryState::NeedsEnd
@@ -92,10 +93,13 @@ impl Actor {
             }
             _ => {}
         }
+        let queue_only = recovery == RecoveryState::NeedsEnd
+            && !self.bindings.link_held()
+            && self.holds_record_restoration();
         ensure!(
             self.scheduler.foreground().is_none()
                 && self.stop_attempt.is_none()
-                && (!self.operations.busy() || self.orphaned_route())
+                && (!self.operations.busy() || self.orphaned_route() || queue_only)
                 && !self.bindings.starting()
                 && !self.bindings.switching()
                 && self.review.is_none()
@@ -116,6 +120,9 @@ impl Actor {
                     && matches!(self.status, AgentStatus::Idle | AgentStatus::Error),
                 "The native worker is still running"
             );
+            if queue_only {
+                return Ok(());
+            }
             self.retire("Previous native operation was not confirmed; it will not be retried")
                 .await;
         }
@@ -246,7 +253,9 @@ impl Actor {
         );
         // The actor cannot process another command between this reservation and publication.
         self.prepare_controller_send().await?;
-        let undo = self.scheduler.insert(entry, true)?;
+        let undo = self
+            .scheduler
+            .insert(entry, self.operations.record().is_none())?;
         let accepted = async {
             self.subscriptions
                 .check_queue_frame(Update::Submissions(self.submission_projection()))?;
@@ -304,7 +313,7 @@ impl Actor {
         crate::acceptance::send(&self.cwd, &entry.route)?;
         let undo = self.scheduler.insert_ordered(
             entry,
-            direct || self.bindings.awaiting_send(),
+            (direct || self.bindings.awaiting_send()) && self.operations.record().is_none(),
             answer,
             direct,
         )?;
