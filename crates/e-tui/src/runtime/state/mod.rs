@@ -782,6 +782,14 @@ impl RuntimeState {
             let Some(status) = ObservationStatus::from_status(text.as_deref()) else {
                 return;
             };
+            if status.is_preview_omission() {
+                self.push_local_block(
+                    crate::i18n::tr(self.config.language, "observation.preview"),
+                    DisplayTone::Dim,
+                    "system",
+                );
+                return;
+            }
             session::observation(self.config.language, status)
         } else {
             text.filter(|text| !text.trim().is_empty())

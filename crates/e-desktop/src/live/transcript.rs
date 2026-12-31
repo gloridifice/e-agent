@@ -30,7 +30,7 @@ pub(super) fn observation(status: e_runtime::shared_session::ObservationStatus) 
                 Projection | Capacity => {
                     tr("部分 Agent 更新未显示", "Some agent updates aren't shown")
                 }
-                Preview => tr("部分预览不可用", "Some previews are unavailable"),
+                Preview => return None,
                 Storage => tr("会话记录可能不完整", "Saved history may be incomplete"),
                 MissingEvidence => tr(
                     "正在等待 Agent 确认操作状态",

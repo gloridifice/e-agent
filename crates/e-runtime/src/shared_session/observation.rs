@@ -43,6 +43,17 @@ impl ObservationStatus {
     pub const MAX_ATTEMPTS: u8 = 3;
     const MAX_BYTES: usize = 128;
 
+    /// Preview loss is a timeline event, not a replacement for sticky link health.
+    pub fn is_preview_omission(self) -> bool {
+        matches!(
+            self,
+            Self::Degraded {
+                reason: ObservationReason::Preview,
+                ..
+            }
+        )
+    }
+
     pub fn event(self) -> AgentEvent {
         let text = (self != Self::Clear)
             .then(|| serde_json::to_string(&self).expect("fixed observation status"));

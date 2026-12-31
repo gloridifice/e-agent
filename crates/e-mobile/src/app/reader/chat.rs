@@ -44,6 +44,7 @@ impl Mobile {
                 s.text(std::time::Instant::now(), |_, en| en).1,
             ),
             Item::BotDispatch(_) => return column(),
+            Item::PreviewUnavailable => (Some(Glyph::Info), "Some previews are unavailable".into()),
             Item::CallbackSilent => (
                 Some(Glyph::Info),
                 "Result received. No further action needed.".into(),

@@ -2370,8 +2370,12 @@ impl Client {
                     if matches!(self.origin, Origin::Local { .. })
                         && let Some(status) = ObservationStatus::from_status(text.as_deref())
                     {
-                        self.transcript
-                            .extension(key, transcript::observation(status));
+                        if status.is_preview_omission() {
+                            self.transcript.preview_unavailable();
+                        } else {
+                            self.transcript
+                                .extension(key, transcript::observation(status));
+                        }
                     }
                 } else if key == RecoveryState::KEY {
                     let recovery = RecoveryState::from_status(text.as_deref());

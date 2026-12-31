@@ -93,6 +93,7 @@ pub fn title(item: &Item, cx: &App) -> AnyElement {
         Item::Thinking(_) => tr("思考过程", "Thinking"),
         Item::Notice(_)
         | Item::CallbackSilent
+        | Item::PreviewUnavailable
         | Item::Progress(_)
         | Item::Status(_)
         | Item::TurnOutcome(_) => tr("提示", "Notice"),
@@ -125,6 +126,7 @@ pub fn text(item: &Item) -> &str {
         | Item::Progress(s)
         | Item::TurnOutcome(s) => s,
         Item::BotDispatch(link) => &link.title,
+        Item::PreviewUnavailable => tr("部分预览不可用", "Some previews are unavailable"),
         Item::CallbackSilent => tr(
             "模型已收到回调，模型认为无需进一步操作",
             "The model received the callback and decided no further action was needed.",
@@ -750,6 +752,14 @@ pub fn transcript(
                                 )
                             },
                         ),
+                );
+            }
+            Item::PreviewUnavailable => {
+                stack = stack.child(
+                    activity::line(px(ACTIVITY_PADDING), cx)
+                        .text_color(rgb(colors.activity_detail))
+                        .child(activity_marker(Symbol("!"), &frame.clock, cx))
+                        .child(text(&items[i]).to_owned()),
                 );
             }
             Item::Progress(label) => stack = stack.child(progress(label.clone(), &frame.clock, cx)),

@@ -208,6 +208,22 @@ async fn session_trace_v1() -> Result<()> {
                 peer.send(&ServerMessage::Reply { id, error: None }).await?;
                 peer.send(&ServerMessage::Update { sequence: 15, update: Update::ChildDecisions(vec![]) }).await?;
                 while !matches!(next(&events).await, Event::Questions(1, None)) {}
+                let missing = ObservationStatus::Degraded {
+                    reason: e_runtime::shared_session::ObservationReason::Preview,
+                    count: 1,
+                };
+                peer.send(&ServerMessage::Update { sequence: 16, update: Update::Agent(missing.event()) }).await?;
+                peer.send(&ServerMessage::Update { sequence: 17, update: Update::Notice("later".into()) }).await?;
+                loop {
+                    if let Event::Transcript(1, batch) = next(&events).await {
+                        screen.receive(batch);
+                        if notices(&screen, "later") == 1 {
+                            assert!(screen.items.windows(2).any(|pair| matches!(pair,
+                                [Item::PreviewUnavailable, Item::Notice(text)] if text == "later")));
+                            break;
+                        }
+                    }
+                }
                 Ok::<_, anyhow::Error>(())
             } => result,
         }

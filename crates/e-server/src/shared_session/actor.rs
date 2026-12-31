@@ -375,7 +375,7 @@ async fn serve(
         if let Event::Published(update, missing) = &event {
             pending = None;
             if *missing && actor.binding() == Some(update.binding) {
-                actor.omission(Omission::Preview);
+                actor.preview_omission();
             }
         }
         match event {

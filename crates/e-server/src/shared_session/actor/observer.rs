@@ -83,7 +83,6 @@ impl Reader {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Omission {
-    Preview,
     Display,
     History,
     Decision,
@@ -92,6 +91,7 @@ pub(super) enum Omission {
 
 #[derive(Default)]
 pub(super) struct Observation {
+    preview_reported: bool,
     warned: u8,
     local: Option<Reason>,
     reported: Status,
@@ -100,6 +100,23 @@ pub(super) struct Observation {
 }
 
 impl Actor {
+    pub(super) fn preview_omission(&mut self) {
+        if self.observer.preview_reported {
+            return;
+        }
+        let status = Status::Degraded {
+            reason: Reason::Preview,
+            count: 1,
+        };
+        // A timeline warning must not replace the current health or follow a snapshot.
+        if self.broadcast(Update::Agent(status.event())).is_ok() {
+            self.observer.preview_reported = true;
+            if let Some(registry) = self.registry.upgrade() {
+                registry.log_observation(self.backend, status);
+            }
+        }
+    }
+
     pub(super) fn omission(&mut self, reason: Omission) {
         let bit = 1 << reason as u8;
         if self.observer.warned & bit != 0 {
@@ -107,7 +124,6 @@ impl Actor {
         }
         self.observer.warned |= bit;
         self.observer.local = Some(match reason {
-            Omission::Preview => Reason::Preview,
             Omission::Display => Reason::Projection,
             Omission::History => Reason::Storage,
             Omission::Decision => Reason::UnsupportedRequest,

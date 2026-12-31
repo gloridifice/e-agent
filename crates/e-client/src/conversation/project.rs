@@ -483,7 +483,7 @@ impl Transcript {
                                     + m.reasoning_effort.as_ref().map_or(0, String::len)
                             })
                     }
-                    Item::CallbackSilent => 0,
+                    Item::CallbackSilent | Item::PreviewUnavailable => 0,
                     Item::Status(status) => status.reason.len(),
                     Item::Failure { text, code } => {
                         text.len() + code.as_ref().map_or(0, String::len)
@@ -682,6 +682,7 @@ impl Transcript {
                     row.item,
                     Item::Notice(_)
                         | Item::CallbackSilent
+                        | Item::PreviewUnavailable
                         | Item::BotDispatch(_)
                         | Item::Failure { .. }
                         | Item::Status(_)
@@ -818,6 +819,11 @@ impl Transcript {
                 Item::CallbackSilent,
             ));
         }
+        self.dirty();
+    }
+
+    pub fn preview_unavailable(&mut self) {
+        self.fixed(Item::PreviewUnavailable);
         self.dirty();
     }
 

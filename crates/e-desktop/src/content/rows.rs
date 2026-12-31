@@ -46,7 +46,7 @@ impl MessageKind {
         Some(match item {
             Item::Thinking(thought) if thought.text.trim().is_empty() => return None,
             Item::Tool { .. } | Item::Thinking(_) => Self::Activity(Activity::Work),
-            Item::Progress(_) => Self::Activity(Activity::Progress),
+            Item::Progress(_) | Item::PreviewUnavailable => Self::Activity(Activity::Progress),
             Item::BotDispatch(_) => return None,
             Item::Status(_)
             | Item::Notice(_)

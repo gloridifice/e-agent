@@ -81,6 +81,7 @@ pub enum Item {
     },
     Notice(String),
     CallbackSilent,
+    PreviewUnavailable,
     Failure {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]

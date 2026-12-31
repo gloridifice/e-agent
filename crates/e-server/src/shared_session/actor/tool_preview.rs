@@ -12,7 +12,7 @@ use crate::storage::RecordId;
 
 use crate::tool_privacy as privacy;
 
-const CAPTURE_BUDGET: Duration = Duration::from_millis(500);
+const CAPTURE_BUDGET: Duration = Duration::from_secs(1);
 
 pub(super) type Pending = futures_util::future::BoxFuture<'static, (RuntimeEvent, bool)>;
 

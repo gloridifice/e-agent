@@ -16,7 +16,7 @@ In Desktop and iOS transcripts (including Desktop Bot), project trees and conver
 
 ### Observation and queued results
 
-Desktop and the TUI show the latest [observation status](runtime-and-adapters.md#observation-and-link-recovery) on live updates and replacement snapshots. Distinguish partial output, reconnect attempt and limit, restored observation, stopped work and unverified cleanup. Coalesce repeated warnings and render only bounded, localized categories. Do not present a link repair as a successful reply or use it to clear a draft, queue, child decision or user pause.
+Desktop and the TUI show the latest [observation status](runtime-and-adapters.md#observation-and-link-recovery) on live updates and replacement snapshots. Distinguish partial output, reconnect attempt and limit, restored observation, stopped work and unverified cleanup. Coalesce repeated warnings and render only bounded, localized categories. Report missing tool previews once per live binding in the scrolling transcript, at the first omission. Use a compact, non-interactive activity row on Desktop. Do not pin this warning, replay it as current health on attach, or replace another observation warning with it. Do not present a link repair as a successful reply or use it to clear a draft, queue, child decision or user pause.
 
 Restore pending returns by task identity, independently of the current parent. At confirmed entry, show the original user message and separate result rows. Keep the service’s private delivery envelope out of visible text, copy, draft recovery and subsequent model context. Replayed entries must not duplicate an existing result or run its live animation.
 
