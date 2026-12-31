@@ -2,8 +2,12 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
+
+mod baseline;
+mod command;
 
 use e_runtime::agent::{ActivityState, TimelineFact, ToolReference};
 use rusqlite::params;
@@ -36,16 +40,24 @@ pub struct Tracker {
 }
 
 enum Job {
+    Begin(tokio::task::JoinHandle<Option<baseline::Window>>),
     Observe {
         store: Store,
         owner: ConversationId,
         task: Option<TaskId>,
-        change: Change,
+        observation: Observation,
     },
     Drain(oneshot::Sender<()>),
 }
 
+pub struct Observation {
+    ticket: Arc<()>,
+    change: Change,
+}
+
 enum Change {
+    Batch(command::Targets),
+    Check,
     Add(PathBuf),
     Adopt(PathBuf),
     Move(PathBuf, PathBuf),
@@ -94,7 +106,7 @@ impl Pending {
                 self.0.remove(&key(&path));
                 return None;
             }
-            Change::Refresh => return None,
+            Change::Check | Change::Refresh | Change::Batch(_) => return None,
         };
         let matched = snapshot.linked.iter().find(|(_, path)| **path == target.1);
         if created || moved || (matched.is_none() && !self.0.contains_key(&target)) {
@@ -120,15 +132,24 @@ impl Tracker {
         let counts = watch::channel(initial).0;
         tokio::spawn(async move {
             let mut pending = Pending::default();
+            let mut windows = baseline::Windows::default();
             while let Some(job) = rx.recv().await {
                 match job {
+                    Job::Begin(capture) => {
+                        if let Ok(Some(window)) = capture.await {
+                            windows.begin(window);
+                        }
+                    }
                     Job::Observe {
                         store,
                         owner,
                         task,
-                        change,
+                        observation,
                     } => {
-                        if let Err(error) = store.reconcile(owner, task, change, &mut pending).await
+                        let before = windows.finish(&observation.ticket);
+                        if let Err(error) = store
+                            .reconcile(owner, task, observation.change, before, &mut pending)
+                            .await
                         {
                             eprintln!("Worktree tracking skipped: {error}");
                         }
@@ -162,32 +183,122 @@ impl Tracker {
 }
 
 impl Store {
-    fn track(&self, owner: &ConversationId, task: Option<&TaskId>, change: Change) {
+    pub fn begin_command(
+        &self,
+        owner: &ConversationId,
+        command: &str,
+        cwd: &Path,
+    ) -> Option<Observation> {
+        let change = command::parse(command, cwd)?;
+        let ticket = Arc::new(());
+        if matches!(change, Change::Add(_) | Change::Batch(_)) {
+            // Start the read immediately, not behind an earlier Git query.
+            let slot = match self.tracking.jobs.try_reserve() {
+                Ok(slot) => slot,
+                Err(err) => {
+                    eprintln!("Worktree baseline skipped: {err}");
+                    return Some(Observation { ticket, change });
+                }
+            };
+            let store = self.clone();
+            let owner = owner.clone();
+            let weak = Arc::downgrade(&ticket);
+            let needs_baseline = matches!(change, Change::Batch(_));
+            slot.send(Job::Begin(tokio::spawn(async move {
+                let project = store.tracking_project(owner).await.ok()??;
+                tokio::task::spawn_blocking(move || {
+                    baseline::Window::capture(weak, &project.common_dir, needs_baseline)
+                })
+                .await
+                .ok()
+            })));
+        }
+        Some(Observation { ticket, change })
+    }
+
+    pub fn finish_command(
+        &self,
+        owner: &ConversationId,
+        task: Option<&TaskId>,
+        mut observation: Observation,
+        success: bool,
+    ) {
+        if !success && !matches!(observation.change, Change::Batch(_)) {
+            observation.change = Change::Refresh;
+        }
+        self.track(owner, task, observation);
+    }
+
+    fn track(&self, owner: &ConversationId, task: Option<&TaskId>, observation: Observation) {
         let job = Job::Observe {
             store: self.clone(),
             owner: owner.clone(),
             task: task.cloned(),
-            change,
+            observation,
         };
         if let Err(err) = self.tracking.jobs.try_send(job) {
             eprintln!("Worktree tracking skipped: {err}");
         }
     }
 
-    pub fn completed_command(&self, owner: &ConversationId, command: &str, cwd: &Path) {
-        if let Some(change) = operation(command, cwd, true) {
-            self.track(owner, None, change);
-        }
-    }
-
     pub fn adopt_worktree(&self, owner: &ConversationId, path: PathBuf) {
-        self.track(owner, None, Change::Adopt(path));
+        self.track(
+            owner,
+            None,
+            Observation {
+                ticket: Arc::new(()),
+                change: Change::Adopt(path),
+            },
+        );
     }
 
     pub fn refresh_worktrees(&self, owner: &ConversationId) {
         if self.tracking.counts.borrow().contains_key(owner.as_str()) {
-            self.track(owner, None, Change::Refresh);
+            self.track(
+                owner,
+                None,
+                Observation {
+                    ticket: Arc::new(()),
+                    change: Change::Check,
+                },
+            );
         }
+    }
+
+    async fn tracking_project(&self, owner: ConversationId) -> anyhow::Result<Option<GitProject>> {
+        let Some(info) = self.conversation_info(owner).await? else {
+            return Ok(None);
+        };
+        let checkout = match info.checkout {
+            Some(checkout) => Some(checkout),
+            None => worktrees::discover(&info.workspace).await?,
+        };
+        Ok(checkout.map(|checkout| checkout.project))
+    }
+
+    async fn registrations_intact(&self, project: &GitProject) -> anyhow::Result<bool> {
+        let key = path_key(&project.common_dir);
+        let paths = self
+            .request(move |db| {
+                let mut query = db
+                    .sql
+                    .prepare("SELECT registration,path FROM session_worktrees WHERE project=?")?;
+                let rows = query.query_map([key], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await?;
+        let admin = project.common_dir.join("worktrees");
+        Ok(tokio::task::spawn_blocking(move || {
+            paths.iter().all(|(id, path)| {
+                let file = Path::new(path).join(".git");
+                let expected = admin.join(id);
+                expected.is_dir()
+                    && gitdir(&file).is_ok_and(|actual| worktrees::same_path(&actual, &expected))
+            })
+        })
+        .await?)
     }
 
     async fn reconcile(
@@ -195,26 +306,43 @@ impl Store {
         owner: ConversationId,
         task: Option<TaskId>,
         change: Change,
+        before: Option<baseline::Window>,
         pending: &mut Pending,
     ) -> anyhow::Result<()> {
-        let Some(info) = self.conversation_info(owner.clone()).await? else {
+        let Some(project) = self.tracking_project(owner.clone()).await? else {
             return Ok(());
         };
-        let checkout = match info.checkout {
-            Some(checkout) => Some(checkout),
-            None => worktrees::discover(&info.workspace).await?,
-        };
-        let Some(checkout) = checkout else {
+        if matches!(change, Change::Check) && self.registrations_intact(&project).await? {
             return Ok(());
-        };
-        let snapshot = Snapshot::load(checkout.project).await?;
+        }
+        let snapshot = Snapshot::load(project).await?;
         let removed = match &change {
             Change::Remove(path) => Some(path_key(path)),
             _ => None,
         };
-        let claim = pending.resolve(&snapshot, change, owner, task);
+        let claims = match (change, before) {
+            (Change::Batch(targets), Some(window)) => window
+                .additions(&snapshot, targets)
+                .into_iter()
+                .map(|(id, created)| {
+                    (
+                        id,
+                        Claim {
+                            owner: owner.clone(),
+                            task: task.clone(),
+                            created,
+                            observed: std::time::Instant::now(),
+                        },
+                    )
+                })
+                .collect(),
+            (change, _) => pending
+                .resolve(&snapshot, change, owner, task)
+                .into_iter()
+                .collect(),
+        };
         let next = self
-            .request(move |db| snapshot.apply(db, claim, removed))
+            .request(move |db| snapshot.apply(db, claims, removed))
             .await?;
         self.tracking.counts.send_if_modified(|counts| {
             if *counts == next {
@@ -225,6 +353,23 @@ impl Store {
         });
         Ok(())
     }
+}
+
+fn gitdir(file: &Path) -> anyhow::Result<PathBuf> {
+    let metadata = file.symlink_metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() <= 8192,
+        "Invalid worktree metadata"
+    );
+    let mut text = String::new();
+    std::fs::File::open(file)?
+        .take(8193)
+        .read_to_string(&mut text)?;
+    let target = text
+        .trim_end()
+        .strip_prefix("gitdir: ")
+        .ok_or_else(|| anyhow::anyhow!("Invalid Git directory pointer"))?;
+    Ok(file.with_file_name(target))
 }
 
 struct Snapshot {
@@ -249,21 +394,7 @@ impl Snapshot {
                 if !entry.path.try_exists()? {
                     continue;
                 }
-                let file = entry.path.join(".git");
-                let metadata = file.symlink_metadata()?;
-                anyhow::ensure!(
-                    metadata.is_file() && metadata.len() <= 8192,
-                    "Invalid worktree metadata"
-                );
-                let mut text = String::new();
-                std::fs::File::open(file)?
-                    .take(8193)
-                    .read_to_string(&mut text)?;
-                let target = text
-                    .trim_end()
-                    .strip_prefix("gitdir: ")
-                    .ok_or_else(|| anyhow::anyhow!("Invalid Git directory pointer"))?;
-                let dir = entry.path.join(target);
+                let dir = gitdir(&entry.path.join(".git"))?;
                 anyhow::ensure!(
                     dir.parent()
                         .is_some_and(|p| worktrees::same_path(p, &admin))
@@ -292,7 +423,7 @@ impl Snapshot {
     fn apply(
         self,
         db: &mut Database,
-        claim: Option<(String, Claim)>,
+        claims: Vec<(String, Claim)>,
         removed: Option<String>,
     ) -> super::Result<Counts> {
         let tx = db.sql.transaction()?;
@@ -336,7 +467,7 @@ impl Snapshot {
                 _ => {}
             }
         }
-        if let Some((id, claim)) = claim {
+        for (id, claim) in claims {
             // Git may reuse an administrative name after removal. Only a verified
             // creation starts a new lifetime; a delegation never replaces an owner.
             tx.execute(
@@ -360,6 +491,13 @@ impl Snapshot {
 
 fn path_key(path: &Path) -> String {
     use std::path::Component;
+    // Git expands Windows short names and symlinked parents, even when
+    // the checkout itself has already moved by the time we observe it.
+    let resolved = path
+        .canonicalize()
+        .ok()
+        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)));
+    let path = resolved.as_deref().unwrap_or(path);
     let mut normalized = PathBuf::new();
     for part in path.components() {
         if part == Component::ParentDir {
@@ -379,7 +517,7 @@ fn path_key(path: &Path) -> String {
 }
 
 #[derive(Default)]
-pub struct Commands(HashMap<String, Change>);
+pub struct Commands(HashMap<String, Observation>);
 
 impl Commands {
     pub fn observe(
@@ -395,8 +533,7 @@ impl Commands {
                 let Some(ToolReference::Command { command }) = &call.reference else {
                     return;
                 };
-                self.0.remove(&call.id);
-                if !command.contains("worktree") || self.0.len() >= 64 {
+                if self.0.contains_key(&call.id) || self.0.len() >= 64 {
                     return;
                 }
                 let dir = call
@@ -404,114 +541,26 @@ impl Commands {
                     .as_ref()
                     .and_then(|m| m.command_cwd.as_deref())
                     .map(|dir| cwd.join(dir));
-                if let Some(change) = operation(command, dir.as_deref().unwrap_or(cwd), true) {
-                    self.0.insert(call.id.clone(), change);
+                if let Some(observation) =
+                    store.begin_command(owner, command, dir.as_deref().unwrap_or(cwd))
+                {
+                    self.0.insert(call.id.clone(), observation);
                 }
             }
             TimelineFact::ToolResult {
                 activity_id, state, ..
             } => {
-                if let Some(change) = self
-                    .0
-                    .remove(activity_id)
-                    .filter(|_| *state == ActivityState::Success)
-                {
-                    store.track(owner, task, change);
+                if let Some(observation) = self.0.remove(activity_id) {
+                    store.finish_command(
+                        owner,
+                        task,
+                        observation,
+                        *state == ActivityState::Success,
+                    );
                 }
             }
             TimelineFact::ToolSnapshot { fact, .. } => self.observe(fact, cwd, store, owner, task),
             _ => {}
         }
     }
-}
-
-// Only a direct Git invocation has a result that proves `add` actually ran.
-fn operation(command: &str, cwd: &Path, allow_shell: bool) -> Option<Change> {
-    if !command.contains("worktree") || command.contains(['$', '`', '%', '!']) {
-        return None;
-    }
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    for ch in command.trim().chars().chain([' ']) {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else {
-                word.push(ch);
-            }
-        } else if matches!(ch, '\'' | '"') {
-            quote = Some(ch);
-        } else if ";&|\n<>#*?[]{}~()^".contains(ch) {
-            return None;
-        } else if ch.is_whitespace() {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-        } else {
-            word.push(ch);
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    let mut args = words.iter().map(String::as_str);
-    let program = args
-        .next()?
-        .rsplit(['/', '\\'])
-        .next()?
-        .to_ascii_lowercase();
-    match program.trim_end_matches(".exe") {
-        "git" => (),
-        "bash" | "sh" | "zsh" | "pwsh" | "powershell" | "cmd" if allow_shell => {
-            let script = args.next_back()?;
-            let flag = args.next_back()?.to_ascii_lowercase();
-            if !matches!(flag.as_str(), "-c" | "-lc" | "-command" | "/c")
-                || !args.all(|a| {
-                    matches!(
-                        a.to_ascii_lowercase().as_str(),
-                        "-noprofile" | "-noninteractive" | "-nologo" | "/d" | "/s"
-                    )
-                })
-            {
-                return None;
-            }
-            return operation(script, cwd, false);
-        }
-        _ => return None,
-    }
-    let mut dir = cwd.to_owned();
-    loop {
-        match args.next()? {
-            "worktree" => break,
-            "-C" => dir.push(args.next()?),
-            "-c" => {
-                args.next()?;
-            }
-            "--no-pager" | "--no-optional-locks" => continue,
-            _ => return None,
-        }
-    }
-    let verb = args.next()?;
-    match verb {
-        "prune" | "list" => return Some(Change::Refresh),
-        "add" | "move" | "remove" => (),
-        _ => return None,
-    }
-    let target = loop {
-        match args.next()? {
-            "-b" | "-B" | "--reason" => {
-                args.next()?;
-            }
-            "--" => break args.next()?,
-            arg if arg.starts_with('-') => continue,
-            path => break path,
-        }
-    };
-    let path = dir.join(target);
-    Some(match verb {
-        "move" => Change::Move(path, dir.join(args.next()?)),
-        "remove" => Change::Remove(path),
-        _ => Change::Add(path),
-    })
 }

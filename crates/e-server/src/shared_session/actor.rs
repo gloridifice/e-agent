@@ -1329,6 +1329,10 @@ impl Actor {
                             "Remote link closed"
                         );
                     }
+                    if matches!(&action, Action::SwitchWorkspace { selector } if selector.is_empty()) {
+                        self.store.refresh_worktrees(&self.id);
+                        return Ok(());
+                    }
                     if let Action::StopAssignment { task } = &action {
                         self.check_assignment_stop(task)?;
                         if self.waiting_on_assignment_children() {
@@ -1692,6 +1696,7 @@ impl Actor {
             .as_ref()
             .context("This conversation has no saved Git project")?
             .project;
+        self.store.refresh_worktrees(&self.id);
         let target = worktrees::resolve(project, selector).await?;
         if worktrees::same_path(&self.cwd, &target) {
             return Ok(());
@@ -2860,6 +2865,7 @@ impl Actor {
                         self.work.main_run |= !self.tasks.owns_delivery(operation)
                             && self.native_compaction.is_none();
                         self.work.finish_run(log.run_outcome());
+                        self.store.refresh_worktrees(&self.id);
                     }
                     log.link_tool_preview(&mut event);
                     log.observe(operation, &event, model).await?;

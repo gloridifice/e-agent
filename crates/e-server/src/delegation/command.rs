@@ -92,8 +92,11 @@ impl Delegation {
         );
         let result = json!({"task_id":id,"status":"running","log":spec.log,"next":"Continue independent work. Do not poll; completion wakes this session unless paused by the user."});
         let lease = lease.clone();
+        let observation = lease
+            .store()
+            .begin_command(lease.id(), &spec.command, &spec.cwd);
         self.jobs.spawn(async move {
-            let outcome = run(&lease, spec, cancel, rx, pi).await;
+            let outcome = run(&lease, spec, cancel, rx, pi, observation).await;
             (id, BackendId::Pi, outcome)
         });
         Ok((result, true))
@@ -176,6 +179,7 @@ async fn run(
     signal: watch::Sender<bool>,
     mut cancel: watch::Receiver<bool>,
     mut pi: oneshot::Receiver<Option<i32>>,
+    observation: Option<crate::storage::tracking::Observation>,
 ) -> anyhow::Result<ChildOutcome> {
     let started = Instant::now();
     lease
@@ -214,10 +218,10 @@ async fn run(
         Err((state, error)) => (state, None, Some(truncate(&error, 1800).to_string())),
     };
     let finished_unix_ms = super::unix_ms();
-    if state == State::Completed {
+    if let Some(observation) = observation {
         lease
             .store()
-            .completed_command(lease.id(), &spec.command, &spec.cwd);
+            .finish_command(lease.id(), None, observation, state == State::Completed);
     }
     let elapsed = started.elapsed().as_millis() as u64;
     let tail = read_log(&spec.log, None).await.unwrap_or(Value::Null);
