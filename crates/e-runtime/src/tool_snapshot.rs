@@ -7,11 +7,13 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::agent::TimelineFact;
 
 /// Upper bound for a single snapshot blob.
 pub const MAX_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+const PUBLICATION_GRACE: Duration = Duration::from_millis(500);
 const CHUNK: usize = 64 * 1024;
 const SNAPSHOTS_DIR: &str = "snapshots";
 const BLOB_EXT: &str = "blob";
@@ -26,22 +28,24 @@ pub struct ToolSnapshot {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Captured {
-    fact: TimelineFact,
+struct Captured<T = TimelineFact> {
+    fact: T,
     payload: serde_json::Value,
 }
 
 impl ToolSnapshot {
-    /// Loads the referenced call, then the result when present.
+    /// Loads the referenced call, then the result when present. Use a blocking
+    /// worker: live descriptors can arrive just before atomic publication.
     pub fn load(&self, state_root: &Path, conversation: &str) -> io::Result<Vec<TimelineFact>> {
         validate_id(conversation)?;
         if self.conversation != conversation {
             return Err(invalid("snapshot belongs to another conversation"));
         }
+        let deadline = Instant::now() + PUBLICATION_GRACE;
         let mut facts = Vec::with_capacity(2);
         let mut call_id = None;
         if let Some(id) = &self.call {
-            let fact = read(state_root, conversation, id)?;
+            let (fact, _) = read(state_root, conversation, id, deadline)?;
             match &fact {
                 TimelineFact::ToolCall(activity) => call_id = Some(activity.id.clone()),
                 _ => return Err(invalid("call snapshot is not a tool call")),
@@ -49,7 +53,7 @@ impl ToolSnapshot {
             facts.push(fact);
         }
         if let Some(id) = &self.result {
-            let fact = read(state_root, conversation, id)?;
+            let (fact, _) = read(state_root, conversation, id, deadline)?;
             match &fact {
                 TimelineFact::ToolResult { activity_id, .. } => {
                     if call_id.as_ref().is_some_and(|call| call != activity_id) {
@@ -63,12 +67,37 @@ impl ToolSnapshot {
         Ok(facts)
     }
 
-    /// Read only the requested blob, preserving the original captured payload if present.
+    /// Read a private field without waiting for publication (history and service requests).
     pub fn load_field(
         &self,
         root: &Path,
         conversation: &str,
         result: bool,
+    ) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
+        self.field(root, conversation, result, Instant::now())
+    }
+
+    /// For a live client on a blocking worker, allow a brief publication race.
+    pub fn load_live_field(
+        &self,
+        root: &Path,
+        conversation: &str,
+        result: bool,
+    ) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
+        self.field(
+            root,
+            conversation,
+            result,
+            Instant::now() + PUBLICATION_GRACE,
+        )
+    }
+
+    fn field(
+        &self,
+        root: &Path,
+        conversation: &str,
+        result: bool,
+        deadline: Instant,
     ) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
         validate_id(conversation)?;
         if self.conversation != conversation {
@@ -79,10 +108,11 @@ impl ToolSnapshot {
         } else {
             self.raw_call.as_ref().or(self.call.as_ref())
         };
-        let field = read_capture(
+        let field = read(
             root,
             conversation,
             id.ok_or_else(|| not_found("snapshot field missing"))?,
+            deadline,
         )?;
         if result != matches!(&field.0, TimelineFact::ToolResult { .. }) {
             return Err(invalid("snapshot field has the wrong fact kind"));
@@ -112,10 +142,7 @@ pub fn write_capture(
         ));
     }
     let bytes = match payload {
-        Some(payload) => serde_json::to_vec(&Captured {
-            fact: fact.clone(),
-            payload,
-        }),
+        Some(payload) => serde_json::to_vec(&Captured { fact, payload }),
         None => serde_json::to_vec(fact),
     }
     .map_err(io::Error::other)?;
@@ -183,8 +210,22 @@ pub fn remove_conversation(root: &Path, conversation: &str) -> io::Result<()> {
     fs::remove_dir(&dir)
 }
 
-fn read(root: &Path, conversation: &str, id: &str) -> io::Result<TimelineFact> {
-    read_capture(root, conversation, id).map(|(fact, _)| fact)
+fn read(
+    root: &Path,
+    conversation: &str,
+    id: &str,
+    deadline: Instant,
+) -> io::Result<(TimelineFact, Option<serde_json::Value>)> {
+    let mut delay = Duration::from_millis(2);
+    loop {
+        match read_capture(root, conversation, id) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+                delay = (delay * 2).min(Duration::from_millis(64));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn read_capture(

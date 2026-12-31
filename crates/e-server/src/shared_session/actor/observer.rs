@@ -6,7 +6,7 @@ use e_runtime::{
 
 pub(super) struct Reader {
     stream: Option<e_runtime::Observation>,
-    pending: Option<u64>,
+    pending: Option<(u64, usize)>,
     health: watch::Receiver<ObservationHealth>,
 }
 
@@ -32,7 +32,7 @@ impl Reader {
 
     async fn read(
         stream: &mut Option<e_runtime::Observation>,
-        pending: &mut Option<u64>,
+        pending: &mut Option<(u64, usize)>,
         worker: &RuntimeHandle,
     ) -> Event {
         if stream.is_none() {
@@ -43,7 +43,7 @@ impl Reader {
         };
         match reader.recv().await {
             Ok(Some(update)) => {
-                *pending = Some(update.sequence);
+                *pending = Some((update.sequence, update.retained_bytes));
                 Event::Native(Some(update.event))
             }
             Ok(None) => Event::Native(None),
@@ -71,8 +71,12 @@ impl Reader {
         }
     }
 
+    pub(super) fn pending_bytes(&self) -> usize {
+        self.pending.map_or(0, |(_, bytes)| bytes)
+    }
+
     pub(super) fn applied(&mut self) {
-        if let (Some(reader), Some(sequence)) = (&mut self.stream, self.pending.take()) {
+        if let (Some(reader), Some((sequence, _))) = (&mut self.stream, self.pending.take()) {
             if reader.ack(sequence).is_err() {
                 // Reattach at the owner's cursor. The actor also fences applied batches.
                 self.stream = None;
@@ -91,6 +95,7 @@ pub(super) enum Omission {
 
 #[derive(Default)]
 pub(super) struct Observation {
+    pub(super) commands: crate::storage::tracking::Commands,
     preview_reported: bool,
     warned: u8,
     local: Option<Reason>,

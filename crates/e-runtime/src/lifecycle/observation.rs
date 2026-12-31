@@ -100,6 +100,8 @@ impl std::error::Error for ObservationError {}
 #[derive(Debug)]
 pub struct ObservedEvent {
     pub sequence: u64,
+    /// Dispatcher retention charge for this transition, zero for startup events.
+    pub retained_bytes: usize,
     pub event: RuntimeEvent,
 }
 
@@ -132,6 +134,7 @@ impl Observation {
                     entry.deliveries = entry.deliveries.saturating_add(1);
                     return Ok(Some(ObservedEvent {
                         sequence: entry.sequence,
+                        retained_bytes: entry.charge.map_or(0, |(_, _, bytes)| bytes),
                         event: entry.event.clone(),
                     }));
                 }

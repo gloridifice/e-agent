@@ -46,6 +46,8 @@ mod convergence;
 mod parity;
 #[path = "support/parity_codex.rs"]
 mod parity_codex;
+#[path = "support/service.rs"]
+mod service;
 
 const CHILD_BRIEF: &str = "Return the shared Pi fixture's child answer";
 const CHILD_ANSWER: &str = "Deterministic Codex child answer";
@@ -73,9 +75,7 @@ async fn main() {
         Some("checkpoints") => checkpoints::check().await,
         Some("resume") => checkpoints::resume().await,
         Some("steering") => check_steering().await,
-        Some("queue") => tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
-            .await
-            .unwrap(),
+        Some("queue") => queue_after_turn().await,
         Some("controls") => controls::check().await,
         Some("convergence") => convergence::check().await,
         Some("receipts") => check_receipts().await,
@@ -93,9 +93,7 @@ async fn main() {
             check_receipts().await;
             callbacks::check().await;
             check_interrupt().await;
-            tokio::time::timeout(Duration::from_secs(30), queue_after_turn())
-                .await
-                .expect("shared Pi queue timeout");
+            queue_after_turn().await;
             check_steering().await;
             controls::check().await;
             convergence::check().await;
@@ -930,13 +928,8 @@ async fn start_queue_server(root: &Path) -> (Endpoint, tokio::process::Child, Co
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    loop {
-        assert!(server.try_wait().unwrap().is_none());
-        if let Ok(client) = endpoint.connect().await {
-            return (endpoint, server, client);
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let client = service::connect(&endpoint, &mut server).await;
+    (endpoint, server, client)
 }
 
 async fn check_interrupt() {
@@ -1422,7 +1415,27 @@ async fn interrupted_callbacks(resume: Option<Action>) {
 async fn queue_after_turn() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
-    let (endpoint, mut server, mut a, target) = queue_fixture(temp.path()).await;
+    let config = temp.path().join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(config.join("config.toml"), "project_memory = true\n").unwrap();
+    let (endpoint, mut server, a, target) = queue_fixture(temp.path()).await;
+    let mut stage = "initial activation and compaction";
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        exercise_queue(&cwd, endpoint, a, target, &mut stage),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("Pi queue timeout during {stage}"));
+    server.kill().await.unwrap();
+}
+
+async fn exercise_queue(
+    cwd: &Path,
+    endpoint: Endpoint,
+    mut a: Connection,
+    target: AttachTarget,
+    stage: &mut &'static str,
+) {
     a.send(&ClientMessage::Attach { target }).await.unwrap();
     let ServerMessage::Attached {
         conversation,
@@ -1458,6 +1471,7 @@ async fn queue_after_turn() {
             break;
         }
     }
+    *stage = "queue admission and detach";
     use e_runtime::session_activity::{Activity, Frame, Outcome};
     let mut activity = endpoint.connect().await.unwrap();
     activity.send(&ClientMessage::WatchActivity).await.unwrap();
@@ -1588,12 +1602,28 @@ async fn queue_after_turn() {
         [DeliveryState::Accepted as i64],
         "compaction completion must not release the still-running turn"
     );
+    *stage = "detached queue and failed binding retirement";
     fs::write(cwd.join("release-initial"), []).unwrap();
-    while states() != [settled, settled, DeliveryState::Uncertain as i64] {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    loop {
+        let update = activity.recv::<Frame>().await.unwrap().unwrap();
+        let [(key, Some(row))] = update.changes.as_slice() else {
+            panic!("lost detached queue")
+        };
+        assert_eq!(key.conversation, conversation);
+        assert!(row.outcome.is_none(), "alert before final settlement");
+        if row.state == Activity::Failed {
+            break;
+        }
     }
+    assert_eq!(
+        states(),
+        [settled, settled, DeliveryState::Uncertain as i64],
+        "failed activity; native trace: {:?}",
+        fs::read_to_string(cwd.join("native-wire"))
+    );
+    *stage = "replacement snapshot and takeover";
     let mut c = endpoint.connect().await.unwrap();
-    let generation = loop {
+    let generation = {
         c.send(&ClientMessage::Attach {
             target: AttachTarget::Existing {
                 conversation: conversation.clone(),
@@ -1611,32 +1641,28 @@ async fn queue_after_turn() {
         else {
             panic!("missing queue replacement snapshot");
         };
-        if active.is_none() {
-            let ServerMessage::History { entries, .. } = next(&mut c).await else {
-                panic!("missing durable history page");
-            };
-            let users: Vec<_> = entries
-                .iter()
-                .filter_map(|entry| match &entry.fact {
-                    HistoryFact::User(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(users.last(), Some(&"second"), "history page: {users:?}");
-            assert!(users
-                .iter()
-                .all(|text| matches!(*text, "initial" | "second")));
-            let mut recovered = false;
-            for _ in 0..state_events {
-                recovered |= matches!(next(&mut c).await, ServerMessage::SnapshotSubmissions { entries } if entries.iter().map(|entry| entry.text.as_str()).eq(["uncertain", "must not start"]));
-            }
-            assert!(recovered, "failed and held queue entries were not retained");
-            assert!(control.controller);
-            break control.generation;
+        assert!(active.is_none(), "retired worker still attached");
+        let ServerMessage::History { entries, .. } = next(&mut c).await else {
+            panic!("missing durable history page");
+        };
+        let users: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.fact {
+                HistoryFact::User(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users.last(), Some(&"second"), "history page: {users:?}");
+        assert!(users
+            .iter()
+            .all(|text| matches!(*text, "initial" | "second")));
+        let mut recovered = false;
+        for _ in 0..state_events {
+            recovered |= matches!(next(&mut c).await, ServerMessage::SnapshotSubmissions { entries } if entries.iter().map(|entry| entry.text.as_str()).eq(["uncertain", "must not start"]));
         }
-        drop(c);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        c = endpoint.connect().await.unwrap();
+        assert!(recovered, "failed and held queue entries were not retained");
+        assert!(control.controller);
+        control.generation
     };
     let mut successor = endpoint.connect().await.unwrap();
     successor
@@ -1667,9 +1693,10 @@ async fn queue_after_turn() {
     assert!(reply(&mut c, 1).await.is_some());
     assert_eq!(
         fs::read_to_string(cwd.join("native-wire")).unwrap(),
-        "start\ninitial\nsecond\nuncertain\n"
+        "start\ninitial\nstart\nsecond\nuncertain\n"
     );
     drop(c);
+    *stage = "fresh binding and final queue settlement";
     let mut c = successor;
     c.send(&ClientMessage::Act {
         generation: generation + 1,
@@ -1690,9 +1717,6 @@ async fn queue_after_turn() {
         }
     };
     assert_ne!(replacement, binding);
-    while states().len() < 5 || states().last() != Some(&settled) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     loop {
         let update = activity.recv::<Frame>().await.unwrap().unwrap();
         let [(key, Some(row))] = update.changes.as_slice() else {
@@ -1731,9 +1755,8 @@ async fn queue_after_turn() {
     );
     assert_eq!(
         fs::read_to_string(cwd.join("native-wire")).unwrap(),
-        "start\ninitial\nsecond\nuncertain\nstart\nmust not start\ncontinue\n"
+        "start\ninitial\nstart\nsecond\nuncertain\nstart\nmust not start\ncontinue\n"
     );
-    server.kill().await.unwrap();
 }
 
 async fn sharing(order: ReceiptOrder, limit: Option<&str>) {
@@ -3170,12 +3193,12 @@ fn native_fixture(args: &[String]) {
                             .unwrap()
                             .ends_with("refreshed instructions"));
                         assert!(text.contains("<historical-reference>"));
-                    } else if original == "must not start" {
+                    } else if matches!(original, "second" | "must not start") {
                         assert!(!args.iter().any(|arg| arg == "--session"));
                         assert!(text.contains("<historical-reference>"));
                     } else {
                         assert!(
-                            matches!(text, "initial" | "second" | "continue" | "background")
+                            matches!(text, "initial" | "continue" | "background")
                                 || text.starts_with("callback-fixture:")
                         );
                     }

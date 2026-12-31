@@ -321,8 +321,10 @@ impl Database {
         }
         #[cfg(feature = "host")]
         {
-            sql.execute_batch(include_str!("bot/results.sql"))?;
-            sql.execute_batch(include_str!("bot/routes.sql"))?;
+            let extensions = sql.transaction()?;
+            extensions.execute_batch(include_str!("bot/results.sql"))?;
+            extensions.execute_batch(include_str!("bot/routes.sql"))?;
+            extensions.commit()?;
         }
         Ok(Self { sql, root })
     }

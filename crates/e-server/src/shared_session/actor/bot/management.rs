@@ -198,10 +198,9 @@ impl Actor {
     pub(in crate::shared_session::actor) async fn manage_session(
         &mut self,
         request: BotManage,
-        pending: bool,
         commands: &mpsc::Receiver<Command>,
     ) {
-        let result = if pending || !commands.is_empty() {
+        let result = if !commands.is_empty() {
             Err(anyhow::anyhow!(
                 "Target has pending updates; inspect it before taking control"
             ))

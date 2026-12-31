@@ -55,25 +55,32 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            timeout(Duration::from_secs(150), async {
-                if args.first().is_some_and(|flag| flag.starts_with("--dispatch")) {
-                    dispatch::run(&args).await;
-                } else if let [flag, path] = args.as_slice() {
-                    let remote = cfg!(windows) && flag == "--real-claude-lan";
-                    assert!(remote || flag == "--real-claude");
-                    real::run(Path::new(path), remote).await;
-                } else {
-                    assert!(args.is_empty(), "invalid Claude scenario arguments");
-                    read_only().await;
-                    prompt_refresh().await;
-                    owned_turns().await;
-                    failure_cases().await;
-                    println!("Claude native IPC: owned turns and recovery, rejection and diagnostics passed");
-                }
-            })
-            .await
-            .expect("Claude native IPC suite timed out");
+            if args
+                .first()
+                .is_some_and(|flag| flag.starts_with("--dispatch"))
+            {
+                scenario("dispatch", dispatch::run(&args)).await;
+            } else if let [flag, path] = args.as_slice() {
+                let remote = cfg!(windows) && flag == "--real-claude-lan";
+                assert!(remote || flag == "--real-claude");
+                scenario(flag, real::run(Path::new(path), remote)).await;
+            } else {
+                assert!(args.is_empty(), "invalid Claude scenario arguments");
+                scenario("read-only", read_only()).await;
+                scenario("prompt refresh", prompt_refresh()).await;
+                scenario("owned turns", owned_turns()).await;
+                failure_cases().await;
+                println!(
+                    "Claude native IPC: owned turns and recovery, rejection and diagnostics passed"
+                );
+            }
         });
+}
+
+async fn scenario(name: &str, run: impl std::future::Future<Output = ()>) {
+    timeout(Duration::from_secs(150), run)
+        .await
+        .unwrap_or_else(|_| panic!("Claude native IPC timed out during {name}"));
 }
 
 async fn read_only() {
@@ -178,7 +185,11 @@ use gateway::{copy_binary, isolated};
 
 fn server(root: &Path, endpoint: &Endpoint) -> Command {
     let binary = copy_binary(Path::new(env!("CARGO_BIN_EXE_e-server")), root);
-    let mut command = isolated(&binary, root);
+    server_from(&binary, root, endpoint)
+}
+
+fn server_from(binary: &Path, root: &Path, endpoint: &Endpoint) -> Command {
+    let mut command = isolated(binary, root);
     fs::write(
         root.join("config/config.toml"),
         "permissions.auto_approve = false",
@@ -1268,6 +1279,7 @@ async fn check_live_fault(client: &mut Client, case: &str) {
 
 async fn failure_cases() {
     let temp = tempfile::tempdir().unwrap();
+    let binary = copy_binary(Path::new(env!("CARGO_BIN_EXE_e-server")), temp.path());
     for case in [
         "missing",
         "model",
@@ -1285,90 +1297,93 @@ async fn failure_cases() {
     ] {
         println!("Claude native IPC: verifying {case}");
         let root = temp.path().join(case);
-        fs::create_dir_all(&root).unwrap();
-        let cwd = root.join(case);
-        fs::create_dir(&cwd).unwrap();
-        let endpoint = Endpoint::new(root.join("state")).unwrap();
-        let mut command = server(&root, &endpoint);
-        if case == "unqualified-version" {
-            command.env("CLAUDE_FIXTURE_VERSION", "2.1.331");
-        } else if case == "wrong-effort" {
-            command.env("CLAUDE_FIXTURE_VERSION", "2.1.330");
-        }
-        let mut server_process = command.spawn().unwrap();
-        let connection = connect(&endpoint, &mut server_process).await;
-        let exe = if case == "missing" {
-            root.join("missing.exe")
-        } else {
-            env::current_exe().unwrap()
-        };
-        let route = match case {
-            "model" => Some(ModelSelection {
-                provider: "claude".into(),
-                model: "wrong-model".into(),
-                reasoning_effort: None,
-            }),
-            "wrong-effort" => Some(ModelSelection {
-                provider: "claude".into(),
-                model: "claude-fixture-1".into(),
-                reasoning_effort: Some("low".into()),
-            }),
-            _ => None,
-        };
-        let mut client = Client::attach(connection, target(&cwd, exe, route.clone())).await;
-        let id = client
-            .action(Action::Submit {
-                text: "synthetic failure".into(),
-                route: Route {
-                    backend: BackendId::Claude,
-                    model: route,
-                },
-                delivery: PromptDelivery::AfterTurn,
-            })
-            .await;
-        assert_eq!(client.reply(id).await, None);
-        let rejection = match case {
-            "missing" => Some("executable not found"),
-            "model" | "wrong-effort" => Some("did not confirm the exact model and effort"),
-            "unqualified-version" => Some("Unsupported Claude Code CLI"),
-            "refused-mcp" | "extra-mcp" => {
-                Some("did not confirm the isolated application tool server")
-            }
-            _ => None,
-        };
-        if let Some(needle) = rejection {
-            find(&mut client.connection, |m| {
-                let wire = serde_json::to_string(&m).unwrap();
-                assert!(!wire.contains("foreign provider payload"));
-                wire.contains(needle).then_some(())
-            })
-            .await;
-        } else {
-            check_live_fault(&mut client, case).await;
-        }
-        if case == "unqualified-version" {
-            assert!(!cwd.join("starts").exists());
-        } else if case == "wrong-effort" {
-            assert!(cwd.join("effort-readback").exists());
-        }
-        assert_eq!(
-            fs::read_to_string(cwd.join("sends"))
-                .unwrap_or_default()
-                .lines()
-                .count(),
-            usize::from(rejection.is_none())
-        );
-        if rejection.is_none() && client.binding.is_none() {
-            let inspection = Inspection::new(Some(endpoint.state_dir().into()));
-            assert!(!inspection
-                .pending(ConversationId::parse(&client.conversation).unwrap(), None)
-                .await
-                .unwrap()
-                .is_empty());
-            let id = client.action(submit("do not replay")).await;
-            assert_eq!(client.reply(id).await, None);
-        }
-        drop(client);
-        server_process.kill().await.unwrap();
+        timeout(WAIT * 2, failure_case(&binary, &root, case))
+            .await
+            .unwrap_or_else(|_| panic!("Claude native IPC timed out during {case}"));
     }
+}
+
+async fn failure_case(binary: &Path, root: &Path, case: &str) {
+    let cwd = root.join(case);
+    fs::create_dir_all(&cwd).unwrap();
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
+    let mut command = server_from(binary, root, &endpoint);
+    if case == "unqualified-version" {
+        command.env("CLAUDE_FIXTURE_VERSION", "2.1.331");
+    } else if case == "wrong-effort" {
+        command.env("CLAUDE_FIXTURE_VERSION", "2.1.330");
+    }
+    let mut server_process = command.spawn().unwrap();
+    let connection = connect(&endpoint, &mut server_process).await;
+    let exe = if case == "missing" {
+        root.join("missing.exe")
+    } else {
+        env::current_exe().unwrap()
+    };
+    let route = match case {
+        "model" => Some(ModelSelection {
+            provider: "claude".into(),
+            model: "wrong-model".into(),
+            reasoning_effort: None,
+        }),
+        "wrong-effort" => Some(ModelSelection {
+            provider: "claude".into(),
+            model: "claude-fixture-1".into(),
+            reasoning_effort: Some("low".into()),
+        }),
+        _ => None,
+    };
+    let mut client = Client::attach(connection, target(&cwd, exe, route.clone())).await;
+    let id = client
+        .action(Action::Submit {
+            text: "synthetic failure".into(),
+            route: Route {
+                backend: BackendId::Claude,
+                model: route,
+            },
+            delivery: PromptDelivery::AfterTurn,
+        })
+        .await;
+    assert_eq!(client.reply(id).await, None);
+    let rejection = match case {
+        "missing" => Some("executable not found"),
+        "model" | "wrong-effort" => Some("did not confirm the exact model and effort"),
+        "unqualified-version" => Some("Unsupported Claude Code CLI"),
+        "refused-mcp" | "extra-mcp" => Some("did not confirm the isolated application tool server"),
+        _ => None,
+    };
+    if let Some(needle) = rejection {
+        find(&mut client.connection, |m| {
+            let wire = serde_json::to_string(&m).unwrap();
+            assert!(!wire.contains("foreign provider payload"));
+            wire.contains(needle).then_some(())
+        })
+        .await;
+    } else {
+        check_live_fault(&mut client, case).await;
+    }
+    if case == "unqualified-version" {
+        assert!(!cwd.join("starts").exists());
+    } else if case == "wrong-effort" {
+        assert!(cwd.join("effort-readback").exists());
+    }
+    assert_eq!(
+        fs::read_to_string(cwd.join("sends"))
+            .unwrap_or_default()
+            .lines()
+            .count(),
+        usize::from(rejection.is_none())
+    );
+    if rejection.is_none() && client.binding.is_none() {
+        let inspection = Inspection::new(Some(endpoint.state_dir().into()));
+        assert!(!inspection
+            .pending(ConversationId::parse(&client.conversation).unwrap(), None)
+            .await
+            .unwrap()
+            .is_empty());
+        let id = client.action(submit("do not replay")).await;
+        assert_eq!(client.reply(id).await, None);
+    }
+    drop(client);
+    server_process.kill().await.unwrap();
 }

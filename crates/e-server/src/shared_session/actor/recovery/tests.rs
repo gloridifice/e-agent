@@ -1198,6 +1198,104 @@ async fn a_local_settlement_outage_does_not_invalidate_a_confirmed_callback() ->
     Ok(())
 }
 
+#[test]
+fn stalled_preview_preserves_tool_outcome_and_next_input() -> anyhow::Result<()> {
+    use crate::storage::{LocalRecord, RecordContent};
+    use e_runtime::{
+        agent::ActivityState,
+        shared_session::{ObservationStatus, ToolStatus},
+        tool_observation::{Operation, Shell, ToolCall, ToolResult},
+    };
+    async fn exercise(root: &Path) -> anyhow::Result<()> {
+        let (mut actor, mut peer) = queued_steer(root).await?;
+        let binding = actor.binding().unwrap();
+        let prompt = actor.scheduler.foreground.unwrap().operation;
+        let (release, stalled) = tokio::sync::oneshot::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || stalled.blocking_recv());
+        let (out, mut updates) = mpsc::channel(128);
+        actor.subscriptions.register(9, None, None, out, None);
+        let (slow, _unread) = mpsc::channel(1);
+        actor.subscriptions.register(10, None, None, slow, None);
+        let mut facts = Vec::new();
+        let tool = |fact| {
+            Fact::evidence(RuntimeEventKind::CapturedTool {
+                record: timeline(fact),
+                payload: serde_json::json!({"body":"private-marker"}),
+            })
+        };
+        for n in 0..12 {
+            let id = format!("cmd-{n}");
+            let call = ToolCall::command(Shell::Bash, Some("echo test"), None)
+                .invoke(&id, ActivityState::Running)
+                .fact();
+            let result = ToolResult::default().project(id, ActivityState::Failure, false);
+            facts.extend([(prompt, tool(call)), (prompt, tool(result))]);
+        }
+        facts.push((prompt, first_settled()));
+        let event = run_batch(binding, 2, facts);
+        actor.native(event).await?;
+        actor.dispatch_queued().await?;
+        let next = dispatched(&mut peer).await;
+        assert!(
+            matches!(next, RuntimeCommand::Agent(AgentRequest::Input { prompt })
+                    if prompt.plain_text() == Some("next"))
+        );
+        let page = actor.lease.as_ref().unwrap().recent_records(None).await?;
+        let mut outcomes = Vec::new();
+        for (_, entry) in page.entries {
+            if let LocalRecord::Captured(record) = entry {
+                if let RecordContent::ToolSummary { facts, preview, .. } = record.content {
+                    assert_eq!(facts.status, ToolStatus::Failed);
+                    assert_eq!(facts.operation, Some(Operation::Command));
+                    outcomes.push(preview.is_some());
+                }
+            }
+        }
+        assert_eq!(
+            outcomes.len(),
+            12,
+            "lost tool outcome while the preview writer was stalled"
+        );
+        assert!(outcomes.contains(&true) && outcomes.contains(&false));
+        let mut notices = 0;
+        while let Ok(message) = updates.try_recv() {
+            assert!(!serde_json::to_string(message.as_ref())?.contains("private-marker"));
+            let ServerMessage::Update {
+                update:
+                    Update::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text })),
+                ..
+            } = message.as_ref()
+            else {
+                continue;
+            };
+            if key == ObservationStatus::KEY
+                && ObservationStatus::from_status(text.as_deref())
+                    .is_some_and(ObservationStatus::is_preview_omission)
+            {
+                notices += 1;
+            }
+        }
+        assert_eq!(notices, 1);
+        assert_eq!(actor.binding(), Some(binding));
+        std::fs::write(actor.store.root.join("snapshots"), b"not a directory")?;
+        drop(release);
+        let _ = blocker.await?;
+        assert_eq!(
+            tool_preview::failure(&mut actor.previews).await,
+            Some(binding)
+        );
+        actor.stop_worker().await;
+        Ok(())
+    }
+
+    let root = tempfile::tempdir()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?;
+    runtime.block_on(async { timeout(Duration::from_secs(10), exercise(root.path())).await? })
+}
+
 #[tokio::test]
 async fn only_the_matching_receipt_repairs_a_missing_display_end() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -1262,19 +1360,19 @@ async fn lost_observer_ack_during_link_repair_never_repeats_the_next_input() -> 
         attempt: 2,
         limit: 3,
     });
-    assert!(matches!(actor.bindings.next(false).await, Event::Health));
+    assert!(matches!(actor.bindings.next().await, Event::Health));
     assert_eq!(
         actor.observation_status(),
         ObservationStatus::Reconnecting { attempt: 2, max: 3 }
     );
     peer.events.send(None, receipt.kind).await?;
-    let Event::Native(Some(event)) = actor.bindings.next(true).await else {
+    let Event::Native(Some(event)) = actor.bindings.next().await else {
         panic!("lost receipt")
     };
     // Replace just the consumer after delivery but before the service acknowledges it.
     drop(actor.bindings.worker().unwrap().observe(None).unwrap());
     actor.native(event).await?;
-    let Event::Native(Some(event)) = actor.bindings.next(true).await else {
+    let Event::Native(Some(event)) = actor.bindings.next().await else {
         panic!("lost unacknowledged suffix")
     };
     actor.native(event).await?;
@@ -1282,7 +1380,7 @@ async fn lost_observer_ack_during_link_repair_never_repeats_the_next_input() -> 
     assert!(peer.commands.is_empty());
     assert_eq!(actor.submission_projection()[0].id, queued);
     peer.events.report_link(ObservationLink::Restored);
-    assert!(matches!(actor.bindings.next(false).await, Event::Health));
+    assert!(matches!(actor.bindings.next().await, Event::Health));
     actor.dispatch_queued().await?;
     actor.dispatch_queued().await?;
     assert!(

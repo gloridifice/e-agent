@@ -7,50 +7,40 @@ use e_runtime::{
 
 #[cfg(feature = "lan")]
 pub(super) struct ImageCapture {
-    catalog: crate::host_catalog::HostCatalog,
+    registry: Weak<Registry>,
+    sharing: watch::Receiver<()>,
     workspace: PathBuf,
     access: ResourceAccess,
-    prior: Option<(String, String)>,
+    call: String,
+    path: PathBuf,
+    snapshot: e_runtime::tool_snapshot::ToolSnapshot,
 }
 
 #[cfg(feature = "lan")]
 impl ImageCapture {
-    pub(super) async fn publish(self, event: &RuntimeEvent) -> anyhow::Result<()> {
-        use e_runtime::agent::TimelineFact;
-        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
-            &event.kind
-        else {
-            return Ok(());
-        };
-        let TimelineFact::ToolSnapshot { fact, snapshot } = &record.fact else {
-            return Ok(());
-        };
-        let (call, path) = match (fact.as_ref(), self.prior) {
-            (TimelineFact::ToolResult { .. }, Some(prior)) => prior,
-            (TimelineFact::ToolCall(tool), None) => (
-                snapshot.call.clone().context("missing call")?,
-                crate::live_transcript::image_path(tool)
-                    .context("no public image")?
-                    .to_owned(),
-            ),
-            _ => return Ok(()),
-        };
+    pub(super) async fn publish(self) -> anyhow::Result<()> {
         let lease = &self.access.lease;
-        self.catalog
+        let catalog = self
+            .registry
+            .upgrade()
+            .and_then(|registry| registry.gateway.get()?.publishing())
+            .context("Image sharing stopped")?;
+        catalog
             .check_publication(&self.workspace, lease.id())
             .await?;
+        // A later grant must not publish a read queued before sharing was enabled.
+        ensure!(!self.sharing.has_changed()?, "Image sharing changed");
         let resources = self
             .access
             .store
             .get_or_try_init(|| crate::remote_resources::ConversationResources::open(lease))
             .await?;
-        let target = PathBuf::from(path);
-        if target.is_absolute() && !target.starts_with(&self.workspace) {
+        if self.path.is_absolute() && !self.path.starts_with(&self.workspace) {
             resources
-                .publish_result_image(&call, snapshot.clone())
+                .publish_result_image(&self.call, self.snapshot)
                 .await?;
         } else {
-            resources.publish_image(&call, target).await?;
+            resources.publish_image(&self.call, self.path).await?;
         }
         Ok(())
     }
@@ -92,30 +82,43 @@ impl Actor {
         if self.temporary || self.owned_scratch.is_some() {
             return None;
         }
-        let record = match &event.kind {
-            RuntimeEventKind::CapturedTool { record, .. }
-            | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) => {
-                record
-            }
-            _ => return None,
+        let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) =
+            &event.kind
+        else {
+            return None;
         };
-        let prior = match &record.fact {
+        let TimelineFact::ToolSnapshot { fact, snapshot } = &record.fact else {
+            return None;
+        };
+        let (call, path) = match fact.as_ref() {
             TimelineFact::ToolResult {
                 state: ActivityState::Success,
                 activity_id,
                 ..
-            } => Some(self.log.as_ref()?.pending_image(activity_id)?),
-            TimelineFact::ToolCall(tool) if tool.state == ActivityState::Success => None,
+            } => self.log.as_ref()?.pending_image(activity_id)?,
+            TimelineFact::ToolCall(tool) if tool.state == ActivityState::Success => (
+                snapshot.call.clone()?,
+                crate::live_transcript::image_path(tool)?.to_owned(),
+            ),
             _ => return None,
         };
         Some(ImageCapture {
-            catalog: self.registry.upgrade()?.gateway.get()?.publishing()?,
+            registry: self.registry.clone(),
+            sharing: self
+                .registry
+                .upgrade()?
+                .gateway
+                .get()?
+                .publishing()?
+                .sharing_changes(),
             workspace: self.cwd.clone(),
             access: ResourceAccess {
                 lease: self.lease.clone()?,
                 store: self.resources.clone(),
             },
-            prior,
+            call,
+            path: path.into(),
+            snapshot: snapshot.clone(),
         })
     }
 

@@ -23,8 +23,7 @@ impl Actor {
         self.scheduler.set_foreground(None);
     }
 
-    // Validate before even preparing tool artifacts. Recheck after asynchronous publication.
-    pub(super) fn scope_batch(&self, binding: Binding, batch: &mut Batch) -> anyhow::Result<()> {
+    fn scope_batch(&self, binding: Binding, batch: &mut Batch) -> anyhow::Result<()> {
         batch.validate(binding, self.batch_sequence)?;
         let mut foreground = self.scheduler.foreground;
         let mut keep = 0;

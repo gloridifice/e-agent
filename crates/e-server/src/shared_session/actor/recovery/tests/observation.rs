@@ -206,21 +206,7 @@ async fn session_observation_transport_permissions_and_live_status() -> anyhow::
                     ));
                 }
             }
-            let event = run_batch(binding, 2, facts);
-            let mut tracked = crate::storage::tracking::Commands::default();
-            let event = match super::super::super::tool_preview::prepare(
-                &mut actor,
-                event,
-                &mut tracked,
-            )? {
-                Ok(event) => event,
-                Err(pending) => {
-                    let (event, missing) = pending.await;
-                    assert!(!missing, "expected captured tools");
-                    event
-                }
-            };
-            actor.native(event).await?;
+            actor.native(run_batch(binding, 2, facts)).await?;
             let stored_tools = crate::storage::Inspection::new(Some(actor.store.root.clone()))
                 .session_search(
                     actor.id.clone(),

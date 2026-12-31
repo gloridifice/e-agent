@@ -54,7 +54,6 @@ impl Actor {
     pub(super) async fn publish_work(
         &mut self,
         phase: &watch::Sender<Phase>,
-        split: bool,
     ) -> Option<e_runtime::session_activity::Outcome> {
         use e_runtime::session_activity::Outcome as ResultKind;
         let head = self.scheduler.head().map(|s| s.phase);
@@ -67,8 +66,7 @@ impl Actor {
             recovery,
             RecoveryState::CleanupUnconfirmed | RecoveryState::NeedsEnd
         );
-        let pending = split
-            || self.tasks.in_progress()
+        let pending = self.tasks.in_progress()
             || (!self.scheduler.awaiting_user() && self.tasks.real_work())
             || self.assignment.is_some()
             || self.scheduler.foreground.is_some()

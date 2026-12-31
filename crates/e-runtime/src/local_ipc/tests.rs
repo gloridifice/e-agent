@@ -78,7 +78,21 @@ async fn local_ipc_fences_bind_and_launch_during_maintenance() {
         .await
         .is_err());
     drop(maintenance);
-    let mut listener = endpoint.listen().unwrap();
+    let reservation = endpoint.reserve_service().unwrap();
+    assert_eq!(
+        endpoint.lock_maintenance().unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        endpoint.try_lock_service().unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    assert!(matches!(
+        endpoint.connect().await.err().unwrap().kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+    ));
+    let mut listener = reservation.listen().unwrap();
+    let _maintenance = endpoint.lock_maintenance().unwrap();
     timeout(Duration::from_secs(2), async {
         let accept = async { listener.accept().await?.negotiate().await };
         tokio::try_join!(connecting, accept)
