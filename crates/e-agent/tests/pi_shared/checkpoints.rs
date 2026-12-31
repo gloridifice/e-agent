@@ -46,7 +46,7 @@ async fn resume_old_history() {
         route: None,
         project_approval: None,
     };
-    for phase in 0..6 {
+    for phase in 0..10 {
         let mut server = start_server(&endpoint, &tmp);
         let mut client = connect(&endpoint, &mut server).await;
         client
@@ -71,6 +71,10 @@ async fn resume_old_history() {
             fs::write(cwd.join("empty-native-history"), []).unwrap();
         } else if phase == 4 {
             fs::write(cwd.join("reject-startup"), []).unwrap();
+        } else if phase == 6 {
+            fs::write(cwd.join("wrong-native-reply"), []).unwrap();
+        } else if phase == 7 {
+            fs::write(cwd.join("untrusted-project"), []).unwrap();
         }
         let mut binding = None;
         let inputs = match phase {
@@ -81,7 +85,11 @@ async fn resume_old_history() {
             2 => vec!["after stale resume".to_owned()],
             3 => vec!["after empty resume".to_owned()],
             4 => vec!["never delivered".to_owned(), "manual recovery".to_owned()],
-            _ => vec!["after corruption".to_owned()],
+            5 => vec!["after corruption".to_owned()],
+            6 => vec!["after substituted reply".to_owned()],
+            7 => vec!["after trust change".to_owned()],
+            8 => vec!["same trust again".to_owned()],
+            _ => vec!["resume after steering".to_owned()],
         };
         for (n, text) in inputs.iter().enumerate() {
             client
@@ -99,6 +107,38 @@ async fn resume_old_history() {
                         update: Update::Binding(b),
                         ..
                     } => binding = b,
+                    ServerMessage::Update {
+                        update: Update::SubmissionEcho { record, .. },
+                        ..
+                    } if phase == 8 => {
+                        use e_runtime::reply_citations::{encode, Citation, Reference};
+                        let TimelineFact::UserMessage { text: echo, .. } = record.fact else {
+                            panic!()
+                        };
+                        let quote = Citation::snapshot(
+                            "private-chat".into(),
+                            "private-reply".into(),
+                            REPLY,
+                            0..7,
+                            false,
+                        )
+                        .unwrap();
+                        let steering =
+                            encode("see [quote]", &[Reference { at: 4, quote }]).unwrap();
+                        if echo == *text {
+                            client
+                                .send(&ClientMessage::Act {
+                                    generation: control.generation,
+                                    id: 2,
+                                    binding,
+                                    action: submit(&steering, PromptDelivery::Asap),
+                                })
+                                .await
+                                .unwrap();
+                        } else {
+                            assert_eq!(echo, steering, "display must keep the authored citation");
+                        }
+                    }
                     ServerMessage::Update {
                         update: Update::Failure(error),
                         ..
@@ -158,7 +198,18 @@ async fn resume_old_history() {
             "fresh",
             "manual recovery",
             "fresh",
-            "after corruption"
+            "after corruption",
+            "resume",
+            "fresh",
+            "after substituted reply",
+            "resume",
+            "fresh",
+            "after trust change",
+            "resume",
+            "same trust again",
+            "steered with citation",
+            "resume",
+            "resume after steering"
         ]
     );
 }
@@ -883,9 +934,9 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             "get_state" => reply(
                 json!({"sessionId":"checkpoints-pi","sessionFile":session,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":model,"thinkingLevel":"off"}),
             ),
-            "get_commands" => {
-                reply(json!({"commands":[{"name":"__pie_btw_v1","source":"extension"}]}))
-            }
+            "get_commands" => reply(
+                json!({"commands":[{"name":"__pie_btw_v1","source":"extension"},{"name":"__pie_shared_steer_v4","source":"extension"}]}),
+            ),
             "get_messages" if resumed && fs::remove_file("empty-native-history").is_ok() => {
                 reply(json!({"messages":[]}))
             }
@@ -905,7 +956,17 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         .unwrap();
                     kept = &entries[start..];
                 }
-                messages.extend(kept.iter().filter_map(|e| e.get("message").cloned()));
+                messages.extend(kept.iter().filter_map(|e| {
+                    if e["type"] == "custom_message" {
+                        Some(json!({"role":"custom","customType":e["customType"],"details":e["details"],"content":e["content"],"display":e["display"]}))
+                    } else {
+                        e.get("message").cloned()
+                    }
+                }));
+                if resumed && fs::remove_file("wrong-native-reply").is_ok() {
+                    assert_eq!(messages.len(), 2);
+                    messages[1]["content"][0]["text"] = json!("x".repeat(REPLY.len()));
+                }
                 reply(json!({"messages":messages}));
             }
             "get_available_models" => reply(
@@ -934,7 +995,29 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             }
             "prompt" => {
                 let text = req["message"].as_str().unwrap();
-                if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
+                if let Some(body) = text.strip_prefix("/__pie_shared_steer_v4 ") {
+                    let payload: Value = serde_json::from_str(body).unwrap();
+                    let id = payload["id"].as_str().unwrap();
+                    let wire = payload["text"].as_str().unwrap();
+                    assert!(
+                        wire.starts_with("see [ref-1]")
+                            && wire.contains("Fixture")
+                            && !wire.contains("private-reply")
+                    );
+                    trace("steered with citation");
+                    let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
+                    writeln!(file, "{}", json!({"type":"custom_message","id":"s1","parentId":parent,"display":false,"customType":"pie-shared-steer","details":{"id":id},"content":wire})).unwrap();
+                    writeln!(file, "{}", json!({"type":"message","id":"a-steered","parentId":"s1","message":{"role":"assistant","content":REPLY,"stopReason":"stop"}})).unwrap();
+                    parent = Some("a-steered".into());
+                    emit(
+                        json!({"type":"extension_ui_request","method":"setStatus","statusKey":"__pie_shared_steer_v4","statusText":format!("{id} sending")}),
+                    );
+                    reply(json!({"disposition":"handled"}));
+                    emit(
+                        json!({"type":"message_end","message":{"role":"custom","customType":"pie-shared-steer","details":{"id":id},"content":wire}}),
+                    );
+                    finish_pi_turn(REPLY);
+                } else if let Some(body) = text.strip_prefix("/__pie_btw_v1 ") {
                     let body: Value = serde_json::from_str(body).unwrap();
                     if body["maxTokens"] != 48 {
                         fs::write("isolated-checkpoints", []).unwrap();
@@ -952,6 +1035,8 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                             || text.starts_with("after stale resume")
                             || text.starts_with("after empty resume")
                             || text.starts_with("after corruption")
+                            || text.starts_with("after substituted reply")
+                            || text.starts_with("after trust change")
                         {
                             assert!(
                                 text.contains("seed-1")
@@ -985,6 +1070,9 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                     emit(json!({"type":"agent_start"}));
                     emit(json!({"type":"message_end","message":user}));
                     emit(json!({"type":"turn_start"}));
+                    if text == "same trust again" {
+                        continue;
+                    }
                     if text == "Early turn 2" {
                         for shell in ["pwsh", "powershell"] {
                             emit(

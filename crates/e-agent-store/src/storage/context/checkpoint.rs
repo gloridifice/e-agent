@@ -169,6 +169,12 @@ impl Conversation {
             if changed != 1 {
                 return Err(Error::Conflict("Compaction requires unchanged, settled, complete turns"));
             }
+            // A local cut excludes every pre-cut native context, including inactive agents.
+            // Reset coverage too so a delayed publication cannot put an old head back.
+            tx.execute(
+                "UPDATE bindings SET covered_seq = 0, context_seal = NULL WHERE conversation = ?",
+                [id],
+            )?;
             tx.commit()?;
             Ok(cut)
         }).await

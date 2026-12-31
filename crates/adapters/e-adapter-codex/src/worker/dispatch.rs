@@ -117,11 +117,19 @@ impl Protocol for Codex {
             | Slot::ToolDecision
             | Slot::Answers
             | Slot::CancelQuestions => Domain::Run(&s.session, &mut s.runs),
-            Slot::ModelSet => Domain::Route(&s.session, &mut s.route),
-            Slot::Compact => Domain::Compact(&s.session, &mut s.runs),
-            Slot::ListSessions | Slot::McpGet | Slot::McpReload | Slot::ExportHistory => {
+            Slot::ModelSet => {
+                s.runs.invalidate_continuity();
+                Domain::Route(&s.session, &mut s.route)
+            }
+            Slot::Compact => {
+                s.runs.invalidate_continuity();
+                Domain::Compact(&s.session, &mut s.runs)
+            }
+            Slot::McpReload => {
+                s.runs.invalidate_continuity();
                 Domain::Read(&mut s.read)
             }
+            Slot::ListSessions | Slot::McpGet | Slot::ExportHistory => Domain::Read(&mut s.read),
             _ => Domain::Local,
         }
     }
@@ -370,10 +378,12 @@ pub(crate) fn spawn(
         ));
     }
     let table = table()?;
-    Ok(e_runtime::spawn_dispatch_runtime(
-        launch.binding,
-        move |endpoint| run(table, factory, launch, permissions, endpoint),
-    ))
+    let (send, idle) = tokio::sync::oneshot::channel();
+    let handle = e_runtime::spawn_dispatch_runtime(launch.binding, move |endpoint| {
+        run(table, factory, launch, permissions, endpoint, idle)
+    });
+    let _ = send.send(handle.idle());
+    Ok(handle)
 }
 
 async fn run(
@@ -382,6 +392,7 @@ async fn run(
     launch: LaunchRequest,
     permissions: Option<crate::CodexPermissions>,
     mut endpoint: DispatchEndpoint,
+    idle: tokio::sync::oneshot::Receiver<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<()> {
     if *endpoint.shutdown.borrow() {
         return Ok(());
@@ -411,10 +422,71 @@ async fn run(
     };
     match ready {
         Some(Ok(())) => {}
-        Some(Err(error)) => return wire.shutdown().await.and(Err(error)),
+        Some(Err(error)) => {
+            let stale = startup.stale && wire.guarded_startup_clean();
+            wire.shutdown().await?;
+            if stale {
+                startup
+                    .output
+                    .send(None, RuntimeEventKind::StaleContinuation)
+                    .await?;
+                return Ok(());
+            }
+            return Err(error);
+        }
         None => return wire.shutdown().await,
     }
+    if let Some(check) = factory
+        .shared_context
+        .as_ref()
+        .and_then(|scope| scope.commit.as_ref())
+    {
+        let live = startup.continuity.as_ref().expect("verified candidate");
+        let head = live.head.as_ref().expect("verified candidate head");
+        let checked = tokio::select! {
+            biased;
+            _ = endpoint.shutdown.wait_for(|b| *b) => None,
+            result = async {
+                check.0.requested().await;
+                tokio::time::timeout(Duration::from_secs(4), async {
+                    let host = launch.host_mcp.as_ref().expect("candidate tool scope");
+                    let tools = continuation::Profile::mcp_tools(&mut wire, &startup.thread, host).await?;
+                    if tools.is_none() {
+                        return Err(continuation::StartError::Failed(blocked("Codex replacement tool endpoint is not verified")));
+                    }
+                    if tools != live.profile.tools {
+                        return Err(continuation::StartError::Stale);
+                    }
+                    continuation::confirm_resume(&mut wire, &live.profile, &startup.thread, &launch.cwd, head, Some(head.revision())).await
+                }).await
+            } => Some(result),
+        };
+        let Some(checked) = checked else {
+            return wire.shutdown().await;
+        };
+        let result = match checked {
+            _ if !wire.guarded_startup_clean() => {
+                Err(uncertain("Codex candidate emitted work before commit"))
+            }
+            Ok(Ok(())) => Ok(Some(head.bytes())),
+            Ok(Err(continuation::StartError::Stale)) => Ok(None),
+            Ok(Err(continuation::StartError::Failed(error))) => Err(error),
+            Err(_) => Err(uncertain(
+                "Codex candidate commit readback deadline elapsed",
+            )),
+        };
+        let confirmed = matches!(&result, Ok(Some(_)));
+        check.0.complete(result);
+        if !confirmed {
+            return wire.shutdown().await;
+        }
+    }
     let thread: Arc<str> = startup.thread.into();
+    let (queue, verifier) = startup.continuity.map(turn::proof::channel).unzip();
+    let ingress_queue = queue.clone();
+    let idle = idle
+        .await
+        .map_err(|_| fault("Missing Codex runtime idle watch"))?;
     let state = State {
         session: Session {
             thread: thread.clone(),
@@ -434,9 +506,12 @@ async fn run(
             drifted: false,
         },
         read: controls::Readback::default(),
-        runs: turn::Runs::default(),
+        runs: turn::Runs::new(queue),
     };
     let (writer, mut reader, process, startup_last_id) = wire.into_dispatch();
+    let (writer, proof_writer) = crate::wire::SerializedWriter::new(writer, verifier.is_some());
+    let responses = Arc::new(turn::proof::Responses::default());
+    let proof_events = endpoint.events.clone();
     let shutdown = endpoint.shutdown.clone();
     let trace = crate::policy::trace_enabled();
     let binding = launch.binding;
@@ -445,62 +520,90 @@ async fn run(
         .run(
             writer,
             move |tx| async move {
-                loop {
-                    let incoming = match reader.read().await? {
-                        Frame::Gap => e_agent_adapter::jsonl::gap(),
-                        Frame::Response {
-                            id: Id::Number(n), ..
-                        } if (1..=startup_last_id).contains(&n) => continue,
-                        Frame::Response {
-                            id: Id::Number(_), ..
-                        } => e_agent_adapter::jsonl::gap(),
-                        Frame::Response {
-                            id: Id::Text(ref id),
-                            ..
-                        } if !id.starts_with(LIVE_RPC_PREFIX) => e_agent_adapter::jsonl::gap(),
-                        Frame::Response {
-                            result: Ok(ref value),
-                            ..
-                        } if value.get("threadId").is_some_and(|v| v != &*thread) => {
-                            e_agent_adapter::jsonl::gap()
-                        }
-                        Frame::Response { id, result } => Incoming::Response(
-                            Rpc {
-                                thread: thread.clone(),
-                                id,
-                            },
-                            Message::Reply(result),
-                        ),
-                        Frame::Request { id, method, params } => {
-                            if trace {
-                                let kind = match method.as_str() {
-                                    "item/commandExecution/requestApproval" => "command",
-                                    "item/fileChange/requestApproval" => "file",
-                                    "item/permissions/requestApproval" => "permissions",
-                                    interaction::mcp::METHOD => "elicitation",
-                                    _ => "other",
-                                };
-                                eprintln!(
-                                    "codex policy binding={}:{} reverse={kind}",
-                                    binding.instance, binding.epoch
-                                );
+                let proof_responses = responses.clone();
+                let ingress = async move {
+                    loop {
+                        let frame = match reader.read().await? {
+                            Frame::Response { id, result } => {
+                                match responses.receive(&id, result) {
+                                    Some(result) => Frame::Response { id, result },
+                                    None => continue,
+                                }
                             }
-                            Incoming::Reverse(
-                                vec![Selector::Reverse],
-                                Message::Reverse { id, method, params },
-                            )
-                        }
-                        Frame::Notification { method, params } => {
-                            match notice::decode(&method, params, &thread) {
-                                Ok(Some(incoming)) => incoming,
-                                Ok(None) => continue,
-                                Err(_) => e_agent_adapter::jsonl::gap(),
+                            frame => frame,
+                        };
+                        let incoming = match frame {
+                            Frame::Gap => e_agent_adapter::jsonl::gap(),
+                            Frame::Response {
+                                id: Id::Number(n), ..
+                            } if (1..=startup_last_id).contains(&n) => continue,
+                            Frame::Response {
+                                id: Id::Number(_), ..
+                            } => e_agent_adapter::jsonl::gap(),
+                            Frame::Response {
+                                id: Id::Text(ref id),
+                                ..
+                            } if !id.starts_with(LIVE_RPC_PREFIX) => e_agent_adapter::jsonl::gap(),
+                            Frame::Response {
+                                result: Ok(ref value),
+                                ..
+                            } if value.get("threadId").is_some_and(|v| v != &*thread) => {
+                                e_agent_adapter::jsonl::gap()
+                            }
+                            Frame::Response { id, result } => Incoming::Response(
+                                Rpc {
+                                    thread: thread.clone(),
+                                    id,
+                                },
+                                Message::Reply(result),
+                            ),
+                            Frame::Request { id, method, params } => {
+                                if trace {
+                                    let kind = match method.as_str() {
+                                        "item/commandExecution/requestApproval" => "command",
+                                        "item/fileChange/requestApproval" => "file",
+                                        "item/permissions/requestApproval" => "permissions",
+                                        interaction::mcp::METHOD => "elicitation",
+                                        _ => "other",
+                                    };
+                                    eprintln!(
+                                        "codex policy binding={}:{} reverse={kind}",
+                                        binding.instance, binding.epoch
+                                    );
+                                }
+                                Incoming::Reverse(
+                                    vec![Selector::Reverse],
+                                    Message::Reverse { id, method, params },
+                                )
+                            }
+                            Frame::Notification { method, params } => {
+                                match notice::decode(&method, params, &thread) {
+                                    Ok(Some(incoming)) => incoming,
+                                    Ok(None) => continue,
+                                    Err(_) => e_agent_adapter::jsonl::gap(),
+                                }
+                            }
+                        };
+                        if matches!(&incoming, Incoming::Reverse(..))
+                            || matches!(&incoming, Incoming::DisplayNotice { namespace, .. } if namespace == "e.observation")
+                        {
+                            if let Some(queue) = &ingress_queue {
+                                queue.invalidate();
                             }
                         }
-                    };
-                    tx.send(incoming)
-                        .await
-                        .map_err(|_| fault("Codex driver closed"))?;
+                        tx.send(incoming)
+                            .await
+                            .map_err(|_| fault("Codex driver closed"))?;
+                    }
+                };
+                if let (Some(verifier), Some(proof_writer)) = (verifier, proof_writer) {
+                    tokio::pin!(ingress);
+                    tokio::select! {
+                        result = &mut ingress => result,
+                        () = verifier.run(proof_writer, proof_responses, proof_events, idle) => ingress.await,
+                    }
+                } else {
+                    ingress.await
                 }
             },
             Box::pin(super::super::wire::cleanup(process)),

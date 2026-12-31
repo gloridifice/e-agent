@@ -407,7 +407,13 @@ pub(super) fn acp() {
                 }
                 if callback {
                     if replacement {
-                        fs::write("replayed", []).unwrap();
+                        fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open("replacement-callback")
+                            .unwrap()
+                            .write_all(text.as_bytes())
+                            .unwrap();
                     }
                     assert!(managed);
                     if text.contains("delegated answer") {

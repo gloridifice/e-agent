@@ -8,7 +8,11 @@ use e_runtime::{
     DispatchEndpoint, ObservationLink,
 };
 
-async fn attach(actor: &mut Actor, backend: BackendId) -> anyhow::Result<DispatchEndpoint> {
+async fn attach(
+    actor: &mut Actor,
+    backend: BackendId,
+    native: Option<e_runtime::NativeContinuation>,
+) -> anyhow::Result<DispatchEndpoint> {
     let (log, _) = LiveTranscript::attach(
         actor.lease.clone().unwrap(),
         backend,
@@ -23,7 +27,7 @@ async fn attach(actor: &mut Actor, backend: BackendId) -> anyhow::Result<Dispatc
             title: None,
             workspace: None,
         },
-        None,
+        native,
         "test".into(),
         None,
         None,
@@ -128,6 +132,120 @@ pub(in crate::shared_session::actor) async fn start_run(
     Ok(run)
 }
 
+#[tokio::test]
+async fn native_seal_requires_a_completed_run_and_can_follow_its_receipt() -> anyhow::Result<()> {
+    use e_runtime::agent::{TimelineEvent, TimelineFact, TimelineRecord};
+    let timeline = |fact| {
+        Fact::evidence(RuntimeEventKind::Agent(AgentEvent::Timeline(
+            TimelineEvent::Append(TimelineRecord {
+                sequence: None,
+                time_ms: None,
+                surface: None,
+                source_sequences: Vec::new(),
+                fact,
+            }),
+        )))
+    };
+    let seal = [7; 32];
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Inline,
+        Incomplete,
+        Duplicate,
+        Deferred,
+        Superseded,
+    }
+    for case in [
+        Case::Inline,
+        Case::Incomplete,
+        Case::Duplicate,
+        Case::Deferred,
+        Case::Superseded,
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut actor = Actor::open(
+            Store::open(Some(root.path().join("state"))).await?,
+            ConversationId::random()?,
+            1,
+            Some(activation::New {
+                project_approval: None,
+                backend: BackendId::Codex,
+                cwd: Some(root.path().into()),
+                executable: None,
+                route: None,
+            }),
+            Default::default(),
+            Weak::new(),
+        )
+        .await?;
+        actor.reserve_lease().await?;
+        let mut peer = attach(
+            &mut actor,
+            BackendId::Codex,
+            Some(e_runtime::NativeContinuation {
+                backend: BackendId::Codex,
+                resume_ref: "native".into(),
+                source_id: "native".into(),
+            }),
+        )
+        .await?;
+        let run = start_run(&mut actor, &mut peer).await?;
+        let operation = actor.scheduler.foreground().unwrap().operation;
+        let mut facts = vec![timeline(TimelineFact::TurnEnd {
+            reason: Some("completed".into()),
+            error_message: None,
+            error_code: None,
+        })];
+        if case != Case::Incomplete {
+            facts.push(timeline(TimelineFact::RunFinished));
+        }
+        facts.push(Fact::evidence(RuntimeEventKind::Agent(
+            AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                request_id: "start".into(),
+                session_id: "native".into(),
+                confirmed: true,
+            }),
+        )));
+        let deferred = matches!(case, Case::Deferred | Case::Superseded);
+        if !deferred {
+            facts.push(Fact::evidence(RuntimeEventKind::NativeContextSeal(seal)));
+        }
+        if case == Case::Duplicate {
+            facts.push(Fact::evidence(RuntimeEventKind::NativeContextSeal(seal)));
+        }
+        observe(&mut actor, operation, Some(run), facts).await?;
+        let binding = actor.log.as_ref().unwrap().task_parent().0;
+        let lease = actor.lease.clone().unwrap();
+        assert!(lease.unsettled(None).await?.is_empty());
+        if deferred {
+            assert!(lease.native_context_seal(binding.clone()).await?.is_none());
+            if case == Case::Superseded {
+                submit(&mut actor, BackendId::Codex, "next").await?;
+                actor.dispatch_queued().await?;
+                assert_ne!(
+                    peer.ports.ordinary.try_recv()?.envelope.operation,
+                    operation
+                );
+            }
+            for op in [OperationId(operation.0 + 100), operation] {
+                assert!(lease.native_context_seal(binding.clone()).await?.is_none());
+                Box::pin(actor.native(RuntimeEvent {
+                    binding: actor.binding().unwrap(),
+                    operation: Some(op),
+                    kind: RuntimeEventKind::NativeContextSeal(seal),
+                }))
+                .await?;
+            }
+        }
+        assert_eq!(
+            lease.native_context_seal(binding).await?,
+            matches!(case, Case::Inline | Case::Deferred).then_some(seal),
+            "{case:?}",
+        );
+    }
+    Ok(())
+}
+
 fn non_write() -> Fact {
     Fact::Refused(Refusal::Unavailable {
         reason: HoldReason::Recovery,
@@ -194,7 +312,7 @@ async fn in_flight(mode: ReturnMode) -> anyhow::Result<Flight> {
     .await?;
     actor.reserve_lease().await?;
     let lease = actor.lease.clone().unwrap();
-    let mut peer = attach(&mut actor, BackendId::Codex).await?;
+    let mut peer = attach(&mut actor, BackendId::Codex, None).await?;
     let run = if mode == ReturnMode::Steer {
         Some(start_run(&mut actor, &mut peer).await?)
     } else {
@@ -289,7 +407,7 @@ impl Flight {
     async fn switch(&mut self, portable: bool) -> anyhow::Result<()> {
         self.actor.retire("link lost").await;
         submit(&mut self.actor, BackendId::Dsh, "only summarize").await?;
-        self.peer = attach(&mut self.actor, BackendId::Dsh).await?;
+        self.peer = attach(&mut self.actor, BackendId::Dsh, None).await?;
         self.actor.dispatch_queued().await?;
         let fresh = self.peer.ports.ordinary.try_recv()?.envelope;
         let RuntimeCommand::Agent(AgentRequest::Input { prompt }) = fresh.command else {

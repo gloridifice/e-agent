@@ -1080,6 +1080,13 @@ async fn owned_turns() {
     client.send("reopened").await;
     client.bind().await;
     client.turn(Some("progress 1 and final"), false).await;
+    assert_eq!(
+        fs::read_to_string(cwd.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        5
+    );
     client.send("stop before echo").await;
     find(&mut client.connection, |m| match agent(m) {
         Some(AgentEvent::Session(SessionEvent::Status(AgentStatus::Running))) => Some(()),
@@ -1129,6 +1136,23 @@ async fn owned_turns() {
     assert_eq!(client.reply(id).await, None);
     client.bind().await;
     client.turn(Some("progress 1 and final"), false).await;
+    let starts = fs::read_to_string(cwd.join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), 3);
+    assert_eq!(
+        starts
+            .lines()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3,
+        "live, cold and return launches must have distinct native identities"
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("sends"))
+            .unwrap()
+            .lines()
+            .count(),
+        7
+    );
     assert_eq!(
         inspection.last_used_model().await.unwrap().unwrap().model,
         "claude-fixture-2"

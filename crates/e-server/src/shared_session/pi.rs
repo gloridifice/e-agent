@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{ensure, Context};
 use e_runtime::{
@@ -16,27 +19,39 @@ use crate::{
     },
     history,
     live_transcript::{ContextReference, LiveTranscript},
-    storage::{BindingId, Conversation, NativeSession, Watermark},
+    storage::{Conversation, NativeCandidate, NativeSession, Watermark},
 };
 
-#[derive(Debug)]
-pub(super) struct StaleContinuation;
+use super::continuation::{unsafe_suffix, StaleContinuation};
 
-impl std::fmt::Display for StaleContinuation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Pi native coverage changed during startup; nothing was sent")
+fn permission(lease: &Conversation) -> e_runtime::PermissionLevel {
+    crate::permissions::current(lease.id().as_str()).effective()
+}
+
+fn scope_path(path: &OsStr) -> serde_json::Value {
+    match path.to_str() {
+        Some(path) => serde_json::Value::String(path.into()),
+        None => serde_json::json!({"os_bytes": path.as_encoded_bytes()}),
     }
 }
 
-impl std::error::Error for StaleContinuation {}
+fn scoped_seal(digest: [u8; 32], trusted: bool) -> [u8; 32] {
+    Sha256::new()
+        .chain_update([u8::from(trusted)])
+        .chain_update(digest)
+        .finalize()
+        .into()
+}
 
 pub(super) struct Plan {
+    project_trusted: std::sync::Arc<std::sync::OnceLock<bool>>,
     cwd: PathBuf,
     directory: PathBuf,
     compatibility: String,
     watermark: Watermark,
     route: Option<ModelSelection>,
-    reuse: Option<(BindingId, NativeSession, [u8; 32])>,
+    permission: e_runtime::PermissionLevel,
+    reuse: Option<NativeCandidate>,
     pub(super) idle: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -80,40 +95,42 @@ impl Plan {
             .locate_executable()
             .context("Pi executable not found; install Pi or pass --pi <absolute path>")?
             .canonicalize()?;
+        let permission = permission(lease);
         let profile = serde_json::json!([
-            executable,
+            scope_path(executable.as_os_str()),
             format!("{:?}", launch.trust),
-            std::env::var("PI_CODING_AGENT_DIR").ok(),
+            std::env::var_os("PI_CODING_AGENT_DIR")
+                .as_deref()
+                .map(scope_path),
+            permission.name(),
+            memory,
+            guidance,
         ]);
-        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&("pi", &cwd, profile))?).into();
-        // Never resume memory-bearing native context on a binding without memory access.
-        let version = if memory { "pi-v3-memory" } else { "pi-v3" };
-        let compatibility = format!("{version}:{digest:02x?}");
+        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
+            "pi",
+            scope_path(cwd.as_os_str()),
+            profile,
+        ))?)
+        .into();
+        // v3 seals carry no proof of the guidance or permission scope that produced them.
+        let compatibility = format!("pi-v4:{digest:02x?}");
         let watermark = lease.watermark().await?;
         let mut reuse = None;
         if !fresh {
-            let checkpoint = lease.context_checkpoint().await?;
-            for entry in lease.bindings().await? {
-                if entry.agent_instance != "pi" || entry.compatibility != compatibility {
-                    continue;
-                }
-                if let (Some(expected), Some(seal)) = (
-                    entry.native,
-                    lease.native_context_seal(entry.id.clone()).await?,
-                ) {
-                    if let Some(checkpoint) = &checkpoint {
-                        if lease.covered(entry.id.clone()).await? < checkpoint.covered {
-                            continue;
-                        }
-                    }
-                    if let Some(verified) = verify_seal(&directory, &cwd, &expected, None)
-                        .await
-                        .filter(|verified| verified.digest == seal)
-                    {
-                        launch.expected_projection = verified.projection;
-                        reuse = Some((entry.id, expected, seal));
-                        break;
-                    }
+            if let Some(candidate) = lease
+                .native_candidate("pi".into(), compatibility.clone(), watermark)
+                .await?
+            {
+                if let Some(verified) = verify_seal(&directory, &cwd, &candidate.native, None)
+                    .await
+                    .filter(|verified| {
+                        [false, true]
+                            .into_iter()
+                            .any(|trusted| scoped_seal(verified.digest, trusted) == candidate.seal)
+                    })
+                {
+                    launch.expected_projection = verified.projection;
+                    reuse = Some(candidate);
                 }
             }
         }
@@ -122,21 +139,22 @@ impl Plan {
         launch.model_aliases_file = Some(aliases.to_owned());
         launch.system_guidance = guidance;
         launch.session_dir = Some(directory.clone());
-        launch.session = reuse
-            .as_ref()
-            .map(|(_, native, _)| native.resume_ref.clone());
+        launch.session = reuse.as_ref().map(|head| head.native.resume_ref.clone());
         launch.initial_route = route.clone();
         let compaction_path = crate::model_aliases::config_dir().join("compaction-model.json");
+        let project_trusted = launch.project_trusted.clone();
         let worker =
             PiFactory::open_dispatch_with_compaction(binding, launch, Some(compaction_path))?;
         let idle = worker.idle();
         Ok((
             Self {
+                project_trusted,
                 cwd,
                 directory,
                 compatibility,
                 watermark,
                 route,
+                permission,
                 reuse,
                 idle,
             },
@@ -192,47 +210,71 @@ impl Plan {
                         || expected.reasoning_effort == actual.reasoning_effort))),
             "Pi did not confirm the requested model and effort"
         );
-        if let Some((_, expected, seal)) = &self.reuse {
+        ensure!(
+            lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
+            "Source history or delivery changed during startup; nothing was sent"
+        );
+        ensure!(
+            permission(lease) == self.permission,
+            "Pi permission scope changed during startup; nothing was sent"
+        );
+        let trusted = self.project_trusted.get().copied();
+        let mut head = None;
+        if let Some(candidate) = &self.reuse {
+            let expected = &candidate.native;
+            head = verify_seal(&self.directory, &self.cwd, expected, None)
+                .await
+                .map(|s| s.digest);
             if attached.id != expected.resume_ref
                 || continuation.is_none_or(|native| {
                     native.backend != BackendId::Pi
                         || native.source_id != expected.source_id
                         || native.resume_ref != expected.resume_ref
                 })
-                || verify_seal(&self.directory, &self.cwd, expected, None)
-                    .await
-                    .map(|s| s.digest)
-                    != Some(*seal)
+                || head
+                    .zip(trusted)
+                    .map(|(digest, trust)| scoped_seal(digest, trust))
+                    != Some(candidate.seal)
+                || lease
+                    .native_candidate("pi".into(), self.compatibility.clone(), self.watermark)
+                    .await?
+                    .as_ref()
+                    != Some(candidate)
             {
                 return Err(StaleContinuation.into());
             }
         } else {
             ensure!(continuation.is_none(), "Unexpected Pi continuation event");
         }
-        ensure!(
-            lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
-            "Source history or delivery changed during startup; nothing was sent"
-        );
-        let after = match &self.reuse {
-            Some((id, _, _)) => lease.covered(id.clone()).await?,
-            None => Watermark::default(),
-        };
+        let after = self
+            .reuse
+            .as_ref()
+            .map_or_else(Watermark::default, |head| head.covered);
         let context = history::context::prepare(lease, BackendId::Pi, after, self.watermark, input)
-            .await?
+            .await
+            .map_err(|error| {
+                if self.reuse.is_some() && unsafe_suffix(&error) {
+                    anyhow::Error::new(error).context(StaleContinuation)
+                } else {
+                    error.into()
+                }
+            })?
             .map(ContextReference::new);
-        let head = self.reuse.as_ref().map(|(_, _, seal)| *seal);
         let (mut log, notice) = LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Pi,
             attached,
             None,
             self.compatibility,
-            self.reuse.map(|(id, _, _)| id),
+            self.reuse.map(|head| head.binding),
             context,
             shared_route,
         )
         .await?;
-        log.pi_seal_baseline(head);
+        log.pi_project_trusted = trusted;
+        if trusted.is_some() {
+            log.pi_seal_baseline(head, self.watermark);
+        }
         Ok((log, notice))
     }
 }
@@ -245,6 +287,41 @@ fn native(directory: &Path, cwd: &Path, reference: &str) -> Option<NativeSession
     })
 }
 
+pub(super) async fn recheck_head(lease: &Conversation, cwd: &Path, log: &mut LiveTranscript) {
+    let Some((prior, through)) = log.take_pi_recheck() else {
+        return;
+    };
+    let unchanged = async {
+        let end = lease.watermark().await.ok()?;
+        if through > end
+            || !lease.unsettled(None).await.ok()?.is_empty()
+            || !lease.context_records(through, end).await.ok()?.is_empty()
+        {
+            return None;
+        }
+        let directory = lease.pi_session_dir().await.ok()?;
+        let cwd = cwd.to_owned();
+        let reference = log.session().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let session = native(&directory, &cwd, &reference)?;
+            continuation::verify(
+                &directory,
+                &cwd,
+                &session.resume_ref,
+                &session.source_id,
+                None,
+            )
+        })
+        .await
+        .ok()?
+        .filter(|head| head.digest == prior)
+    }
+    .await;
+    if unchanged.is_some() {
+        log.pi_seal_baseline(Some(prior), through);
+    }
+}
+
 pub(super) async fn save_native(
     lease: &Conversation,
     cwd: &Path,
@@ -252,19 +329,37 @@ pub(super) async fn save_native(
     callback: Option<[u8; 32]>,
 ) -> anyhow::Result<()> {
     let directory = lease.pi_session_dir().await?;
+    let cwd = cwd.to_owned();
+    let reference = log.session().to_owned();
     let anchor = log.take_pi_seal_anchor(callback);
-    if let Some(session) = native(&directory, cwd, log.session()) {
-        let seal = if let Some(anchor) = anchor {
-            verify_seal(&directory, cwd, &session, Some(anchor))
-                .await
-                .map(|s| s.digest)
-        } else {
-            None
-        };
-        log.save_native(session, seal).await?;
-        if seal.is_some() {
-            log.pi_seal_baseline(seal);
+    let attempted = anchor.is_some();
+    let head = tokio::task::spawn_blocking(move || {
+        let session = native(&directory, &cwd, &reference)?;
+        let seal = anchor.and_then(|anchor| {
+            continuation::verify(
+                &directory,
+                &cwd,
+                &session.resume_ref,
+                &session.source_id,
+                Some(anchor),
+            )
+            .map(|s| s.digest)
+        });
+        Some((session, seal))
+    })
+    .await?;
+    if let Some((session, seal)) = head {
+        let scoped = seal
+            .zip(log.pi_project_trusted)
+            .map(|(digest, trust)| scoped_seal(digest, trust));
+        if let (Some(seal), Some(through)) = (seal, log.publish_native_head(session, scoped).await?)
+        {
+            log.pi_seal_baseline(Some(seal), through);
+            return Ok(());
         }
+    }
+    if attempted {
+        log.discard_pi_run_proof();
     }
     Ok(())
 }
@@ -307,9 +402,12 @@ mod tests {
             source_id: "native".into(),
         };
         let header = json!({"type":"session","id":"native","cwd":tmp.path()});
-        let user = json!({"type":"message","message":{"role":"user","content":"admitted input"}});
-        let assistant =
-            json!({"type":"message","message":{"role":"assistant","content":"an answer"}});
+        let user = json!({"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"admitted input"}});
+        let assistant = json!({"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":"an answer"}});
+        let next_user =
+            json!({"id":"u2","parentId":"a1","type":"message","message":user["message"]});
+        let next_answer =
+            json!({"id":"a2","parentId":"u2","type":"message","message":assistant["message"]});
         let anchor = Sha256::digest("admitted input").into();
         let seal = async |anchor: Option<([u8; 32], Option<[u8; 32]>)>| {
             verify_seal(
@@ -319,6 +417,7 @@ mod tests {
                 anchor.map(|(user, prior)| Advance {
                     prior,
                     user: Some(user),
+                    steering: Vec::new(),
                     callback: None,
                     compaction: None,
                 }),
@@ -341,13 +440,18 @@ mod tests {
             "the preceding identical input cannot certify a new turn"
         );
         std::fs::write(&path, format!("{complete}{user}\n{assistant}\n"))?;
+        assert!(seal(None).await.is_none(), "duplicate branch identity");
+        std::fs::write(&path, format!("{complete}{next_user}\n{next_answer}\n"))?;
         assert!(seal(Some((anchor, Some(expected)))).await.is_some());
         std::fs::write(
             &path,
-            format!("{complete}{}\n", json!({"type":"model_change","id":"1"})),
+            format!(
+                "{complete}{}\n",
+                json!({"type":"model_change","id":"1","parentId":"a1"})
+            ),
         )?;
         assert_eq!(seal(None).await, Some(expected));
-        let result = json!({"type":"custom_message","customType":"pie-app-task-result","details":{"session":"native","task_id":"task","receipt":"attempt"},"content":"done"});
+        let result = json!({"id":"result","parentId":"a1","type":"custom_message","customType":"pie-app-task-result","details":{"session":"native","task_id":"task","receipt":"attempt"},"content":"done"});
         let callback = async |receipt: &str| {
             verify_seal(
                 tmp.path(),
@@ -356,6 +460,7 @@ mod tests {
                 Some(Advance {
                     prior: Some(expected),
                     user: None,
+                    steering: Vec::new(),
                     callback: Some(continuation::callback_digest("task", receipt, "done")),
                     compaction: None,
                 }),
@@ -364,15 +469,46 @@ mod tests {
         };
         std::fs::write(&path, format!("{complete}{result}\n"))?;
         assert!(callback("attempt").await.is_none());
-        let settled = format!("{complete}{result}\n{assistant}\n");
+        let reply =
+            json!({"id":"a3","parentId":"result","type":"message","message":assistant["message"]});
+        let settled = format!("{complete}{result}\n{reply}\n");
         std::fs::write(&path, &settled)?;
         assert!(callback("stale").await.is_none());
         let next = callback("attempt")
             .await
             .context("confirmed result")?
             .digest;
-        std::fs::write(&path, format!("{settled}{user}\n{assistant}\n"))?;
+        let mut next_user = next_user;
+        next_user["parentId"] = json!("a3");
+        std::fs::write(&path, format!("{settled}{next_user}\n{next_answer}\n"))?;
         assert!(seal(Some((anchor, Some(next)))).await.is_some());
+        let steer = json!({"type":"custom_message","id":"steer","parentId":"u2",
+            "customType":"pie-shared-steer","display":false,"content":"new direction"});
+        let mut final_answer = next_answer;
+        final_answer["parentId"] = json!("steer");
+        std::fs::write(
+            &path,
+            format!("{settled}{next_user}\n{steer}\n{final_answer}\n"),
+        )?;
+        assert!(
+            seal(Some((anchor, Some(next)))).await.is_none(),
+            "unowned steering"
+        );
+        for (input, confirmed) in [("new direction", true), ("other direction", false)] {
+            let receipt = Advance {
+                prior: Some(next),
+                user: Some(anchor),
+                callback: None,
+                compaction: None,
+                steering: vec![Sha256::digest(input).into()],
+            };
+            assert_eq!(
+                verify_seal(tmp.path(), tmp.path(), &native, Some(receipt))
+                    .await
+                    .is_some(),
+                confirmed
+            );
+        }
         std::fs::write(
             &path,
             format!(

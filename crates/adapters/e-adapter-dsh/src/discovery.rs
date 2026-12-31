@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    env, fs,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     process::Stdio,
@@ -28,23 +28,9 @@ fn error(kind: Kind, message: &str) -> RuntimeError {
     RuntimeError::new(kind, message)
 }
 
-fn prepare() -> io::Result<tempfile::TempDir> {
-    let user = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()));
-    let home = match env::var_os("DSH_HOME").filter(|p| !p.to_string_lossy().trim().is_empty()) {
-        Some(path) => {
-            let path = PathBuf::from(path);
-            if let Ok(rest) = path.strip_prefix("~") {
-                user.as_ref().map(|user| user.join(rest))
-            } else {
-                path.is_absolute().then_some(path)
-            }
-        }
-        None => user.map(|user| user.join(".dsh")),
-    }
-    .ok_or_else(|| io::Error::other("DSH home is not absolute"))?;
+fn prepare(cwd: &Path) -> io::Result<tempfile::TempDir> {
+    let home =
+        crate::native_home(cwd).ok_or_else(|| io::Error::other("DSH home is not absolute"))?;
     let profile = home.join("profiles/acp");
     let scratch = tempfile::tempdir()?;
     let staged = scratch.path().join("profiles/acp");
@@ -72,15 +58,16 @@ fn prepare() -> io::Result<tempfile::TempDir> {
 }
 
 pub async fn discover_models(
-    _cwd: &Path,
+    cwd: &Path,
     executable: Option<PathBuf>,
 ) -> Result<Vec<ModelProvider>, RuntimeError> {
+    let cwd = cwd.to_owned();
     let (executable, scratch) = timeout(
         Duration::from_secs(5),
         tokio::task::spawn_blocking(move || {
             let executable = acp::locate_executable(executable)
                 .ok_or_else(|| error(Kind::Rejected, dsh_notice::MISSING))?;
-            let profile = prepare().map_err(|_| {
+            let profile = prepare(&cwd).map_err(|_| {
                 error(
                     Kind::Unsupported,
                     "Cannot isolate DSH ACP profile discovery",

@@ -6,6 +6,8 @@ pub const PERMISSION_HANDLER: &dyn e_agent_adapter::permission::Handler = &permi
 mod catalog;
 pub use catalog::usage;
 mod command;
+mod continuation;
+pub use continuation::MAX_HISTORY as MAX_CONTINUATION_CONTEXT_BYTES;
 mod history;
 mod interaction;
 mod mcp;
@@ -19,7 +21,10 @@ mod wire;
 pub use wire::MAX_OUTBOUND_FRAME as MAX_CONTEXT_FRAME;
 mod worker;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use e_runtime::{
     agent::ModelProvider, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
@@ -46,6 +51,24 @@ pub struct CodexFactory {
     shared_steering: bool,
     delegated_child: bool,
     profile: Option<CodexProfile>,
+    shared_context: Option<SharedContext>,
+}
+
+#[derive(Clone)]
+struct SharedContext {
+    scope: [u8; 32],
+    expected: Option<[u8; 32]>,
+    commit: Option<ContinuationCheck>,
+}
+
+/// A private readiness-to-commit readback, never a native input.
+#[derive(Clone, Default)]
+pub struct ContinuationCheck(Arc<continuation::CommitCheck>);
+
+impl ContinuationCheck {
+    pub async fn recheck(&self) -> Result<Option<usize>, RuntimeError> {
+        self.0.recheck().await
+    }
 }
 
 impl CodexFactory {
@@ -101,6 +124,21 @@ impl CodexFactory {
 
     pub fn with_shared_steering(mut self) -> Self {
         self.shared_steering = true;
+        self
+    }
+
+    /// Qualify a managed shared parent; no other dispatch path reads or learns seals.
+    pub fn with_shared_context(
+        mut self,
+        scope: [u8; 32],
+        expected: Option<[u8; 32]>,
+        commit: Option<ContinuationCheck>,
+    ) -> Self {
+        self.shared_context = Some(SharedContext {
+            scope,
+            expected,
+            commit,
+        });
         self
     }
 
@@ -183,6 +221,20 @@ impl CodexFactory {
                     .is_some_and(|effort| !protocol::valid_id(effort))
         }) {
             return Err(RuntimeError::new(Rejected, "Invalid initial Codex route"));
+        }
+        if self.shared_context.as_ref().is_some_and(|context| {
+            context.expected.is_some() != launch.continuation.is_some()
+                || context.expected.is_some() != context.commit.is_some()
+                || launch.execution != e_runtime::ExecutionBoundary::Native
+                || launch.host_mcp.is_none()
+                || !self.shared_steering
+                || self.profile.is_some()
+                || self.delegated_child
+        }) {
+            return Err(RuntimeError::new(
+                Rejected,
+                "Invalid Codex shared continuation scope",
+            ));
         }
         policy::validate(launch)?;
         if launch

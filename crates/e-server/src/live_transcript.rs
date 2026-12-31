@@ -39,6 +39,12 @@ pub struct LiveTranscript {
     binding: BindingId,
     session: String,
     backend: BackendId,
+    resumed: bool,
+    ordinary_dispatched: bool,
+    native_permission: e_runtime::PermissionLevel,
+    attached_native: Option<storage::NativeSession>,
+    native_proof_disabled: bool,
+    settled_native_head: Option<(OperationId, ContextSeal)>,
     native_input: Option<Input>,
     discarded_returns: Vec<storage::TaskId>,
     pending_steer: Option<SteeringInput>,
@@ -47,9 +53,12 @@ pub struct LiveTranscript {
     consumed_steers: Vec<storage::OperationId>,
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
+    pub(crate) pi_project_trusted: Option<bool>,
     pi_wire_hash: Option<[u8; 32]>,
+    pi_steering: Vec<[u8; 32]>,
     pub(crate) pi_compaction: Option<[u8; 32]>,
-    pi_verified_head: Option<Option<[u8; 32]>>,
+    pi_verified_head: Option<(Option<[u8; 32]>, storage::Watermark)>,
+    pi_recheck: bool,
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
     last_run_failed: bool,
@@ -126,11 +135,30 @@ struct Input {
     state: DeliveryState,
     admission: Option<persistence::Admission>,
     settlement: Option<persistence::SettlementWrite>,
+    completed_run: bool,
+    context_seal: ContextSeal,
     buffered: Vec<(RecordContent, Option<String>)>,
     usage: Option<usage::Capture>,
     wire_text: String,
     artifacts: Vec<storage::ArtifactId>,
     context: Option<storage::OperationId>,
+}
+
+#[derive(Clone, Copy)]
+enum ContextSeal {
+    Awaiting,
+    Deferred,
+    Verified([u8; 32]),
+    Blocked,
+}
+
+impl ContextSeal {
+    fn observe(&mut self, seal: [u8; 32]) {
+        *self = match self {
+            Self::Awaiting => Self::Verified(seal),
+            _ => Self::Blocked,
+        };
+    }
 }
 
 pub struct ContextReference {
@@ -214,6 +242,8 @@ impl LiveTranscript {
             None
         };
         let expected = conversation.info().await?.active_binding;
+        let resumed = reuse.is_some();
+        let attached_native = native.clone();
         let binding = if let Some(binding) = reuse {
             binding
         } else {
@@ -234,6 +264,7 @@ impl LiveTranscript {
         let notice = conversation
             .activate_with_route(expected, binding.clone(), RecordId::random()?, shared_route)
             .await?;
+        let native_permission = crate::permissions::current(conversation.id().as_str()).effective();
         let log = Self {
             activities: Default::default(),
             history_tools: HashSet::new(),
@@ -241,6 +272,12 @@ impl LiveTranscript {
             binding,
             session: attached.id.clone(),
             backend,
+            resumed,
+            ordinary_dispatched: false,
+            native_permission,
+            attached_native,
+            native_proof_disabled: false,
+            settled_native_head: None,
             native_input: None,
             discarded_returns: Vec::new(),
             pending_steer: None,
@@ -249,9 +286,12 @@ impl LiveTranscript {
             consumed_steers: Vec::new(),
             context,
             pi_inputs: VecDeque::new(),
+            pi_project_trusted: None,
             pi_wire_hash: None,
+            pi_steering: Vec::new(),
             pi_compaction: None,
             pi_verified_head: None,
+            pi_recheck: false,
             pi_run: None,
             outcome: None,
             last_run_failed: false,
@@ -260,21 +300,154 @@ impl LiveTranscript {
         Ok((log, notice))
     }
 
-    pub async fn save_native(
+    pub(crate) fn resumed(&self) -> bool {
+        self.resumed
+    }
+
+    pub(crate) fn handoff_bytes(&self) -> usize {
+        self.context
+            .as_ref()
+            .map_or(0, |ctx| ctx.context.reference_bytes())
+    }
+
+    pub(crate) fn reused_live_for_send(&mut self) -> bool {
+        std::mem::replace(&mut self.ordinary_dispatched, true)
+    }
+
+    pub(crate) fn set_native_permission(&mut self, level: e_runtime::PermissionLevel) {
+        self.native_permission = level;
+    }
+
+    pub(crate) fn native_permission_matches(&self, level: e_runtime::PermissionLevel) -> bool {
+        self.native_permission == level
+    }
+
+    pub(crate) async fn invalidate_native_head(&mut self) -> storage::Result<()> {
+        self.settled_native_head = None;
+        if self.backend == BackendId::Pi || self.attached_native.is_some() {
+            self.conversation
+                .invalidate_native_head(self.binding.clone())
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn disable_native_proof(&mut self) {
+        self.native_proof_disabled = true;
+        self.pi_verified_head = None;
+        self.discard_native_evidence();
+    }
+
+    pub(crate) fn discard_native_evidence(&mut self) {
+        self.settled_native_head = None;
+        self.discard_pi_run_proof();
+        if let Some(input) = &mut self.native_input {
+            input.context_seal = ContextSeal::Blocked;
+        }
+    }
+
+    pub(crate) fn record_native_seal(&mut self, operation: OperationId, seal: [u8; 32]) {
+        if self.native_proof_disabled
+            || self.history_gap
+            || self.attached_native.is_none()
+            || !matches!(self.backend, BackendId::Codex | BackendId::Dsh)
+        {
+            return;
+        }
+        if let Some(input) = self.native_input.as_mut().filter(|input| {
+            input.op == operation
+                && input.state == DeliveryState::Accepted
+                && input.settlement.is_none()
+                && !input.record
+        }) {
+            input.context_seal.observe(seal);
+        } else if let Some((_, proof)) = self
+            .settled_native_head
+            .as_mut()
+            .filter(|(owner, _)| *owner == operation)
+        {
+            // The actor accepts this only for the still-owned run in the terminal batch.
+            proof.observe(seal);
+        }
+    }
+
+    pub(crate) fn finish_deferred_proof(&mut self, op: OperationId, seal: [u8; 32]) -> bool {
+        if !matches!(self.settled_native_head, Some((owner, ContextSeal::Deferred)) if owner == op)
+        {
+            return false;
+        }
+        self.settled_native_head = Some((op, ContextSeal::Verified(seal)));
+        true
+    }
+
+    pub(crate) fn take_settled_native_head(
+        &mut self,
+        operation: Option<OperationId>,
+    ) -> Option<(storage::NativeSession, [u8; 32])> {
+        let (owner, proof) = self.settled_native_head.take()?;
+        if Some(owner) != operation
+            || !self.switch_ready()
+            || self.history_gap
+            || self.native_proof_disabled
+        {
+            return None;
+        }
+        match proof {
+            ContextSeal::Verified(seal) => Some((self.attached_native.clone()?, seal)),
+            ContextSeal::Awaiting if self.backend == BackendId::Codex => {
+                // Codex checks its paginated history outside the prompt lease. A
+                // later dispatch revokes this one-shot slot before any mutation.
+                self.settled_native_head = Some((owner, ContextSeal::Deferred));
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn publish_native_head(
         &self,
         native: storage::NativeSession,
         seal: Option<[u8; 32]>,
-    ) -> storage::Result<()> {
+    ) -> storage::Result<Option<storage::Watermark>> {
+        if self.native_proof_disabled
+            || self.history_gap
+            || !self.native_permission_matches(
+                crate::permissions::current(self.conversation.id().as_str()).effective(),
+            )
+        {
+            return Ok(None);
+        }
+        let covered = self.conversation.covered(self.binding.clone()).await?;
+        if covered == storage::Watermark::default() {
+            return Ok(None);
+        }
         self.conversation
-            .attach_native(self.binding.clone(), native)
+            .publish_native_head(self.binding.clone(), covered, native, seal)
             .await?;
-        self.conversation
-            .save_native_context_seal(self.binding.clone(), seal)
-            .await
+        Ok(Some(covered))
     }
 
-    pub(crate) fn pi_seal_baseline(&mut self, head: Option<[u8; 32]>) {
-        self.pi_verified_head = Some(head);
+    pub(crate) fn pi_seal_baseline(&mut self, head: Option<[u8; 32]>, through: storage::Watermark) {
+        self.pi_verified_head = Some((head, through));
+        self.pi_recheck = false;
+    }
+
+    pub(crate) fn discard_pi_run_proof(&mut self) {
+        if self.backend == BackendId::Pi {
+            self.pi_wire_hash = None;
+            self.pi_steering.clear();
+            self.pi_compaction = None;
+            self.pi_recheck = self.pi_verified_head.is_some();
+        }
+    }
+
+    pub(crate) fn take_pi_recheck(&mut self) -> Option<([u8; 32], storage::Watermark)> {
+        if std::mem::take(&mut self.pi_recheck) {
+            let (head, through) = self.pi_verified_head.take()?;
+            // An empty startup has no verified digest to recover after a possible mutation.
+            return Some((head?, through));
+        }
+        None
     }
 
     pub(crate) fn take_pi_seal_anchor(
@@ -282,11 +455,16 @@ impl LiveTranscript {
         callback: Option<[u8; 32]>,
     ) -> Option<crate::backends::pi::continuation::Advance> {
         let user = self.pi_wire_hash.take();
+        let steering = std::mem::take(&mut self.pi_steering);
         let compaction = self.pi_compaction.take();
-        let prior = self.pi_verified_head.take()?;
+        let (prior, _) = self.pi_verified_head.filter(|_| !self.pi_recheck)?;
+        if user.is_none() && (prior.is_none() || (callback.is_none() && compaction.is_none())) {
+            return None;
+        }
         Some(crate::backends::pi::continuation::Advance {
             prior,
             user,
+            steering,
             callback,
             compaction,
         })
@@ -509,11 +687,14 @@ impl LiveTranscript {
         let text = prompt
             .plain_text()
             .ok_or(storage::Error::Invalid("Steering requires text"))?;
-        let provider = ordinary_provider_text(text);
-        let provider = add_memory(provider, memory);
-        if memory.is_some() {
-            crate::history::context::validate_input(self.backend, &provider, None)?;
-        }
+        let provider = add_memory(ordinary_provider_text(text), memory);
+        let wire_text = match &provider {
+            std::borrow::Cow::Borrowed(_) => None,
+            std::borrow::Cow::Owned(wire) => {
+                crate::history::context::validate_input(self.backend, wire, None)?;
+                Some(wire.clone())
+            }
+        };
         let input = SteeringInput {
             op,
             delivery: storage::OperationId::random()?,
@@ -521,7 +702,7 @@ impl LiveTranscript {
             record: RecordId::random()?,
             receipt: None,
             text: text.into(),
-            wire_text: memory.map(|_| provider.to_string()),
+            wire_text,
         };
         self.conversation
             .prepare_delivery(Delivery {
@@ -565,6 +746,7 @@ impl LiveTranscript {
     }
 
     pub(crate) async fn skip_steer(&mut self, op: OperationId) -> storage::Result<()> {
+        self.discard_pi_run_proof();
         self.steer_receipt(op, SteerReceipt::Skipped).await
     }
 
@@ -572,6 +754,7 @@ impl LiveTranscript {
         self.pending_steer
             .take_if(|input| input.op == op && input.receipt.is_none())
             .ok_or(storage::Error::Conflict("Unowned steering settlement"))?;
+        self.discard_native_evidence();
         Ok(())
     }
 
@@ -591,7 +774,9 @@ impl LiveTranscript {
             .ok_or(storage::Error::Conflict("Unowned steering receipt"))?;
         // The actor reduces the native outcome once. Only this local write may be retried.
         input.receipt = Some(receipt);
-        let _ = self.persist_steer(false).await;
+        if self.persist_steer(false).await.is_err() {
+            self.discard_native_evidence();
+        }
         Ok(())
     }
 
@@ -716,6 +901,8 @@ impl LiveTranscript {
             state: DeliveryState::Uncertain,
             admission: None,
             settlement: None,
+            completed_run: false,
+            context_seal: ContextSeal::Awaiting,
             buffered: Vec::new(),
             usage: None,
             wire_text: wire_text.clone(),
@@ -1097,7 +1284,9 @@ impl LiveTranscript {
                 .then(|| Sha256::digest(input.wire_text.as_bytes()).into());
         }
         // A local write error leaves the admission pending, not the native prompt.
-        let _ = self.persist_input(false).await;
+        if self.persist_input(false).await.is_err() {
+            self.discard_native_evidence();
+        }
         Ok(())
     }
 
@@ -1113,8 +1302,8 @@ impl LiveTranscript {
                     usage: input.usage.take().map(usage::Capture::finish),
                 });
             }
-            if !self.steer_write_pending() {
-                let _ = self.persist_input(retry).await;
+            if !self.steer_write_pending() && self.persist_input(retry).await.is_err() {
+                self.discard_native_evidence();
             }
         }
         Ok(())
@@ -1306,6 +1495,13 @@ impl LiveTranscript {
             }
             TimelineFact::RunFinished => {
                 self.partial_replies.clear();
+                let completed = matches!(self.outcome, Some(RunOutcome::Completed));
+                if let Some(input) = &mut self.native_input {
+                    input.completed_run = completed;
+                }
+                if self.backend == BackendId::Pi && !completed {
+                    self.discard_pi_run_proof();
+                }
                 let run = self.pi_run.take();
                 self.last_run_failed = matches!(self.outcome, Some(RunOutcome::Failed));
                 let Some(outcome) = self.outcome.take() else {

@@ -83,10 +83,12 @@ impl Actor {
                 .await
                 .is_err()
             {
+                let _ = self.invalidate_native_head(true).await;
                 self.omission(Omission::Delivery);
             }
         }
         self.batch_sequence = batch.sequence;
+        let mut settled = None;
         if let Some(owner) = end.owner.filter(|key| self.scheduler.release_run(*key)) {
             if end.confirmed
                 && self
@@ -107,9 +109,15 @@ impl Actor {
             // still determines whether the payload ever reached the writer.
             if self.tasks.owns_delivery(Some(owner.operation)) {
                 self.finish_task_delivery(false).await?;
+            } else if end.confirmed {
+                settled = Some(owner.operation);
             }
         }
-        self.reconsider()
+        let result = self.reconsider();
+        if result.is_ok() && end.owner.is_some() {
+            self.publish_settled_native_head(settled).await;
+        }
+        result
     }
 
     async fn reduce_projection(
@@ -138,6 +146,11 @@ impl Actor {
             }
             Fact::Refused(reason) => {
                 let key = key.unwrap();
+                if Some(key) == self.scheduler.foreground() {
+                    if let Some(log) = &mut self.log {
+                        log.discard_native_evidence();
+                    }
+                }
                 if let Refusal::Uncertain(error) = reason {
                     if self.owns_route_control(Some(key.operation)) {
                         self.fail_route_control(
@@ -181,6 +194,16 @@ impl Actor {
                 self.finish_continuation(key.unwrap().operation, None)?;
             }
             Fact::Evidence(kind) => {
+                if let RuntimeEventKind::NativeContextSeal(seal) = kind.as_ref() {
+                    if let Some(key) = key.filter(|key| {
+                        key.run.is_some() && Some(*key) == self.scheduler.foreground()
+                    }) {
+                        if let Some(log) = &mut self.log {
+                            log.record_native_seal(key.operation, *seal);
+                        }
+                    }
+                    return Ok(());
+                }
                 let operation = key.map(|k| k.operation);
                 if let RuntimeEventKind::SteerWithdrawalUnconfirmed { target } = *kind {
                     if self.scheduler.withdrawal_attempt() == operation
@@ -306,6 +329,11 @@ impl Actor {
                                 return Ok(());
                             }
                             receipt = *confirmed;
+                            if !receipt {
+                                if let Some(log) = &mut self.log {
+                                    log.discard_native_evidence();
+                                }
+                            }
                         }
                         RuntimeEventKind::NativeControlFinished => end.owner = key,
                         _ => (),

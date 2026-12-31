@@ -48,7 +48,8 @@ async fn duplicate_approval_before_grant_flush_is_denied_on_wire() {
         let (release, blocked) = oneshot::channel();
         let mut worker = e_runtime::spawn_dispatch_runtime(binding, |endpoint| {
             let state = State {
-                session: session.clone(), next_id: 1, catalog: None, setter: None,
+                session: session.clone(), head: None, witness: Witness::default(),
+                next_id: 1, catalog: None, setter: None,
                 instructions: vec![], instructed: false, foreground: None,
                 reverse: Reverse::default(),
             };

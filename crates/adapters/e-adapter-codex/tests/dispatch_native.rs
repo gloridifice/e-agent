@@ -41,6 +41,7 @@ async fn main() {
         Some("reverse-stalled") => reverse_pressure(true).await,
         Some("reverse-drained") => reverse_pressure(false).await,
         Some("early-ends") => early_ends().await,
+        Some("continuation-proof") => continuation_proof().await,
         None => {
             for echo_first in [true, false] {
                 steering(echo_first).await;
@@ -60,6 +61,7 @@ async fn main() {
             reverse_pressure(true).await;
             reverse_pressure(false).await;
             early_ends().await;
+            continuation_proof().await;
             definitive_rejections().await;
             retry_clock().await;
         }
@@ -1570,6 +1572,125 @@ async fn early_ends() {
     assert_eq!(dir.writes("initialize"), 1);
 }
 
+async fn continuation_proof() {
+    for mode in [
+        "proof-success",
+        "proof-superseded",
+        "proof-timeout",
+        "proof-late-start",
+        "proof-shutdown",
+    ] {
+        let dir = Workspace::new(mode);
+        let mut request = launch(&dir);
+        request.host_mcp = Some(HostMcpServer {
+            name: "e-agent".into(),
+            url: "http://127.0.0.1:1/mcp".into(),
+            bearer_token: "fixture-only".into(),
+        });
+        let mut handle = fixture()
+            .with_shared_context([1; 32], None, None)
+            .open_dispatch_managed(request, CodexPermissions::new(PermissionLevel::Full))
+            .unwrap();
+        ready(&mut handle).await;
+        submit(
+            &handle,
+            1,
+            input("first qualified input"),
+            Target::BindingOnly,
+        );
+        if mode == "proof-late-start" {
+            path_exists(&dir, "proof-await-start").await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(65)).await;
+            tokio::time::resume();
+            dir.flag("proof-release-start");
+        }
+        if mode != "proof-success" {
+            path_exists(&dir, "proof-pending").await;
+            if matches!(mode, "proof-timeout" | "proof-late-start") {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(65)).await;
+                tokio::time::resume();
+            }
+        }
+        let mut admissions = [0; 2];
+        let mut ends = [0; 2];
+        let count = if mode == "proof-shutdown" { 1 } else { 2 };
+        let health = handle.observation_health();
+        let mut warnings = 0;
+        for id in 1..=count {
+            until(&mut handle, |p| {
+                for (index, (admitted, settled)) in admissions.iter_mut().zip(&mut ends).enumerate()
+                {
+                    let operation = index as u64 + 1;
+                    if has(p, operation, |k| {
+                        matches!(
+                            k,
+                            RuntimeEventKind::Agent(AgentEvent::Interaction(
+                                InteractionEvent::PromptAdmission { .. }
+                            ))
+                        )
+                    }) {
+                        *admitted += 1;
+                    }
+                    if has(p, operation, |k| {
+                        matches!(
+                            k,
+                            RuntimeEventKind::Agent(AgentEvent::Interaction(
+                                InteractionEvent::PromptSettlement {
+                                    confirmed: true,
+                                    ..
+                                }
+                            ))
+                        )
+                    }) {
+                        *settled += 1;
+                    }
+                }
+                has(p, id, is_idle)
+            })
+            .await;
+            if mode == "proof-success" || (mode == "proof-superseded" && id == 2) {
+                let proof = event(&mut handle).await;
+                assert!(
+                    matches!(proof.kind, RuntimeEventKind::NativeContextSeal(_)),
+                    "{proof:?}"
+                );
+                assert_eq!(proof.operation, Some(OperationId(id)));
+            }
+            if id == 1 {
+                warnings = health.borrow().warnings;
+                if count == 2 {
+                    submit(
+                        &handle,
+                        2,
+                        input("next qualified input"),
+                        Target::BindingOnly,
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            health.borrow().warnings,
+            warnings,
+            "late proof replies changed observation health"
+        );
+        let expected = [1, usize::from(count == 2)];
+        assert_eq!(admissions, expected);
+        assert_eq!(ends, expected);
+        clean(handle).await;
+        assert_eq!(dir.writes("turn/start"), count as usize);
+        assert_eq!(
+            dir.writes("thread/read"),
+            match mode {
+                "proof-success" => 4,
+                "proof-superseded" => 3,
+                _ => 1,
+            }
+        );
+    }
+}
+
 fn send(value: Value) {
     println!("{value}");
     io::stdout().flush().unwrap();
@@ -1709,7 +1830,18 @@ fn peer() {
     let stop_reviews = mode == "stop-reviews";
     let conflicting_steer = STEER_CONFLICTS.contains(&mode.as_str());
     let cwd = std::env::current_dir().unwrap();
-    let thread = json!({"id":THREAD,"cwd":cwd,"preview":"fixture","status":{"type":"idle"},"createdAt":1,"environments":[{"environmentId":"local","cwd":cwd}]});
+    let proof = mode.starts_with("proof-");
+    let mut history: Vec<Value> = Vec::new();
+    let mut proof_reply = None;
+    let mut thread = json!({"id":THREAD,"cwd":cwd,"preview":"fixture","status":{"type":"idle"},"createdAt":1,"environments":[{"environmentId":"local","cwd":cwd}]});
+    if proof {
+        thread.as_object_mut().unwrap().extend(json!({
+            "sessionId":THREAD,"historyMode":"paginated","ephemeral":false,"cliVersion":"0.178.0",
+            "originator":"eagent","modelProvider":"fixture","model":MODEL,"reasoningEffort":"high",
+            "turns":[],"canAcceptDirectInput":true,
+            "environments":[{"environmentId":"local","cwd":cwd,"runtimeWorkspaceRoots":[cwd]}]
+        }).as_object().unwrap().clone());
+    }
     let models: Vec<_> = [MODEL, OTHER].into_iter().map(|model| json!({"model":model,"displayName":model,"description":"","hidden":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high","description":""}]})).collect();
     let mut review_id = 0;
     let mut pending_steer = None;
@@ -1728,9 +1860,29 @@ fn peer() {
                     println!("bad startup");
                     reply(&json!(777), json!({}));
                 }
-                reply(id, json!({"userAgent":"codex-test-fixture"}));
+                reply(
+                    id,
+                    if proof {
+                        json!({"userAgent":"eagent/0.178.0","codexHome":cwd})
+                    } else {
+                        json!({"userAgent":"codex-test-fixture"})
+                    },
+                );
             }
             "initialized" => (),
+            "config/read" if proof => reply(
+                id,
+                json!({"config":{
+                "model_provider":"fixture","model_providers":{"fixture":{
+                    "wire_api":"responses","requires_openai_auth":false,"supports_websockets":false,"base_url":"http://127.0.0.1:1/v1"
+                }}, "history":{"persistence":"save-all"},"mcp_servers":{},"plugins":{},"marketplaces":{},"profiles":{},
+                "features":{"plugins":false,"memories":false},"skills":{"include_instructions":false}
+            }, "origins":{}}),
+            ),
+            "account/read" if proof => {
+                assert_eq!(p["refreshToken"], false);
+                reply(id, json!({"requiresOpenaiAuth":false,"account":null}));
+            }
             "config/read" if mode == "child-reviews" => reply(
                 id,
                 json!({"config":{"approval_policy":"on-request"}, "origins":{}}),
@@ -1741,6 +1893,15 @@ fn peer() {
             ),
             "config/read" => reply(id, json!({"config": {}, "origins": {}})),
             "configRequirements/read" => reply(id, json!({"requirements":null})),
+            "thread/start" if proof => {
+                assert_eq!(p["historyMode"], "paginated");
+                reply(
+                    id,
+                    json!({"thread":thread,"cwd":cwd,"model":MODEL,"modelProvider":"fixture","reasoningEffort":"high",
+                    "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"},
+                    "instructionSources":[],"multiAgentMode":"explicitRequestOnly","runtimeWorkspaceRoots":[cwd]}),
+                );
+            }
             "thread/start" | "thread/resume" => {
                 let pinned = restricted || mode == "pinned-never";
                 let read_only = pinned || mode == "child-reviews";
@@ -1782,13 +1943,40 @@ fn peer() {
                 );
             }
             "model/list" => reply(id, json!({"data":models})),
+            "thread/read" if proof && mode != "proof-success" && turns == 1 => {
+                proof_reply = Some(id.clone());
+                fs::write("proof-pending", "1").unwrap();
+            }
             "thread/read" => reply(id, json!({"thread":thread})),
             "thread/list" => reply(id, json!({"data":[thread]})),
+            "thread/turns/list" if proof => {
+                let view = &p["itemsView"];
+                let mut data = history.clone();
+                for turn in &mut data {
+                    turn["itemsView"] = view.clone();
+                    if view == "notLoaded" {
+                        turn["items"] = json!([]);
+                    } else if view == "summary" {
+                        turn["metadata"] = json!({"data":[],"nextCursor":null});
+                    }
+                }
+                reply(
+                    id,
+                    json!({"itemsRevision":format!("revision-{turns}"),"data":data}),
+                );
+            }
             "thread/turns/list" => reply(
                 id,
                 json!({"data":[turn("old","completed",vec![json!({"id":"a","type":"agentMessage","text":"final text"})])]}),
             ),
             "config/mcpServer/reload" => reply(id, json!({})),
+            "mcpServerStatus/list" if proof => reply(
+                id,
+                json!({"data":[{
+                    "name":"e-agent","httpUrl":"http://127.0.0.1:1/mcp","authStatus":"bearerToken","runtimeStatus":"connected",
+                    "tools":{"e_history_read":{"name":"e_history_read"},"e_history_search":{"name":"e_history_search"}}
+                }]}),
+            ),
             "mcpServerStatus/list" => reply(
                 id,
                 if restricted {
@@ -1835,6 +2023,32 @@ fn peer() {
             "turn/start" => {
                 turns += 1;
                 let native = format!("turn-{turns}");
+                if proof {
+                    if let Some(late) = proof_reply.take() {
+                        reply(&late, json!({"thread":thread}));
+                        reply(&late, json!({"thread":thread}));
+                    }
+                    let items = vec![
+                        json!({"type":"userMessage","id":"user","clientId":p["clientUserMessageId"],
+                            "content":[{"type":"text","text":p["input"][0]["text"],"text_elements":[]}],"startedAtMs":1,"completedAtMs":2}),
+                        json!({"type":"agentMessage","id":"answer","text":"fixture answer","startedAtMs":3,"completedAtMs":4}),
+                    ];
+                    let early = mode == "proof-late-start" && turns == 1;
+                    if !early {
+                        reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                    }
+                    turn_notice("turn/completed", &native, "completed", items.clone());
+                    history.push(
+                        json!({"id":native,"rootTurnId":native,"status":"completed","items":items,
+                        "startedAt":1,"completedAt":2,"durationMs":1}),
+                    );
+                    if early {
+                        fs::write("proof-await-start", "1").unwrap();
+                        wait("proof-release-start");
+                        reply(id, json!({"turn":turn(&native,"inProgress",vec![])}));
+                    }
+                    continue;
+                }
                 if restricted {
                     assert_eq!(p["approvalPolicy"], "never");
                     assert_eq!(

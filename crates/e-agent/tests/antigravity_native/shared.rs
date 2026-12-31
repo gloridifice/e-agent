@@ -109,27 +109,35 @@ async fn progress(client: &mut Connection) -> u64 {
     }
 }
 
-pub(super) async fn open_shared(
-    root: &Path,
-    workspace: &str,
-) -> (Endpoint, tokio::process::Child, Connection) {
-    let cwd = root.join(workspace);
-    fs::create_dir(&cwd).unwrap();
+async fn start_service(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
     let endpoint = Endpoint::new(root.join("state")).unwrap();
+    let executable = std::env::current_exe().unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
         .arg("--state-dir")
         .arg(endpoint.state_dir())
         .env("EAGENT_CONFIG_DIR", root.join("config"))
+        .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &executable)
+        .env("EAGENT_CODEX_EXECUTABLE", &executable)
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut a = loop {
+    let client = loop {
         assert!(server.try_wait().unwrap().is_none());
         if let Ok(client) = endpoint.connect().await {
             break client;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    (endpoint, server, client)
+}
+
+pub(super) async fn open_shared(
+    root: &Path,
+    workspace: &str,
+) -> (Endpoint, tokio::process::Child, Connection) {
+    let cwd = root.join(workspace);
+    fs::create_dir(&cwd).unwrap();
+    let (endpoint, server, mut a) = start_service(root).await;
     a.send(&ClientMessage::Attach {
         target: AttachTarget::NewAntigravity {
             route: None,
@@ -600,15 +608,56 @@ pub(super) async fn sharing() {
 pub(super) async fn daemon_follow_up() {
     let temp = tempfile::tempdir().unwrap();
     let (_, mut server, mut client) = open_shared(temp.path(), "shared-acp").await;
-    let ServerMessage::Attached { control, .. } = next(&mut client).await else {
+    let ServerMessage::Attached {
+        conversation,
+        mut control,
+        ..
+    } = next(&mut client).await
+    else {
         panic!("missing attachment")
     };
     let mut binding = None;
+    let wire = temp.path().join("shared-acp/wire");
+    let live_wire = "initialize\nsession/new\nsession/prompt\nsession/prompt\n";
     for (id, input, expected) in [
         (1, "start daemons", true),
         (2, "continue with daemon", true),
         (3, "unverified daemon", false),
     ] {
+        if id == 3 {
+            assert_eq!(fs::read_to_string(&wire).unwrap(), live_wire);
+            client.send(&ClientMessage::Detach).await.unwrap();
+            drop(client);
+            assert!(server.wait().await.unwrap().success());
+            let (_, restarted, mut reopened) = start_service(temp.path()).await;
+            server = restarted;
+            reopened
+                .send(&ClientMessage::Attach {
+                    target: AttachTarget::Existing {
+                        conversation: conversation.clone(),
+                        cursor: None,
+                    },
+                })
+                .await
+                .unwrap();
+            let ServerMessage::Attached {
+                binding: None,
+                control: reopened_control,
+                ..
+            } = next(&mut reopened).await
+            else {
+                panic!("opening saved ACP history must not attach a native session");
+            };
+            let ServerMessage::History { entries, .. } = next(&mut reopened).await else {
+                panic!("missing saved ACP history");
+            };
+            assert_eq!(entries.iter().filter(|entry| matches!(&entry.fact, HistoryFact::Assistant { text, .. } if text == "Still here")).count(), 1);
+            assert_eq!(fs::read_to_string(&wire).unwrap(), live_wire);
+            control = reopened_control;
+            assert!(control.controller);
+            binding = None;
+            client = reopened;
+        }
         act(
             &mut client,
             control.generation,
@@ -661,6 +710,10 @@ pub(super) async fn daemon_follow_up() {
             }
         }
     }
+    assert_eq!(
+        fs::read_to_string(wire).unwrap(),
+        format!("{live_wire}initialize\nsession/new\nsession/prompt\n")
+    );
     client.send(&ClientMessage::Detach).await.unwrap();
     server.kill().await.unwrap();
 }
@@ -1152,12 +1205,28 @@ pub(super) fn fixture(cwd: &str) {
                 assert_eq!(params["sessionId"], NATIVE);
                 let chunk = |text| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
                 let input = params["prompt"][0]["text"].as_str().unwrap();
-                if matches!(input, "start daemons" | "unverified daemon") {
+                if let Some(scenario @ ("start daemons" | "unverified daemon")) =
+                    input.lines().next()
+                {
+                    if scenario == "unverified daemon" {
+                        for marker in [
+                            "<historical-reference>",
+                            "start daemons",
+                            "continue with daemon",
+                            "Still here",
+                        ] {
+                            assert_eq!(
+                                input.matches(marker).count(),
+                                1,
+                                "missing or duplicated handoff marker: {marker}"
+                            );
+                        }
+                    }
                     for tool in ["timer", "server"] {
-                        let mut call = json!({"sessionUpdate":"tool_call", "toolCallId":format!("{input}-{tool}"),
+                        let mut call = json!({"sessionUpdate":"tool_call", "toolCallId":format!("{scenario}-{tool}"),
                             "kind":"execute", "name":"run_command", "status":"in_progress",
                             "rawInput":{"CommandLine":"Start-Sleep -Seconds 12", "IsDaemon":true, "WaitMsBeforeAsync":500}});
-                        if input == "unverified daemon" && tool == "server" {
+                        if scenario == "unverified daemon" && tool == "server" {
                             call["_meta"] = json!({"is_mcp_tool_call":true});
                         }
                         super::update(call.clone());
@@ -1169,7 +1238,7 @@ pub(super) fn fixture(cwd: &str) {
                     }
                     super::update(chunk("Launched"));
                     super::reply(id, json!({"stopReason":"end_turn"}));
-                    if input == "start daemons" {
+                    if scenario == "start daemons" {
                         super::update(
                             json!({"sessionUpdate":"tool_call_update","toolCallId":"start daemons-timer","status":"completed"}),
                         );

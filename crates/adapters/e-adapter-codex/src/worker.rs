@@ -12,11 +12,12 @@ use sha2::{Digest, Sha256};
 use tokio::time::{timeout_at, Duration, Instant};
 
 use super::{
-    catalog, history,
+    catalog, continuation, history,
     interaction::{self, Kind},
     policy::Sandbox,
     protocol::{
-        self, fault, Delta, Page, Thread, ThreadReply, ThreadStatus, Turn, TurnReply, TurnStatus,
+        self, fault, uncertain, Delta, Page, Thread, ThreadReply, ThreadStatus, Turn, TurnReply,
+        TurnStatus,
     },
     same_workspace,
     wire::{decode_value, rejection, Frame, Id, Wire, MAX_OUTBOUND_FRAME, RPC_TIMEOUT},
@@ -49,6 +50,8 @@ struct Actor {
     system_guidance: Vec<String>,
     managed_full: bool,
     command_approvals: bool,
+    continuity: Option<continuation::Live>,
+    stale: bool,
 }
 
 #[derive(Default)]
@@ -99,6 +102,25 @@ impl Actor {
             system_guidance: Vec::new(),
             live_turn_policy: false,
             command_approvals,
+            continuity: None,
+            stale: false,
+        }
+    }
+
+    fn startup_proof<T>(
+        &mut self,
+        result: Result<T, continuation::StartError>,
+    ) -> Result<T, RuntimeError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(continuation::StartError::Failed(error)) => Err(error),
+            Err(continuation::StartError::Stale) => {
+                self.stale = true;
+                Err(RuntimeError::new(
+                    Rejected,
+                    "Codex candidate no longer matches its saved proof",
+                ))
+            }
         }
     }
 
@@ -111,13 +133,23 @@ impl Actor {
         use e_runtime::LaunchPolicy;
 
         let full_access = launch.policy == LaunchPolicy::FullAccess;
+        let shared = factory.shared_context.as_ref();
+        let verified_resume = shared.is_some_and(|context| context.expected.is_some());
+        if let Some(reference) = launch.continuation.as_ref().filter(|_| verified_resume) {
+            wire.guard_resume(
+                &reference.resume_ref,
+                launch.host_mcp.as_ref().map(|host| host.name.as_str()),
+            );
+        }
         // Both thread/settings/update and additionalContext require experimentalApi.
-        wire.initialize(self.shared_steering || !launch.system_guidance.is_empty())
+        let initialized = wire
+            .initialize(self.shared_steering || !launch.system_guidance.is_empty())
             .await?;
         let cwd = launch.cwd.to_str().ok_or_else(|| {
             RuntimeError::new(Rejected, "Codex requires a Unicode workspace path")
         })?;
         let mut params = json!({});
+        let mut continuity_profile = None;
         let managed = if launch.execution != e_runtime::ExecutionBoundary::Native {
             let config = wire
                 .exchange("config/read", json!({"cwd":cwd,"includeLayers":false}))
@@ -142,6 +174,31 @@ impl Actor {
                 &requirements,
                 level == e_runtime::PermissionLevel::Full,
             )?;
+            if let Some(context) = shared.filter(|_| {
+                launch
+                    .initial_route
+                    .as_ref()
+                    .is_none_or(|route| config["config"]["model_provider"] == route.provider)
+            }) {
+                continuity_profile = continuation::Profile::identify(
+                    wire,
+                    &initialized,
+                    &config,
+                    &requirements,
+                    &launch.cwd,
+                    context.scope,
+                    verified_resume,
+                )
+                .await?;
+            }
+            if verified_resume && continuity_profile.is_none() {
+                if !wire.guarded_startup_clean() {
+                    return Err(uncertain(
+                        "Codex candidate emitted work during qualification",
+                    ));
+                }
+                return self.startup_proof(Err(continuation::StartError::Stale));
+            }
             Some((policy, level))
         } else {
             None
@@ -193,27 +250,55 @@ impl Actor {
                 params["config"]["model_reasoning_effort"] = json!(effort);
             }
         }
-        let method = if let Some(continuation) = &launch.continuation {
-            let candidate = read_thread(wire, &continuation.resume_ref).await?;
-            if !same_workspace(&launch.cwd, std::path::Path::new(&candidate.cwd)).await {
-                return Err(RuntimeError::new(
-                    Rejected,
-                    "Codex continuation belongs to a different workspace",
-                ));
+        let mut previous = None;
+        let method = if let Some(reference) = &launch.continuation {
+            if verified_resume {
+                let profile = continuity_profile
+                    .as_ref()
+                    .ok_or_else(|| fault("Codex shared candidate requires a managed parent"))?;
+                let expected = shared
+                    .and_then(|context| context.expected.as_ref())
+                    .expect("verified resume");
+                let head = continuation::preflight(
+                    wire,
+                    profile,
+                    &reference.resume_ref,
+                    &launch.cwd,
+                    expected,
+                    launch.initial_route.as_ref(),
+                )
+                .await;
+                if !wire.guarded_startup_clean() {
+                    return Err(uncertain("Codex candidate emitted work during preflight"));
+                }
+                previous = Some(self.startup_proof(head)?);
+                params["cwd"] = json!(cwd);
+            } else {
+                let candidate = read_thread(wire, &reference.resume_ref).await?;
+                if !same_workspace(&launch.cwd, std::path::Path::new(&candidate.cwd)).await {
+                    return Err(RuntimeError::new(
+                        Rejected,
+                        "Codex continuation belongs to a different workspace",
+                    ));
+                }
+                if !matches!(
+                    candidate.status,
+                    ThreadStatus::Idle | ThreadStatus::NotLoaded
+                ) {
+                    return Err(RuntimeError::new(
+                        Rejected,
+                        "Codex continuation is not idle",
+                    ));
+                }
             }
-            if !matches!(
-                candidate.status,
-                ThreadStatus::Idle | ThreadStatus::NotLoaded
-            ) {
-                return Err(RuntimeError::new(
-                    Rejected,
-                    "Codex continuation is not idle",
-                ));
-            }
-            params["threadId"] = json!(continuation.resume_ref);
+            params["threadId"] = json!(reference.resume_ref);
             params["excludeTurns"] = json!(true);
             "thread/resume"
         } else {
+            if continuity_profile.is_some() {
+                params["historyMode"] = json!("paginated");
+                params["allowProviderModelFallback"] = json!(false);
+            }
             params["cwd"] = json!(cwd);
             "thread/start"
         };
@@ -259,6 +344,7 @@ impl Actor {
             }
             self.command_approvals = false;
         }
+        let raw_proof_reply = continuity_profile.is_some().then(|| reply.clone());
         let reply: ThreadReply = decode_value(reply)?;
         if launch
             .continuation
@@ -333,11 +419,55 @@ impl Actor {
                 ));
             }
         }
+        if let (Some(mut profile), Some(raw), Some(host)) = (
+            continuity_profile,
+            raw_proof_reply,
+            launch.host_mcp.as_ref(),
+        ) {
+            let confirmed = profile.attachment(wire, &raw, host, &launch.cwd).await;
+            let confirmed = if verified_resume {
+                confirmed?
+            } else {
+                confirmed.unwrap_or(false)
+            };
+            if verified_resume && !confirmed {
+                return Err(RuntimeError::new(
+                    Rejected,
+                    "Codex did not confirm the local environment and new tool endpoint",
+                ));
+            }
+            if confirmed && (verified_resume || wire.guarded_startup_clean()) {
+                if let Some(head) = previous.as_ref() {
+                    let confirmed = continuation::confirm_resume(
+                        wire,
+                        &profile,
+                        &reply.thread.id,
+                        &launch.cwd,
+                        head,
+                        raw["itemsRevision"].as_str(),
+                    )
+                    .await;
+                    if !wire.guarded_startup_clean() {
+                        return Err(uncertain("Codex candidate emitted work during attachment"));
+                    }
+                    self.startup_proof(confirmed)?;
+                    if shared.and_then(|scope| scope.expected)
+                        != Some(head.seal(&profile, &reply.thread.id))
+                    {
+                        return self.startup_proof(Err(continuation::StartError::Stale));
+                    }
+                }
+                self.continuity = Some(continuation::Live {
+                    profile: std::sync::Arc::new(profile),
+                    head: previous,
+                });
+            }
+        }
         self.thread = reply.thread.id.clone();
         self.cwd.clone_from(&reply.thread.cwd);
         self.models = models.into_iter().collect();
         self.current = Some(current);
-        let (records, truncated) = if launch.continuation.is_some() {
+        let (records, truncated) = if launch.continuation.is_some() && !verified_resume {
             match history::snapshot(wire, &self.thread).await {
                 Ok(snapshot) => snapshot,
                 Err(error) if error.kind == Rejected => (Vec::new(), true),
@@ -347,7 +477,7 @@ impl Actor {
             (Vec::new(), false)
         };
         // Empty newly-created threads may not yet have a persisted rollout for thread/read.
-        let status = if launch.continuation.is_some() {
+        let status = if launch.continuation.is_some() && !verified_resume {
             let thread = read_thread(wire, &self.thread).await?;
             if !same_workspace(&launch.cwd, std::path::Path::new(&thread.cwd)).await {
                 return Err(RuntimeError::new(
@@ -599,9 +729,6 @@ async fn read_thread(
     Ok(result.thread)
 }
 
-fn uncertain(message: &'static str) -> RuntimeError {
-    RuntimeError::new(Uncertain, message)
-}
 fn unsupported(message: &'static str) -> RuntimeError {
     RuntimeError::new(Unsupported, message)
 }

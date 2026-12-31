@@ -416,6 +416,130 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
 }
 
 #[tokio::test]
+async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(Some(dir.path().join("state"))).await?;
+    let id = ConversationId::random()?;
+    let chat = store
+        .create(id.clone(), dir.path().into(), "Test".into())
+        .await?;
+    let a = BindingId::random()?;
+    let b = BindingId::random()?;
+    let native = |binding: &BindingId| NativeSession {
+        source_id: binding.as_str().into(),
+        resume_ref: binding.as_str().into(),
+    };
+    for binding in [&a, &b] {
+        chat.add_binding(Binding {
+            id: binding.clone(),
+            agent_instance: "codex".into(),
+            compatibility: "test".into(),
+            native: Some(native(binding)),
+        })
+        .await?;
+    }
+    let candidate = async |chat: &Conversation| {
+        chat.native_candidate("codex".into(), "test".into(), chat.watermark().await?)
+            .await
+    };
+    let turn = async |binding: &BindingId| {
+        let run = RunId::random()?;
+        let operation = OperationId::random()?;
+        chat.prepare_delivery(Delivery {
+            operation: operation.clone(),
+            binding: binding.clone(),
+            kind: DeliveryKind::Input { run: run.clone() },
+            state: DeliveryState::Prepared,
+        })
+        .await?;
+        chat.transition_delivery(
+            operation.clone(),
+            DeliveryState::Prepared,
+            DeliveryState::Uncertain,
+        )
+        .await?;
+        assert!(candidate(&chat).await?.is_none());
+        let mark = chat
+            .accept_input(
+                operation.clone(),
+                Record {
+                    id: RecordId::random()?,
+                    binding: binding.clone(),
+                    run: Some(run),
+                    native_item: None,
+                    content: RecordContent::User {
+                        text: "same text".into(),
+                    },
+                    attachments: vec![],
+                },
+            )
+            .await?;
+        chat.settle_context_turn(
+            binding.clone(),
+            operation,
+            context::TurnCoverage::CompleteBoundary,
+            true,
+            None,
+        )
+        .await?;
+        Ok::<_, Error>(mark)
+    };
+    chat.activate(None, a.clone(), RecordId::random()?).await?;
+    let first = turn(&a).await?;
+    assert!(candidate(&chat).await?.is_none());
+    chat.publish_native_head(a.clone(), first, native(&a), Some([1; 32]))
+        .await?;
+    chat.activate(Some(a.clone()), b.clone(), RecordId::random()?)
+        .await?;
+    let second = turn(&b).await?;
+    assert!(chat
+        .publish_native_head(a.clone(), first, native(&a), Some([2; 32]))
+        .await
+        .is_err());
+    assert!(chat
+        .publish_native_head(b.clone(), second, native(&a), Some([2; 32]))
+        .await
+        .is_err());
+    chat.publish_native_head(b.clone(), second, native(&b), Some([2; 32]))
+        .await?;
+    chat.activate(Some(b.clone()), a.clone(), RecordId::random()?)
+        .await?;
+    let last = turn(&a).await?;
+    assert_eq!(candidate(&chat).await?.unwrap().seal, [2; 32]);
+    assert!(chat
+        .publish_native_head(a.clone(), first, native(&a), Some([1; 32]))
+        .await
+        .is_err());
+    chat.publish_native_head(a.clone(), last, native(&a), Some([3; 32]))
+        .await?;
+    assert_eq!(candidate(&chat).await?.unwrap().seal, [3; 32]);
+    assert!(chat
+        .native_candidate("codex".into(), "other".into(), last)
+        .await?
+        .is_none());
+    assert!(chat
+        .native_candidate("codex".into(), "test".into(), second)
+        .await?
+        .is_none());
+    chat.commit_manual_omission(
+        a.clone(),
+        last,
+        Watermark::default(),
+        Watermark::default(),
+        first,
+    )
+    .await?;
+    assert!(chat
+        .publish_native_head(a.clone(), last, native(&a), Some([3; 32]))
+        .await
+        .is_err());
+    drop(chat);
+    let reopened = store.acquire(id).await?;
+    assert!(candidate(&reopened).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn application_branches_keep_the_selected_prefix_without_native_ownership() -> Result<()> {
     use e_runtime::{
         shared_session::BranchPoint,
@@ -953,6 +1077,34 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     let lease = store.create(id.clone(), root, "Shared".into()).await?;
     let route = r#"{"backend":"codex","model":null}"#;
     lease.save_shared_route(route.into()).await?;
+    let binding = BindingId::random()?;
+    lease
+        .add_binding(Binding {
+            id: binding.clone(),
+            agent_instance: "codex".into(),
+            compatibility: "test".into(),
+            native: Some(NativeSession {
+                source_id: "saved".into(),
+                resume_ref: "saved".into(),
+            }),
+        })
+        .await?;
+    lease
+        .activate(None, binding.clone(), RecordId::random()?)
+        .await?;
+    let mark = lease
+        .append(Record {
+            id: RecordId::random()?,
+            binding: binding.clone(),
+            run: Some(RunId::random()?),
+            native_item: None,
+            content: RecordContent::User {
+                text: "legacy".into(),
+            },
+            attachments: vec![],
+        })
+        .await?;
+    lease.cover_current(binding.clone()).await?;
     drop(lease);
     drop(store);
     let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
@@ -975,22 +1127,26 @@ async fn shared_route_v11_survives_upgrade() -> Result<()> {
     assert!(inspection.tasks(id.clone(), None).await?.is_empty());
     assert_eq!(inspection.recent().await?[0].id, id);
     assert_eq!(inspection.list(None).await?[0].id, id);
-    assert!(inspection
+    let page = inspection
         .history(id.clone())
         .await?
         .page(Watermark::default())
-        .await?
-        .records
-        .is_empty());
+        .await?;
+    assert!(page.records.iter().any(
+        |(_, record)| matches!(&record.content, RecordContent::User { text } if text == "legacy")
+    ));
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
         11
     );
     let reopened = Store::open(Some(state)).await?;
-    assert_eq!(
-        reopened.acquire(id).await?.shared_route().await?.as_deref(),
-        Some(route)
-    );
+    let lease = reopened.acquire(id).await?;
+    assert_eq!(lease.shared_route().await?.as_deref(), Some(route));
+    assert_eq!(lease.covered(binding).await?, mark);
+    assert!(lease
+        .native_candidate("codex".into(), "test".into(), mark)
+        .await?
+        .is_none());
     assert_eq!(
         sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
         current

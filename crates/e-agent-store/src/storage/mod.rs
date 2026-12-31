@@ -11,6 +11,8 @@ mod project_memory_upgrade;
 pub use config_edit::ConfigEdit;
 pub mod context;
 pub use context::{ContextKind, ContextMessage, ContextQuery, ContextRange};
+mod continuation;
+pub use continuation::NativeCandidate;
 mod db;
 mod environment;
 pub mod error;
@@ -604,17 +606,6 @@ impl Conversation {
         }).await
     }
 
-    pub async fn attach_native(&self, binding: BindingId, session: NativeSession) -> Result<()> {
-        check_native(&session)?;
-        self.request(move |db, id| {
-            let updated = db.sql.execute("UPDATE bindings SET resume_ref = ?, source_id = ?
-                WHERE conversation = ? AND id = ? AND (resume_ref IS NULL OR (resume_ref = ? AND source_id = ?))",
-                params![session.resume_ref, session.source_id, id, binding, session.resume_ref, session.source_id])?;
-            if updated != 1 { return Err(Error::Conflict("binding is missing or already has a different native session")); }
-            Ok(())
-        }).await
-    }
-
     pub async fn retire_failed_binding(&self, binding: BindingId, confirmed: bool) -> Result<()> {
         self.retire_binding(binding, confirmed, Retirement::Failed)
             .await
@@ -804,21 +795,6 @@ impl Conversation {
                 params![id, binding],
                 |row| row.get(0),
             )?)
-        })
-        .await
-    }
-
-    pub async fn save_native_context_seal(
-        &self,
-        binding: BindingId,
-        seal: Option<[u8; 32]>,
-    ) -> Result<()> {
-        self.request(move |db, id| {
-            db.sql.execute(
-                "UPDATE bindings SET context_seal = ? WHERE conversation = ? AND id = ?",
-                params![seal, id, binding],
-            )?;
-            Ok(())
         })
         .await
     }

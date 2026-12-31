@@ -2,14 +2,62 @@ use super::*;
 use crate::{history::context, storage::context::MAX_SUMMARY_BYTES};
 
 impl Actor {
-    pub(super) async fn save_pi_head(&mut self, callback: Option<[u8; 32]>) {
-        let Some(log) = self
-            .log
-            .as_mut()
-            .filter(|log| log.switch_ready() && !log.history_incomplete())
+    pub(super) async fn invalidate_native_head(
+        &mut self,
+        scope_changed: bool,
+    ) -> crate::storage::Result<()> {
+        if let Some(log) = &mut self.log {
+            if scope_changed {
+                log.disable_native_proof();
+            }
+            log.invalidate_native_head().await?;
+        }
+        Ok(())
+    }
+
+    fn native_proof_healthy(&self) -> bool {
+        !self.temporary
+            && self.bot.is_none()
+            && self.assignment.is_none()
+            && !self.bindings.cleanup_unconfirmed()
+            && !self.bindings.link_held()
+            && !self.bindings.health().is_some_and(|health| {
+                health.missing_evidence
+                    || health
+                        .gap
+                        .is_some_and(|gap| gap != e_runtime::ObservationGap::Display)
+            })
+            && !self.native_children_unverified
+            && self.stop_attempt.is_none()
+            && self.operations.cancellation().is_none()
+    }
+
+    pub(super) async fn publish_settled_native_head(&mut self, operation: Option<OperationId>) {
+        let eligible = self.native_proof_healthy()
+            && self.review.is_none()
+            && self.approval.is_none()
+            && self.question.is_none()
+            && self.follow_up_question.is_none()
+            && !self.tasks.delivering()
+            && !self.tasks.repairing_returns();
+        let Some(log) = &mut self.log else { return };
+        let Some((native, seal)) = log.take_settled_native_head(operation.filter(|_| eligible))
         else {
             return;
         };
+        if log.publish_native_head(native, Some(seal)).await.is_err() {
+            let _ = log.invalidate_native_head().await;
+            self.omission(Omission::History);
+        }
+    }
+
+    pub(super) async fn save_pi_head(&mut self, callback: Option<[u8; 32]>) {
+        let healthy = self.native_proof_healthy();
+        let Some(log) = self.log.as_mut() else { return };
+        if !healthy || !log.switch_ready() || log.history_incomplete() {
+            log.discard_pi_run_proof();
+            return;
+        }
         if pi::save_native(
             self.lease.as_ref().expect("active lease"),
             &self.cwd,
@@ -19,7 +67,17 @@ impl Actor {
         .await
         .is_err()
         {
-            log.mark_history_gap();
+            log.discard_pi_run_proof();
+            let _ = log.invalidate_native_head().await;
+            if let Some(registry) = self.registry.upgrade() {
+                registry.log_continuation(
+                    self.backend,
+                    false,
+                    super::super::diagnostics::ContinuationReason::PublicationFailed,
+                    std::time::Duration::ZERO,
+                    0,
+                );
+            }
         }
     }
 

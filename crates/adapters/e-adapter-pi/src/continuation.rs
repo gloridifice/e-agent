@@ -14,6 +14,7 @@ type Hash = [u8; 32];
 pub struct Advance {
     pub prior: Option<Hash>,
     pub user: Option<Hash>,
+    pub steering: Vec<Hash>,
     pub callback: Option<Hash>,
     pub compaction: Option<Hash>,
 }
@@ -137,7 +138,7 @@ impl Projection {
     }
 
     fn finish(self) -> Option<Hash> {
-        let (mut digest, start, end) = self.cut?;
+        let (mut digest, start, end) = self.cut.unwrap_or_default();
         for (i, message, system) in self.messages {
             if i >= start && (!system || i >= end) {
                 digest.update(message);
@@ -172,11 +173,11 @@ pub fn verify(
     let prior = advance.as_ref().and_then(|a| a.prior);
     let mut at_prior = prior.is_none();
     let mut user = None;
+    let mut steering = 0;
     let mut callback = None;
     let mut compaction = None;
-    let mut compacted = false;
     let loading = advance.is_none();
-    let mut projection = Some(Projection::default());
+    let mut projection = Projection::default();
     while reader.read_until(b'\n', &mut line).ok()? != 0 {
         read += line.len() as u64;
         if line.last() != Some(&b'\n') {
@@ -185,11 +186,7 @@ pub fn verify(
         let entry: Value = serde_json::from_slice(&line).ok()?;
         let kind = entry["type"].as_str()?;
         if read != line.len() as u64 {
-            if let Some(p) = &mut projection {
-                if p.push(&entry, loading).is_none() {
-                    projection = None;
-                }
-            }
+            projection.push(&entry, loading)?;
         } else if kind != "session" || entry["id"] != session {
             return None;
         }
@@ -197,7 +194,6 @@ pub fn verify(
         match kind {
             "branch_summary" => return None,
             "compaction" => {
-                compacted = true;
                 if new {
                     let identity = checkpoint::identity(session, &entry)?;
                     if compaction.replace(identity).is_some() {
@@ -220,6 +216,17 @@ pub fn verify(
                 "assistant" => answered = true,
                 _ => (),
             },
+            "custom_message" if entry["customType"] == "pie-shared-steer" && new => {
+                if user.is_none()
+                    || entry["display"] != false
+                    || entry["details"]["withdrawn"] == true
+                    || advance.as_ref()?.steering.get(steering)? != &user_digest(&entry["content"])?
+                {
+                    return None;
+                }
+                steering += 1;
+                answered = false;
+            }
             "custom_message" if entry["customType"] == "pie-app-task-result" && new => {
                 let details = &entry["details"];
                 if details["session"] != session
@@ -251,6 +258,7 @@ pub fn verify(
     if let Some(a) = advance {
         if !at_prior
             || user != a.user
+            || steering != a.steering.len()
             || callback != a.callback
             || compaction != a.compaction
             || (user.is_none() && (prior.is_none() || (callback.is_none() && compaction.is_none())))
@@ -267,13 +275,8 @@ pub fn verify(
     }
     Some(Seal {
         digest: hash.finalize().into(),
-        projection: if compacted {
-            let projection = projection?;
-            if loading {
-                Some(projection.finish()?)
-            } else {
-                None
-            }
+        projection: if loading {
+            Some(projection.finish()?)
         } else {
             None
         },

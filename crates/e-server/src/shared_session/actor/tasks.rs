@@ -2039,6 +2039,11 @@ impl Actor {
         let lease = self.lease.as_ref().expect("committed lease");
         if mode == Delivery::Input && self.backend == BackendId::Pi && self.bot.is_none() {
             if self.tasks.coordinator.can_offer() {
+                let log = self.log.as_mut().expect("callback transcript");
+                super::pi::recheck_head(lease, &self.cwd, log).await;
+                if let Err(error) = log.invalidate_native_head().await {
+                    return self.defer_unwritten_offer(error.into());
+                }
                 self.tasks.receiver_deadline = None;
                 let subscriptions = &self.subscriptions;
                 let unsent = self

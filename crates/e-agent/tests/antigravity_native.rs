@@ -442,8 +442,15 @@ async fn disconnect_after_admission() {
 }
 
 async fn continuation_and_absence() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("continuation-acp");
+    std::fs::create_dir(&cwd).unwrap();
+    #[cfg(target_os = "macos")]
+    let cwd = cwd.canonicalize().unwrap();
+    let wire = cwd.join("wire");
     for source in ["saved", "wrong-workspace"] {
         let mut request = launch();
+        request.cwd = cwd.clone();
         request.continuation = Some(NativeContinuation {
             backend: BackendId::Antigravity,
             resume_ref: source.into(),
@@ -452,15 +459,45 @@ async fn continuation_and_absence() {
         let mut runtime = Probe::new(factory().open_dispatch(request).unwrap());
         if source == "saved" {
             until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::Attached(s))) if s.id == source && s.status == AgentStatus::Waiting)).await;
+            let snapshot = until(&mut runtime, |e| {
+                matches!(
+                    e.kind,
+                    RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot { .. }))
+                )
+            })
+            .await;
+            let RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Snapshot {
+                records,
+                truncated: true,
+            })) = snapshot.kind
+            else {
+                panic!("the incomplete replay must be marked truncated");
+            };
+            assert!(matches!(records.as_slice(), [question, reply]
+                if matches!(&question.fact, TimelineFact::UserMessage { text, .. } if text == "old fixture input")
+                && matches!(&reply.fact, TimelineFact::AssistantMessage { text, .. } if text == "old fixture output")));
             until(&mut runtime, |e| {
                 matches!(e.kind, RuntimeEventKind::Ready(_))
             })
             .await;
+            input(&runtime, 1, "must not reach loaded session").await;
+            runtime
+                .expect_hold(1, operation::HoldReason::Recovery)
+                .await;
             runtime.shutdown().await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&wire).unwrap(),
+                "initialize\nsession/list\nsession/load\nsession/list\n"
+            );
         } else {
             until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Rejected)).await;
             assert!(runtime.shutdown().await.is_err());
+            assert_eq!(
+                std::fs::read_to_string(&wire).unwrap(),
+                "initialize\nsession/list\n"
+            );
         }
+        std::fs::remove_file(&wire).unwrap();
     }
     let missing = std::env::current_exe().unwrap().with_file_name(format!(
         "agy-wave2-missing-{}{}",
@@ -573,6 +610,8 @@ fn server() {
         return managed::fixture(&cwd);
     }
     let parent = matches!(scenario, Some("append" | "fallback" | "http-disabled"));
+    let mut continuation_wire =
+        (scenario == Some("continuation-acp")).then(|| std::fs::File::create("wire").unwrap());
     let mut parent_prompts = 0;
     let mut prompt_id = Value::Null;
     let mut negotiated = false;
@@ -582,6 +621,16 @@ fn server() {
     for line in io::stdin().lock().lines() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert_eq!(msg["jsonrpc"], "2.0");
+        if let Some(wire) = &mut continuation_wire {
+            writeln!(
+                wire,
+                "{}",
+                msg["method"]
+                    .as_str()
+                    .expect("unexpected reply during replay")
+            )
+            .unwrap();
+        }
         let p = &msg["params"];
         let id = &msg["id"];
         match msg["method"].as_str() {
@@ -626,10 +675,22 @@ fn server() {
                 if msg["method"] == "session/load" {
                     assert!(workspace_verified);
                     assert_eq!(session, "saved");
-                    notify(
-                        "session/update",
-                        json!({"sessionId":session,"update":{"sessionUpdate":"future_progress"}}),
-                    );
+                    for (owner, kind, text) in [
+                        (session, "user_message_chunk", "old fixture input"),
+                        (
+                            "another-session",
+                            "agent_message_chunk",
+                            "foreign fixture output",
+                        ),
+                        (session, "agent_message_chunk", "old fixture output"),
+                    ] {
+                        notify(
+                            "session/update",
+                            json!({"sessionId":owner,"update":{
+                                "sessionUpdate":kind,"content":{"type":"text","text":text}
+                            }}),
+                        );
+                    }
                 }
                 if scenario == Some("partial-route-acp") {
                     let choice = |value| json!({"value":value,"name":value});

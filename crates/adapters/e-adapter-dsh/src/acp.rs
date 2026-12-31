@@ -18,11 +18,14 @@ use tokio::time::Instant;
 use e_agent_acp::permission::Acp;
 use e_agent_acp::{rpc_error, session as acp, Frame, ProcessError, Transport};
 
-use super::catalog::{Catalog, EFFORT, MODEL};
+use super::{
+    catalog::{Catalog, EFFORT, MODEL},
+    continuation,
+};
 
 mod dispatch;
 mod display;
-pub use dispatch::open_dispatch;
+pub use dispatch::{open_dispatch, open_shared_dispatch};
 
 const BACKEND: BackendId = BackendId::Dsh;
 const CONFIG_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
@@ -175,6 +178,13 @@ pub(super) async fn new_session(
     Ok((session, catalog))
 }
 
+type Prepared = (
+    String,
+    Option<Catalog>,
+    Vec<String>,
+    Option<continuation::Head>,
+);
+
 async fn prepare(
     io: &mut Transport,
     cwd: &std::path::Path,
@@ -182,7 +192,8 @@ async fn prepare(
     host_mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
     events: &e_runtime::RuntimeEventSender,
-) -> Result<(String, Option<Catalog>, Vec<String>), RuntimeError> {
+    continuity: &dispatch::Continuity,
+) -> Result<Option<Prepared>, RuntimeError> {
     let budget = startup_budget(BACKEND, Instant::now().into_std());
     let initialized = initialize(io, startup_limit(budget, StartupStage::Initialize)).await?;
     let mcp = match &host_mcp {
@@ -204,8 +215,43 @@ async fn prepare(
             .expect("ACP MCP list")
             .push(server);
     }
-    let (session, mut catalog) =
-        new_session(io, params, startup_limit(budget, StartupStage::Session)).await?;
+    let qualified = params["mcpServers"]
+        .as_array()
+        .is_some_and(|servers| servers.len() == 1)
+        && initialized["agentInfo"]["name"] == "deepseek-harness-acp"
+        && initialized["agentInfo"]["version"] == "0.0.1"
+        && initialized["agentCapabilities"]["loadSession"].as_bool() != Some(true)
+        && ["list", "resume", "close"]
+            .into_iter()
+            .all(|name| initialized["agentCapabilities"]["sessionCapabilities"][name].is_object());
+    let reuse = continuity.candidate.as_ref();
+    let (session, mut catalog) = if let Some(candidate) = reuse {
+        let Some(scope) = continuity.scope.as_ref().filter(|_| qualified) else {
+            return Ok(None);
+        };
+        let listed = list_target(io, cwd, candidate, budget).await?;
+        if !resume_head(scope, candidate).await? {
+            return Ok(None);
+        }
+        if !listed {
+            // A still-present artifact may be absent from the list because it is active.
+            return Err(unverified_restore());
+        }
+        params["sessionId"] = json!(candidate.session);
+        let response = continuation_request(io, "session/resume", params, budget).await?;
+        if response
+            .as_object()
+            .is_none_or(|r| r.len() != 1 || !r.contains_key("configOptions"))
+        {
+            return Err(unverified_restore());
+        }
+        let catalog = Catalog::parse(&response)
+            .flatten()
+            .ok_or_else(unverified_restore)?;
+        (candidate.session.clone(), Some(catalog))
+    } else {
+        new_session(io, params, startup_limit(budget, StartupStage::Session)).await?
+    };
     let instructions = guidance
         .map(|compose| compose(host_mcp.is_some()))
         .transpose()
@@ -215,6 +261,24 @@ async fn prepare(
         select_route(io, &session, &mut catalog, &target, Some(budget)).await?;
     }
     let current = catalog.as_ref().map(|c| &c.current);
+    let profile = continuity
+        .scope
+        .as_ref()
+        .filter(|_| qualified && current.is_some_and(continuation::qualified_route));
+    let head = if let Some(candidate) = reuse {
+        let Some(scope) = profile else {
+            return Ok(None);
+        };
+        match scope.restore(candidate).await {
+            Ok(head) => Some(head),
+            Err(continuation::Refusal::Stale) => return Ok(None),
+            Err(continuation::Refusal::Unverified) => return Err(unverified_restore()),
+        }
+    } else if let Some(scope) = profile {
+        scope.empty(&session).await
+    } else {
+        None
+    };
     events
         .send(
             None,
@@ -255,7 +319,97 @@ async fn prepare(
             }),
         )
         .await?;
-    Ok((session, catalog, instructions))
+    Ok(Some((session, catalog, instructions, head)))
+}
+
+fn unverified_restore() -> RuntimeError {
+    route_uncertain("DSH could not verify exclusive native continuation; no input was sent")
+}
+
+async fn resume_head(
+    scope: &continuation::Scope,
+    candidate: &continuation::Candidate,
+) -> Result<bool, RuntimeError> {
+    match scope.preflight(candidate).await {
+        Ok(_) => Ok(true),
+        Err(continuation::Refusal::Stale) => Ok(false),
+        Err(continuation::Refusal::Unverified) => Err(unverified_restore()),
+    }
+}
+
+async fn list_target(
+    io: &mut Transport,
+    cwd: &std::path::Path,
+    candidate: &continuation::Candidate,
+    budget: Budget,
+) -> Result<bool, RuntimeError> {
+    let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut reported = None;
+    for _ in 0..8 {
+        // Do not scope the query by cwd: compare the reported cwd on the exact ID.
+        let params = cursor
+            .as_ref()
+            .map_or_else(|| json!({}), |cursor| json!({"cursor":cursor}));
+        let page = continuation_request(io, "session/list", params, budget).await?;
+        let entries = page["sessions"]
+            .as_array()
+            .filter(|rows| rows.len() <= 200)
+            .ok_or_else(unverified_restore)?;
+        for row in entries {
+            let id = identifier(&row["sessionId"]).ok_or_else(unverified_restore)?;
+            if id == candidate.session {
+                let workspace = row["cwd"].as_str().ok_or_else(unverified_restore)?;
+                if reported.replace(workspace.to_owned()).is_some() {
+                    return Err(unverified_restore());
+                }
+            }
+        }
+        let Some(next) = page.get("nextCursor").filter(|value| !value.is_null()) else {
+            let Some(reported) = reported else {
+                return Ok(false);
+            };
+            return match continuation::same_cwd(cwd, &reported).await {
+                Some(true) => Ok(true),
+                _ => Err(unverified_restore()),
+            };
+        };
+        let next = next
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 1024)
+            .ok_or_else(unverified_restore)?;
+        if !seen.insert(next.to_owned()) {
+            return Err(unverified_restore());
+        }
+        cursor = Some(next.into());
+    }
+    Err(unverified_restore())
+}
+
+async fn continuation_request(
+    io: &mut Transport,
+    method: &str,
+    params: Value,
+    budget: Budget,
+) -> Result<Value, RuntimeError> {
+    // This profile's resume is config-only, not ACP load. No replay calls,
+    // asynchronous work or unexpected responses may enter the live dispatcher.
+    tokio::time::timeout(startup_limit(budget, StartupStage::Session), async {
+        let expected = io.request(method, params).await?;
+        match io.recv().await? {
+            Frame::Reply {
+                id,
+                result: Ok(result),
+            } if id == expected => Ok(result),
+            Frame::Reply {
+                id,
+                result: Err(cause),
+            } if id == expected && cause.code == -32000 => Err(err(dsh_notice::AUTH)),
+            _ => Err(unverified_restore()),
+        }
+    })
+    .await
+    .map_err(|_| unverified_restore())?
 }
 
 fn route_uncertain(message: &str) -> RuntimeError {

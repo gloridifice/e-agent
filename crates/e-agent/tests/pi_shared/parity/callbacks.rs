@@ -103,14 +103,16 @@ pub(super) async fn check(
         client,
         generation,
         17,
-        replacement,
+        parent,
         Action::CancelChild {
             task: children["Retire"].clone(),
         },
-        "Application task belongs to a different parent binding",
+        "Stale native binding",
     )
     .await;
     release(client, "Retire").await;
+    settle(client, &mut binding).await;
+    assert_eq!(binding, Some(replacement));
     assert_rejected(
         client,
         generation,
@@ -130,12 +132,14 @@ pub(super) async fn check(
     .unwrap();
     assert_eq!(details.task.parent_binding, original.parent_binding);
     assert_eq!(details.task.parent_epoch, original.parent_epoch);
-    assert_eq!(details.task.delivery_state, TaskDeliveryState::Unreconciled);
+    assert_eq!(details.task.delivery_state, TaskDeliveryState::Consumed);
     assert!(details
         .task
         .result_summary
         .unwrap()
         .contains("delegated answer"));
     assert!(details.history.unwrap().is_some());
-    assert!(!dir.join("replayed").exists());
+    let callback = fs::read_to_string(dir.join("replacement-callback")).unwrap();
+    assert_eq!(callback.matches(&children["Retire"]).count(), 1);
+    assert!(!callback.contains(&children["Resume"]));
 }

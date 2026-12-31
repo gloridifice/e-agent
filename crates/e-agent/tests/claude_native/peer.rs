@@ -28,6 +28,11 @@ pub(super) fn run_with_tools(
         println!("{version} (Claude Code)");
         return;
     }
+    assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
+    assert!(!args.iter().any(|arg| matches!(
+        arg.split('=').next(),
+        Some("--resume" | "--continue" | "-r" | "-c")
+    )));
     let session = args.windows(2).find(|p| p[0] == "--session-id").unwrap()[1].clone();
     let cwd = env::current_dir().unwrap();
     let scenario = cwd.file_name().unwrap().to_str().unwrap();
@@ -39,13 +44,17 @@ pub(super) fn run_with_tools(
         assert!(args.iter().any(|a| a == "--safe-mode"));
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
     }
-    fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open("starts")
-        .unwrap()
-        .write_all(b"+\n")
-        .unwrap();
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open("starts")
+            .unwrap(),
+        "{session}"
+    )
+    .unwrap();
+    let launch_number =
+        (scenario == "workspace").then(|| fs::read_to_string("starts").unwrap().lines().count());
     let child = (scenario == "workspace").then(|| {
         Command::new(env::current_exe().unwrap())
             .arg("--descendant")
@@ -340,8 +349,29 @@ pub(super) fn run_with_tools(
                         assert!(input.contains("review first"));
                     }
                 }
-                if input.starts_with("reopened") || input.starts_with("return to Claude") {
-                    assert!(input.len() > "reopened".len());
+                if turn == 1 && matches!(launch_number, Some(2 | 3)) {
+                    let returning = launch_number == Some(3);
+                    assert_eq!(
+                        input.lines().next(),
+                        Some(if returning {
+                            "return to Claude"
+                        } else {
+                            "reopened"
+                        })
+                    );
+                    assert_eq!(input.matches("<historical-reference>").count(), 1);
+                    for marker in ["review second", "progress 2 and final"] {
+                        assert_eq!(
+                            input.matches(marker).count(),
+                            1,
+                            "missing or duplicated handoff marker: {marker}"
+                        );
+                    }
+                    assert_eq!(
+                        input.matches("ACP fixture destination").count(),
+                        usize::from(returning),
+                        "the return must include the intervening agent's final answer"
+                    );
                 }
                 let version = if scenario == "version-mismatch" {
                     "2.1.197"

@@ -445,7 +445,7 @@ async fn serve(
                 "Source interrupt settlement timed out; target was not started",
                 true,
             ),
-            Event::Candidate(event) => actor.candidate_event(event).await,
+            Event::Candidate(event) => Box::pin(actor.candidate_event(event)).await,
             Event::Command(Some(Command::SessionCreated(id))) => {
                 let _ = actor.broadcast(Update::SessionCreated(id));
             }
@@ -600,11 +600,24 @@ async fn serve(
             }
             Event::PiIdle => detached_deadline = None,
             Event::Health => {
+                if actor.bindings.link_held()
+                    || actor.bindings.health().is_some_and(|health| {
+                        health.missing_evidence
+                            || health
+                                .gap
+                                .is_some_and(|gap| gap != e_runtime::ObservationGap::Display)
+                    })
+                {
+                    let _ = actor.invalidate_native_head(true).await;
+                }
                 if !actor.bindings.link_held() && actor.reconsider().is_err() {
                     actor.omission(Omission::Decision);
                 }
             }
-            Event::ReaderGap => actor.omission(Omission::Display),
+            Event::ReaderGap => {
+                let _ = actor.invalidate_native_head(true).await;
+                actor.omission(Omission::Display);
+            }
             Event::Worktrees => {
                 let next = actor.worktree_count();
                 if count != next {
@@ -1972,9 +1985,17 @@ impl Actor {
     }
 
     async fn refresh_permissions(&mut self) -> anyhow::Result<()> {
-        self.broadcast(Update::Permissions(crate::permissions::current(
-            self.id.as_str(),
-        )))?;
+        let permissions = crate::permissions::current(self.id.as_str());
+        if self
+            .log
+            .as_ref()
+            .is_some_and(|log| !log.native_permission_matches(permissions.effective()))
+        {
+            if self.invalidate_native_head(true).await.is_err() {
+                self.omission(Omission::History);
+            }
+        }
+        self.broadcast(Update::Permissions(permissions))?;
         self.refresh_history_access().await?;
         self.sync_child_decisions()?;
         self.reconsider()
@@ -2091,11 +2112,9 @@ impl Actor {
         Ok(inputs)
     }
 
-    async fn activate(&mut self, route: Route, fresh: bool) -> anyhow::Result<()> {
+    async fn activate(&mut self, route: Route, fresh: bool, retried: bool) -> anyhow::Result<()> {
         self.require_no_local_shell()?;
         self.reserve_lease().await?;
-        let binding = self.allocate_binding()?;
-        let prompts = self.prompt_inputs().await?;
         let lease = self.lease.as_ref().expect("lease reserved");
         ensure!(
             lease.unsettled(None).await?.is_empty(),
@@ -2109,31 +2128,9 @@ impl Actor {
                 "Unsettled application tasks or results; inspect history tasks"
             );
         }
-        self.preparing_prompts = prompts.key;
-        let (plan, worker) = activation::Plan::open(
-            route.backend,
-            lease,
-            &self.cwd,
-            self.executable_for(route.backend),
-            route.model.clone(),
-            binding,
-            prompts,
-            self.pi_approval.as_ref().and_then(|(owner, approve)| {
-                (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
-            }),
-            if fresh || self.bindings.fresh() {
-                activation::Launch::Fresh
-            } else {
-                activation::Launch::Continue
-            },
-        )
-        .await?;
-        self.bindings.start(bindings::Preparation::new(
-            worker,
-            plan,
-            route,
-            bindings::PreparationTiming::new(false),
-        ));
+        let launch = self.continuation_launch(fresh || self.bindings.fresh());
+        let pending = self.prepare_binding(route, launch, false, retried).await?;
+        self.bindings.start(pending);
         Ok(())
     }
 
@@ -2263,6 +2260,36 @@ impl Actor {
             }
             result => result?,
         };
+        if stopping {
+            // The operation's head was invalidated before input; never delay Stop on storage.
+            if self.backend == BackendId::Pi {
+                log.discard_pi_run_proof();
+            } else {
+                log.disable_native_proof();
+            }
+        } else if matches!(
+            request.unwrapped(),
+            AgentRequest::Input { .. }
+                | AgentRequest::Steer { .. }
+                | AgentRequest::Command { .. }
+                | AgentRequest::Attach { .. }
+                | AgentRequest::NewInput { .. }
+        ) {
+            if matches!(
+                request.unwrapped(),
+                AgentRequest::Attach { .. } | AgentRequest::NewInput { .. }
+            ) {
+                log.disable_native_proof();
+            } else if matches!(
+                request,
+                AgentRequest::Record { .. } | AgentRequest::Command { .. }
+            ) {
+                log.discard_pi_run_proof();
+            } else if self.backend == BackendId::Pi && is_input {
+                pi::recheck_head(self.lease.as_ref().expect("active lease"), &self.cwd, log).await;
+            }
+            log.invalidate_native_head().await?;
+        }
         let mut claim = None;
         if let Some(reference) = reference {
             claim = log
@@ -2384,7 +2411,11 @@ impl Actor {
 
     async fn native(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
         let binding = event.binding;
+        let preparing = self.bindings.starting();
         let result = self.apply_native(event).await;
+        if result.is_err() && !preparing && self.binding() == Some(binding) {
+            let _ = self.invalidate_native_head(true).await;
+        }
         if let Some(writer) = &mut self.previews {
             writer.end_transition();
         }
@@ -2398,6 +2429,18 @@ impl Actor {
             .worker()
             .is_none_or(|worker| worker.binding() != event.binding)
         {
+            return Ok(());
+        }
+        if let RuntimeEventKind::NativeContextSeal(seal) = event.kind {
+            if !self.bindings.starting() && self.backend == BackendId::Codex {
+                if let Some(op) = event.operation.filter(|op| {
+                    self.log
+                        .as_mut()
+                        .is_some_and(|log| log.finish_deferred_proof(*op, seal))
+                }) {
+                    self.publish_settled_native_head(Some(op)).await;
+                }
+            }
             return Ok(());
         }
         if let RuntimeEventKind::Operations(batch) = event.kind {
@@ -2490,33 +2533,20 @@ impl Actor {
                 self.owns_workspace_trust(),
                 "Cursor workspace trust expired; the message was not sent"
             );
-            if self.bindings.observe(event)? {
-                self.verify_workspace_trust()?;
-                let route = self
-                    .scheduler
-                    .head()
-                    .context("Startup submission retired")?
-                    .route
-                    .clone();
-                if self.stale_preparation() {
-                    self.bindings.cancel_preparation().await?;
-                    return self.activate(route, true).await;
-                }
-                match self.commit_prepared_input().await {
-                    Ok(ready) => self.install_binding(ready).await?,
-                    Err(error) if error.is::<pi::StaleContinuation>() => {
-                        self.activate(route, true).await?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            return Ok(());
+            return Box::pin(self.advance_startup(event)).await;
         }
         if self.backend == BackendId::Codex {
             self.native_children_unverified |= codex::observed_collaboration(&kind);
         }
         match kind {
             RuntimeEventKind::NativeCompaction(evidence) => {
+                if self
+                    .invalidate_native_head(self.backend != BackendId::Pi)
+                    .await
+                    .is_err()
+                {
+                    self.omission(Omission::History);
+                }
                 if self.backend == BackendId::Pi {
                     if let Some(log) = &mut self.log {
                         log.pi_compaction = evidence.identity;
@@ -2557,6 +2587,10 @@ impl Actor {
                 self.observe_pi_callback(&task, &receipt).await?;
             }
             RuntimeEventKind::PiRunAborted if self.backend == BackendId::Pi => {
+                if let Some(log) = &mut self.log {
+                    log.discard_pi_run_proof();
+                    let _ = log.invalidate_native_head().await;
+                }
                 self.fail_callback_display();
             }
             RuntimeEventKind::SteerUnresolved | RuntimeEventKind::SteerSkipped => {
@@ -2682,7 +2716,12 @@ impl Actor {
                         self.omission(Omission::Decision);
                         return Ok(());
                     }
-                    AgentEvent::Session(SessionEvent::Attached(_) | SessionEvent::List { .. })
+                    AgentEvent::Session(SessionEvent::Attached(_)) => {
+                        let _ = self.invalidate_native_head(true).await;
+                        self.omission(Omission::Display);
+                        return Ok(());
+                    }
+                    AgentEvent::Session(SessionEvent::List { .. })
                     | AgentEvent::Timeline(
                         TimelineEvent::Snapshot { .. } | TimelineEvent::History { .. },
                     ) => {
@@ -2846,7 +2885,8 @@ impl Actor {
                     {
                         self.work.main_run |= !self.tasks.owns_delivery(operation)
                             && self.native_compaction.is_none();
-                        self.work.finish_run(log.run_outcome());
+                        let outcome = log.run_outcome();
+                        self.work.finish_run(outcome);
                         self.store.refresh_worktrees(&self.id);
                     }
                     log.link_tool_preview(&mut event);
@@ -2958,7 +2998,10 @@ impl Actor {
             RuntimeEventKind::Operations(_) => {
                 anyhow::bail!("Nested operation batch")
             }
-            RuntimeEventKind::Error(_) => self.omission(Omission::Delivery),
+            RuntimeEventKind::Error(_) => {
+                let _ = self.invalidate_native_head(true).await;
+                self.omission(Omission::Delivery);
+            }
             _ => (),
         }
         Ok(())

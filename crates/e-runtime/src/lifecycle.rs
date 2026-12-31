@@ -334,6 +334,11 @@ pub enum RuntimeEventKind {
     /// A qualified fresh session cannot start without explicit workspace trust.
     WorkspaceTrustRequired,
     Continuation(NativeContinuation),
+    /// The selected saved head was positively disproved before readiness or input.
+    /// This is not evidence of cleanup and never applies to transport or policy failures.
+    StaleContinuation,
+    /// Private evidence for this operation's persisted native head, not a settlement receipt.
+    NativeContextSeal([u8; 32]),
     HistoryExport(crate::HistoryExport),
     CapabilitiesChanged(Capabilities),
     HostTool(HostToolRequest),

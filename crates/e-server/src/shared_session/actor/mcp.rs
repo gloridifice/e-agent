@@ -132,8 +132,16 @@ impl Actor {
                 && !self.bindings.cleanup_unconfirmed(),
             "MCP controller retired"
         );
-        let authorization = (!matches!(request, McpRequest::Get { .. }))
-            .then(|| Revoker::issue(binding, operation, Scope::Control).1);
+        let authorization = if matches!(request, McpRequest::Get { .. }) {
+            None
+        } else {
+            self.invalidate_native_head(true).await?;
+            ensure!(
+                self.subscriptions.owns_live(client, generation),
+                "MCP controller retired"
+            );
+            Some(Revoker::issue(binding, operation, Scope::Control).1)
+        };
         self.bindings
             .worker()
             .context("Missing MCP worker")?

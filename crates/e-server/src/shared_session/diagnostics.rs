@@ -11,7 +11,50 @@ use tokio::sync::mpsc;
 
 const MAX_BYTES: u64 = 256 * 1024;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ContinuationReason {
+    Live,
+    VerifiedResume,
+    NoVerifiedCandidate,
+    ForcedFresh,
+    Unsupported,
+    IncompatibleScope,
+    StaleHead,
+    UnsafeSuffix,
+    CleanupUnconfirmed,
+    PublicationFailed,
+}
+
 impl Registry {
+    pub(super) fn log_continuation(
+        &self,
+        backend: BackendId,
+        switching: bool,
+        reason: ContinuationReason,
+        elapsed: std::time::Duration,
+        handoff_bytes: usize,
+    ) {
+        let scope = if matches!(
+            reason,
+            ContinuationReason::Live | ContinuationReason::PublicationFailed
+        ) {
+            "live"
+        } else if switching {
+            "switch"
+        } else {
+            "cold"
+        };
+        self.log(
+            &self.dispatch_log,
+            "native-dispatch",
+            format!(
+                "backend={} stage=continuation scope={scope} reason={reason:?} elapsed_ms={} handoff_bytes={handoff_bytes}\n",
+                backend.name(),
+                elapsed.as_millis()
+            ),
+        );
+    }
+
     pub(super) fn log_bot_gate(&self, line: String) {
         self.log(&self.bot_log, "bot-coordination", line);
     }

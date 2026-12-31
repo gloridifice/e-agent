@@ -635,14 +635,21 @@ async fn complete_conversation() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let state = Some(root.join("state"));
-    let (id, cwd) = WorkspaceMaintenance::new(state.clone())
-        .create_temporary(None, route(None))
-        .await?;
-    let mut service = Service::start(root, &std::env::current_exe()?)?;
+    let cwd = root.join("ordinary-workspace");
+    fs::create_dir(&cwd)?;
+    let executable = std::env::current_exe()?;
+    let mut service = Service::start(root, &executable)?;
     let native_config = root.join("CURSOR_CONFIG_DIR/cli-config.json");
     fs::write(&native_config, NATIVE_CONFIG)?;
     fs::write(cwd.join("ignore-http-mcp"), [])?;
-    let mut peer = service.connect(existing(id.as_str())).await?;
+    let mut peer = service
+        .connect(AttachTarget::NewCursor {
+            cwd: Some(cwd.clone()),
+            executable: None,
+            route: None,
+        })
+        .await?;
+    let id = peer.conversation.clone();
     peer.until(|m| matches!(m, ServerMessage::History { .. }))
         .await;
     assert!(
@@ -775,12 +782,17 @@ async fn complete_conversation() -> anyhow::Result<()> {
         fs::read_to_string(cwd.join("prompts"))?,
         "remember synthetic orange\nrecall synthetic color\nstop synthetic turn\nafter stop\n"
     );
-    assert_eq!(peer.conversation, id.as_str());
     peer.connection.send(&ClientMessage::Detach).await?;
     drop(peer);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(45), service.process.wait())
+            .await??
+            .success()
+    );
     assert_cleanup(&cwd).await;
 
-    let mut reopened = service.connect(existing(id.as_str())).await?;
+    let mut service = Service::start(root, &executable)?;
+    let mut reopened = service.connect(existing(&id)).await?;
     let mut entries = Vec::new();
     loop {
         let ServerMessage::History {
@@ -805,7 +817,7 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert!(entries
         .iter()
         .any(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "after tool")));
-    assert!(entries.iter().any(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "remembered: synthetic orange")));
+    assert_eq!(entries.iter().filter(|e| matches!(&e.fact, HistoryFact::Assistant { text, .. } if text == "remembered: synthetic orange")).count(), 1);
     assert!(entries.iter().any(|entry| matches!(&entry.fact, HistoryFact::Assistant { text, .. } if text.ends_with("🦀After cancellation\n\nError: 示例"))));
     assert_eq!(
         entries
@@ -849,12 +861,21 @@ async fn complete_conversation() -> anyhow::Result<()> {
                 .iter()
                 .flat_map(|p| &p.models)
                 .any(|model| model.id == MODEL)));
+    assert_eq!(
+        fs::read_to_string(cwd.join("launches"))?,
+        "ordinary\n",
+        "opening history launched a worker"
+    );
     let req = reopened
         .submit("fresh binding with application history", None)
         .await;
     reopened.ack(req, true).await;
     reopened.finish("end_turn").await;
-    assert_ne!(reopened.binding, Some(original));
+    assert!(reopened.binding.is_some());
+    assert_eq!(
+        fs::read_to_string(cwd.join("launches"))?,
+        "ordinary\nordinary\n"
+    );
     assert!(cwd.join("history-reference").exists());
 
     let reset = reopened
@@ -924,8 +945,12 @@ async fn complete_conversation() -> anyhow::Result<()> {
     assert!(cwd.join("cursor-handoff").exists());
     reopened.connection.send(&ClientMessage::Detach).await?;
     drop(reopened);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(45), service.process.wait())
+            .await??
+            .success()
+    );
     assert_cleanup(&cwd).await;
-    service.process.kill().await?;
     Ok(())
 }
 
@@ -1324,6 +1349,13 @@ async fn failure(executable: PathBuf, scenario: Failure, synthetic: bool) -> any
     assert!(!cwd.join("prompts").exists());
     if synthetic && !matches!(scenario, Failure::Missing) {
         assert_cleanup(&cwd).await;
+        if matches!(scenario, Failure::Auth) {
+            assert_eq!(
+                fs::read_to_string(cwd.join("auth-wire"))?,
+                "initialize\nsession/new\n"
+            );
+            assert_eq!(fs::read_to_string(cwd.join("launches"))?, "ordinary\n");
+        }
     }
     service.process.kill().await?;
     Ok(())
@@ -1546,11 +1578,13 @@ fn fixture(trust: bool) {
         .spawn()
         .unwrap();
     fs::write(cwd.join("descendant-pid"), descendant.id().to_string()).unwrap();
-    let http = cwd.join("ignore-http-mcp").exists() || cwd.join("auth").exists();
+    let auth_refusal = cwd.join("auth").exists();
+    let http = cwd.join("ignore-http-mcp").exists() || auth_refusal;
     let mut ignored = None;
     let mut current = "fixture-default";
     let mut effort = "medium";
     let mut prompt = None;
+    let mut created = false;
     let mut memory = false;
     let mut full_replies = std::collections::HashMap::new();
     let mut stop = None;
@@ -1564,6 +1598,9 @@ fn fixture(trust: bool) {
             .map(Value::from);
         let id = reply_id.as_ref().unwrap_or(id);
         let p = &msg["params"];
+        if auth_refusal {
+            append(&cwd.join("auth-wire"), msg["method"].as_str().unwrap());
+        }
         match msg["method"].as_str() {
             Some("initialize") => {
                 event(json!({"method":"extension/ready","params":{}}));
@@ -1575,6 +1612,12 @@ fn fixture(trust: bool) {
             }
             Some("cursor/list_available_models") => result(id, model_metadata()),
             Some("session/new") => {
+                assert!(!created, "session creation was repeated on one process");
+                if cwd.join("ignore-http-mcp").exists() {
+                    let preferences = PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap())
+                        .join("cli-config.json");
+                    assert_eq!(fs::read_to_string(preferences).unwrap(), NATIVE_CONFIG);
+                }
                 if http {
                     assert!(ignored.is_none(), "refused MCP was retried");
                     let [server] = p["mcpServers"].as_array().unwrap().as_slice() else {
@@ -1601,7 +1644,7 @@ fn fixture(trust: bool) {
                         .unwrap(),
                     cwd.canonicalize().unwrap()
                 );
-                if cwd.join("auth").exists() {
+                if auth_refusal {
                     event(
                         json!({"id":id,"error":{"code":-32000,"message":"private diagnostic must not be relayed"}}),
                     );
@@ -1610,6 +1653,7 @@ fn fixture(trust: bool) {
                         if trust {
                             fs::write(cwd.join("simulated-trust"), []).unwrap();
                         }
+                        created = true;
                         result(
                             id,
                             json!({"sessionId":SESSION,"configOptions":catalog(current, effort)}),
@@ -1633,6 +1677,7 @@ fn fixture(trust: bool) {
                     }
                 } else {
                     assert!(!trust, "trust without a genuine challenge");
+                    created = true;
                     result(
                         id,
                         json!({"sessionId":SESSION,"configOptions":catalog(current, effort)}),
@@ -1677,6 +1722,7 @@ fn fixture(trust: bool) {
                 result(id, json!({"configOptions":catalog(current, effort)}));
             }
             Some("session/prompt") => {
+                assert!(created, "input arrived without a successful session/new");
                 assert_eq!(p["sessionId"], SESSION);
                 update(json!({"sessionUpdate":"future_progress"}));
                 assert!(
@@ -1695,6 +1741,9 @@ fn fixture(trust: bool) {
                         "unconfirmed MCP endpoint remained live"
                     );
                 }
+                let user_text = text
+                    .split_once("<user_request>\n")
+                    .map_or(text, |(_, request)| request);
                 let input = [
                     "new message",
                     "return to Cursor",
@@ -1711,7 +1760,7 @@ fn fixture(trust: bool) {
                     "full permission broker",
                 ]
                 .into_iter()
-                .find(|candidate| text.contains(candidate))
+                .find(|candidate| user_text.lines().next() == Some(*candidate))
                 .expect("unexpected or replayed prompt");
                 append(&cwd.join("prompts"), input);
                 match input {
@@ -1848,19 +1897,26 @@ fn fixture(trust: bool) {
                                 .parse()
                                 .unwrap()
                         ));
-                        assert!(text.contains("codex handoff response"));
+                        assert_eq!(text.matches("<historical-reference>").count(), 1);
+                        assert_eq!(text.matches("codex handoff response").count(), 1);
+                        assert_eq!(text.matches("remembered: synthetic orange").count(), 1);
                         fs::write(cwd.join("cursor-handoff"), []).unwrap();
                         chunk("Cursor handoff response");
                         end(id, "end_turn");
                     }
                     "fresh binding with application history" => {
                         assert!(!memory, "fresh binding restored fixture-native context");
-                        assert!(
-                            text.contains("<historical-reference>")
-                                && text.contains("remembered: synthetic orange")
-                                && text.contains("🦀After cancellation"),
-                            "fresh binding had no handoff reference"
-                        );
+                        for marker in [
+                            "<historical-reference>",
+                            "remembered: synthetic orange",
+                            "🦀After cancellation",
+                        ] {
+                            assert_eq!(
+                                text.matches(marker).count(),
+                                1,
+                                "missing or duplicated handoff marker: {marker}"
+                            );
+                        }
                         fs::write(cwd.join("history-reference"), []).unwrap();
                         chunk("Fresh session");
                         end(id, "end_turn");

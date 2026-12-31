@@ -206,7 +206,13 @@ export function registerManagedDelegation(pi) {
     void receive(ctx, owner);
   };
   pi.on("session_start", (_event, ctx) => {
-    if (dispatchTag) ctx.ui.setStatus(`${dispatchTag}-bridge`, ctx.sessionManager.getSessionId());
+    if (dispatchTag) {
+      const session = ctx.sessionManager.getSessionId();
+      if (typeof ctx.isProjectTrusted === "function") {
+        ctx.ui.setStatus(`${dispatchTag}-trust`, JSON.stringify({ session, trusted: ctx.isProjectTrusted() }));
+      }
+      ctx.ui.setStatus(`${dispatchTag}-bridge`, session);
+    }
     void receive(ctx, sessionKey(ctx));
   });
   if (dispatchTag) pi.on("before_agent_start", (event, ctx) => {

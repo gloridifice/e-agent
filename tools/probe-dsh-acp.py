@@ -30,6 +30,8 @@ checks.add_argument('--check-close-mcp-descendant', action='store_true',
                     help='check whether close joins a subprocess owned by a session-scoped stdio MCP server')
 checks.add_argument('--serve-fixture', action='store_true',
                     help='serve the isolated model and MCP fixtures until stdin closes')
+checks.add_argument('--check-resume', action='store_true',
+                    help='verify exact cross-process ACP resume with renewed HTTP MCP and loopback context')
 checks.add_argument('--check-approval-context', action='store_true',
                     help='require full tool context before the native one-time approval decision')
 args = parser.parse_args()
@@ -39,6 +41,9 @@ binary = args.launcher.resolve(strict=True)
 node = shutil.which('node.exe') or shutil.which('node')
 if not node:
     parser.error('Node.js is required')
+zstd = shutil.which('zstd') if args.check_resume else None
+if args.check_resume and not zstd:
+    parser.error('--check-resume needs the zstd CLI to inspect concatenated frames')
 slow_inference = threading.Event()
 release_slow = threading.Event()
 retiring_inference = threading.Event()
@@ -52,6 +57,8 @@ model_paths = []
 route_budgets = {}
 fixture_failed = threading.Event()
 model_progress = deque(maxlen=16)
+resume_inputs = []
+resume_mcp = set()
 
 
 class Messages(http.server.BaseHTTPRequestHandler):
@@ -65,8 +72,36 @@ class Messages(http.server.BaseHTTPRequestHandler):
             fixture_failed.set()
             raise
 
+    def do_GET(self):
+        self.send_error(405)
+
     def respond(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if args.check_resume and self.path in ('/mcp-before', '/mcp-after'):
+            method = req['method']
+            assert self.headers['Authorization'] == f'Bearer local{self.path[4:]}'
+            if 'id' not in req:
+                self.send_response(202)
+                self.end_headers()
+                return
+            if method == 'initialize':
+                result = {'protocolVersion': req['params']['protocolVersion'],
+                          'serverInfo': {'name': 'fixture', 'version': '0'}, 'capabilities': {'tools': {}}}
+            elif method == 'tools/list':
+                resume_mcp.add(self.path)
+                result = {'tools': [{'name': 'continuity' + self.path[4:].replace('-', '_'),
+                                     'description': 'Local continuity fixture',
+                                     'inputSchema': {'type': 'object'}}]}
+            else:
+                assert method in ('server/discover', 'resources/list', 'prompts/list'), method
+                result = {'tools': [], 'resources': [], 'prompts': []}
+            body = json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         model_paths.append(self.path)
         assert self.path in ('/v1/messages', '/v1/messages?beta=true'), self.path
         prompt = next((m['content'] for m in reversed(req['messages']) if m['role'] == 'user'), '')
@@ -102,6 +137,10 @@ class Messages(http.server.BaseHTTPRequestHandler):
                 assert task['result'] == 'reply probe-managed-child'
                 marker = 'managed-recovered-' + task['task_id']
         history = json.dumps(req['messages'])
+        if args.check_resume and req.get('tools') and marker in ('probe-first', 'probe-second', 'probe-recovery'):
+            resume_inputs.append((marker, [history.count(s) for s in ('probe-first', 'reply probe-first', 'probe-second', 'reply probe-second', 'probe-recovery')],
+                                  [tool['name'] for tool in req['tools'] if 'continuity_' in tool['name']],
+                                  req.get('thinking'), req['model']))
         has_job = 'toolu_probe_job' in history
         # The root's follow-up can also quote the child's prompt. Hold only the
         # child's own tool-enabled model call, not a title request or the root.
@@ -304,18 +343,33 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
                DEEPSEEK_API_KEY='sk-local-acp-probe', DSH_TELEMETRY_DISABLED='1', NO_PROXY='127.0.0.1,localhost')
     if args.check_approval_context:
         env['DSH_PERMISSION_MODE'] = 'workspace-write'
-    proc = subprocess.Popen([node, str(binary), '--profile', 'acp'], cwd=directory, env=env,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    events = queue.Queue()
-    def receive():
-        for line in proc.stdout:
-            try:
-                events.put(json.loads(line))
-            except ValueError as error:
-                events.put(error)
-                break
-        events.put(None)
-    threading.Thread(target=receive, daemon=True).start()
+    if args.check_resume:
+        keep = {'PATH', 'WINDIR', 'SYSTEMROOT', 'SYSTEMDRIVE', 'PATHEXT', 'COMSPEC', 'TEMP', 'TMP',
+                'HOME', 'USERPROFILE', 'DSH_HOME', 'DSH_TELEMETRY_DISABLED', 'NO_PROXY',
+                'DEEPSEEK_BASE_URL', 'DEEPSEEK_API_KEY'}
+        env = {key: value for key, value in env.items() if key.upper() in keep}
+        env.update(APPDATA=directory, LOCALAPPDATA=directory, XDG_CONFIG_HOME=directory,
+                   XDG_CACHE_HOME=directory, XDG_DATA_HOME=directory, XDG_STATE_HOME=directory,
+                   NODE_USE_ENV_PROXY='1', HTTP_PROXY=env['DEEPSEEK_BASE_URL'],
+                   HTTPS_PROXY=env['DEEPSEEK_BASE_URL'], ALL_PROXY=env['DEEPSEEK_BASE_URL'])
+        Path(directory, 'sample.txt').write_text('synthetic replay sample', encoding='utf-8')
+
+    def start():
+        child = subprocess.Popen([node, str(binary), '--profile', 'acp'], cwd=directory, env=env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        frames = queue.Queue()
+        def receive():
+            for line in child.stdout:
+                try:
+                    frames.put(json.loads(line))
+                except ValueError as error:
+                    frames.put(error)
+                    break
+            frames.put(None)
+        threading.Thread(target=receive, daemon=True).start()
+        return child, frames
+
+    proc, events = start()
     transcript = []
     pending = {}
     job_handle = None
@@ -355,8 +409,17 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
         response = await_reply(id)
         assert 'result' in response, response.get('error')
         return response['result']
+    initialize_params = {'protocolVersion': 1, 'clientInfo': {'name': 'e-probe', 'version': '2.0.0'},
+                         'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False},
+                                                'terminal': False}}
+    workspace = str(Path(directory).resolve())
+    def resume_mcp_config(phase):
+        return [{'name': 'e-probe', 'type': 'http',
+                 'url': f'http://127.0.0.1:{server.server_port}/mcp-{phase}',
+                 'headers': [{'name': 'Authorization', 'value': f'Bearer local-{phase}'}]}]
+
     try:
-        send('initialize', {'protocolVersion':1,'clientInfo':{'name':'e-probe','version':'2.0.0'},'clientCapabilities':{'fs':{'readTextFile':False,'writeTextFile':False},'terminal':False}}, 1)
+        send('initialize', initialize_params, 1)
         initialized = result(1)
         caps = initialized.get('agentCapabilities', {})
         assert initialized['protocolVersion'] == 1
@@ -365,8 +428,11 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             fixture = Path(directory) / 'mcp-fixture.py'
             fixture.write_text(MCP_FIXTURE, encoding='utf-8')
             mcp_servers.append({'name':'fixture','command':sys.executable,'args':[str(fixture)],'env':[]})
-        send('session/new', {'cwd':str(Path(directory).resolve()),'mcpServers':mcp_servers}, 2)
-        sid = result(2)['sessionId']
+        if args.check_resume:
+            mcp_servers = resume_mcp_config('before')
+        send('session/new', {'cwd':workspace,'mcpServers':mcp_servers}, 2)
+        created = result(2)
+        sid = created['sessionId']
         def prompt(id, marker):
             send('session/prompt', {'sessionId':sid,'prompt':[{'type':'text','text':marker}]}, id)
         if args.check_close_mcp_descendant:
@@ -436,6 +502,80 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             updates = [frame['params']['update'].get('content',{}).get('text','') for frame in transcript[start:] if frame.get('method') == 'session/update' and frame['params']['sessionId'] == sid and frame['params']['update'].get('sessionUpdate') == 'agent_message_chunk']
             assert f'reply {marker}' in ''.join(updates), updates
             return stop
+        if args.check_resume:
+            assert initialized['agentInfo'] == {'name': 'deepseek-harness-acp', 'version': '0.0.1'}
+            assert {'list', 'resume', 'close'} <= caps['sessionCapabilities'].keys()
+            assert not caps.get('loadSession') and caps['mcpCapabilities']['http']
+            artifact, = Path(env['DSH_HOME']).rglob(f'{sid}/session.v4.jsonl.zstd')
+            def rows():
+                raw = subprocess.check_output([zstd, '-dcq', str(artifact)], timeout=5)
+                assert raw.endswith(b'\n')
+                return [json.loads(row) for row in raw.splitlines()]
+
+            check_prompt(3, 'probe-first')
+            settled = rows()
+            assert settled[0]['id'] == sid and settled[0]['cwd'] == workspace and settled[0]['version'] == 4
+            assert [r['seq'] for r in settled[1:]] == list(range(len(settled) - 1))
+            assert settled[-1]['type'] == 'turn/end' and settled[-1]['data']['reason'] == {'kind': 'completed'}
+            assert [r['data']['callId'] for r in settled if r['type'] == 'tool/call'] == ['toolu_capture_read']
+            assert [r['data']['message']['toolCallId'] for r in settled if r['type'] == 'tool/result'] == ['toolu_capture_read']
+            send('session/list', {'cwd': workspace}, 4)
+            assert sid not in {entry['sessionId'] for entry in result(4)['sessions']}
+            send('session/close', {'sessionId': sid}, 5)
+            result(5)
+            proc.stdin.close()
+            assert proc.wait(timeout=8) == 0
+            closed = rows()
+            assert closed[:len(settled)] == settled
+            proc, events = start()
+            send('initialize', initialize_params, 6)
+            result(6)
+            wrong_cwd = Path(directory, 'wrong-cwd')
+            wrong_cwd.mkdir()
+            send('session/resume', {'sessionId': sid, 'cwd': str(wrong_cwd), 'mcpServers': []}, 7)
+            assert 'error' in await_reply(7), 'wrong workspace accepted'
+            send('session/list', {'cwd': workspace}, 8)
+            assert [e for e in result(8)['sessions'] if e['sessionId'] == sid] == [{'sessionId': sid, 'cwd': workspace}]
+            before = len(transcript)
+            send('session/resume', {'sessionId': sid, 'cwd': workspace, 'mcpServers': resume_mcp_config('after')}, 9)
+            response = result(9)
+            assert set(response) == {'configOptions'}
+            assert not any('method' in frame for frame in transcript[before:]), 'resume replayed historical updates'
+            reopened = rows()
+            assert reopened[:len(closed)] == closed
+            seed, = reopened[len(closed):]
+            assert seed['type'] == 'session/end-seed' and seed['seq'] == closed[-1]['seq'] + 1 and seed['data'] == {}
+            model = next(o for o in response['configOptions'] if o['id'] == 'model')
+            target = next(o['value'] for group in model['options'] for o in group['options']
+                          if json.loads(o['value']) == ['deepseek-official', 'deepseek-v4-pro'])
+            assert model['currentValue'] != target
+            send('session/set_config_option', {'sessionId': sid, 'configId': 'model', 'value': target}, 10)
+            options = {o['id']: o for o in result(10)['configOptions']}
+            assert options['model']['currentValue'] == target
+            effort = options['reasoning_effort']
+            choice = 'off'
+            assert effort['currentValue'] != choice and choice in {o['value'] for o in effort['options']}
+            send('session/set_config_option', {'sessionId': sid, 'configId': effort['id'], 'value': choice}, 11)
+            assert next(o for o in result(11)['configOptions'] if o['id'] == effort['id'])['currentValue'] == choice
+            assert resume_mcp == {'/mcp-before', '/mcp-after'}, 'new MCP inventory not listed before input'
+            check_prompt(12, 'probe-second')
+            assert not fixture_failed.is_set()
+            assert len(resume_inputs) == 3, resume_inputs
+            first, read_followup, continued = resume_inputs
+            for previous in (first, read_followup):
+                assert previous[:2] == ('probe-first', [1, 0, 0, 0, 0]), previous
+                assert len(previous[2]) == 1 and previous[2][0].endswith('continuity_before'), previous
+            assert continued[:2] == ('probe-second', [2, 1, 1, 0, 0]), continued
+            assert len(continued[2]) == 1 and continued[2][0].endswith('continuity_after'), continued
+            assert first[3]['type'] == 'enabled' and continued[3]['type'] == 'disabled'
+            assert first[4] == 'deepseek-v4-flash' and continued[4] == 'deepseek-v4-pro'
+            send('session/list', {'cwd': workspace}, 13)
+            assert sid not in {entry['sessionId'] for entry in result(13)['sessions']}
+            send('session/close', {'sessionId': sid}, 14)
+            result(14)
+            print(json.dumps({'resumeReply': sorted(response), 'effort': choice,
+                              'lifecycle': seed['type'], 'nativeInputs': len(resume_inputs), 'mcpRenewed': True}))
+            sys.exit(0)
         first = check_prompt(3, 'probe-first')
         second = check_prompt(4, 'probe-second')
         prompt(5, 'probe-cancel')

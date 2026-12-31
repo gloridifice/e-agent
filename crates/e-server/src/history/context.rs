@@ -15,6 +15,12 @@ pub(crate) struct Context {
     token_budget: Option<u64>,
 }
 
+impl Context {
+    pub(crate) fn reference_bytes(&self) -> usize {
+        self.reference.len()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Input<'a> {
     text: &'a str,
@@ -22,6 +28,29 @@ pub(crate) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
+    pub(crate) fn check_resident(
+        self,
+        backend: BackendId,
+        suffix: Option<&Context>,
+        resident_bytes: usize,
+        max_bytes: usize,
+    ) -> Result<()> {
+        let combined = suffix
+            .map(|ctx| ctx.prompt(backend, self.text))
+            .transpose()?;
+        let prompt = combined.as_deref().unwrap_or(self.text);
+        // Adapters retain a byte count, not the native prompt. Charge one token per
+        // resident byte so even an all-non-ASCII prefix fits our handoff estimate.
+        if resident_bytes.saturating_add(prompt.len()) > max_bytes
+            || self.token_budget.is_some_and(|budget| {
+                (resident_bytes as u64).saturating_add(estimated_tokens(prompt)) > budget
+            })
+        {
+            return Err(Error::ContextModelBudget);
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(text: &'a str, catalog: Option<&CatalogEvent>) -> Self {
         let window = match catalog {
             Some(CatalogEvent::Models {

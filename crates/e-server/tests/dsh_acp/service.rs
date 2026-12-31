@@ -30,10 +30,26 @@ use tokio::{
 
 #[path = "dispatch.rs"]
 mod dispatch;
+#[path = "../../../e-agent/tests/support/native_reuse.rs"]
+mod native_reuse;
 
 pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("--state-dir") => e_server::cli::main(),
+        Some("--profile" | "--version") if std::env::var_os("E_TEST_REUSE_PROXY").is_some() => {
+            native_reuse::proxy()
+        }
+        Some("--native-reuse") => {
+            native_reuse::run_fixture("dsh");
+            ExitCode::SUCCESS
+        }
+        Some("native-reuse-drive") => {
+            run(
+                native_reuse::drive(BackendId::Dsh, &std::env::current_exe().unwrap()),
+                300,
+            );
+            ExitCode::SUCCESS
+        }
         Some("--profile" | "acp") => {
             peer();
             ExitCode::SUCCESS

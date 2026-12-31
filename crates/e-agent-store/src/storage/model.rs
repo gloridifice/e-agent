@@ -153,7 +153,7 @@ pub struct Binding {
 
 /// Both values must be adapter-vetted and credential-free. The readable ID, not
 /// the opaque resume value, is included in history exports.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NativeSession {
     pub resume_ref: String,
     pub source_id: String,

@@ -238,6 +238,16 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         .await?
         .unwrap();
     assert!(compact.selected.is_empty());
+    let combined = compact.prompt(BackendId::Codex, user)?.len() + 128;
+    limited.check_resident(BackendId::Codex, Some(&compact), 128, combined)?;
+    assert!(matches!(
+        limited.check_resident(BackendId::Codex, Some(&compact), 128, combined - 1),
+        Err(Error::ContextModelBudget)
+    ));
+    assert!(matches!(
+        limited.check_resident(BackendId::Dsh, None, 2047, usize::MAX),
+        Err(Error::ContextModelBudget)
+    ));
     assert!(compact
         .prompt(BackendId::Pi, user)?
         .contains("history_omitted"));

@@ -1,7 +1,7 @@
 //! Batch-emitting endpoint. The service still uses ordered ingress until cutover.
 use std::{
     collections::HashSet,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use e_agent_adapter::dispatch as sdk;
@@ -15,6 +15,7 @@ use sdk::{
     Feature::{Supported, Unsupported},
     FeatureSlots, Incoming, McpSlots, Protocol, Slot,
 };
+use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -32,8 +33,18 @@ const WRITE_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Rpc(Arc<str>, u64);
 
+type Witness = Arc<Mutex<Option<continuation::Advance>>>;
+
+#[derive(Default)]
+pub(super) struct Continuity {
+    pub scope: Option<continuation::Scope>,
+    pub candidate: Option<continuation::Candidate>,
+}
+
 struct State {
     session: Arc<str>,
+    head: Option<continuation::Head>,
+    witness: Witness,
     next_id: u64,
     catalog: Option<Catalog>,
     setter: Option<Setter>,
@@ -51,6 +62,8 @@ struct Foreground {
     stop: Option<Attempt>,
     cancelled: bool,
     pending_end: Option<String>,
+    native_end: Option<continuation::Settled>,
+    output: Sha256,
 }
 
 struct Setter {
@@ -106,6 +119,7 @@ enum Selector {
 
 enum Message {
     Reply(Result<Value, e_agent_acp::RpcError>),
+    PersistedReply(Value, continuation::Settled),
     Update(Value),
     Withdraw(Value),
     Reverse(Value, String, Value),
@@ -223,6 +237,7 @@ impl Protocol for Dsh {
                     session_id,
                 } => request_id.capacity() + session_id.capacity(),
                 RuntimeEventKind::NativeControlFinished => 0,
+                RuntimeEventKind::NativeContextSeal(_) => 32,
                 _ => usize::MAX,
             },
             Fact::RouteConfirmed(r) => {
@@ -321,6 +336,49 @@ pub fn open_dispatch(
     host_mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
 ) -> sdk::Result<RuntimeHandle> {
+    open(
+        binding,
+        cwd,
+        executable,
+        initial_route,
+        host_mcp,
+        guidance,
+        Continuity::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn open_shared_dispatch(
+    binding: Binding,
+    cwd: PathBuf,
+    executable: PathBuf,
+    initial_route: Option<ModelSelection>,
+    host_mcp: HostMcpServer,
+    instructions: Vec<String>,
+    scope: Option<continuation::Scope>,
+    candidate: Option<continuation::Candidate>,
+) -> sdk::Result<RuntimeHandle> {
+    let guidance: e_agent_adapter::mcp::Guidance = Arc::new(move |_| Ok(instructions.clone()));
+    open(
+        binding,
+        cwd,
+        Some(executable),
+        initial_route,
+        Some(host_mcp),
+        Some(guidance),
+        Continuity { scope, candidate },
+    )
+}
+
+fn open(
+    binding: Binding,
+    cwd: PathBuf,
+    executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
+    host_mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    continuity: Continuity,
+) -> sdk::Result<RuntimeHandle> {
     let table = features()?;
     Ok(e_runtime::spawn_dispatch_runtime(binding, move |ep| {
         run(
@@ -330,11 +388,13 @@ pub fn open_dispatch(
             initial_route,
             host_mcp,
             guidance,
+            continuity,
             ep,
         )
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     features: Arc<sdk::Features<Dsh>>,
     cwd: PathBuf,
@@ -342,6 +402,7 @@ async fn run(
     route: Option<ModelSelection>,
     mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
+    continuity: Continuity,
     ep: DispatchEndpoint,
 ) -> sdk::Result<()> {
     let mut shutdown = ep.shutdown.clone();
@@ -352,10 +413,10 @@ async fn run(
     let setup = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
-        r = prepare(&mut io, &cwd, route, mcp, guidance, &ep.events) => r.map(Some),
+        r = prepare(&mut io, &cwd, route, mcp, guidance, &ep.events, &continuity) => r.map(Some),
     };
-    let (session, catalog, instructions) = match setup {
-        Ok(Some(value)) => value,
+    let (session, catalog, instructions, head) = match setup {
+        Ok(Some(Some(value))) => value,
         other => {
             io.close().await.map_err(|_| {
                 error(
@@ -363,6 +424,11 @@ async fn run(
                     "DSH startup cleanup unverified",
                 )
             })?;
+            if matches!(&other, Ok(Some(None))) {
+                ep.events
+                    .send(None, RuntimeEventKind::StaleContinuation)
+                    .await?;
+            }
             return other.map(|_| ());
         }
     };
@@ -374,13 +440,16 @@ async fn run(
         cleanup,
     } = io.into_live();
     let session: Arc<str> = session.into();
+    let witness = Witness::default();
     let state = State {
         session: session.clone(),
+        head,
+        witness: witness.clone(),
         next_id,
         catalog,
         setter: None,
         instructions,
-        instructed: false,
+        instructed: continuity.candidate.is_some(),
         foreground: None,
         reverse: Reverse::default(),
     };
@@ -393,7 +462,29 @@ async fn run(
                     let item = match frame? {
                         Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id, result } => {
-                            Incoming::Response(Rpc(session.clone(), id), Message::Reply(result))
+                            let owned = {
+                                let mut witness = witness.lock().expect("DSH native witness");
+                                if witness.as_ref().is_some_and(|w| w.id == id) {
+                                    witness.take()
+                                } else {
+                                    None
+                                }
+                            };
+                            let proof = match (owned, continuity.scope.as_ref(), &result) {
+                                (Some(advance), Some(scope), Ok(response))
+                                    if response["stopReason"] == "end_turn" =>
+                                {
+                                    scope.settle(&session, advance).await
+                                }
+                                _ => None,
+                            };
+                            let message = match (result, proof) {
+                                (Ok(response), Some(proof)) => {
+                                    Message::PersistedReply(response, proof)
+                                }
+                                (result, _) => Message::Reply(result),
+                            };
+                            Incoming::Response(Rpc(session.clone(), id), message)
                         }
                         Frame::Notification { method, params } if method == acp::UPDATE => {
                             let Some(update) =
@@ -523,6 +614,15 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                         "DSH ACP input with guidance exceeds the prompt limit",
                     ));
                 }
+                if s.head
+                    .is_some_and(|head| !continuation::Scope::fits(head, native.len()))
+                {
+                    return Err(error(
+                        RuntimeErrorKind::Rejected,
+                        "DSH input and native context exceed the verified window",
+                    ));
+                }
+                let input = continuation::input_hash(&native);
                 let (frame, id) = request(
                     &s.session,
                     &mut s.next_id,
@@ -530,6 +630,15 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     json!({"sessionId":&*s.session,"prompt":[acp::text_block(native)]}),
                     WRITE_LIMIT,
                 )?;
+                *s.witness.lock().expect("DSH native witness") = s
+                    .head
+                    .filter(|_| {
+                        (guidance || s.instructions.is_empty())
+                            && s.catalog
+                                .as_ref()
+                                .is_some_and(|c| continuation::qualified_route(&c.current))
+                    })
+                    .map(|prior| continuation::Advance { id, prior, input });
                 s.reverse.prepared.clear();
                 s.foreground = Some(Foreground {
                     key,
@@ -538,6 +647,8 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     stop: None,
                     cancelled: false,
                     pending_end: None,
+                    native_end: None,
+                    output: Sha256::new(),
                     prompt: Prompt {
                         id,
                         operation: key.operation,
@@ -694,10 +805,14 @@ fn prompt_reply(
     view: &View<'_>,
     message: Option<&Message>,
 ) -> sdk::Result<Effects> {
-    let (Domain::Session(s), Cause::Response(step), Some(Message::Reply(result))) =
-        (domain, view.cause, message)
+    let (Domain::Session(s), Cause::Response(step), Some(message)) = (domain, view.cause, message)
     else {
         return Err(unconfirmed());
+    };
+    let (result, persisted) = match message {
+        Message::Reply(result) => (result.as_ref(), None),
+        Message::PersistedReply(reply, settled) => (Ok(reply), Some(settled)),
+        _ => return Err(unconfirmed()),
     };
     let p = s
         .foreground
@@ -752,6 +867,7 @@ fn prompt_reply(
     {
         return Err(unconfirmed());
     }
+    p.native_end = persisted.cloned();
     if !p.prompt.tools.is_empty() {
         p.pending_end = Some(reason.into());
         return Ok(out);
@@ -768,10 +884,24 @@ fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Ef
     let mut out = vec![];
     // The candidate collects admission, turn end, settlement and idle in one batch.
     admit(&s.session, &mut s.instructed, p, &mut out);
-    out.push(turn_end(p.key, reason));
-    out.push(timeline(p.key, TimelineFact::RunFinished));
     out.push(Effect::Candidate(p.key, Settlement::Run, vec![]));
     out.push(Effect::Prove(step));
+    let output: continuation::Seal = p.output.clone().finalize().into();
+    s.head = p
+        .native_end
+        .take()
+        .filter(|proof| {
+            reason == "end_turn" && proof.output == output && proof.tools == p.prompt.settled
+        })
+        .map(|proof| proof.head);
+    if let Some(head) = s.head {
+        out.push(effect(
+            p.key,
+            RuntimeEventKind::NativeContextSeal(head.digest),
+        ));
+    }
+    out.push(turn_end(p.key, reason));
+    out.push(timeline(p.key, TimelineFact::RunFinished));
     out.push(Effect::Project(p.key, settlement(&s.session, p)));
     out.push(Effect::Terminal(
         p.key,
@@ -901,6 +1031,11 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
                         .is_some_and(|id| p.prompt.tools.contains_key(id)))
                 {
                     return Ok(out);
+                }
+                if update["sessionUpdate"] == "agent_message_chunk" {
+                    if let Some(text) = acp::text(&update["content"]) {
+                        p.output.update(text.as_bytes());
+                    }
                 }
                 let mut facts = vec![];
                 if let Some(id) = project_update(&mut p.prompt, update, &mut facts)? {

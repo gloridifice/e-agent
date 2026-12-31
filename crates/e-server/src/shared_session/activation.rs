@@ -29,6 +29,7 @@ pub(super) enum Plan {
     Dsh(dsh::Plan, Bridge),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Launch {
     Continue,
     Fresh,
@@ -58,7 +59,8 @@ impl Plan {
                     route,
                     binding,
                     bridge.host_mcp(),
-                    prompts.compose(backend, true).map_err(anyhow::Error::msg)?,
+                    prompts,
+                    launch != Launch::Continue,
                 )
                 .await?;
                 Ok((Self::Codex(plan, bridge), worker))
@@ -116,6 +118,7 @@ impl Plan {
                     binding,
                     bridge.host_mcp(),
                     prompts,
+                    launch != Launch::Continue,
                 )
                 .await?;
                 Ok((Self::Dsh(plan, bridge), worker))
@@ -223,7 +226,9 @@ impl Plan {
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");
-                let (log, notice) = plan.commit(lease, attached, shared_route, input).await?;
+                let (log, notice) = plan
+                    .commit(lease, attached, shared_route, input, &bridge)
+                    .await?;
                 Ok((log, notice, Some(bridge), None))
             }
         }

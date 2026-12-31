@@ -1,3 +1,6 @@
+mod serialized;
+pub(super) use serialized::{ProofWriter, SerializedWriter};
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -49,6 +52,8 @@ pub(crate) struct Wire {
     next: i64,
     startup_gap: bool,
     refused: std::collections::HashSet<Id>,
+    resume_guard: Option<(String, Option<String>)>,
+    resume_activity: bool,
 }
 
 pub(super) struct Reader {
@@ -116,6 +121,8 @@ impl Wire {
             next: 0,
             startup_gap: false,
             refused: Default::default(),
+            resume_guard: None,
+            resume_activity: false,
         })
     }
 
@@ -165,7 +172,15 @@ impl Wire {
         Ok(Id::Number(self.next))
     }
 
-    pub(crate) async fn initialize(&mut self, experimental: bool) -> Result<(), RuntimeError> {
+    pub(crate) fn guard_resume(&mut self, id: &str, bridge: Option<&str>) {
+        self.resume_guard = Some((id.to_owned(), bridge.map(str::to_owned)));
+    }
+
+    pub(crate) fn guarded_startup_clean(&self) -> bool {
+        !self.startup_gap && self.refused.is_empty() && !self.resume_activity
+    }
+
+    pub(crate) async fn initialize(&mut self, experimental: bool) -> Result<Value, RuntimeError> {
         let mut params = json!({
             "clientInfo":{"name":"eagent","title":"eagent","version":env!("CARGO_PKG_VERSION")}
         });
@@ -180,7 +195,8 @@ impl Wire {
         {
             return Err(fault("Codex did not return its app-server identity"));
         }
-        self.write(json!({"method":"initialized"})).await
+        self.write(json!({"method":"initialized"})).await?;
+        Ok(result)
     }
 
     // Exclusive startup and detached probes only.
@@ -197,7 +213,31 @@ impl Wire {
                         return result.map_err(|code| rejection(method, code))
                     }
                     Frame::Gap | Frame::Response { .. } => self.startup_gap = true,
-                    Frame::Notification { .. } => {}
+                    Frame::Notification { method, params } => {
+                        if self.resume_guard.as_ref().is_some_and(|(id, bridge)| {
+                            if params["threadId"] != *id && params["thread"]["id"] != *id {
+                                return false;
+                            }
+                            // 0.178.0 also announces an absent goal and the newly
+                            // registered MCP endpoint on a clean paginated resume.
+                            match method.as_str() {
+                                "thread/status/changed" => params["status"]["type"] != "idle",
+                                "thread/goal/cleared" => params != json!({"threadId": id}),
+                                "mcpServer/startupStatus/updated" => {
+                                    !bridge.as_ref().is_some_and(|name| params["name"] == *name)
+                                        || !matches!(
+                                            params["status"].as_str(),
+                                            Some("starting" | "ready")
+                                        )
+                                        || !params["error"].is_null()
+                                        || !params["failureReason"].is_null()
+                                }
+                                _ => true,
+                            }
+                        }) {
+                            self.resume_activity = true;
+                        }
+                    }
                     Frame::Request { id, method, .. } => {
                         if self.refused.len() < 4096 && self.refused.insert(id.clone()) {
                             self.write(refusal(&id, &method)).await?;
@@ -339,8 +379,7 @@ fn decode(bytes: &[u8]) -> Result<Frame, RuntimeError> {
     })
 }
 
-/// Single-reader request/reply transport. The live implementation waits on its
-/// operation lease; only an unattached Wire may read exclusively here.
+/// Request/reply transport. Only an unattached Wire may read exclusively.
 pub(super) trait Exchange {
     fn exchange(
         &mut self,

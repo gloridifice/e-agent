@@ -328,6 +328,7 @@ async fn initialize(
     let mut message_count = None;
     let mut permission_session = None;
     let mut bridge_session = None;
+    let mut trust = None;
     let mut session = None;
     let mut steering_available = false;
     let mut text_available = false;
@@ -361,6 +362,27 @@ async fn initialize(
                     return Err(startup_error("RPC did not report success"));
                 }
                 break record;
+            }
+            if record.kind == "extension_ui_request"
+                && record.string("method") == Some("setStatus")
+                && permission_tag.is_some_and(|tag| {
+                    record
+                        .string("statusKey")
+                        .and_then(|key| key.strip_suffix("-trust"))
+                        == Some(tag)
+                })
+            {
+                let report = record
+                    .string("statusText")
+                    .filter(|text| text.len() <= 512)
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .ok_or_else(transport_error)?;
+                let identity = report["session"].as_str().ok_or_else(transport_error)?;
+                let trusted = report["trusted"].as_bool().ok_or_else(transport_error)?;
+                if trust.replace((identity.to_owned(), trusted)).is_some() {
+                    return Err(startup_error("ambiguous project trust report"));
+                }
+                continue;
             }
             // Launch extensions can emit UI updates before RPC starts.
             // These do not qualify startup or grant decision authority.
@@ -506,15 +528,9 @@ async fn initialize(
                     if message_count.is_some_and(|count| count != messages.len() as u64) {
                         return Err(startup_error("message count changed before readiness"));
                     }
-                    let loaded = match launch.expected_projection {
-                        Some(expected) => {
-                            crate::continuation::loaded_projection(messages) == Some(expected)
-                        }
-                        None => {
-                            messages.iter().any(|m| m["role"] == "user")
-                                && messages.iter().any(|m| m["role"] == "assistant")
-                        }
-                    };
+                    let loaded = launch.expected_projection.is_some_and(|expected| {
+                        crate::continuation::loaded_projection(messages) == Some(expected)
+                    });
                     if !loaded {
                         continuation = None;
                     }
@@ -532,6 +548,13 @@ async fn initialize(
     }
     "readiness".clone_into(stage);
     let session = session.ok_or_else(transport_error)?;
+    if let Some((owner, trusted)) = trust {
+        if owner != session || launch.project_trusted.set(trusted).is_err() {
+            return Err(startup_error(
+                "project trust report did not match this launch",
+            ));
+        }
+    }
     if permission_tag.is_some() && permission_session.as_deref() != Some(&session) {
         return Err(rejected(
             "Pi did not confirm the permission hook in the attached session",

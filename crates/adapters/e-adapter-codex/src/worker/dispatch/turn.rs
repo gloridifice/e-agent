@@ -12,6 +12,7 @@ pub(super) struct Runs {
     rejected: Option<Attempt>,
     pub(super) reviews: reverse::Reviews,
     pub compact: Option<controls::Compaction>,
+    continuity: Option<proof::Queue>,
 }
 
 struct Foreground {
@@ -33,7 +34,10 @@ struct Foreground {
     // The existing bounded item/tail projector is also used by the ordered worker.
     items: HashMap<String, Item>,
     tails: HashMap<String, (String, bool)>,
+    proof: Option<proof::Run>,
 }
+
+pub(super) mod proof;
 
 #[derive(Default)]
 struct EarlyEnds {
@@ -167,6 +171,19 @@ struct Stop {
 }
 
 impl Runs {
+    pub(super) fn new(continuity: Option<proof::Queue>) -> Self {
+        Self {
+            continuity,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn invalidate_continuity(&self) {
+        if let Some(proofs) = &self.continuity {
+            proofs.invalidate();
+        }
+    }
+
     pub(super) fn permitted(&self, session: &Session, key: Attempt, slot: Slot) -> bool {
         let Some(run) = self
             .current
@@ -251,6 +268,10 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                             .map(|value| value["text"].as_str().expect("validated text").to_owned())
                             .collect()
                     });
+                    let proof = runs
+                        .continuity
+                        .as_ref()
+                        .and_then(|queue| queue.begin(&parts));
                     let mut params = prompt_params(&session.thread, parts, &session.guidance);
                     if session.shared {
                         params["clientUserMessageId"] = json!(client_id(key));
@@ -286,6 +307,7 @@ pub(super) fn prompt(_: Context, lease: Lease<Prompt>, Prompt(prompt): Prompt) -
                         fence: Fence::parent(BackendId::Codex),
                         items: HashMap::new(),
                         tails: HashMap::new(),
+                        proof,
                     });
                     runs.steer = None;
                     runs.stop = None;
@@ -411,6 +433,9 @@ pub(super) fn steer(_: Context, lease: Lease<Steer>, Steer(prompt): Steer) -> sd
                 "threadId": &*session.thread, "expectedTurnId": native, "clientUserMessageId": client_id(key),
                 "input": [{"type":"text","text":text,"textElements":[]}],
             }))?;
+            if let Some(proof) = runs.current.as_mut().and_then(|run| run.proof.as_mut()) {
+                proof.disqualified = true;
+            }
             runs.steer = Some(Steering {
                 key, native, text: text.to_owned(), replied: false, evidence: SteerEvidence::AwaitingEcho,
             });
@@ -431,6 +456,7 @@ pub(super) fn register_prompt(h: &mut Hooks) {
     h.response(prompt_reply);
     h.observe(|state, view, message| {
         if matches!(message, Message::Settings(_)) && state.route.drifted {
+            state.runs.invalidate_continuity();
             if let Some(key) = view.active(Slot::Prompt).find(|key| view.committed(*key)) {
                 return Ok(vec![Effect::Project(
                     key,
@@ -470,7 +496,10 @@ pub(super) fn register_steer(h: &mut Hooks) {
     h.observe(steer_observer);
 }
 
-fn closed(_: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+fn closed(domain: Domain<'_>, _: &View<'_>, _: Option<&Message>) -> Result<sdk::Effects> {
+    if let Domain::Run(_, runs) = domain {
+        runs.invalidate_continuity();
+    }
     Err(fault("Codex closed the attached thread"))
 }
 
@@ -650,6 +679,8 @@ impl Foreground {
         &mut self,
         session: &Session,
         links: Vec<sdk::Step>,
+        proofs: Option<&proof::Queue>,
+        proof_eligible: bool,
         out: &mut sdk::Effects,
     ) -> Result<()> {
         let Some(status) = self.result.filter(|_| self.ack) else {
@@ -701,6 +732,9 @@ impl Foreground {
             ),
             Effect::Terminal(key, super::status(AgentStatus::Idle)),
         ]);
+        if let Some(proofs) = proofs {
+            proofs.settle(session, self, proof_eligible);
+        }
         Ok(())
     }
 }
@@ -717,6 +751,10 @@ fn linked(view: &View<'_>, runs: &Runs) -> Vec<sdk::Step> {
     .collect()
 }
 
+fn may_learn_head(view: &View<'_>, runs: &Runs, links: &[sdk::Step]) -> bool {
+    !view.stopping() && runs.stop.is_none() && runs.steer.is_none() && links.is_empty()
+}
+
 fn prompt_reply(
     domain: Domain<'_>,
     view: &View<'_>,
@@ -727,6 +765,7 @@ fn prompt_reply(
     };
     let step = step(view)?;
     let links = linked(view, runs);
+    let proof_eligible = may_learn_head(view, runs, &links);
     let run = runs
         .current
         .as_mut()
@@ -765,6 +804,10 @@ fn prompt_reply(
     let mut pending = std::mem::take(&mut run.early_ends);
     let early = pending.by_id.remove(&reply.turn.id);
     let early_answer = pending.answers.remove(&reply.turn.id);
+    if let Some(proof) = &mut run.proof {
+        proof.disqualified |=
+            !pending.by_id.is_empty() || !pending.answers.is_empty() || pending.overflow;
+    }
     let mut effects = vec![
         Effect::Prove(step),
         Effect::Admit(step.key),
@@ -827,7 +870,13 @@ fn prompt_reply(
         run.complete(session, &end.turn, &mut effects)?;
     }
     run.steering_ready(session, &mut effects);
-    run.candidate(session, links, &mut effects)?;
+    run.candidate(
+        session,
+        links,
+        runs.continuity.as_ref(),
+        proof_eligible,
+        &mut effects,
+    )?;
     if let Some(end) = early {
         runs.remember(end.turn.id);
     }
@@ -882,10 +931,18 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         }
     }
     let links = linked(view, runs);
+    let proof_eligible = may_learn_head(view, runs, &links);
     let Some(run) = runs.current.as_mut().filter(|run| view.committed(run.key)) else {
+        runs.invalidate_continuity();
         return Ok(vec![]);
     };
-    if run.native.as_deref().is_some_and(|id| id != native) || run.result.is_some() {
+    if run.native.as_deref().is_some_and(|id| id != native) {
+        if let Some(proof) = &mut run.proof {
+            proof.disqualified = true;
+        }
+        return Ok(vec![]);
+    }
+    if run.result.is_some() {
         return Ok(vec![]);
     }
     let key = run.key;
@@ -912,7 +969,13 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
             if completed_turn {
                 effects.extend(runs.reviews.turn_ended(key, view.stopping()));
                 run.complete(session, turn, &mut effects)?;
-                run.candidate(session, links, &mut effects)?;
+                run.candidate(
+                    session,
+                    links,
+                    runs.continuity.as_ref(),
+                    proof_eligible,
+                    &mut effects,
+                )?;
                 runs.remember(native.into());
             }
         }
@@ -983,6 +1046,11 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
 impl Foreground {
     fn track_item(&mut self, item: &Value, out: &mut sdk::Effects) -> bool {
         let kind = item["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "userMessage" | "agentMessage") {
+            if let Some(proof) = &mut self.proof {
+                proof.disqualified = true;
+            }
+        }
         if !protocol::tool_item(kind)
             && !matches!(
                 kind,
@@ -1021,6 +1089,9 @@ impl Foreground {
     }
 
     fn report_collaboration(&mut self, out: &mut sdk::Effects) {
+        if let Some(proof) = &mut self.proof {
+            proof.disqualified = true;
+        }
         if !std::mem::replace(&mut self.collaboration_reported, true) {
             out.push(Effect::Project(
                 self.key,
@@ -1043,6 +1114,9 @@ impl Foreground {
     }
 
     fn complete(&mut self, session: &Session, turn: &Turn, out: &mut sdk::Effects) -> Result<()> {
+        if let Some(proof) = &mut self.proof {
+            proof.terminal(turn);
+        }
         self.finish_retry(turn, out);
         // Historical items can fill the projection budget. Keep room for the final answer
         // and the independent settlement facts even if no more item IDs can be retained.
@@ -1102,12 +1176,18 @@ impl Foreground {
                 .take()
                 .is_some_and(|input| exact_text(item, input.iter()))
             {
+                if let Some(proof) = &mut self.proof {
+                    proof.disqualified = true;
+                }
                 if self.initial_echo.take().is_some() {
                     out.push(Effect::Ready(key, Condition::Steering, false));
                 }
                 return Ok(());
             }
             self.initial_echo = Some(id.into());
+            if let Some(proof) = &mut self.proof {
+                proof.input_id = Some(id.to_owned());
+            }
             if let Some(fact) = protocol::item_fact(item, key.run.map(|r| r.0), 0) {
                 out.push(Effect::Project(key, timeline(fact)));
             }

@@ -736,16 +736,17 @@ impl Actor {
             }
             Decision::Activate => {
                 self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Starting)?;
-                self.activate(head.route, fresh_default).await
+                self.activate(head.route, fresh_default, false).await
             }
             Decision::Switch => {
                 self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Switching)?;
-                self.begin_switch(head.route, head.id, fresh_default).await
+                self.begin_switch(head.route, head.id, fresh_default, false)
+                    .await
             }
             Decision::Send => self.send_submission(&head, Delivery::Input).await,
             Decision::Configure if self.dsh_default_reset(&head.route) => {
                 self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Switching)?;
-                self.begin_switch(head.route, head.id, true).await
+                self.begin_switch(head.route, head.id, true, false).await
             }
             Decision::Configure => self.prepare_live_model(&head).await,
             _ => unreachable!(),
@@ -771,6 +772,7 @@ impl Actor {
         delivery: Delivery,
     ) -> anyhow::Result<()> {
         self.check_assignment_dispatch(head).await?;
+        let started = Instant::now();
         let Some(operation) = self
             .dispatch_delivery(
                 delivery,
@@ -784,6 +786,18 @@ impl Actor {
         if delivery == Delivery::Steer {
             self.scheduler.steering(operation);
             return self.change_head(scheduler::Change::Steer);
+        }
+        if self
+            .log
+            .as_mut()
+            .is_some_and(LiveTranscript::reused_live_for_send)
+        {
+            self.log_continuation(
+                self.backend,
+                false,
+                super::super::diagnostics::ContinuationReason::Live,
+                started,
+            );
         }
         self.scheduler.sent(operation, head.id, head.text.clone());
         self.first_title(&head.text);

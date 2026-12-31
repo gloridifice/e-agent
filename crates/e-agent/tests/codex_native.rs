@@ -1,5 +1,7 @@
 #[path = "support/dispatch.rs"]
 mod direct;
+#[path = "support/native_reuse.rs"]
+mod native_reuse;
 #[path = "support/service.rs"]
 mod service;
 use direct::Probe;
@@ -91,7 +93,24 @@ const BINDING: Binding = Binding {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mode = std::env::args().nth(1);
-    if mode.as_deref() == Some("app-server") {
+    if std::env::var_os("E_TEST_REUSE_PROXY").is_some()
+        && matches!(mode.as_deref(), Some("app-server" | "--version"))
+    {
+        let code = native_reuse::proxy();
+        assert_eq!(
+            code,
+            std::process::ExitCode::SUCCESS,
+            "native Codex exited unsuccessfully"
+        );
+    } else if mode.as_deref() == Some("native-reuse") {
+        native_reuse::run_fixture("codex");
+    } else if mode.as_deref() == Some("native-reuse-drive") {
+        native_reuse::drive(
+            BackendId::Codex,
+            std::path::Path::new(env!("CARGO_BIN_EXE_e-server")),
+        )
+        .await;
+    } else if mode.as_deref() == Some("app-server") {
         server();
     } else if mode.as_deref() == Some("--mode") {
         shared_routes::native_pi(&std::env::args().collect::<Vec<_>>());

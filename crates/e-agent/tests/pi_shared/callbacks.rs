@@ -445,8 +445,8 @@ fn grouped_native(bridge: &TaskBridge) {
         .open(&bridge.session)
         .unwrap();
     for entry in [
-        json!({"type":"message","message":{"role":"user","content":"callback-fixture:grouped"}}),
-        json!({"type":"message","message":{"role":"assistant","content":"Accepted grouped delegation"}}),
+        json!({"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"callback-fixture:grouped"}}),
+        json!({"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":"Accepted grouped delegation"}}),
     ] {
         writeln!(file, "{entry}").unwrap();
     }
@@ -460,11 +460,11 @@ fn grouped_native(bridge: &TaskBridge) {
     callback_start(&delivery);
     TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
     emit(json!({"type":"turn_start"}));
-    writeln!(file, "{}", json!({"type":"custom_message","customType":"pie-app-task-result","details":{"task_id":delivery["task_id"],"receipt":delivery["receipt"],"session":"fixture-id"},"content":delivery["content"]})).unwrap();
+    writeln!(file, "{}", json!({"type":"custom_message","id":"result","parentId":"a1","customType":"pie-app-task-result","details":{"task_id":delivery["task_id"],"receipt":delivery["receipt"],"session":"fixture-id"},"content":delivery["content"]})).unwrap();
     writeln!(
         file,
         "{}",
-        json!({"type":"message","message":{"role":"assistant","content":"Received both children"}})
+        json!({"type":"message","id":"a2","parentId":"result","message":{"role":"assistant","content":"Received both children"}})
     )
     .unwrap();
     bridge.ok(

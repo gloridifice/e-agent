@@ -1,6 +1,42 @@
+use super::super::continuation::{unsafe_suffix, StaleContinuation};
+use super::super::diagnostics::ContinuationReason;
 use super::*;
-use bindings::{Preparation, PreparationTiming};
+use activation::Launch;
+use bindings::{Preparation, PreparationFence, PreparationTiming};
 use e_runtime::session_diagnostics::Phase as Diagnostic;
+
+#[derive(Debug)]
+struct ScopeChanged;
+
+impl std::fmt::Display for ScopeChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prompt scope changed during startup; nothing was sent")
+    }
+}
+
+impl std::error::Error for ScopeChanged {}
+
+fn retry_reason(error: &anyhow::Error, fence: PreparationFence) -> Option<ContinuationReason> {
+    if fence.retried {
+        return None;
+    }
+    if error.is::<ScopeChanged>() {
+        Some(ContinuationReason::IncompatibleScope)
+    } else if fence.launch == Launch::Continue && error.is::<StaleContinuation>() {
+        Some(
+            if error
+                .downcast_ref::<crate::storage::Error>()
+                .is_some_and(unsafe_suffix)
+            {
+                ContinuationReason::UnsafeSuffix
+            } else {
+                ContinuationReason::StaleHead
+            },
+        )
+    } else {
+        None
+    }
+}
 
 impl Actor {
     pub(super) fn publish_confirmed_route(
@@ -25,37 +61,57 @@ impl Actor {
             && !self.using_backend_default
     }
 
-    pub(super) async fn begin_switch(
+    pub(super) fn log_continuation(
+        &self,
+        backend: BackendId,
+        switching: bool,
+        reason: ContinuationReason,
+        started: Instant,
+    ) {
+        if let Some(registry) = self.registry.upgrade() {
+            let handoff_bytes = if matches!(
+                reason,
+                ContinuationReason::VerifiedResume
+                    | ContinuationReason::NoVerifiedCandidate
+                    | ContinuationReason::ForcedFresh
+                    | ContinuationReason::Unsupported
+            ) {
+                self.log.as_ref().map_or(0, LiveTranscript::handoff_bytes)
+            } else {
+                0
+            };
+            registry.log_continuation(backend, switching, reason, started.elapsed(), handoff_bytes);
+        }
+    }
+
+    pub(super) fn continuation_launch(&self, fresh: bool) -> Launch {
+        if fresh || self.temporary || self.bot.is_some() || self.assignment.is_some() {
+            Launch::Fresh
+        } else {
+            Launch::Continue
+        }
+    }
+
+    pub(super) async fn prepare_binding(
         &mut self,
         route: Route,
-        submission: u64,
-        fresh: bool,
-    ) -> anyhow::Result<()> {
-        let source = self.binding().context("No committed source binding")?;
-        let refresh = route.backend == self.backend;
-        if refresh {
-            ensure!(
-                self.needs_refresh() || self.dsh_default_reset(&route),
-                "No eligible binding refresh"
-            );
-            self.facts().check(Operation::Refresh(source))?;
-        } else {
-            self.facts().check(Operation::Handoff(source))?;
-        }
-        ensure!(
-            worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
-            "Saved workspace is unavailable or changed"
-        );
+        launch: Launch,
+        switching: bool,
+        retried: bool,
+    ) -> anyhow::Result<Preparation> {
         let binding = self.allocate_binding()?;
         let prompts = self.prompt_inputs().await?;
-        let lease = self.lease.as_ref().context("Missing source lease")?;
-        ensure!(
-            lease.unsettled(None).await?.is_empty(),
-            "Unsettled input; inspect history pending and do not replay uncertain work"
-        );
-        let mut timing = PreparationTiming::new(true);
+        let lease = self.lease.as_ref().context("Missing preparation lease")?;
+        let fence = PreparationFence {
+            launch,
+            retried,
+            controller: self.subscriptions.owner(),
+            permission: crate::permissions::current(self.id.as_str()).effective(),
+            started: Instant::now(),
+        };
+        let mut timing = PreparationTiming::new(switching);
         self.preparing_prompts = prompts.key;
-        let prepared = activation::Plan::open(
+        let prepared = Box::pin(activation::Plan::open(
             route.backend,
             lease,
             &self.cwd,
@@ -66,14 +122,8 @@ impl Actor {
             self.pi_approval.as_ref().and_then(|(owner, approve)| {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
-            if refresh {
-                activation::Launch::Refresh
-            } else if fresh || route.backend != BackendId::Pi {
-                activation::Launch::Fresh
-            } else {
-                activation::Launch::Continue
-            },
-        )
+            launch,
+        ))
         .await;
         let (plan, worker) = match prepared {
             Ok(prepared) => prepared,
@@ -82,11 +132,43 @@ impl Actor {
                 return Err(error);
             }
         };
-        self.bindings.prepare_switch(
-            source,
-            submission,
-            Preparation::new(worker, plan, route, timing),
+        Ok(Preparation::new(worker, plan, route, fence, timing))
+    }
+
+    pub(super) async fn begin_switch(
+        &mut self,
+        route: Route,
+        submission: u64,
+        fresh: bool,
+        retried: bool,
+    ) -> anyhow::Result<()> {
+        let source = self.binding().context("No committed source binding")?;
+        let refresh = route.backend == self.backend;
+        if refresh {
+            ensure!(
+                retried || self.needs_refresh() || self.dsh_default_reset(&route),
+                "No eligible binding refresh"
+            );
+            self.facts().check(Operation::Refresh(source))?;
+        } else {
+            self.facts().check(Operation::Handoff(source))?;
+        }
+        ensure!(
+            worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
+            "Saved workspace is unavailable or changed"
         );
+        let lease = self.lease.as_ref().context("Missing source lease")?;
+        ensure!(
+            lease.unsettled(None).await?.is_empty(),
+            "Unsettled input; inspect history pending and do not replay uncertain work"
+        );
+        let launch = if refresh {
+            Launch::Refresh
+        } else {
+            self.continuation_launch(fresh || self.compacted_binding == Some(source))
+        };
+        let pending = self.prepare_binding(route, launch, true, retried).await?;
+        self.bindings.prepare_switch(source, submission, pending);
         Ok(())
     }
 
@@ -110,10 +192,129 @@ impl Actor {
         }
     }
 
+    pub(super) async fn advance_startup(&mut self, event: RuntimeEvent) -> anyhow::Result<()> {
+        let fence = self
+            .bindings
+            .preparation_fence()
+            .context("Startup retired")?;
+        let submission = self
+            .scheduler
+            .head()
+            .context("Startup submission retired")?
+            .id;
+        let result = async {
+            if !self.bindings.observe(event)? {
+                return Ok(None);
+            }
+            self.verify_workspace_trust()?;
+            ensure!(
+                worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
+                "Saved workspace is unavailable or changed"
+            );
+            if self.stale_preparation() {
+                return Err(ScopeChanged.into());
+            }
+            self.commit_prepared_input().await.map(Some)
+        }
+        .await;
+        match result {
+            Ok(Some(ready)) => self.install_binding(ready).await,
+            Ok(None) => Ok(()),
+            Err(error) => match retry_reason(&error, fence) {
+                Some(reason) => {
+                    Box::pin(self.retry_preparation(fence, None, submission, reason)).await
+                }
+                None => Err(error),
+            },
+        }
+    }
+
     pub(super) async fn candidate_event(&mut self, event: Option<RuntimeEvent>) {
-        let result = self.advance_candidate(event).await;
-        if let Err(error) = result {
-            self.fail_candidate(&error.to_string()).await;
+        let fence = self
+            .bindings
+            .preparation_fence()
+            .zip(self.bindings.reservation());
+        if let Err(error) = self.advance_candidate(event).await {
+            let retry = fence.and_then(|(fence, (source, submission))| {
+                retry_reason(&error, fence).map(|reason| (fence, source, submission, reason))
+            });
+            let result = if let Some((fence, source, submission, reason)) = retry {
+                Box::pin(self.retry_preparation(fence, Some(source), submission, reason)).await
+            } else {
+                Err(error)
+            };
+            if let Err(error) = result {
+                if self.bindings.switching() {
+                    self.fail_candidate(&error.to_string()).await;
+                } else {
+                    self.hold_failed_workspace_trust();
+                    self.fail_submission(&error.to_string(), false);
+                }
+            }
+        }
+    }
+
+    async fn retry_preparation(
+        &mut self,
+        fence: PreparationFence,
+        source: Option<Binding>,
+        submission: u64,
+        reason: ContinuationReason,
+    ) -> anyhow::Result<()> {
+        let backend = self
+            .scheduler
+            .head()
+            .context("Startup submission retired")?
+            .route
+            .backend;
+        if let Err(cleanup) = self.bindings.discard_stale_preparation().await {
+            self.log_continuation(
+                backend,
+                source.is_some(),
+                ContinuationReason::CleanupUnconfirmed,
+                fence.started,
+            );
+            return Err(cleanup.into());
+        }
+        ensure!(
+            worktrees::available(&self.cwd, self.checkout.as_ref()).await?,
+            "Saved workspace is unavailable or changed"
+        );
+        let head = self
+            .scheduler
+            .head()
+            .filter(|head| head.id == submission && self.scheduler.preparing())
+            .context("Startup submission retired")?;
+        let owns_preparation = self.subscriptions.owner() == fence.controller
+            && fence.controller.is_none_or(|(client, generation)| {
+                self.subscriptions.owns_live(client, generation)
+            });
+        // The ordinary queue survives local takeover. Refresh its unsent input, not the
+        // previous controller's native continuation or workspace-trust authority.
+        let refresh_accepted_prompt = fence.launch == Launch::Refresh
+            && matches!(reason, ContinuationReason::IncompatibleScope)
+            && head.record.is_none()
+            && self.bot.is_none()
+            && self.assignment.is_none()
+            && self.workspace_trust.is_none()
+            && self.memory.preparing == self.wants_memory()
+            && self.local_controller();
+        ensure!(
+            !self.bindings.cleanup_unconfirmed()
+                && self.binding() == source
+                && (owns_preparation || refresh_accepted_prompt)
+                && crate::permissions::current(self.id.as_str()).effective() == fence.permission,
+            "Native startup was not retried; its preparation authority changed"
+        );
+        let route = head.route.clone();
+        // A trust proof belongs to the discarded candidate, never its replacement.
+        self.clear_workspace_trust();
+        self.log_continuation(backend, source.is_some(), reason, fence.started);
+        if source.is_some() {
+            // A same-backend route still checks Refresh, even though native reuse is excluded.
+            self.begin_switch(route, submission, true, true).await
+        } else {
+            self.activate(route, true, true).await
         }
     }
 
@@ -157,35 +358,12 @@ impl Actor {
         })?;
         self.verify_workspace_trust()?;
         if self.stale_preparation() {
-            let (route, id) = (head.route.clone(), head.id);
-            let retry = async {
-                self.bindings.cancel_preparation().await?;
-                self.begin_switch(route, id, true).await
-            }
-            .await;
-            if let Err(error) = retry {
-                self.fail_submission(&error.to_string(), false);
-            }
-            return Ok(());
+            return Err(ScopeChanged.into());
         }
-        match self.commit_prepared_input().await {
-            Err(error) if error.is::<pi::StaleContinuation>() => {
-                let head = self.scheduler.head().expect("owned candidate");
-                let (route, submission) = (head.route.clone(), head.id);
-                if let Err(error) = self.begin_switch(route, submission, true).await {
-                    self.fail_submission(&error.to_string(), false);
-                }
-            }
-            Err(error) => {
-                self.hold_failed_workspace_trust();
-                self.fail_submission(&error.to_string(), false);
-            }
-            Ok(ready) => {
-                // From this point the durable binding is the destination. Never roll back to the source.
-                if let Err(error) = self.install_binding(ready).await {
-                    self.retire(&error.to_string()).await;
-                }
-            }
+        let ready = self.commit_prepared_input().await?;
+        // From this point the durable binding is the destination. Never roll back to the source.
+        if let Err(error) = self.install_binding(ready).await {
+            self.retire(&error.to_string()).await;
         }
         Ok(())
     }
@@ -212,6 +390,18 @@ impl Actor {
         let combined = returns
             .as_ref()
             .map(|bundle| bundle.provider_text(&provider));
+        let fence = self
+            .bindings
+            .preparation_fence()
+            .context("Preparation retired")?;
+        ensure!(
+            crate::permissions::current(self.id.as_str()).effective() == fence.permission,
+            "Permission scope changed during startup; nothing was sent"
+        );
+        self.verify_workspace_trust()?;
+        if self.stale_preparation() {
+            return Err(ScopeChanged.into());
+        }
         let result = self
             .bindings
             .commit_preparation(
@@ -281,7 +471,28 @@ impl Actor {
         self.using_assignment_default = self.scheduler.head().is_some_and(|head| {
             self.assignment_default(head) && head.route.model == ready.requested_model
         });
+        if retired.is_err() && self.bindings.cleanup_unconfirmed() {
+            self.log_continuation(
+                self.backend,
+                switching,
+                ContinuationReason::CleanupUnconfirmed,
+                ready.fence.started,
+            );
+        }
         retired?;
+        let reason = if self.log.as_ref().is_some_and(LiveTranscript::resumed) {
+            ContinuationReason::VerifiedResume
+        } else if ready.fence.launch != Launch::Continue {
+            ContinuationReason::ForcedFresh
+        } else if matches!(
+            self.backend,
+            BackendId::Pi | BackendId::Codex | BackendId::Dsh
+        ) {
+            ContinuationReason::NoVerifiedCandidate
+        } else {
+            ContinuationReason::Unsupported
+        };
+        self.log_continuation(self.backend, switching, reason, ready.fence.started);
         let settings_changed = self.applied_prompts != self.preparing_prompts;
         self.compacted_binding = None;
         self.applied_prompts = self.preparing_prompts;

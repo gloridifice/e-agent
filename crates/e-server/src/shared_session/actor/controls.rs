@@ -82,6 +82,22 @@ impl Actor {
             .context("No attached worker")?
             .command_sender();
         let permit = sender.try_reserve(e_runtime::Lane::Ordinary)?;
+        match &control {
+            NativeControl::Compact { .. } => {
+                if self.backend == BackendId::Pi {
+                    if let (Some(lease), Some(log)) = (&self.lease, &mut self.log) {
+                        pi::recheck_head(lease, &self.cwd, log).await;
+                    }
+                }
+                self.invalidate_native_head(false).await?;
+            }
+            NativeControl::Reload => self.invalidate_native_head(true).await?,
+            _ => (),
+        }
+        ensure!(
+            self.subscriptions.owns_live(owner.0, owner.1),
+            "Controller retired"
+        );
         self.operations.start(Barrier::Control(PendingControl {
             operation,
             confirmed: false,

@@ -2439,7 +2439,7 @@ async fn assert_rejected(
 ) {
     let error = act(client, generation, id, binding, action)
         .await
-        .expect("accepted invalid Pi decision");
+        .unwrap_or_else(|| panic!("request {id} unexpectedly accepted; expected {expected}"));
     assert!(
         error.starts_with(expected),
         "expected {expected:?}, got {error:?}"
@@ -2946,6 +2946,11 @@ fn hook_status(suffix: &str, value: &str) {
 fn announce_hooks(session: &str) {
     hook_status("ready", session);
     if std::env::var_os("EAGENT_APP_BRIDGE_URL").is_some() {
+        let trusted = !Path::new("untrusted-project").exists();
+        hook_status(
+            "trust",
+            &json!({"session":session,"trusted":trusted}).to_string(),
+        );
         hook_status("bridge", session);
     }
 }

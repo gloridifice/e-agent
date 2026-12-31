@@ -21,8 +21,7 @@ impl LiveTranscript {
 
     pub(crate) fn mark_history_gap(&mut self) {
         self.history_gap = true;
-        self.pi_verified_head = None;
-        self.pi_wire_hash = None;
+        self.disable_native_proof();
     }
 
     pub(crate) fn native_settled(&self) -> bool {
@@ -64,6 +63,7 @@ impl LiveTranscript {
         self.partial_replies = Vec::new();
         self.pi_inputs = VecDeque::new();
         self.context = None;
+        self.discard_native_evidence();
         if let Some(input) = &mut self.native_input {
             input.wire_text = String::new();
             input.usage = None;
@@ -134,6 +134,12 @@ impl LiveTranscript {
             }
         }
         if matches!(receipt, SteerReceipt::Consumed) {
+            if self.backend == BackendId::Pi && self.pi_wire_hash.is_some() {
+                use sha2::{Digest, Sha256};
+                let wire = input.wire_text.as_deref().unwrap_or(&input.text);
+                self.pi_steering
+                    .push(Sha256::digest(wire.as_bytes()).into());
+            }
             self.consumed_steers.push(delivery.clone());
         }
         self.pending_steer = None;
@@ -255,6 +261,14 @@ impl LiveTranscript {
                 )
                 .await?;
         }
+        self.settled_native_head = (self.attached_native.is_some()
+            && matches!(self.backend, BackendId::Codex | BackendId::Dsh)
+            && input.completed_run
+            && !input.record
+            && !self.history_gap
+            && !self.native_proof_disabled
+            && matches!(input.outcome, Some(RunOutcome::Completed)))
+        .then_some((input.op, input.context_seal));
         self.consumed_steers.clear();
         self.native_input = None;
         Ok(())

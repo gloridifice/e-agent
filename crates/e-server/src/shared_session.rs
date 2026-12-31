@@ -30,6 +30,7 @@ mod claude;
 mod codex;
 #[cfg(feature = "lan")]
 mod content;
+mod continuation;
 mod cursor;
 mod diagnostics;
 mod dsh;

@@ -9,6 +9,10 @@ use e_runtime::RuntimeError;
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(crate) fn uncertain(message: &'static str) -> RuntimeError {
+    RuntimeError::new(e_runtime::RuntimeErrorKind::Uncertain, message)
+}
+
 pub(crate) fn fault(message: &'static str) -> RuntimeError {
     RuntimeError::new(e_runtime::RuntimeErrorKind::Transport, message)
 }

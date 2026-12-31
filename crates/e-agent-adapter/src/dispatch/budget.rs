@@ -54,6 +54,7 @@ pub(super) fn essential(fact: &Fact) -> bool {
             | RuntimeEventKind::CallbackInput { .. }
             | RuntimeEventKind::NativeCollaboration
             | RuntimeEventKind::NativeCompaction(_)
+            | RuntimeEventKind::NativeContextSeal(_)
             | RuntimeEventKind::PromptCancelled { .. }
             | RuntimeEventKind::HostTool(_),
         ) => true,

@@ -50,7 +50,17 @@ pub(super) struct Preparation {
     continuation: Option<NativeContinuation>,
     snapshot: bool,
     collaboration: bool,
+    fence: PreparationFence,
     timing: PreparationTiming,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PreparationFence {
+    pub launch: activation::Launch,
+    pub retried: bool,
+    pub controller: Option<(u64, u64)>,
+    pub permission: e_runtime::PermissionLevel,
+    pub started: Instant,
 }
 
 pub(super) struct PreparationTiming {
@@ -96,6 +106,7 @@ pub(super) struct Ready {
     pub steering: bool,
     pub collaboration: bool,
     pub timing: Owner,
+    pub fence: PreparationFence,
 }
 
 impl Preparation {
@@ -103,6 +114,7 @@ impl Preparation {
         worker: RuntimeHandle,
         plan: activation::Plan,
         route: Route,
+        fence: PreparationFence,
         mut timing: PreparationTiming,
     ) -> Self {
         timing.readiness = Some(timing.owner.span(Diagnostic::Readiness));
@@ -120,6 +132,7 @@ impl Preparation {
             continuation: None,
             snapshot: false,
             collaboration: false,
+            fence,
             timing,
         }
     }
@@ -150,6 +163,12 @@ impl Preparation {
             }
             RuntimeEventKind::Agent(AgentEvent::Catalog(catalog @ CatalogEvent::Models { .. })) => {
                 self.catalog = Some(catalog)
+            }
+            RuntimeEventKind::StaleContinuation
+                if self.fence.launch == activation::Launch::Continue
+                    && matches!(backend, BackendId::Pi | BackendId::Codex | BackendId::Dsh) =>
+            {
+                return Err(super::super::continuation::StaleContinuation.into());
             }
             RuntimeEventKind::Continuation(continuation) => {
                 if let Some(previous) = &self.continuation {
@@ -236,29 +255,36 @@ impl Preparation {
             preparation.finish(true);
             self.timing.owner.span(Diagnostic::HandoffCommit)
         });
-        let result = async {
-            self.plan
-                .commit(
+        let result = match serde_json::to_string(&route) {
+            Ok(saved) => {
+                Box::pin(self.plan.commit(
                     lease,
                     &attached,
                     route.model.as_ref(),
                     self.continuation,
-                    Some(serde_json::to_string(&route)?),
+                    Some(saved),
                     crate::history::context::Input::new(input, self.catalog.as_ref()),
-                )
+                ))
                 .await
-        }
-        .await;
+            }
+            Err(error) => Err(error.into()),
+        };
         if let Some(span) = commit {
             span.finish(result.is_ok());
         }
-        let (log, notice, bridge, aliases) = match result {
+        let (mut log, notice, bridge, aliases) = match result {
             Ok(committed) => committed,
             Err(error) => {
-                require_cleanup(self.worker.shutdown().await)?;
+                let cleanup = self.worker.shutdown().await;
+                if error.is::<super::super::continuation::StaleContinuation>() {
+                    cleanup?;
+                } else {
+                    require_cleanup(cleanup)?;
+                }
                 return Err(error);
             }
         };
+        log.set_native_permission(self.fence.permission);
         Ok(Ready {
             worker: self.worker,
             idle,
@@ -276,6 +302,7 @@ impl Preparation {
             steering: self.steering,
             collaboration: self.collaboration,
             timing: self.timing.owner,
+            fence: self.fence,
         })
     }
 }
@@ -369,6 +396,11 @@ impl Bindings {
             .context("Native preparation retired")?
             .observe(event)
     }
+
+    pub(super) fn preparation_fence(&mut self) -> Option<PreparationFence> {
+        Some(self.state.preparation()?.fence)
+    }
+
     pub(super) fn review_trust(&mut self, event: RuntimeEvent) -> anyhow::Result<String> {
         let pending = self
             .state
@@ -443,12 +475,21 @@ impl Bindings {
     }
 
     pub(super) async fn end_preparation(&mut self, failed: bool) -> Result<(), RuntimeError> {
+        require_cleanup(self.stop_preparation(failed).await)
+    }
+
+    pub(super) async fn discard_stale_preparation(&mut self) -> Result<(), RuntimeError> {
+        self.stop_preparation(true).await
+    }
+
+    async fn stop_preparation(&mut self, failed: bool) -> Result<(), RuntimeError> {
         if let Some(mut pending) = self.take_preparation() {
             if failed {
                 pending.timing.fail();
             }
             let result = pending.worker.shutdown().await;
-            self.observe_cleanup(result)?;
+            self.recovery.record_cleanup(result.as_ref().map(|_| ()));
+            result?;
         }
         Ok(())
     }
