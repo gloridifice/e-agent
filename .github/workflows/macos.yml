@@ -38,7 +38,7 @@ env:
 
 jobs:
   helpers:
-    runs-on: macos-15
+    runs-on: &macos-runner macos-26
     timeout-minutes: 180
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -99,7 +99,7 @@ jobs:
   sign-helpers:
     needs: helpers
     if: needs.helpers.outputs.artifact != ''
-    runs-on: macos-15
+    runs-on: *macos-runner
     timeout-minutes: 20
     environment: ${{ inputs.mode == 'preview' && 'macos-preview-signing' || 'macos-signing' }}
     outputs:
@@ -157,7 +157,7 @@ jobs:
 
   clients:
     needs: sign-helpers
-    runs-on: macos-15
+    runs-on: *macos-runner
     timeout-minutes: 150
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -189,7 +189,7 @@ jobs:
 
   sign-package:
     needs: [sign-helpers, clients]
-    runs-on: macos-15
+    runs-on: *macos-runner
     timeout-minutes: 90
     environment: ${{ inputs.mode == 'preview' && 'macos-preview-signing' || 'macos-signing' }}
     outputs:
@@ -238,7 +238,7 @@ jobs:
 
   smoke:
     needs: [sign-helpers, sign-package]
-    runs-on: macos-15
+    runs-on: *macos-runner
     timeout-minutes: 20
     steps:
       - *checkout
