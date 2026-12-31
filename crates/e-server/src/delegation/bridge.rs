@@ -73,17 +73,73 @@ pub(super) struct Call {
     pub action: Action,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelpQuery {
+    pub name: String,
+    #[serde(
+        default,
+        deserialize_with = "supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub operation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+pub enum HelpRequest {
+    Single(HelpQuery),
+    Batch(Vec<HelpQuery>),
+}
+
+impl HelpRequest {
+    pub(crate) fn queries(&self) -> &[HelpQuery] {
+        match self {
+            Self::Single(query) => std::slice::from_ref(query),
+            Self::Batch(queries) => queries,
+        }
+    }
+}
+
+impl TryFrom<Value> for HelpRequest {
+    type Error = &'static str;
+
+    fn try_from(mut args: Value) -> Result<Self, Self::Error> {
+        const INVALID: &str = "Provide name and optional operation, or a nonempty tools array";
+        let query = |value: Value| {
+            if !value.is_object() {
+                return Err(INVALID);
+            }
+            let item: HelpQuery = serde_json::from_value(value).map_err(|_| INVALID)?;
+            if item.name.is_empty() || item.operation.as_deref() == Some("") {
+                return Err(INVALID);
+            }
+            Ok(item)
+        };
+        let fields = args.as_object_mut().ok_or(INVALID)?;
+        let Some(tools) = fields.remove("tools") else {
+            return query(args).map(Self::Single);
+        };
+        let Value::Array(items) = tools else {
+            return Err(INVALID);
+        };
+        if !fields.is_empty() || items.is_empty() {
+            return Err(INVALID);
+        }
+        items
+            .into_iter()
+            .map(query)
+            .collect::<Result<_, _>>()
+            .map(Self::Batch)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Capabilities,
     WorkspaceConfigHelp {},
     Svg {},
-    ToolHelp {
-        name: String,
-        #[serde(default, deserialize_with = "supplied")]
-        operation: Option<String>,
-    },
+    ToolHelp(HelpRequest),
     Bot {
         call_id: String,
         request: BotRequest,
@@ -533,7 +589,7 @@ async fn serve(
             }) => Response::error(403, "Use the native companion alias lookup"),
             Ok(Call {
                 action:
-                    Action::ToolHelp { .. }
+                    Action::ToolHelp(_)
                     | Action::DelegateBatch { .. }
                     | Action::WorkspaceConfigHelp {}
                     | Action::Svg {}

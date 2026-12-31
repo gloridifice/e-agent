@@ -44,10 +44,7 @@ impl Assignment {
         callback: Option<&TaskId>,
         action: &Tool,
     ) -> bool {
-        if self.run.is_none() || self.stopping.is_some() || self.intervened {
-            return false;
-        }
-        if self.run != parent.run || callback.is_some_and(|id| !self.children.contains_key(id)) {
+        if !self.permits_children(parent, callback) {
             return false;
         }
         match action {
@@ -57,6 +54,18 @@ impl Assignment {
             }
             _ => false,
         }
+    }
+
+    pub(in crate::shared_session::actor) fn permits_children(
+        &self,
+        parent: &Parent,
+        callback: Option<&TaskId>,
+    ) -> bool {
+        self.run.is_some()
+            && self.run == parent.run
+            && self.stopping.is_none()
+            && !self.intervened
+            && callback.is_none_or(|id| self.children.contains_key(id))
     }
 
     pub(in crate::shared_session::actor) fn check_child_route(
@@ -194,7 +203,7 @@ pub(in crate::shared_session::actor) async fn finish(
 }
 
 impl Actor {
-    pub(in crate::shared_session::actor) async fn assignment_capabilities(
+    pub(in crate::shared_session::actor) async fn assignment_help(
         &self,
         mut result: Value,
     ) -> anyhow::Result<Value> {
@@ -208,8 +217,16 @@ impl Actor {
                     .iter()
                     .any(|route| route["agent"] == target["agent"])
             });
+        result["fields"]["agent"]["enum"] = result["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| target["agent"].clone())
+            .collect::<Vec<_>>()
+            .into();
+        result["fields"]["model"]["required"] = json!(true);
+        result["fields"].as_object_mut().unwrap().remove("profile");
         result["enabled_routes"] = Value::Array(enabled);
-        result["session_targets"] = json!([]);
         Ok(result)
     }
 

@@ -146,6 +146,7 @@ pub(super) fn tool(endpoint: &Value, id: u32, name: &str, arguments: Value) -> (
     assert_eq!(code, 200);
     assert_eq!(reply["id"], id);
     let result = &reply["result"];
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
     let text = result["content"][0]["text"].as_str().unwrap();
     if result["isError"] == true {
         (false, json!(text))
@@ -204,12 +205,36 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
         )
         .0
     );
-    let (ok, caps) = tool(endpoint, 2, "e_capabilities", json!({}));
-    assert!(ok && caps["targets"][0]["available"] == true);
-    assert!(caps.get("commands").is_none());
+    let (ok, batch) = help(
+        json!({"tools":[{"name":"e_delegate"},{"name":"e_command"},{"name":"e_delegate","operation":"launch"},{"name":"e_delegate"},{"name":"unknown"},{"name":"e_session_read"}]}),
+    );
+    assert!(ok, "{batch}");
+    let rows = batch["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], json!({"name":"e_delegate","help":reference}));
+    assert_eq!(rows[3], rows[0]);
+    assert_eq!(rows[5]["help"], nested);
+    assert_eq!(rows[2]["operation"], "launch");
+    for i in [1, 2, 4] {
+        assert!(rows[i]["error"].is_string() && rows[i].get("help").is_none());
+    }
+    for invalid in [
+        json!({}),
+        json!({"tools":[]}),
+        json!({"tools":{}}),
+        json!({"tools":[{}]}),
+        json!({"tools":[["e_delegate"]]}),
+        json!({"tools":[{"name":"e_delegate","operation":null}]}),
+        json!({"tools":[{"name":"e_delegate","other":true}]}),
+        json!({"name":"e_delegate","tools":[{"name":"e_delegate"}]}),
+        json!({"operation":"launch","tools":[{"name":"e_delegate"}]}),
+    ] {
+        assert!(!help(invalid.clone()).0, "{invalid}");
+    }
+    assert_eq!(reference["targets"][0]["available"], true);
     let (ok, _) = tool(endpoint, 29, "e_command", json!({"command":"echo fixture"}));
     assert!(!ok, "manual Codex must not launch a server shell");
-    let targets: Vec<_> = caps["targets"]
+    let targets: Vec<_> = reference["targets"]
         .as_array()
         .unwrap()
         .iter()
@@ -290,6 +315,11 @@ pub(super) fn launch_group(endpoint: &Value) {
         json!({"name":"e_delegate_batch"}),
     );
     assert!(ok && help["fields"]["tasks"]["fields"]["prompt"]["required"] == true);
+    assert_eq!(
+        help["delegate_batch_limit"],
+        help["fields"]["tasks"]["maxItems"]
+    );
+    assert!(help["active_tasks"].is_number() && help["max_active_tasks"].is_number());
     let args = json!({"tasks":[
         {"agent":"codex","prompt":"hold grouped child","label":"Slow"},
         {"agent":"codex","prompt":"finish grouped child","label":"Fast"},
@@ -974,8 +1004,7 @@ pub(super) async fn background() {
             .unwrap(),
         e_runtime::PermissionLevel::Full
     );
-    let (ok, caps) = tool(&bridge, 21, "e_capabilities", json!({}));
-    assert!(ok && caps.get("commands").is_none(), "{caps}");
+    assert!(!tool(&bridge, 21, "e_tool_help", json!({"name":"e_command"})).0);
     let (_, list) = mcp(&bridge, 23, "tools/list", json!({})).unwrap();
     assert!(list["result"]["tools"]
         .as_array()

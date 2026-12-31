@@ -1,3 +1,4 @@
+mod help;
 mod returns;
 mod session;
 mod steer;
@@ -1042,18 +1043,31 @@ impl Actor {
             }
         }
         let log = self.log.as_ref().expect("owned parent binding");
-        let ordinary_run = self.tasks.delivery.is_none()
-            && !self.tasks.coordinator.awaiting_receipt()
-            && log.ordinary_admitted();
+        let ordinary_run = self.ordinary_tool_run();
         let memory = matches!(action, Action::Memory { .. })
-            || matches!(&action, Action::ToolHelp { name, .. } if name == "e_memory");
+            || matches!(&action, Action::ToolHelp(delegation::HelpRequest::Single(query)) if query.name == "e_memory");
         let allowed = match &action {
             _ if memory && self.bot.is_some() => self.bot_turn(),
             _ if memory => ordinary_run,
             Action::Bot { .. } => self.bot_turn(),
-            Action::Capabilities
-            | Action::Svg {}
-            | Action::ToolHelp { .. }
+            Action::ToolHelp(request) => {
+                let pending = self
+                    .scheduler
+                    .foreground()
+                    .is_some_and(|owner| log.awaiting_admission(owner.operation));
+                !pending
+                    || !request
+                        .queries()
+                        .iter()
+                        .any(|query| match query.name.as_str() {
+                            "e_memory" => self.binding_has_memory(),
+                            "e_delegate" | "e_task_status" | "e_task_cancel" => {
+                                self.assignment.is_some()
+                            }
+                            _ => false,
+                        })
+            }
+            Action::Svg {}
             | Action::WorkspaceConfigHelp {}
             | Action::Receipt { .. }
             | Action::RefreshAliases => true,
@@ -1242,6 +1256,12 @@ impl Actor {
         let _ = reply.send(response);
     }
 
+    fn ordinary_tool_run(&self) -> bool {
+        self.tasks.delivery.is_none()
+            && !self.tasks.coordinator.awaiting_receipt()
+            && self.log.as_ref().is_some_and(|log| log.ordinary_admitted())
+    }
+
     async fn bridge_action(
         &mut self,
         parent: &Parent,
@@ -1255,15 +1275,7 @@ impl Actor {
                 "reference": include_str!("workspace_actions.txt"),
             })),
             Action::Svg {} => Ok(delegation::svg::guide(self.subscriptions.svg_palette())),
-            Action::ToolHelp { name, operation } => {
-                if name == "e_memory" {
-                    ensure!(
-                        self.memory_run(),
-                        "Project memory is unavailable on this turn"
-                    );
-                }
-                bridge.catalog().help(&name, operation.as_deref())
-            }
+            Action::ToolHelp(request) => self.tool_help(bridge, parent, request).await,
             Action::Memory { request, call_id } => {
                 let key = if request.is_edit() && self.bot.is_some() {
                     Some(bridge.task_id(
@@ -1342,44 +1354,6 @@ impl Actor {
                     .refresh()
                     .await?;
                 Ok(json!({}))
-            }
-            Action::Capabilities
-                if self.bot.is_some()
-                    || (self.last_assignment.is_some() && self.assignment.is_none()) =>
-            {
-                Ok(
-                    json!({"targets":[],"session_targets":[],"workspace_bot":self.bot.is_some(), "observation":bridge.catalog().names_with_prefix("e_session_"), "watch_limit":crate::storage::WATCH_LIMIT}),
-                )
-            }
-            Action::Capabilities => {
-                let lease = self.lease.as_ref().expect("committed lease");
-                let mut result = bridge.targets.capabilities(
-                    self.backend,
-                    lease.active_task_count().await?,
-                    |backend| {
-                        Ok(self
-                            .child_launch(
-                                backend,
-                                self.cwd.clone(),
-                                None,
-                                ExecutionBoundary::Native,
-                            )?
-                            .executable_available())
-                    },
-                );
-                result["model_alias"] = json!("resolve_model_alias");
-                result["history"] = json!(bridge.catalog().names_with_prefix("e_history_"));
-                if self.assignment.is_some() {
-                    return self.assignment_capabilities(result).await;
-                }
-                if self.backend == BackendId::Pi {
-                    result["commands"] = json!({"active":lease.active_commands().await?,"limit":crate::storage::COMMAND_LIMIT});
-                }
-                result["delegate_batch_limit"] = json!(DELEGATION_BATCH_LIMIT);
-                result["session_targets"] = json!(Targets::SESSIONS.map(BackendId::name));
-                result["observation"] = json!(bridge.catalog().names_with_prefix("e_session_"));
-                result["watch_limit"] = json!(crate::storage::WATCH_LIMIT);
-                Ok(result)
             }
             Action::Command {
                 command,
@@ -1503,7 +1477,7 @@ impl Actor {
                     "Application tool call identity was already used with another execution limit"
                 );
                 let assigned_route = if let Some(job) = &self.assignment {
-                    ensure!(args.model.is_some(), "Specify an exact enabled agent, provider/model-id and effort from e_capabilities");
+                    ensure!(args.model.is_some(), "Specify an exact enabled agent, provider/model-id and effort from e_delegate help");
                     let selection = Route {
                         backend: launch.backend(),
                         model: launch.route().cloned(),

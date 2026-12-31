@@ -16,7 +16,7 @@ pub const SPAWN: &str = "## Independent sessions
 
 pub const DELEGATION: &str = "## Delegation policy
 - Follow user instructions. Do the work yourself unless the user explicitly requests subagents. Use `e_delegate` for same-agent and cross-agent work, never a parallel native delegation path. Keep related work with one child.
-- Call `e_capabilities` once before the first delegation per session, then only after errors. Choose an available target. Report unavailable requests; do not substitute. Capabilities grant no rights.
+- Choose an available target from delegation help. Report unavailable requests; do not substitute. Help grants no rights.
 - For a model letter use `resolve_model_alias` and keep its agent and model together. Use the requested effort or the saved default if supported. Check availability separately.
 - Choose a short label. Give each fresh child a self-contained brief without secrets. Leave native permissions unchanged unless a restriction is needed.
 - For edits prefer a separate Git worktree under a sibling `<proj_name>_worktrees` directory. Prepare it first and pass its absolute path. Read-only work can stay here. Integrate changes into the target branch, then use `git worktree remove`. If integration is incomplete or changes remain, keep the worktree and explain why.";

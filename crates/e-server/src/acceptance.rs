@@ -279,7 +279,7 @@ pub(crate) fn command(cwd: &Path, command: &str, timeout: u64) -> Result<()> {
 pub(crate) fn tool(action: &crate::delegation::Action) -> Option<&'static str> {
     use crate::delegation::Action::*;
     Some(match action {
-        Capabilities => "e_capabilities",
+        ToolHelp(_) => "e_tool_help",
         HistorySearch(_) => "e_history_search",
         HistoryRead(_) => "e_history_read",
         Status { .. } => "e_task_status",

@@ -138,7 +138,13 @@ fn operations(name: &'static str, summary: &'static str, operations: Vec<Operati
 
 impl Tool {
     pub(super) fn input_schema(&self) -> Value {
-        Field::input_schema(&self.fields)
+        let mut schema = Field::input_schema(&self.fields);
+        if self.name == "e_tool_help" {
+            schema["if"] = json!({"required":["tools"]});
+            schema["then"] = json!({"maxProperties":1});
+            schema["else"] = json!({"required":["name"]});
+        }
+        schema
     }
 
     pub(super) fn action(&self) -> &'static str {
@@ -207,16 +213,8 @@ impl Catalog {
         self.0.iter().find(|tool| tool.name == name)
     }
 
-    pub(crate) fn names_with_prefix(&self, prefix: &str) -> Vec<&'static str> {
-        self.tools()
-            .iter()
-            .map(|t| t.name)
-            .filter(|name| name.starts_with(prefix))
-            .collect()
-    }
-
     pub(crate) fn directory(&self) -> String {
-        let mut text = String::from("## E tools\nBefore first using another E tool, call `e_tool_help` with its `name` below and, when relevant, `operation`. Then call the registered tool directly.");
+        let mut text = String::from("## E tools\nBefore first use, call `e_tool_help` with `name` and optional `operation`. For several lookups, make one call with `tools: [{name, operation?}, ...]`. Then call the registered tools directly.");
         for t in &self.0 {
             write!(text, "\n- {}: {}", t.name, t.summary).unwrap();
         }
@@ -224,9 +222,22 @@ impl Catalog {
     }
 
     pub(crate) fn help(&self, name: &str, operation: Option<&str>) -> anyhow::Result<Value> {
-        self.find(name)
+        let mut help = self
+            .find(name)
             .ok_or_else(|| anyhow::anyhow!("Tool not registered on this binding"))?
-            .help(operation)
+            .help(operation)?;
+        if name == "e_bot" {
+            help["observation"] = self
+                .tools()
+                .iter()
+                .filter(|tool| tool.name.starts_with("e_session_"))
+                .map(|tool| json!(tool.name))
+                .collect();
+        }
+        if name.starts_with("e_session_") && self.find("e_bot").is_some() {
+            help["scope"] = json!("current project only");
+        }
+        Ok(help)
     }
 
     fn build(pi: bool, bot: bool, shared: bool, memory: bool) -> Self {
@@ -237,27 +248,28 @@ impl Catalog {
                 "Get the viewer's semantic colors and a guide to drawing static SVG diagrams in replies.",
                 vec![],
             ));
+            let name = text("name", "Exact unprefixed tool name from the E directory.");
+            let operation = text(
+                "operation",
+                "One operation of a multi-operation tool. Omit for the whole tool.",
+            );
             tools.push(tool(
                 "e_tool_help",
-                "Describe an E tool's arguments and defaults.",
+                "Look up arguments, defaults and current limits. Provide name and optional operation, or tools only.",
                 vec![
-                    text("name", "Exact unprefixed tool name from the E directory.").required(),
-                    text(
-                        "operation",
-                        "One operation of a multi-operation tool. Omit for the whole tool.",
-                    ),
+                    name.clone(),
+                    operation.clone(),
+                    Field {
+                        nested: vec![name.required(), operation],
+                        ..field(
+                            "tools",
+                            json!({"type":"array","minItems":1}),
+                            "Instead of name and operation, request ordered results with help or error per entry.",
+                        )
+                    },
                 ],
             ));
         }
-        tools.push(tool(
-            "e_capabilities",
-            if bot {
-                "Check project observation capabilities."
-            } else {
-                "Check delegation targets, limits and capacity."
-            },
-            vec![],
-        ));
         if bot {
             tools.push(bot::spec());
         } else {
@@ -326,7 +338,7 @@ fn label(default: &'static str) -> Field {
 
 fn delegate_fields() -> Vec<Field> {
     vec![
-            field("agent", json!({"type":"string","enum":Targets.names()}), "Available target from e_capabilities. Use only its listed optional_execution_limits for execution.").required(),
+            field("agent", json!({"type":"string","enum":Targets.names()}), "Choose an available agent from targets. Use only its listed optional_execution_limits for execution.").required(),
             field("prompt", json!({"type":"string","minLength":1,"maxLength":MAX_SUMMARY_BYTES}), "Self-contained task brief without secrets. The child has no parent history; the size limit is in UTF-8 bytes.").required(),
             field("execution", json!({"type":"string","enum":LIMITS.map(|(key, _)| key)}), e_runtime::delegation_guidance::EXECUTION_GUIDANCE),
             label("Status label, letters or digits only. Omit for an automatic task label."),

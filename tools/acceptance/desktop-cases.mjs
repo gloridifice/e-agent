@@ -280,7 +280,7 @@ export async function exercise(ctx) {
   } else if (kind === 'pause' || kind === 'late') {
     const pause = kind === 'pause';
     if (!pause) ctx.hold = Promise.withResolvers();
-    ctx.required.push(...(pause ? ['command', 'e_command_status'] : ['e_capabilities', 'child', 'e_task_status']));
+    ctx.required.push(...(pause ? ['command', 'e_command_status'] : ['e_tool_help', 'child', 'e_task_status']));
     await send(
       pause
         ? 'Start a controlled background command and inspect its status once.'
@@ -397,14 +397,14 @@ export async function exercise(ctx) {
     const target = policy.children[0] ?? policy.sessions[0];
     let prompt;
     if (spawn) {
-      prompt = `Call e_capabilities then e_spawn_session once with workspace . and ${request(target)}, prompt 'Reply only QA_INDEPENDENT. No tools.' Reply only QA_STARTED.`;
-      ctx.required.push('e_capabilities', 'session');
+      prompt = `Look up e_spawn_session with e_tool_help, then call e_spawn_session once with workspace . and ${request(target)}, prompt 'Reply only QA_INDEPENDENT. No tools.' Reply only QA_STARTED.`;
+      ctx.required.push('e_tool_help', 'session');
     } else if (child) {
       prompt =
-        `Call e_capabilities once, then explicitly delegate ${policy.children.length} task(s) via e_delegate using ${request(target)}, brief 'Reply only QA_CHILD_OK. No tools.' Use separate labels. Inspect the first task once with e_task_status. ` +
+        `Look up e_delegate and e_task_status together in one e_tool_help call, then explicitly delegate ${policy.children.length} task(s) via e_delegate using ${request(target)}, brief 'Reply only QA_CHILD_OK. No tools.' Use separate labels. Inspect the first task once with e_task_status. ` +
         (kind === 'cancel' ? 'Cancel it via e_task_cancel. ' : '') +
         `End with QA_STARTED. When woken reply only ${kind === 'cancel' ? 'QA_CANCELLED' : 'QA_RECEIVED'}.`;
-      ctx.required.push('e_capabilities', 'child', 'e_task_status');
+      ctx.required.push('e_tool_help', 'child', 'e_task_status');
       if (kind === 'cancel') ctx.required.push('e_task_cancel');
     } else {
       const [command, timeout] = commands[kind];

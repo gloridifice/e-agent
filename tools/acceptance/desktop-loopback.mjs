@@ -232,7 +232,7 @@ async function replyFor(ctx, messages, dsh = false) {
     const route = ctx.policy.children[0] ?? ctx.policy.sessions[0];
     const args = { agent: route.backend, ...(route.model && { model: `${route.model.provider}/${route.model.model}` }) };
     if (route.model?.reasoning_effort) args.reasoning_effort = route.model.reasoning_effort;
-    if (!n) return call('e_capabilities');
+    if (!n) return call('e_tool_help', ctx.kind === 'spawn' ? { name: 'e_spawn_session' } : { tools: [{ name: 'e_delegate' }, { name: 'e_task_status' }] });
     if (ctx.kind === 'spawn')
       return n === 1
         ? call('e_spawn_session', { ...args, workspace: '.', prompt: 'Reply only QA_INDEPENDENT.' })

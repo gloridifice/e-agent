@@ -1,5 +1,4 @@
 use crate::storage::TaskId;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::{net::TcpStream, sync::mpsc};
 
@@ -108,10 +107,6 @@ fn declarations(catalog: &Catalog) -> Vec<Value> {
     }).collect()
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyArgs {}
-
 fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'static str> {
     let name = params["name"].as_str().ok_or("Provide a tool name")?;
     let tool = catalog.find(name).ok_or("Unknown application tool")?;
@@ -127,10 +122,6 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
     }
     let action = tool.action();
     let invalid = match action {
-        "capabilities" => {
-            serde_json::from_value::<EmptyArgs>(args).map_err(|_| "e_capabilities takes no arguments")?;
-            return Ok(Action::Capabilities);
-        }
         "bot" => {
             let invalid = super::bot_argument_error(&args);
             args = json!({"request":args});
@@ -148,7 +139,7 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
         "history_search" => "Invalid history search arguments",
         "history_read" => "Invalid history read arguments",
         "svg" => "e_svg takes no arguments",
-        "tool_help" => "Provide a tool name and optionally an operation",
+        "tool_help" => "Provide name and optional operation, or a nonempty tools array",
         "workspace_config_help" => "e_workspace_config_help takes no arguments",
         _ => "Invalid session observation arguments",
     };

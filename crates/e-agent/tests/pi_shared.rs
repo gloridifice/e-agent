@@ -2518,7 +2518,11 @@ impl TaskBridge {
     }
 
     fn delegate(&self) -> (Value, JoinHandle<Value>) {
-        let caps = self.ok(json!({"action":"capabilities"}));
+        let batch = self.ok(json!({"action":"tool_help","tools":[{"name":"e_delegate"},{"name":"e_bot"},{"name":"e_command"},{"name":"e_session_watch"}]}));
+        let results = &batch["results"];
+        assert!(results[1]["error"].is_string() && results[1].get("help").is_none());
+        assert!(results[3]["help"]["watch_limit"].is_number());
+        let caps = &results[0]["help"];
         let targets = caps["targets"].as_array().unwrap();
         let tools: Vec<Value> = serde_json::from_str(
             &std::env::var("EAGENT_APP_BRIDGE_TOOLS").expect("missing Pi tools"),
@@ -2545,6 +2549,8 @@ impl TaskBridge {
         assert_eq!(guide.get("colors"), Some(&Value::Null));
         assert!(guide["guide"].as_str().is_some_and(|s| !s.is_empty()));
         let info = self.ok(json!({"action":help["action"], "name":"e_command"}));
+        assert_eq!(results[2]["help"], info);
+        assert!(info["commands"]["active"].is_number() && info["commands"]["limit"].is_number());
         assert_eq!(info["fields"]["command"]["required"], true);
         assert_eq!(info["fields"]["timeout"]["required"], false);
         assert!(info["fields"]["timeout"]["description"]

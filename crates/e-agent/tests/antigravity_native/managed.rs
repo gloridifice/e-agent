@@ -678,7 +678,7 @@ pub(super) fn fixture(cwd: &str) {
                     let caps = body(mcp.rpc(
                         80,
                         "tools/call",
-                        json!({"name":"e_capabilities","arguments":{}}),
+                        json!({"name":"e_tool_help","arguments":{"name":"e_spawn_session"}}),
                     ));
                     assert_eq!(caps["session_targets"], json!(["pi", "codex"]));
                     assert!(caps.get("commands").is_none());

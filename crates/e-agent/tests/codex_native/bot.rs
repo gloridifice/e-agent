@@ -219,7 +219,7 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
         json!({"threadId":thread,"turn":state("inProgress")}),
     );
     if text == "peer prompt" {
-        let (ok, caps) = tool(bridge, 3, "e_capabilities", json!({}));
+        let (ok, caps) = tool(bridge, 3, "e_tool_help", json!({"name":"e_delegate"}));
         assert!(
             ok && caps["targets"]
                 .as_array()
@@ -228,7 +228,11 @@ pub(super) fn native_start(id: &Value, p: &Value, thread: &str, bridge: &Value, 
                 .any(|t| t["agent"] == "codex" && t["available"] == true),
             "{caps}"
         );
-        assert_eq!(caps["session_targets"], json!([]));
+        assert!(
+            caps.get("session_targets").is_none() && caps.get("delegate_batch_limit").is_none()
+        );
+        assert_eq!(caps["fields"]["model"]["required"], true);
+        assert!(caps["fields"].get("profile").is_none());
         assert!(!tool(bridge, 4, "e_spawn_session", json!({"workspace":".","agent":"codex","model":"test/fixture-model","prompt":"illegal"})).0);
         for (index, fields) in [
             json!({}),
@@ -654,8 +658,10 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             writeFileSync('takeover-denied', '');
         } else if (phase === 'delegate') {
             const call = async (name, args) => JSON.parse((await tools.get(name).execute(name,args,undefined,null,ctx)).content[0].text);
-            const caps = await call('e_capabilities',{});
-            assert(!caps.commands && !caps.session_targets.length);
+            const {results} = await call('e_tool_help',{tools:['e_delegate','e_command','e_spawn_session','e_delegate_batch'].map(name=>({name}))});
+            const caps = results[0].help;
+            assert(results.slice(1).every(r=>r.error && !r.help));
+            assert(!caps.commands && !caps.session_targets && !caps.delegate_batch_limit);
             const route = caps.enabled_routes.find(r=>r.agent==='codex' && r.model==='test/fixture-model');
             assert.equal(route.effort_policy,'bot_decides');
             assert.deepEqual(route.supported_reasoning_efforts,['high']);
@@ -670,6 +676,14 @@ pub(super) fn pi_prompt(hook: &str, session: &std::path::Path, text: &Value) {
             const describe = args => tools.get('e_tool_help').execute('help', args, undefined, null, ctx);
             await assert.rejects(describe({name:'e_delegate'}), /not registered/);
             const details = JSON.parse((await describe({name:'e_memory',operation:'remember'})).content[0].text);
+            const {content} = await describe({tools:[{name:'e_memory',operation:'remember'},{name:'e_delegate'},{name:'e_memory',operation:'recall'},{name:'e_bot',operation:'status'}]});
+            assert.equal(content.length, 1);
+            const {results} = JSON.parse(content[0].text);
+            assert.deepEqual(results[0], {name:'e_memory',operation:'remember',help:details});
+            assert(results[1].error && !results[1].help);
+            assert.equal(results[2].operation,'recall');
+            assert.deepEqual(Object.keys(results[2].help.operations), ['recall']);
+            assert(results[3].help.operations.status);
             assert.equal(details.operations.remember.fields.text.required, true);
             assert.equal(details.operations.remember.fields.pinned.required, false);
             if (role === 'watch' || role === 'watch-return') {

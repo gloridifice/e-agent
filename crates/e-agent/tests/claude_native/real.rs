@@ -39,13 +39,13 @@ async fn application_tools(client: &mut Client) {
     send_exact(client, "loopback application tools").await;
     let mut stale = None;
     for (tool, name) in [
-        ("toolu_denied", "e_capabilities"),
-        ("toolu_caps", "e_capabilities"),
+        ("toolu_denied", "e_tool_help"),
+        ("toolu_help", "e_tool_help"),
         ("toolu_search", "e_history_search"),
         ("toolu_read", "e_history_read"),
         ("toolu_page", "e_history_read"),
     ] {
-        if name == "e_capabilities" {
+        if name == "e_tool_help" {
             let call = find(&mut client.connection, |m| match fact(m)? {
                 TimelineFact::ToolCall(call) => Some(call),
                 _ => None,
@@ -80,7 +80,7 @@ async fn application_tools(client: &mut Client) {
             })
             .await;
         assert_eq!(client.reply(id).await, None);
-        if name != "e_capabilities" {
+        if name != "e_tool_help" {
             continue;
         }
         let state = find(&mut client.connection, |m| match fact(m)? {
@@ -458,7 +458,7 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         client.turn(Some("loopback output 5"), false).await;
         application_tools(&mut client).await;
         orchestration(&mut client, &cwd, &endpoint).await;
-        println!("Claude Code: e-tool consent, capabilities, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
+        println!("Claude Code: e-tool consent, tool help, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
         drop(client);
         assert!(timeout(WAIT, server_process.wait())
             .await

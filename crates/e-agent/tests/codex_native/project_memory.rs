@@ -170,6 +170,14 @@ pub(super) async fn run() {
         .0
     );
     assert!(!call(6, "e_tool_help", json!({"name":"e_memory"})).0);
+    let (ok, batch) = call(
+        7,
+        "e_tool_help",
+        json!({"tools":[{"name":"e_memory","operation":"recall"},{"name":"e_history_search"}]}),
+    );
+    let rows = &batch["results"];
+    assert!(ok && rows[0]["error"].is_string() && rows[0].get("help").is_none());
+    assert_eq!(rows[1]["help"]["name"], "e_history_search");
     fs::write(cwd.join("memory-release"), []).unwrap();
     idle(&mut codex).await;
     shared_children::request(

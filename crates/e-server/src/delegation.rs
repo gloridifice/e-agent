@@ -9,7 +9,9 @@ mod native_launch;
 pub(crate) mod svg;
 
 pub(crate) use bridge::stdio as mcp_stdio;
-pub use bridge::{Action, BotRequest, Bridge, Caller, ChildArgs, Request, Response};
+pub use bridge::{
+    Action, BotRequest, Bridge, Caller, ChildArgs, HelpQuery, HelpRequest, Request, Response,
+};
 pub(crate) use catalog::Catalog;
 pub(crate) use child::confirm_launch;
 pub use child::{ChildOutcome, Launch};
@@ -932,13 +934,13 @@ impl Targets {
                 .find(|(_, limit)| *limit == execution)
                 .context("Unknown execution limit")?;
             anyhow::bail!(
-                "{agent} cannot enforce {name}; choose a compatible target from e_capabilities"
+                "{agent} cannot enforce {name}; check e_delegate targets with e_tool_help"
             );
         }
         Ok(backend)
     }
 
-    pub(crate) fn capabilities(
+    pub(crate) fn delegation_help(
         self,
         parent: BackendId,
         active: i64,
@@ -968,20 +970,6 @@ impl Targets {
             "default_execution":"native", "execution_guidance":EXECUTION_GUIDANCE,
             "active_tasks":active, "targets":targets})
     }
-}
-
-pub async fn capabilities(
-    lease: &Conversation,
-    parent_agent: BackendId,
-    targets: [NativeLaunch; 4],
-) -> anyhow::Result<Value> {
-    Ok(
-        Targets.capabilities(parent_agent, lease.active_task_count().await?, |backend| {
-            Ok(targets
-                .iter()
-                .any(|launch| launch.backend == backend && launch.locate_executable().is_some()))
-        }),
-    )
 }
 
 pub fn missing_executable(backend: BackendId) -> &'static str {

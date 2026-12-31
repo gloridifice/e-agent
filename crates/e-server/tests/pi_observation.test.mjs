@@ -48,7 +48,7 @@ test('ordinary Pi runners do not register cross-session observation', async t =>
   process.env.EAGENT_APP_BRIDGE_URL = 'http://127.0.0.1:12345/tasks';
   process.env.EAGENT_APP_BRIDGE_TOKEN = 'e'.repeat(64);
   process.env.EAGENT_APP_BRIDGE_SCOPE = 'runner';
-  process.env.EAGENT_APP_BRIDGE_TOOLS = JSON.stringify([{ name: 'e_capabilities', action: 'capabilities' }]);
+  process.env.EAGENT_APP_BRIDGE_TOOLS = JSON.stringify([{ name: 'e_delegate', action: 'delegate' }]);
   const { registerManagedDelegation } = await companion(t, 'ordinary-observation');
   const tools = [], hooks = {};
   registerManagedDelegation({ registerTool(tool) { tools.push(tool.name); }, registerCommand() {}, on(name, handler) { hooks[name] = handler; } });

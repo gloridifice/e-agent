@@ -56,7 +56,7 @@ pub(super) fn exercise(text: &str, rpc: &dyn Fn(u64, &str, Value) -> Value) {
             Ok(serde_json::from_str::<Value>(text).unwrap())
         }
     };
-    let caps = call(2, "e_capabilities", json!({})).unwrap();
+    let caps = call(2, "e_tool_help", json!({"name":"e_spawn_session"})).unwrap();
     assert_eq!(caps["session_targets"], json!(["pi", "codex"]));
     assert!(caps.get("commands").is_none());
     assert_eq!(

@@ -1892,7 +1892,7 @@ fn fixture(trust: bool) {
                 full_replies.insert("full-question", None);
                 update(
                     json!({"sessionUpdate":"tool_call", "toolCallId":"mcp", "kind":"other", "status":"pending",
-                    "rawInput":{"providerIdentifier":"e-agent", "toolName":"e_capabilities", "args":{}}}),
+                    "rawInput":{"providerIdentifier":"e-agent", "toolName":"e_tool_help", "args":{"name":"e_delegate"}}}),
                 );
                 update(
                     json!({"sessionUpdate":"tool_call_update", "toolCallId":"mcp", "status":"in_progress"}),
@@ -1900,8 +1900,8 @@ fn fixture(trust: bool) {
                 permission_call(
                     "full-mcp",
                     SESSION,
-                    json!({"toolCallId":"mcp", "kind":"other", "status":"pending", "title":"e-agent: e_capabilities",
-                        "content":[{"type":"content", "content":{"type":"text", "text":"```json\n{}\n```"}}]}),
+                    json!({"toolCallId":"mcp", "kind":"other", "status":"pending", "title":"e-agent: e_tool_help",
+                        "content":[{"type":"content", "content":{"type":"text", "text":"```json\n{\"name\":\"e_delegate\"}\n```"}}]}),
                     json!([{"optionId":"allow-once", "kind":"allow_once", "name":"Allow once"},
                         {"optionId":"allow-always", "kind":"allow_always", "name":"Allow always"},
                         {"optionId":"reject-once", "kind":"reject_once", "name":"Reject"}]),

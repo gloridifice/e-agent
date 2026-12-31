@@ -253,7 +253,11 @@ async fn respond(
     } else if text.contains("loopback application tools") {
         assert!(request["system"].to_string().contains("e_history_search"));
         assert!(!request.to_string().contains("EAGENT_MCP_STDIO"));
-        application = Some(("toolu_denied", "mcp__e-agent__e_capabilities", json!({})));
+        application = Some((
+            "toolu_denied",
+            "mcp__e-agent__e_tool_help",
+            json!({"name":"e_spawn_session"}),
+        ));
         8
     } else if let Some(block) = result
         .filter(|b| b["tool_use_id"] != "toolu_e_native" && b["tool_use_id"] != "toolu_e_image")
@@ -264,7 +268,11 @@ async fn respond(
             26
         } else if id == "toolu_denied" {
             assert_eq!(block["is_error"], true);
-            application = Some(("toolu_caps", "mcp__e-agent__e_capabilities", json!({})));
+            application = Some((
+                "toolu_help",
+                "mcp__e-agent__e_tool_help",
+                json!({"name":"e_spawn_session"}),
+            ));
             9
         } else {
             let value = tool_result(block);
@@ -299,7 +307,7 @@ async fn respond(
                     assert_eq!(value["status"], "cancellation_requested");
                     22
                 }
-                "toolu_caps" => {
+                "toolu_help" => {
                     assert_eq!(value["session_targets"], json!(["pi", "codex"]));
                     assert!(value.get("commands").is_none());
                     application = Some((
