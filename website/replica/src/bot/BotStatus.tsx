@@ -11,7 +11,6 @@ export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, 
   bot: Bot; peers: Session[]; jobs: Record<string, Job>; open: (id: string) => void; width: number; stopJob: (id: string) => void
 }) {
   const t = useText()
-  const zh = t.language === 'zh-CN'
   const local = import.meta.env.DEV && location.pathname.endsWith('/bot-demo.html')
   const [view, setView] = useState<'Status' | 'Preview'>('Status')
   const [revealError, setRevealError] = useState('')
@@ -41,7 +40,7 @@ export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, 
     change({ hidden: !!panel })
   }
   const tabs = (['Preview', 'Status'] as const).map(name => (
-    <button key={name} aria-pressed={view === name} onClick={() => { setView(name); setMenu(false) }}>{name === 'Preview' ? t('preview') : zh ? '状态' : 'Status'}</button>
+    <button key={name} aria-pressed={view === name} onClick={() => { setView(name); setMenu(false) }}>{name === 'Preview' ? t('preview') : t.copy("状态", "Status")}</button>
   ))
   const group = (key: keyof typeof groups, count: number, render: () => React.ReactNode) => (
     <section>
@@ -75,17 +74,17 @@ export function BotStatus({ row, bot, peers, jobs, open, change, full, setFull, 
         {group('attachments', documents.length, () => documents.map(doc => (
           <a className="file-row" key={doc.name} href={doc.url} download={doc.name}
             onClick={event => { if (local) { event.preventDefault(); void reveal(doc) } }}
-            title={`${local ? '打开文件所在位置' : zh ? '下载' : 'Download'} · ${doc.name}`}>
+            title={`${local ? '打开文件所在位置' : t.copy("下载", "Download")} · ${doc.name}`}>
             <span className="sheet-icon" aria-hidden="true" />
             <span className="item-text">{doc.name}</span>
             <small>{doc.size} B</small>
           </a>
         )))}
-      </div> : <div className="bot-preview-empty">{zh ? '暂无工具输出' : 'No tool output'}</div>}
+      </div> : <div className="bot-preview-empty">{t.copy("暂无工具输出", "No tool output")}</div>}
       {view === 'Status' && groups.attachments && revealError && <div className="reveal-error" role="alert">{revealError}</div>}
-      <nav className="panel-tabs" aria-label={zh ? '会话面板' : 'Session panels'} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false) }} onKeyDown={event => { if (event.key === 'Escape') setMenu(false) }}>
+      <nav className="panel-tabs" aria-label={t.copy("会话面板", "Session panels")} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false) }} onKeyDown={event => { if (event.key === 'Escape') setMenu(false) }}>
         {panel >= 220 && tabs}<span className="grow" />
-        <button className={panel < 220 ? 'compact-picker' : 'icon'} title={zh ? '会话面板列表' : 'Session panels'} aria-expanded={menu} onClick={() => setMenu(!menu)}>{panel < 220 && view}<Ellipsis /></button>
+        <button className={panel < 220 ? 'compact-picker' : 'icon'} title={t.copy("会话面板列表", "Session panels")} aria-expanded={menu} onClick={() => setMenu(!menu)}>{panel < 220 && (view === 'Preview' ? t('preview') : t.copy('状态', 'Status'))}<Ellipsis /></button>
         {menu && <div className="panel-list">{tabs}</div>}
         {!narrow && <button className="icon" title={expanded ? t('restore') : t('maximize')} onClick={() => setFull(!expanded)}>{expanded ? <Minimize /> : <Maximize />}</button>}
         <button className="icon" title={t('collapse')} onClick={toggle}><PanelRight /></button>

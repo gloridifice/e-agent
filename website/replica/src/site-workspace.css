@@ -80,6 +80,8 @@
   & .filter input { height: 32px }
   & :is(nav, .property) > svg, & nav button svg, & .close svg { width: 17px; height: 17px }
   & .property { grid-template-columns: 17px minmax(0, 1fr) auto; gap: 12px; padding: 10px 14px; min-height: 54px; margin-bottom: 8px }
+  & .property:has(.choices) { grid-template-columns: 17px minmax(0, 1fr) }
+  & .property .choices { grid-column: 1 / -1; justify-content: start; max-width: none }
   & .property strong, & .theme-name { font-size: 14px }
   & .themes { margin-bottom: 12px; gap: 10px }
   & .toggle { transform: scale(.8); transform-origin: right }

@@ -2,9 +2,10 @@ import { useState, type CSSProperties, type ReactNode } from 'react'
 import { FileCode2, ListTree, MessagesSquare } from 'lucide-react'
 import { Activities, CallRow, groups, type Call } from '../Activity'
 import { ActivityView, type ActivityProps } from '../Conversation'
-import { activityIcons, CompactActivities, Layout } from '../compact/CompactActivities'
+import { activityIcons, CompactActivities } from '../compact/CompactActivities'
 import { classify } from '../compact/summary'
 import { Source } from '../RichText'
+import { useText } from '../controls'
 import { fixtures } from '../simulation'
 import type { defaults } from './catalog'
 import '../compact/compact.css'
@@ -48,20 +49,19 @@ export function WorkspacePreview({ values, reduced, children }: { values: Values
     '--preview-scale': Number(values.previewZoom) / 100, '--code-scale': Number(values.codeZoom) / 100,
   } as CSSProperties
   return <div className="settings-workspace" style={style} data-align={values.align} data-static={reduced}>
-    <Layout.Provider value={{ mode: 'track', zh: values.language !== 'English' }}>
-      <ActivityView.Provider value={view}>{children}</ActivityView.Provider>
-    </Layout.Provider>
+    <ActivityView.Provider value={view}>{children}</ActivityView.Provider>
   </div>
 }
 
 const samples = { zh: exampleRows(true), en: exampleRows(false) }
 export function ActivityPreview({ values, zh = true }: { values: Values; zh?: boolean }) {
+  const t = useText()
   const rows = zh ? samples.zh : samples.en
   const [selected, pick] = useState(-1)
   return (
-    <div className="e-replica live-sample activity-sample" role="group" aria-label={zh ? '条目显示预览' : 'Activity preview'}>
+    <div className="e-replica live-sample activity-sample" role="group" aria-label={t.copy("条目显示预览", "Activity preview")}>
       <div className="sample-pane">
-        <div className="sample-caption"><ListTree />{zh ? '操作记录' : 'Activity'}</div>
+        <div className="sample-caption"><ListTree />{t.copy("操作记录", "Activity")}</div>
         <div className="transcript">
           {values.mode === '标准' ? (
             <div className="activities">

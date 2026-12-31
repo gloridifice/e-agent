@@ -3,14 +3,12 @@ import {
   BookOpen, Brain, ChevronRight, FilePenLine, Image, LoaderCircle, Search, Terminal, TestTubeDiagonal, Wrench,
 } from 'lucide-react'
 import { Activities, ActivityGallery, CallRow, Label, type Call } from '../Activity'
-import { Clock, duration } from '../controls'
+import { Clock, duration, useText } from '../controls'
 import type { ActivityProps } from '../Conversation'
 import { describe, editStats, shortName, timeline } from './summary'
 
 export const modes = ['reference', 'track'] as const
-export const Layout = createContext<{ mode: typeof modes[number]; zh: boolean }>({
-  mode: 'track', zh: true,
-})
+export const Layout = createContext<typeof modes[number]>('track')
 export const activityIcons = {
   read: BookOpen, edit: FilePenLine, thought: Brain, command: Terminal,
   test: TestTubeDiagonal, image: Image, other: Wrench, search: Search,
@@ -61,7 +59,7 @@ function useDisclosure() {
 }
 
 function Reference({ rows, selected, pick, zoom, closed, started, previewOpen }: ActivityProps) {
-  const { zh } = useContext(Layout)
+  const t = useText()
   const { root, expanded, toggle } = useDisclosure()
   const calls = rows.flat()
   const tools = calls.filter(c => !c.value.thinking)
@@ -69,13 +67,13 @@ function Reference({ rows, selected, pick, zoom, closed, started, previewOpen }:
   const current = !closed && tools.at(-1)
   const count = tools.length || calls.length
   const unit = tools.length
-    ? (zh ? '工具调用' : count === 1 ? 'tool call' : 'tool calls')
-    : (zh ? '个条目' : count === 1 ? 'entry' : 'entries')
+    ? t.copy('工具调用', count === 1 ? 'tool call' : 'tool calls')
+    : t.copy('个条目', count === 1 ? 'entry' : 'entries')
   return (
     <div className="compact-group" ref={root}>
       {expanded ? (
         <div className="expanded-calls">
-          <button className="disclose" aria-expanded="true" onClick={toggle} title={zh ? '收起' : 'Collapse'}>
+          <button className="disclose" aria-expanded="true" onClick={toggle} title={t.copy("收起", "Collapse")}>
             <ChevronRight className="disclosure" />
           </button>
           <Activities rows={rows} closed={false} selected={previewOpen ? selected : -1} pick={pick} zoom={zoom} />
@@ -97,7 +95,7 @@ type StepProps = ReturnType<typeof timeline>[number] &
   Pick<ActivityProps, 'selected' | 'pick' | 'zoom'> & { showImages: boolean }
 
 function StepDuration({ entries, busy }: { entries: Call[]; busy: boolean }) {
-  const { zh } = useContext(Layout)
+  const t = useText()
   const [, tick] = useState(0)
   useEffect(() => {
     if (!busy) return
@@ -115,26 +113,26 @@ function StepDuration({ entries, busy }: { entries: Call[]; busy: boolean }) {
       total += timing.Finished
     }
   }
-  return <time title={zh ? '累计耗时' : 'Total duration'}>{duration(total)}</time>
+  return <time title={t.copy("累计耗时", "Total duration")}>{duration(total)}</time>
 }
 
 function Step({ kind, entries, failures, selected, pick, zoom, showImages }: StepProps) {
-  const { zh } = useContext(Layout)
+  const t = useText()
   const { root, expanded, toggle } = useDisclosure()
   const first = entries[0]
-  const label = describe(entries, zh)
+  const label = describe(entries, t)
   const Icon = activityIcons[kind]
   const picked = entries.some(c => c.index === selected)
   const running = entries.filter(c => c.value.timing === 'Running')
   const busy = running.length > 0
   const status = running.length > 1
-    ? running.length + (zh ? ' 条运行中' : ' running')
-    : (zh ? '运行中' : 'Running')
+    ? running.length + (t.copy(" 条运行中", " running"))
+    : (t.copy("运行中", "Running"))
   const hint = kind === 'thought'
     ? first.value.detail
-    : [...new Set((busy ? running : entries).map(c => shortName(c, zh)))].join(' · ')
+    : [...new Set((busy ? running : entries).map(c => shortName(c, t)))].join(' · ')
   const showHint = kind !== 'image' && !label.includes(hint) && !(busy && expanded)
-  const failure = failures ? failures + (zh ? ' 次失败' : ' failed') : ''
+  const failure = failures ? failures + (t.copy(" 次失败", " failed")) : ''
   return (
     <div className="step-item" ref={root}>
       <button
@@ -171,7 +169,7 @@ function Step({ kind, entries, failures, selected, pick, zoom, showImages }: Ste
 }
 
 export function CompactActivities(props: ActivityProps) {
-  const { mode } = useContext(Layout)
+  const mode = useContext(Layout)
   if (mode === 'reference') return <Reference {...props} />
   const { rows, selected, pick, zoom, previewOpen, samplePreview, closed } = props
   const calls = rows.flat()

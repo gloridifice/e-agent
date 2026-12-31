@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { DesktopWindow, type BotView, type ReplicaProps } from '../DesktopReplica'
 import { Menu, Status } from '../controls'
+import { sampleLanguage, translate } from '../i18n'
 import { botMood, displayRows, reduceDemo, relocalize, start, type DemoAction } from './demo'
 import { BotChat } from './BotChat'
 import { AvatarButton, AvatarPicker, Memory, ModelSettings, Profile } from './Settings'
@@ -12,14 +13,15 @@ type Sheet = { name: 'settings' } | { name: 'memory' | 'profile'; id: string } |
 
 export function BotWorkspace(props: ReplicaProps) {
   const { language, launch } = props
-  const zh = language === 'zh-CN'
+  const t = translate(language)
+  const sample = sampleLanguage(language)
   const [sheet, setSheet] = useState<Sheet>()
   const [epoch] = useState(Date.now)
-  const [seed, setSeed] = useState(() => ({ language, demo: start(language, epoch) }))
+  const [seed, setSeed] = useState(() => ({ sample, demo: start(sample, epoch) }))
   const [state, set] = useState(seed.demo)
-  if (seed.language !== language) {
-    const demo = start(language, epoch)
-    setSeed({ language, demo })
+  if (seed.sample !== sample) {
+    const demo = start(sample, epoch)
+    setSeed({ sample, demo })
     set(relocalize(state, seed.demo, demo))
   }
   useGaze()
@@ -46,8 +48,9 @@ export function BotWorkspace(props: ReplicaProps) {
     const bot = state.bots[id]
     if (!bot) continue
     const running = jobs.filter(j => j.owner === id)
-    const progress = bot.replyAt ? (zh ? '正在输入…' : 'Typing…') : running.length ?
-      (zh ? `${running.length} 个会话进行中` : `${running.length} session${running.length === 1 ? '' : 's'} running`) : ''
+    const progress = bot.replyAt ? t.copy('正在输入…', 'Typing…') : running.length
+      ? t.copy('{n} 个会话进行中', running.length === 1 ? '{n} session running' : '{n} sessions running', { n: running.length })
+      : ''
     const mood = botMood(bot, !!running.length, tabs.includes(id) || !!bot.unread)
     const avatar = (
       <AvatarButton appearance={bot.appearance} mood={mood} title={title} open={(button) => {

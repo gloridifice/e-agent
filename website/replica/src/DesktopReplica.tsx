@@ -92,7 +92,6 @@ export function DesktopWindow({
 }: WindowProps) {
   const t = useMemo(() => translate(lang), [lang])
   const current = rows.find((s) => s.id === active)
-  const zh = lang === 'zh-CN'
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [collapsed, setCollapsed] = useState<string[]>([])
@@ -253,13 +252,13 @@ export function DesktopWindow({
           <>
             {botRow && id ? (
               <>
-                {action(zh ? '打开 Bot' : 'Open Bot', () => open(id))}
-                {action(zh ? 'Bot 资料…' : 'Bot profile…', () => bots.profile(id))}
+                {action(t.copy("打开 Bot", "Open Bot"), () => open(id))}
+                {action(t.copy("Bot 资料…", "Bot profile…"), () => bots.profile(id))}
               </>
             ) : action(t('newChat'), () => create(cwd))}
             {id && bots.views.has(id)
-              ? action(zh ? '隐藏 Bot' : 'Hide Bot', () => dispatch({ type: 'settle', id }))
-              : action(id ? (zh ? '显示 Bot' : 'Show Bot') : (zh ? '添加 Bot' : 'Add Bot'), () => {
+              ? action(t.copy("隐藏 Bot", "Hide Bot"), () => dispatch({ type: 'settle', id }))
+              : action(id ? (t.copy("显示 Bot", "Show Bot")) : (t.copy("添加 Bot", "Add Bot")), () => {
                   revealProject(cwd)
                   if (id) dispatch({ type: 'open', id })
                   else bots.create(cwd)
@@ -270,7 +269,7 @@ export function DesktopWindow({
       case 'settings':
         return (
           <>
-            {bots && action(zh ? 'Bot 委派模型…' : 'Assignment models…', bots.settings)}
+            {bots && action(t.copy("Bot 委派模型…", "Assignment models…"), bots.settings)}
             {setLang && languages.map((code) => action(languageNames[code], () => setLang(code), '', lang === code))}
             <hr />
             {action('Ferra', () => setTheme('ferra'), '', theme === 'ferra')}
@@ -576,7 +575,7 @@ export function DesktopWindow({
                 </button>
                 <span className="grow" />
                 <button
-                  title={bots?.views.has(active) ? (zh ? '状态' : 'Status') : t('preview')}
+                  title={bots?.views.has(active) ? (t.copy("状态", "Status")) : t('preview')}
                   disabled={!current || (!bots?.views.has(active) && current.preview < 0)}
                   onClick={togglePreview}
                 >

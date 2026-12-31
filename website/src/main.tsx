@@ -5,7 +5,7 @@ import { Tide } from '../ferra/Tide'
 import * as themes from 'desktop:themes'
 import { SiteWorkspace } from '../replica/src/SiteWorkspace'
 import { Downloads } from './Downloads'
-import { initialLanguage, LanguagePicker, replicaLanguage, siteText, type Language } from './language'
+import { initialLanguage, LanguagePicker, siteText, type Language } from './language'
 import { GitHubLink, InstallLink } from './links'
 import './home.css'
 
@@ -157,7 +157,7 @@ function Home() {
       <Downloads t={t}>
       <Tide
         t={t}
-        language={replicaLanguage(language)}
+        language={language}
         picker={picker}
         active={scene === 'cover'}
         showDetails={scene === 'details'}
@@ -173,7 +173,7 @@ function Home() {
               <SiteWorkspace
                 launch={launch}
                 theme={theme}
-                language={replicaLanguage(language)}
+                language={language}
                 onLanguageChange={changeLanguage}
                 maskPreviews={maskPreviews}
                 onMaskChange={(enabled) => {

@@ -1,4 +1,5 @@
 import type { Call } from '../Activity'
+import type { Translate } from '../i18n'
 import { protectedDetail } from '../simulation'
 
 type Kind = 'thought' | 'image' | 'read' | 'edit' | 'search' | 'test' | 'command' | 'other' | 'view' | 'custom'
@@ -15,40 +16,37 @@ export function classify({ value }: Call): Kind {
   return 'other'
 }
 
-export function shortName({ value }: Call, zh: boolean) {
-  if (value.thinking) return zh ? '思考' : 'Thinking'
+export function shortName({ value }: Call, t: Translate) {
+  if (value.thinking) return t('thinking')
   if (value.trace) return value.label.slice(value.label.indexOf(' ') + 1)
-  if (value.label.includes(protectedDetail)) return zh ? '已遮蔽' : 'Masked'
+  if (value.label.includes(protectedDetail)) return t.copy('已遮蔽', 'Masked')
   const text = value.label.replace(/^(read|edit|bash|读取|编辑|运行) /i, '')
   if (/^cargo (test|check)\b/.test(text)) return text.split(' ').slice(0, 2).join(' ')
   if (text.startsWith('rg ')) return 'rg'
   return text.split(/[\\/]/).at(-1) || text
 }
 
-export function describe(calls: Call[], zh: boolean) {
+export function describe(calls: Call[], t: Translate) {
   const kind = classify(calls[0])
   const n = calls.length
-  const name = shortName(calls[0], zh)
-  const plural = (word: string) => n + ' ' + word + (n === 1 ? '' : 's')
+  const name = shortName(calls[0], t)
+  const count = (zh: string, one: string, many = one) => t.copy(zh, n === 1 ? one : many, { n })
   switch (kind) {
-    case 'view': return zh ? '查看 ' + n + ' 张截图' : plural('screenshot')
-    case 'custom': return zh ? '调用 ' + n + ' 次' : plural('tool call')
-    case 'thought': return zh ? '思考过程' : 'Reasoning'
-    case 'image': return zh ? n + ' 张图片' : plural('image')
+    case 'view': return count('查看 {n} 张截图', '{n} screenshot', '{n} screenshots')
+    case 'custom':
+    case 'other': return count('调用 {n} 次', '{n} tool call', '{n} tool calls')
+    case 'thought': return t.copy('思考过程', 'Reasoning')
+    case 'image': return count('{n} 张图片', '{n} image', '{n} images')
     case 'read':
-      if (n === 1) return (zh ? '读取 ' : 'Read ') + name
+      if (n === 1) return t.copy('读取 {name}', 'Read {name}', { name })
       return n === new Set(calls.map(c => c.value.label)).size
-        ? (zh ? '读取 ' + n + ' 个文件' : 'Read ' + plural('file'))
-        : (zh ? '读取文件 ' + n + ' 次' : plural('file read'))
+        ? count('读取 {n} 个文件', 'Read {n} files')
+        : count('读取文件 {n} 次', '{n} file reads')
     case 'edit':
-      if (n === 1) return (zh ? '编辑 ' : 'Edited ') + name
-      return zh ? '编辑 ' + n + ' 次' : plural('edit')
-    case 'search': return zh ? '搜索 ' + n + ' 次' : n + (n === 1 ? ' search' : ' searches')
-    case 'test':
-      if (n === 1) return zh ? '运行测试' : 'Run tests'
-      return zh ? '运行 ' + n + ' 次测试' : plural('test run')
-    case 'command': return zh ? '运行 ' + n + ' 条命令' : plural('command')
-    case 'other': return zh ? n + ' 次调用' : plural('tool call')
+      return n === 1 ? t.copy('编辑 {name}', 'Edited {name}', { name }) : count('编辑 {n} 次', '{n} edits')
+    case 'search': return count('搜索 {n} 次', '{n} search', '{n} searches')
+    case 'test': return n === 1 ? t.copy('运行测试', 'Run tests') : count('运行 {n} 次测试', '{n} test runs')
+    case 'command': return count('运行 {n} 条命令', '{n} command', '{n} commands')
   }
 }
 

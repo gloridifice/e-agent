@@ -1,13 +1,7 @@
 import { Languages } from 'lucide-react'
-import { languages as replicaLanguages, languageNames as replicaNames, type Language as ReplicaLanguage } from '../replica/src/i18n'
+import { languageNames, languages, localText, type Language } from '../locale'
 
-const languages = [...replicaLanguages, 'ja', 'fr'] as const
-const languageNames = { ...replicaNames, ja: '日本語', fr: 'Français' }
-export type Language = (typeof languages)[number]
-
-export function replicaLanguage(language: Language): ReplicaLanguage {
-  return language === 'zh-CN' ? 'zh-CN' : 'en'
-}
+export { initialLanguage, type Language } from '../locale'
 
 const messages = {
   language: ['网站语言', 'Site language', 'サイトの言語', 'Langue du site'],
@@ -108,21 +102,13 @@ const messages = {
 } satisfies Record<string, [zh: string, en: string, ja: string, fr: string]>
 
 export function siteText(language: Language) {
-  const column = languages.indexOf(language)
-  return (key: keyof typeof messages) => messages[key][column]
+  return (key: keyof typeof messages) => {
+    const [zh, en, ja, fr] = messages[key]
+    return language === 'ja' ? ja : language === 'fr' ? fr : localText(language, zh, en)
+  }
 }
 
 export type Translate = ReturnType<typeof siteText>
-
-export function initialLanguage(saved: string | null): Language {
-  const selected = languages.find((code) => code === saved)
-  if (selected) return selected
-  for (const tag of navigator.languages) {
-    const match = languages.find((code) => code.split('-')[0] === tag.toLowerCase().split('-')[0])
-    if (match) return match
-  }
-  return 'en'
-}
 
 export function LanguagePicker({
   language,

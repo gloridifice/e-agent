@@ -35,7 +35,7 @@ function SiteSettings({ language, theme, onLanguageChange, onThemeChange, onMask
   const zh = language === 'zh-CN'
   const t = translate(language)
   const term = query.trim().toLowerCase()
-  const pages = { general: zh ? '常规' : 'General', appearance: zh ? '外观' : 'Appearance' }
+  const pages = { general: t.copy("常规", "General"), appearance: t.copy("外观", "Appearance") }
   const compact = values.mode !== '标准'
   useLayoutEffect(() => {
     const el = dialog.current!
@@ -52,8 +52,8 @@ function SiteSettings({ language, theme, onLanguageChange, onThemeChange, onMask
       <span className="toggle"><i /></span>
     </button>, id === 'mask' ? 'general' : 'appearance')
   }
-  const mode = zh ? '条目显示模式' : 'Activity display'
-  const themeLabel = zh ? '主题' : 'Theme'
+  const mode = t.copy("条目显示模式", "Activity display")
+  const themeLabel = t.copy("主题", "Theme")
   return <dialog className="settings-dialog site-settings" ref={dialog} aria-label={t('settings')}
     style={themeStyle(theme)} data-theme={theme} data-static={reduced}
     onClick={event => {
@@ -64,7 +64,7 @@ function SiteSettings({ language, theme, onLanguageChange, onThemeChange, onMask
     onCancel={event => { event.preventDefault(); if (query) setQuery(''); else close() }}>
     <aside>
       <h1>{t('settings')}</h1>
-      <label className="filter"><Search /><input type="search" value={query} placeholder={zh ? '搜索设置' : 'Search settings'}
+      <label className="filter"><Search /><input type="search" value={query} placeholder={t.copy("搜索设置", "Search settings")}
         onChange={event => setQuery(event.target.value)} /></label>
       <nav>{(['general', 'appearance'] as const).map(key => <div key={key}>
         <button aria-current={!term && page === key} onClick={() => { setQuery(''); setPage(key) }}>
@@ -75,34 +75,34 @@ function SiteSettings({ language, theme, onLanguageChange, onThemeChange, onMask
     </aside>
     <main>
       <header><div className="trail">{t('settings')} <ChevronRight /></div>
-        <h2>{term ? (zh ? '搜索结果' : 'Search results') : pages[page]}</h2>
+        <h2>{term ? (t.copy("搜索结果", "Search results")) : pages[page]}</h2>
         <button className="close" title={t('close')} onClick={close}><X /></button>
       </header>
       <section key={term || page}>
-        {property(Globe, zh ? '界面语言' : 'Language', <div className="choices">{languages.map(code =>
+        {property(Globe, t.copy("界面语言", "Language"), <div className="choices">{languages.map(code =>
           <button key={code} aria-pressed={code === language} onClick={() => onLanguageChange?.(code)}>
             <span><Check /></span>{languageNames[code]}
-          </button>)}</div>, 'general', 'English 简体中文')}
+          </button>)}</div>, 'general', Object.values(languageNames).join(' '))}
         {toggle('mask', Lock, t('maskPreviews'))}
         {matches('appearance', themeLabel + ' Ferra Dark Light') && <ThemePicker label={themeLabel} value={theme} change={(_, theme) => onThemeChange(theme)} />}
-        {property(Type, zh ? '会话字号' : 'Text size', <div className="stepper">
+        {property(Type, t.copy("会话字号", "Text size"), <div className="stepper">
           <button aria-label="−" disabled={Number(values.regularSize) <= 12} onClick={() => change('regularSize', Number(values.regularSize) - 1)}>−</button>
           {values.regularSize} px
           <button aria-label="+" disabled={Number(values.regularSize) >= 22} onClick={() => change('regularSize', Number(values.regularSize) + 1)}>+</button>
         </div>)}
-        {toggle('hints', Keyboard, zh ? '显示快捷键提示栏' : 'Show shortcut hints')}
+        {toggle('hints', Keyboard, t.copy("显示快捷键提示栏", "Show shortcut hints"))}
         {matches('appearance', mode + ' 标准 精简 Standard Compact') && <div className="mode-group">
           <div className="property"><ListCollapse /><strong>{mode}</strong><div className="segments">
-            <button aria-pressed={!compact} onClick={() => change('mode', '标准')}>{zh ? '标准' : 'Standard'}</button>
-            <button aria-pressed={compact} onClick={() => change('mode', '精简（实验性）')}>{zh ? '精简' : 'Compact'}</button>
+            <button aria-pressed={!compact} onClick={() => change('mode', '标准')}>{t.copy("标准", "Standard")}</button>
+            <button aria-pressed={compact} onClick={() => change('mode', '精简（实验性）')}>{t.copy("精简", "Compact")}</button>
           </div></div>
           <Locale.Provider value={t}><ActivityPreview values={values} zh={zh} /></Locale.Provider>
         </div>}
-        {!compact && toggle('icons', Wrench, zh ? '显示操作图标' : 'Show activity icons')}
-        {toggle('motion', Gauge, zh ? '减少动态效果' : 'Reduce motion')}
-        {toggle('align', AlignLeft, zh ? '侧边栏展开时左对齐会话' : 'Align chats to the sidebar')}
+        {!compact && toggle('icons', Wrench, t.copy("显示操作图标", "Show activity icons"))}
+        {toggle('motion', Gauge, t.copy("减少动态效果", "Reduce motion"))}
+        {toggle('align', AlignLeft, t.copy("侧边栏展开时左对齐会话", "Align chats to the sidebar"))}
         {property(PanelLeft, t('resetLayout'), <button className="restore-layout" onClick={() => { reset(); close() }}>{t('restore')}</button>)}
-        <p className="no-results">{zh ? '没有匹配的设置' : 'No matching settings'}</p>
+        <p className="no-results">{t.copy("没有匹配的设置", "No matching settings")}</p>
       </section>
     </main>
   </dialog>

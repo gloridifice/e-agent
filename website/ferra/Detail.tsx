@@ -6,7 +6,7 @@ import cabin from '../../crates/e-desktop/assets/gallery/cabin.webp'
 import { Character } from '../replica/src/bot/avatars/Character'
 import { colors } from '../replica/src/bot/colors'
 import { groups } from '../replica/src/Activity'
-import type { Language } from '../replica/src/i18n'
+import { sampleLanguage, type Language } from '../locale'
 import { fixtures, type Fixture } from '../replica/src/simulation'
 import type { Translate } from '../src/language'
 
@@ -95,7 +95,7 @@ interface Props {
 export function Detail({ name, t, language, onDemo }: Props) {
   if (name === 'speed' || name === 'memory') return <Measurement speed={name === 'speed'} t={t} />
   const { session, text, link } = samples[name]
-  const fixture = fixtures[language].find((row) => row.id === session)
+  const fixture = fixtures[sampleLanguage(language)].find((row) => row.id === session)
   return (
     <div className="spread">
       {name === 'bot' && <div className="bot-sample"><Character shape="花火原版" color={colors.玫瑰} pose="work" live /></div>}

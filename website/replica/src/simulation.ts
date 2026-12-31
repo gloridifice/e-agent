@@ -1,7 +1,7 @@
 import chinese from '../../../crates/e-desktop/src/demo.json'
 import english from '../../../tools/record-desktop/demo.en.json'
 
-import { translate, type Language, type Translate } from './i18n'
+import { sampleLanguage, translate, type Language, type Translate } from './i18n'
 
 const files = import.meta.glob('../../../crates/e-desktop/assets/gallery/*', {
   eager: true,
@@ -91,7 +91,7 @@ function withAgentExamples(rows: Fixture[]): Fixture[] {
     }
   })
 }
-export const fixtures: Record<Language, Fixture[]> = {
+export const fixtures: Record<ReturnType<typeof sampleLanguage>, Fixture[]> = {
   'zh-CN': withAgentExamples(chinese.filter((row) => !row.questions) as Fixture[]),
   en: withAgentExamples(english as Fixture[]),
 }
@@ -164,7 +164,7 @@ export function localizedRows(
   samples?: Record<string, Pick<Fixture, 'title' | 'items' | 'children'>>,
 ): Session[] {
   const t = translate(language)
-  const examples = new Map(fixtures[language].map((row) => [row.id, row]))
+  const examples = new Map(fixtures[sampleLanguage(language)].map((row) => [row.id, row]))
   return rows.map((s) => {
     const example = samples?.[s.id] ?? examples.get(s.id)
     const items: Item[] = (example?.items ?? []).map((item) =>
@@ -224,7 +224,7 @@ export function initial({ language, showDiff, initialTabs, samples }: {
   initialTabs?: string[]
   samples?: Fixture[]
 }) {
-  const examples = samples ?? fixtures[language]
+  const examples = samples ?? fixtures[sampleLanguage(language)]
   const rows = examples.map((row) => session(row, Date.now()))
   const tabs = initialTabs ?? rows.slice(0, 2).map((s) => s.id)
   if (showDiff) {

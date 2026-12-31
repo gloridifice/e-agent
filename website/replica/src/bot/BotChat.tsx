@@ -17,22 +17,22 @@ function Files({ files, zoom, remove }: {
   zoom: (url: string) => void
   remove?: (file: Attachment) => void
 }) {
-  const zh = useText().language === 'zh-CN'
+  const t = useText()
   if (!files.length) return null
   return (
     <div className="bot-files">
       {files.map((file) => (
         <div key={file.url}>
           {file.image ? (
-            <button title={`${zh ? '预览' : 'Preview'} ${file.name}`} onClick={() => zoom(file.url)}>
+            <button title={`${t.copy("预览", "Preview")} ${file.name}`} onClick={() => zoom(file.url)}>
               <img src={file.url} alt="" /><span>{file.name}</span>
             </button>
           ) : (
-            <a href={file.url} download={file.name} title={`${zh ? '下载' : 'Download'} ${file.name}`}>
+            <a href={file.url} download={file.name} title={`${t.copy("下载", "Download")} ${file.name}`}>
               <FileText /><span>{file.name}</span><Download />
             </a>
           )}
-          {remove && <button title={`${zh ? '移除' : 'Remove'} ${file.name}`} onClick={() => remove(file)}><X /></button>}
+          {remove && <button title={`${t.copy("移除", "Remove")} ${file.name}`} onClick={() => remove(file)}><X /></button>}
         </div>
       ))}
     </div>
@@ -49,10 +49,9 @@ const DocumentCard = memo(function DocumentCard({ file, expanded, setMenu, feedb
 }) {
   const reader = useRef<HTMLDialogElement>(null)
   const t = useText()
-  const zh = t.language === 'zh-CN'
   return (
     <div className="bot-document">
-      <button className="bot-document-open" aria-haspopup="dialog" title={`${zh ? '打开' : 'Open'} ${file.name}`}
+      <button className="bot-document-open" aria-haspopup="dialog" title={`${t.copy("打开", "Open")} ${file.name}`}
         onClick={() => reader.current?.showModal()}>
         <span className="bot-paper" aria-hidden="true">{file.name.split('.').at(-1)?.toUpperCase()}</span>
         <span className="bot-document-info">
@@ -61,7 +60,7 @@ const DocumentCard = memo(function DocumentCard({ file, expanded, setMenu, feedb
         </span>
         <ArrowUpRight />
       </button>
-      <button className="icon" aria-expanded={expanded} title={zh ? '更多操作' : 'More'} aria-label={`${file.name} · ${zh ? '更多操作' : 'More'}`}
+      <button className="icon" aria-expanded={expanded} title={t.copy("更多操作", "More")} aria-label={`${file.name} · ${t.copy("更多操作", "More")}`}
         onClick={(e) => setMenu(expanded ? undefined : { name: 'file', button: e.currentTarget, file })}>
         <Ellipsis />
       </button>
@@ -95,7 +94,6 @@ interface Props extends ConversationProps {
 export function BotChat(props: Props) {
   const { row, bot, peers, dispatch, jobs, avatar, progress, open, zoom, scrolls } = props
   const t = useText()
-  const zh = t.language === 'zh-CN'
   const body = useRef<HTMLDivElement>(null)
   const width = useWidth(body)
   const input = useRef<HTMLInputElement>(null)
@@ -139,7 +137,7 @@ export function BotChat(props: Props) {
       <div ref={pane} className="pane bot-chat" style={props.full && !row.hidden ? { display: 'none' } : undefined}>
         <div className="bot-head">
           {avatar}
-          <button className="bot-name" title={zh ? '编辑 Bot 资料' : 'Bot profile'} onClick={props.profile}>
+          <button className="bot-name" title={t.copy("编辑 Bot 资料", "Bot profile")} onClick={props.profile}>
             <strong>{row.title}</strong><ChevronRight />
           </button>
         </div>
@@ -151,7 +149,7 @@ export function BotChat(props: Props) {
         }}>
           <div className="flow">
             {!bot.messages.length && (
-              <div className="bot-greeting">{zh ? '我可以帮你整理工作区进展，或安排独立会话处理任务。' : 'Ask me to summarize progress or assign a task to a separate session.'}</div>
+              <div className="bot-greeting">{t.copy("我可以帮你整理工作区进展，或安排独立会话处理任务。", "Ask me to summarize progress or assign a task to a separate session.")}</div>
             )}
             {bot.messages.map((m, i) => {
               const files = m.files && <Files files={m.files} zoom={zoom} />
@@ -185,34 +183,36 @@ export function BotChat(props: Props) {
           }} />
           <Composer
             {...props}
-            placeholder={target ? (zh ? `追加指令给「${target.title}」` : `Follow up: ${target.title}`) : bot.target === 'new' ? (zh ? '描述要交给新会话的任务…' : 'Describe the new task…') : (zh ? `发消息给 ${row.title}…` : `Message ${row.title}…`)}
+            placeholder={target ? t.copy('追加指令给「{title}」', 'Follow up: {title}', { title: target.title })
+              : bot.target === 'new' ? t.copy('描述要交给新会话的任务…', 'Describe the new task…')
+              : t.copy('发消息给 {title}…', 'Message {title}…', { title: row.title })}
             attach={() => input.current?.click()}
             attachments={<Files files={bot.files} zoom={zoom} remove={(f) => {
               URL.revokeObjectURL(f.url)
               patch({ files: bot.files.filter((file) => file !== f) })
             }} />}
             actions={
-              <button className={'bot-target' + (bot.target ? ' chosen' : '')} title={zh ? '选择委派方式' : 'Assignment target'}
+              <button className={'bot-target' + (bot.target ? ' chosen' : '')} title={t.copy("选择委派方式", "Assignment target")}
                 disabled={!!bot.replyAt} onClick={(e) => setPicker(picker ? undefined : e.currentTarget)}>
-                <Workflow /><span>{target?.title ?? (bot.target === 'new' ? t('newChat') : zh ? '自动委派' : 'Auto')}</span><ChevronDown />
+                <Workflow /><span>{target?.title ?? (bot.target === 'new' ? t('newChat') : t.copy("自动委派", "Auto"))}</span><ChevronDown />
               </button>
             }
           />
         </div>
         {documentMenu && (
           <Menu anchor={documentMenu} dismiss={() => setDocumentMenu(undefined)}>
-            <button onClick={() => copyDocument('name')}>{zh ? '复制文件名' : 'Copy filename'}</button>
-            <button onClick={() => copyDocument('text')}>{zh ? '复制内容' : 'Copy contents'}</button>
-            <a className="download-file" download={documentMenu.file.name} href={documentMenu.file.url} onClick={() => setDocumentMenu(undefined)}>{zh ? '下载文件' : 'Download file'}</a>
+            <button onClick={() => copyDocument('name')}>{t.copy("复制文件名", "Copy filename")}</button>
+            <button onClick={() => copyDocument('text')}>{t.copy("复制内容", "Copy contents")}</button>
+            <a className="download-file" download={documentMenu.file.name} href={documentMenu.file.url} onClick={() => setDocumentMenu(undefined)}>{t.copy("下载文件", "Download file")}</a>
           </Menu>
         )}
         {picker && (
           <Menu anchor={{ name: 'target', button: picker }} dismiss={() => setPicker(undefined)}>
             <div className="bot-options">
-              <button onClick={() => select()}><Workflow /><span>{zh ? '自动判断' : 'Auto'}</span>{!bot.target && <Check />}</button>
+              <button onClick={() => select()}><Workflow /><span>{t.copy("自动判断", "Auto")}</span>{!bot.target && <Check />}</button>
               <button onClick={() => select('new')}><Plus /><span>{t('newChat')}</span>{bot.target === 'new' && <Check />}</button>
               <hr />
-              <small>{zh ? '追加到已有会话' : 'Follow up in a session'}</small>
+              <small>{t.copy("追加到已有会话", "Follow up in a session")}</small>
               {peers.filter((s) => !s.gallery && !s.settled).map((s) => (
                 <button key={s.id} title={s.title} onClick={() => select(s.id)} disabled={s.status === 'Working' || s.status === 'Blocked'}>
                   <Status row={s} /><span>{s.title}</span>{target === s && <Check />}

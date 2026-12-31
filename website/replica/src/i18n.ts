@@ -1,6 +1,6 @@
-export const languages = ['zh-CN', 'en'] as const
-export type Language = (typeof languages)[number]
-export const languageNames = { 'zh-CN': '简体中文', en: 'English' }
+import { localText, type Language } from '../../locale'
+
+export { languages, languageNames, sampleLanguage, type Language } from '../../locale'
 
 const messages = {
   settings: ['设置', 'Settings'],
@@ -87,8 +87,8 @@ const messages = {
 } satisfies Record<string, [zh: string, en: string]>
 
 export function translate(language: Language) {
-  const column = languages.indexOf(language)
-  return Object.assign((key: keyof typeof messages) => messages[key][column], { language })
+  const copy = (zh: string, en: string, values?: Record<string, string | number>) => localText(language, zh, en, values)
+  return Object.assign((key: keyof typeof messages) => copy(...messages[key]), { language, copy })
 }
 
 export type Translate = ReturnType<typeof translate>

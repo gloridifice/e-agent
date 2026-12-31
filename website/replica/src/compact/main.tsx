@@ -69,7 +69,7 @@ function App() {
   }, [zh, language])
   return (
     <div className="compact-lab" style={themeStyle(theme)}>
-      <Layout.Provider value={{ mode, zh }}>
+      <Layout.Provider value={mode}>
         <ActivityView.Provider value={CompactActivities}>
           <TraceView.Provider value={TracePreview}>
             <DesktopReplica

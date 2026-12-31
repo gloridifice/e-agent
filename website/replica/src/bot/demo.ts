@@ -1,6 +1,6 @@
 import { documents, statusFiles, type BotDocument, type BotFile } from 'desktop:bot-files'
 import { initial, localizedRows, session, update, type Action, type Agent, type Item, type Workspace } from '../simulation'
-import type { Language } from '../i18n'
+import type { Language, sampleLanguage } from '../i18n'
 import type { Appearance } from './avatars/Character'
 import type { Mood } from './avatars/motion'
 import { colors } from './colors'
@@ -48,7 +48,7 @@ function emptyBot(): Bot {
   return { appearance: { shape: '花火原版', color: colors.玫瑰 }, messages: [], memory: [], files: [], unread: 0 }
 }
 
-export function start(language: Language, now: number): Demo {
+export function start(language: ReturnType<typeof sampleLanguage>, now: number): Demo {
   const zh = language === 'zh-CN'
   const demo = initial({ language, showDiff: false })
   const sample = (id: string) => demo.rows.find(s => s.id === id)!
