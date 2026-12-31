@@ -137,6 +137,7 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
             invalid
         }
         "delegate" => "e_delegate requires agent and prompt strings; optional execution must be read_only or workspace_write",
+        "delegate_batch" => "e_delegate_batch requires a tasks array of e_delegate arguments",
         "spawn_session" => "Invalid session arguments",
         "resolve_model_alias" => "Provide one lowercase model letter",
         "status" | "cancel" => "Provide a task_id string",
@@ -147,7 +148,10 @@ fn tool_call(params: &Value, id: &Value, catalog: &Catalog) -> Result<Action, &'
         "workspace_config_help" => "e_workspace_config_help takes no arguments",
         _ => "Invalid session observation arguments",
     };
-    if matches!(action, "bot" | "delegate" | "spawn_session") {
+    if matches!(
+        action,
+        "bot" | "delegate" | "delegate_batch" | "spawn_session"
+    ) {
         let call_id = id.to_string();
         if id.is_null() || call_id.len() > 512 {
             return Err("Invalid tool identity");

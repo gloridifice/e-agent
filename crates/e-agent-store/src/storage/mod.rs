@@ -30,7 +30,8 @@ pub use model::*;
 pub use tasks::{
     AppTask, CallbackIdentity, CallbackPolicy, ReadyReturn, ReturnClaim, ReturnDestination,
     ReturnEvidence, ReturnMode, ReturnPage, TaskAdmission, TaskChildState, TaskDeliveryState,
-    TaskDetails, TaskTranscript, ACTIVE_TASK_LIMIT, COMMAND_LIMIT, WATCH_LIMIT, WATCH_TARGET,
+    TaskDetails, TaskTranscript, ACTIVE_TASK_LIMIT, COMMAND_LIMIT, DELEGATION_BATCH_LIMIT,
+    WATCH_LIMIT, WATCH_TARGET,
 };
 
 use std::{

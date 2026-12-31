@@ -200,6 +200,7 @@ impl Actor {
                     task,
                     Some(&label),
                     delegation::CallbackTarget::Context,
+                    row.batch.is_some(),
                 ));
                 ensure!(
                     text.len() <= crate::history::context::text_limit(backend),
@@ -209,7 +210,7 @@ impl Actor {
                 let preview = delegation::CallbackPreview::from_task(task);
                 rows.push(TaskReturn {
                     task: task.id.as_str().into(),
-                    batch: Some(task.id.as_str().into()),
+                    batch: Some(row.batch.as_ref().unwrap_or(&task.id).as_str().into()),
                     label,
                     succeeded: preview.succeeded,
                     first_line: preview.first_line,
@@ -296,11 +297,13 @@ impl Actor {
             self.broadcast(Update::SubmissionEcho { submission, record })?;
             self.scheduler.clear_echo();
         }
-        for row in rows {
-            self.tasks
-                .displays
-                .remove_callback(&TaskId::parse(&row.task)?);
-            self.broadcast(Update::CallbackEntered(vec![row]))?;
+        for group in rows.chunk_by(|a, b| a.batch == b.batch) {
+            for row in group {
+                self.tasks
+                    .displays
+                    .remove_callback(&TaskId::parse(&row.task)?);
+            }
+            self.broadcast(Update::CallbackEntered(group.to_vec()))?;
         }
         if self.tasks.started {
             self.refresh_returns().await?;

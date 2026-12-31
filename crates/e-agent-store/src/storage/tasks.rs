@@ -16,6 +16,7 @@ use super::{
 };
 
 pub const ACTIVE_TASK_LIMIT: i64 = 16;
+pub const DELEGATION_BATCH_LIMIT: usize = 8;
 pub const COMMAND_LIMIT: i64 = 4;
 pub const WATCH_TARGET: &str = "session_watch";
 pub const WATCH_LIMIT: i64 = 16;
@@ -101,6 +102,8 @@ pub struct TaskAdmission {
     pub prompt_summary: String,
     pub workspace: PathBuf,
 }
+
+type Slot = (TaskAdmission, Option<(ConversationId, BindingId)>);
 
 pub struct TaskTranscript {
     parent: Conversation,
@@ -212,7 +215,8 @@ impl Conversation {
     /// Call once for an interactive reopen, under the exclusive lease and before startup.
     pub async fn recover_tasks(&self) -> Result<usize> {
         self.request(|db, id| {
-            Ok(db.sql.execute(
+            let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
                 "UPDATE app_tasks
                  SET child_state = CASE WHEN child_state IN ('Queued', 'Running', 'Cancelling')
                         THEN 'Uncertain' ELSE child_state END,
@@ -222,7 +226,17 @@ impl Conversation {
                      delivery_state = 'Unreconciled', updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
                  WHERE conversation = ? AND delivery_state IN ('Pending', 'Delivered')
                  AND NOT (delivery_state='Pending' AND child_state IN ('Completed','Failed','Cancelled') AND EXISTS
-                     (SELECT 1 FROM app_returns WHERE task=app_tasks.id AND ready IS NOT NULL AND portable=1 AND suppressed=0))", [id])?)
+                     (SELECT 1 FROM app_returns WHERE task=app_tasks.id AND portable=1 AND suppressed=0 AND attempt IS NULL
+                        AND (batch IS NOT NULL OR ready IS NOT NULL)))", [id])?;
+            let unready = tx.prepare("SELECT DISTINCT r.batch FROM app_returns r JOIN app_tasks t ON r.task=t.id
+                WHERE r.conversation=? AND r.batch IS NOT NULL AND r.suppressed=0 AND r.ready IS NULL
+                AND t.delivery_state='Pending' ORDER BY r.batch")?
+                .query_map([id], |row|row.get::<_, TaskId>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for batch in unready {
+                returns::settle_batch(&tx, &batch)?;
+            }
+            tx.commit()?;
+            Ok(changed)
         }).await
     }
 
@@ -280,14 +294,14 @@ impl Conversation {
         if entry.target_agent != "command" {
             return Err(Error::Invalid("invalid command source"));
         }
-        self.reserve_task(entry, None).await
+        self.reserve_tasks(vec![(entry, None)], None).await
     }
 
     pub async fn queue_watch(&self, entry: TaskAdmission) -> Result<()> {
         if entry.target_agent != WATCH_TARGET {
             return Err(Error::Invalid("invalid watch source"));
         }
-        self.reserve_task(entry, None).await
+        self.reserve_tasks(vec![(entry, None)], None).await
     }
 
     pub async fn session_watches(&self) -> Result<Vec<AppTask>> {
@@ -314,53 +328,96 @@ impl Conversation {
     /// Reserve a ledger slot before launching work. The caller still owns policy
     /// qualification, authorization and worker lifespan.
     pub async fn queue_task(&self, entry: TaskAdmission) -> Result<TaskTranscript> {
-        let history = TaskTranscript {
-            parent: self.clone(),
-            id: ConversationId::random()?,
-            binding: BindingId::random()?,
-            run: RunId::random()?,
-        };
-        self.reserve_task(entry, Some((history.id.clone(), history.binding.clone())))
-            .await?;
-        Ok(history)
+        let mut histories = self.reserve_children(vec![entry], None).await?;
+        Ok(histories.pop().expect("single child reservation"))
     }
 
-    async fn reserve_task(
+    pub async fn queue_task_batch(
         &self,
-        entry: TaskAdmission,
-        child: Option<(ConversationId, BindingId)>,
-    ) -> Result<()> {
-        if matches!(entry.target_agent.as_str(), "command" | WATCH_TARGET) != child.is_none() {
-            return Err(Error::Invalid("invalid task source"));
+        batch: TaskId,
+        entries: Vec<TaskAdmission>,
+    ) -> Result<Vec<TaskTranscript>> {
+        if !(2..=DELEGATION_BATCH_LIMIT).contains(&entries.len()) {
+            return Err(Error::Invalid("invalid delegation batch size"));
         }
-        label(&entry.target_agent, 256)?;
-        let workspace = workspace_path(&entry.workspace)?;
-        if entry.parent_epoch <= 0
-            || entry.prompt_summary.trim().is_empty()
-            || entry.prompt_summary.len() > MAX_SUMMARY_BYTES
-        {
-            return Err(Error::Invalid("invalid task epoch or prompt summary"));
+        let owner = &entries[0];
+        if entries.iter().any(|entry| {
+            entry.parent_binding != owner.parent_binding
+                || entry.parent_epoch != owner.parent_epoch
+                || entry.parent_run != owner.parent_run
+                || !matches!(entry.callback, CallbackPolicy::Portable(_))
+        }) {
+            return Err(Error::Invalid(
+                "invalid delegation batch owner or callback policy",
+            ));
         }
+        self.reserve_children(entries, Some(batch)).await
+    }
+
+    async fn reserve_children(
+        &self,
+        entries: Vec<TaskAdmission>,
+        batch: Option<TaskId>,
+    ) -> Result<Vec<TaskTranscript>> {
+        let mut histories = Vec::with_capacity(entries.len());
+        let mut slots = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let history = TaskTranscript {
+                parent: self.clone(),
+                id: ConversationId::random()?,
+                binding: BindingId::random()?,
+                run: RunId::random()?,
+            };
+            slots.push((entry, Some((history.id.clone(), history.binding.clone()))));
+            histories.push(history);
+        }
+        self.reserve_tasks(slots, batch).await?;
+        Ok(histories)
+    }
+
+    async fn reserve_tasks(&self, entries: Vec<Slot>, batch: Option<TaskId>) -> Result<()> {
+        let entries = entries
+            .into_iter()
+            .map(|(entry, child)| {
+                if matches!(entry.target_agent.as_str(), "command" | WATCH_TARGET)
+                    != child.is_none()
+                {
+                    return Err(Error::Invalid("invalid task source"));
+                }
+                label(&entry.target_agent, 256)?;
+                let workspace = workspace_path(&entry.workspace)?;
+                if entry.parent_epoch <= 0
+                    || entry.prompt_summary.trim().is_empty()
+                    || entry.prompt_summary.len() > MAX_SUMMARY_BYTES
+                {
+                    return Err(Error::Invalid("invalid task epoch or prompt summary"));
+                }
+                Ok((entry, child, workspace))
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let owner = &entries[0].0;
             if tx.query_row("SELECT active_binding FROM conversations WHERE id = ? AND deleted = 0",
-                [id], |row| row.get::<_, Option<BindingId>>(0))? != Some(entry.parent_binding.clone()) {
+                [id], |row| row.get::<_, Option<BindingId>>(0))?.as_ref() != Some(&owner.parent_binding) {
                 return Err(Error::Conflict("task parent binding is not active"));
             }
-            let (active, limit): (i64, i64) = match entry.target_agent.as_str() {
+            let (active, limit): (i64, i64) = match owner.target_agent.as_str() {
                 WATCH_TARGET => (tx.query_row("SELECT count(*) FROM app_tasks WHERE conversation = ? AND target_agent = 'session_watch' AND delivery_state IN ('Pending', 'Delivered')", [id], |row| row.get(0))?, WATCH_LIMIT),
                 "command" => (tx.query_row(COUNT_COMMANDS, [], |row| row.get(0))?, COMMAND_LIMIT),
                 _ => (tx.query_row(COUNT_ACTIVE, [], |row| row.get(0))?, ACTIVE_TASK_LIMIT),
             };
-            if active >= limit {
+            if active + entries.len() as i64 > limit {
                 return Err(Error::Limit("active application task limit reached"));
             }
+            returns::check_capacity(&tx, id, entries.len())?;
             // A native continuation can delegate before its first transcript record.
-            if let Some(run) = &entry.parent_run {
+            if let Some(run) = &owner.parent_run {
                 tx.execute("INSERT OR IGNORE INTO runs (conversation, binding, id) VALUES (?, ?, ?)",
-                    params![id, entry.parent_binding, run])?;
+                    params![id, owner.parent_binding, run])?;
             }
+            for (position, (entry, child, workspace)) in entries.into_iter().enumerate() {
             tx.execute(
                 "INSERT INTO app_tasks (id, conversation, parent_binding, parent_epoch, parent_run,
                     target_agent, depth, child_state, delivery_state, prompt_summary, workspace, created_unix_ms, updated_unix_ms)
@@ -369,7 +426,7 @@ impl Conversation {
                 params![entry.id, id, entry.parent_binding, entry.parent_epoch, entry.parent_run,
                     entry.target_agent, entry.prompt_summary, workspace],
             )?;
-            entry.callback.reserve(&tx, id, &entry.id)?;
+            entry.callback.reserve(&tx, id, &entry.id, batch.as_ref().map(|batch| (batch, position)))?;
             if let Some((child_id,child_binding)) = child {
             tx.execute(
                 "INSERT INTO conversations (id, workspace, title, delegated_task) VALUES (?, ?, ?, ?)",
@@ -379,6 +436,7 @@ impl Conversation {
                 "INSERT INTO bindings (conversation, id, agent_instance, compatibility) VALUES (?, ?, ?, 'delegated')",
                 params![child_id, child_binding, entry.target_agent],
             )?;
+            }
             }
             tx.commit()?;
             Ok(())
@@ -412,8 +470,13 @@ impl Conversation {
         }
         self.request(move |db, id| {
             let tx = db.sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let suppressed = matches!(next,Completed|Failed|Cancelled|Uncertain) && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM app_returns WHERE task=? AND suppressed=1)", [&task],|r|r.get::<_,bool>(0))?;
+            let terminal = matches!(next, Completed|Failed|Cancelled|Uncertain);
+            let (suppressed, batch) = if terminal {
+                tx.query_row("SELECT suppressed, batch FROM app_returns WHERE task=?", [&task],
+                    |r| Ok((r.get::<_,bool>(0)?, r.get::<_,Option<TaskId>>(1)?))).optional()?.unwrap_or_default()
+            } else {
+                (false, None)
+            };
             changed(tx.execute(
                 "UPDATE app_tasks SET child_state = ?1, result_summary = ?2, error_reason = ?3,
                     delivery_state = CASE WHEN ?1 = 'Uncertain' OR ?4 THEN 'Unreconciled' ELSE delivery_state END,
@@ -421,9 +484,13 @@ impl Conversation {
                     updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
                  WHERE conversation = ?5 AND id = ?6 AND child_state = ?7",
                 params![next, result, reason, suppressed, id, task, expected])?)?;
-            if matches!(next, Completed|Failed|Cancelled) && !suppressed {
-                tx.execute("UPDATE app_returns SET ready=(SELECT coalesce(max(ready),0)+1 FROM app_returns),
-                    finished_ms=(SELECT updated_unix_ms FROM app_tasks WHERE id=?1) WHERE task=?1 AND ready IS NULL", [&task])?;
+            if terminal && !suppressed {
+                if let Some(batch) = batch {
+                    returns::settle_batch(&tx, &batch)?;
+                } else if next != Uncertain {
+                    tx.execute("UPDATE app_returns SET ready=(SELECT coalesce(max(ready),0)+1 FROM app_returns),
+                        finished_ms=(SELECT updated_unix_ms FROM app_tasks WHERE id=?1) WHERE task=?1 AND ready IS NULL", [&task])?;
+                }
             }
             tx.commit()?;
             Ok(())
@@ -444,18 +511,22 @@ impl Conversation {
         .await
     }
 
-    pub async fn discard_pending_callback(&self, task: TaskId) -> Result<bool> {
+    pub async fn discard_pending_callback(&self, task: TaskId) -> Result<Vec<TaskId>> {
         self.request(move |db, id| {
-            let count = db.sql.execute(
-                "UPDATE app_tasks SET delivery_state = 'Unreconciled',
-                    dismissed_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER),
-                    updated_unix_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-                 WHERE conversation = ? AND id = ? AND delivery_state = 'Pending' AND dismissed_unix_ms IS NULL
-                   AND child_state IN ('Completed', 'Failed', 'Cancelled')
-                   AND EXISTS(SELECT 1 FROM app_returns WHERE task=app_tasks.id AND ready IS NOT NULL AND attempt IS NULL)",
-                params![id, task],
+            let mut statement = db.sql.prepare(
+                "WITH selected AS MATERIALIZED (
+                    SELECT r.task, r.batch FROM app_returns r JOIN app_tasks t ON r.task=t.id
+                    WHERE r.conversation=?1 AND r.task=?2 AND r.attempt IS NULL AND r.ready IS NOT NULL
+                        AND t.delivery_state='Pending' AND t.dismissed_unix_ms IS NULL)
+                 UPDATE app_tasks SET delivery_state='Unreconciled',
+                    dismissed_unix_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER),
+                    updated_unix_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 WHERE conversation=?1 AND delivery_state='Pending' AND id IN
+                    (SELECT task FROM selected UNION ALL SELECT r.task FROM app_returns r JOIN selected s ON r.batch=s.batch)
+                 RETURNING id",
             )?;
-            Ok(count == 1)
+            let rows = statement.query_map(params![id, task], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         }).await
     }
 

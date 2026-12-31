@@ -17,7 +17,10 @@ pub(super) async fn check() {
     tokio::time::timeout(Duration::from_secs(55), run())
         .await
         .expect("callback batches timed out");
-    println!("Pi callback batches: named results, 16+4, byte cutoff, silence and paged replay");
+    tokio::time::timeout(Duration::from_secs(25), grouped())
+        .await
+        .expect("grouped Pi delegation timed out");
+    println!("Pi callback batches: named results, 16+4, byte cutoff, silence, grouped delegation and paged replay");
 }
 
 async fn run() {
@@ -240,10 +243,110 @@ async fn run() {
     ));
 }
 
+async fn grouped() {
+    let root = tempfile::tempdir().unwrap();
+    let (endpoint, mut server, mut client, target) = queue_fixture(root.path()).await;
+    client
+        .send(&ClientMessage::Attach { target })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = next(&mut client).await
+    else {
+        panic!("missing attachment")
+    };
+    client
+        .send(&ClientMessage::Act {
+            generation: control.generation,
+            id: 1,
+            binding: None,
+            action: submit("callback-fixture:grouped", PromptDelivery::Asap),
+        })
+        .await
+        .unwrap();
+    loop {
+        let ServerMessage::Update { update, .. } = next(&mut client).await else {
+            continue;
+        };
+        match update {
+            Update::SubmissionEcho { .. } => {
+                fs::write(root.path().join("workspace/admitted"), []).unwrap()
+            }
+            Update::CallbackEntered(rows) => {
+                assert_eq!(
+                    rows.iter()
+                        .map(|row| row.label.as_str())
+                        .collect::<Vec<_>>(),
+                    ["First", "Second"]
+                );
+                assert!(rows.iter().all(|row| row.succeeded));
+                break;
+            }
+            Update::Failure(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    let conversation = ConversationId::parse(&conversation).unwrap();
+    loop {
+        let tasks = Store::read_task_list(endpoint.state_dir().to_owned(), conversation.clone())
+            .await
+            .unwrap();
+        assert_eq!(tasks.len(), 2);
+        if tasks
+            .iter()
+            .all(|row| row.delivery_state == TaskDeliveryState::Consumed)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.kill().await.unwrap();
+}
+
+fn grouped_native(bridge: &TaskBridge) {
+    let tools: Vec<Value> =
+        serde_json::from_str(&std::env::var("EAGENT_APP_BRIDGE_TOOLS").unwrap()).unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "e_delegate_batch")
+        .unwrap();
+    assert_eq!(
+        tool["parameters"]["properties"]["tasks"]["items"]["required"],
+        json!(["agent", "prompt"])
+    );
+    let accepted = bridge.ok(
+        json!({"action":tool["action"], "call_id":"pi-group", "tasks":[
+            {"agent":"codex", "prompt":CHILD_BRIEF, "label":"First"},
+            {"agent":"codex", "prompt":CHILD_BRIEF, "label":"Second"}
+        ]}),
+    );
+    finish_pi_turn("Accepted grouped delegation");
+    let delivery = bridge.ok(json!({"action":"receive"}));
+    let rows = payloads(&delivery, "e_task_result");
+    assert_eq!(
+        json!(rows.iter().map(|row| &row["task_id"]).collect::<Vec<_>>()),
+        accepted["task_ids"]
+    );
+    callback_start(&delivery);
+    TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
+    emit(json!({"type":"turn_start"}));
+    finish_pi_turn("Received both children");
+    bridge.ok(
+        json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]}),
+    );
+}
+
 pub(super) fn native(scenario: &str, bridge: TaskBridge) {
     let scenario = scenario.to_owned();
     std::thread::spawn(move || {
         wait_for_file("admitted");
+        if scenario == "grouped" {
+            grouped_native(&bridge);
+            return;
+        }
         let sizes: &[usize] = match scenario.as_str() {
             "silent" | "answer" | "tool" => &[16, 4],
             "bytes" => &[7, 1],

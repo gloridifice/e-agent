@@ -265,6 +265,190 @@ pub(super) fn delegate_from_native(endpoint: &Value) {
     fs::write("managed-task", task.as_str().unwrap()).unwrap();
 }
 
+pub(super) const GROUPED_PARENT: &str = "fixture-grouped-parent";
+
+pub(super) fn launch_group(endpoint: &Value) {
+    let (ok, help) = tool(
+        endpoint,
+        10,
+        "e_tool_help",
+        json!({"name":"e_delegate_batch"}),
+    );
+    assert!(ok && help["fields"]["tasks"]["fields"]["prompt"]["required"] == true);
+    let args = json!({"tasks":[
+        {"agent":"codex","prompt":"hold grouped child","label":"Slow"},
+        {"agent":"codex","prompt":"finish grouped child","label":"Fast"},
+        {"agent":"codex","prompt":"must not reach the child","label":"Startup","model":"test/mismatched"}
+    ]});
+    let mut invalid = args.clone();
+    invalid["tasks"][1]["execution"] = json!("native");
+    assert!(!tool(endpoint, 11, "e_delegate_batch", invalid).0);
+    let (ok, group) = tool(endpoint, 12, "e_delegate_batch", args.clone());
+    assert!(ok, "{group}");
+    assert_eq!(
+        tool(endpoint, 12, "e_delegate_batch", args.clone()),
+        (true, group.clone())
+    );
+    let mut changed = args;
+    changed["tasks"][0]["prompt"] = json!("different work");
+    assert!(!tool(endpoint, 12, "e_delegate_batch", changed).0);
+    let (ok, single) = tool(
+        endpoint,
+        13,
+        "e_delegate",
+        json!({"agent":"codex","prompt":"finish independent child","label":"Independent"}),
+    );
+    assert!(ok, "{single}");
+    fs::write(
+        "group-ids.json",
+        json!({"group":group["task_ids"],"single":single["task_id"]}).to_string(),
+    )
+    .unwrap();
+}
+
+pub(super) async fn grouped_delegation() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    for marker in ["managed-fixture", "grouped-fixture"] {
+        fs::write(cwd.join(marker), []).unwrap();
+    }
+    let endpoint = Endpoint::new(temp.path().join("state")).unwrap();
+    let log = temp.path().join("server.log");
+    let (mut server, mut client) = start_shared_server(&endpoint, &log).await;
+    client
+        .send(&ClientMessage::Attach {
+            target: AttachTarget::NewCodex {
+                cwd: Some(cwd.clone()),
+                executable: Some(std::env::current_exe().unwrap()),
+                route: None,
+            },
+        })
+        .await
+        .unwrap();
+    let ServerMessage::Attached {
+        conversation,
+        control,
+        ..
+    } = shared_message(&mut client).await
+    else {
+        panic!("missing attachment")
+    };
+    request(
+        &mut client,
+        control,
+        None,
+        1,
+        submit(GROUPED_PARENT, PromptDelivery::Asap),
+        None,
+    )
+    .await;
+    let binding = shared_routes::binding(&mut client).await;
+    let conversation = ConversationId::parse(&conversation).unwrap();
+    let mut ids = None;
+    loop {
+        let ServerMessage::Update { update, .. } = shared_message(&mut client).await else {
+            continue;
+        };
+        match update {
+            Update::SubmissionEcho { record, .. } if matches!(record.fact, TimelineFact::UserMessage { ref text, .. } if text == GROUPED_PARENT) =>
+            {
+                fs::write(cwd.join("ordinary-admitted"), []).unwrap();
+            }
+            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                confirmed: true,
+                ..
+            })) => {
+                fs::write(cwd.join("group-ordinary-settled"), []).unwrap();
+            }
+            Update::CallbackEntered(rows) => {
+                if let Some(group) = ids.take() {
+                    assert_eq!(
+                        json!(rows.iter().map(|row| &row.task).collect::<Vec<_>>()),
+                        group
+                    );
+                    assert_eq!(
+                        rows.iter().map(|row| row.succeeded).collect::<Vec<_>>(),
+                        [false, true, false]
+                    );
+                    break;
+                }
+                let launched: Value =
+                    serde_json::from_slice(&fs::read(cwd.join("group-ids.json")).unwrap()).unwrap();
+                assert_eq!(
+                    rows.len(),
+                    1,
+                    "expected standalone callback before group: {:?}; wire: {}",
+                    Store::read_task_list(endpoint.state_dir().to_owned(), conversation.clone())
+                        .await
+                        .unwrap(),
+                    fs::read_to_string(&log).unwrap()
+                );
+                assert_eq!(rows[0].task, launched["single"].as_str().unwrap());
+                let slow = launched["group"][0].as_str().unwrap();
+                tokio::time::timeout(Duration::from_secs(8), async {
+                    while !cwd.join("group-slow-started").is_file() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                request(
+                    &mut client,
+                    control,
+                    Some(binding),
+                    2,
+                    Action::CancelChild { task: slow.into() },
+                    None,
+                )
+                .await;
+                ids = Some(launched["group"].clone());
+            }
+            _ => {}
+        }
+    }
+    let tasks = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let tasks =
+                Store::read_task_list(endpoint.state_dir().to_owned(), conversation.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(
+                tasks.len(),
+                4,
+                "duplicate and invalid calls must not add tasks"
+            );
+            if tasks
+                .iter()
+                .all(|task| task.delivery_state == TaskDeliveryState::Consumed)
+            {
+                break tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(tasks
+        .iter()
+        .any(|task| task.child_state == TaskChildState::Cancelled));
+    assert!(tasks
+        .iter()
+        .any(|task| task.child_state == TaskChildState::Failed
+            && task.prompt_summary == "must not reach the child"));
+    let wire = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        wire.lines()
+            .filter(|line| line.starts_with("grouped-callback:"))
+            .collect::<Vec<_>>(),
+        [
+            "grouped-callback:Independent",
+            "grouped-callback:Slow,Fast,Startup"
+        ]
+    );
+    server.kill().await.unwrap();
+}
+
 fn callback_args() -> Value {
     json!({"agent":"codex","prompt":"fixture-callback-child","label":"Verify"})
 }

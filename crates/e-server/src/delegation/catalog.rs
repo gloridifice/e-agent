@@ -78,6 +78,8 @@ impl Field {
                 if !f.nested.is_empty() {
                     if help {
                         value["fields"] = Self::properties(&f.nested, true);
+                    } else if value["type"] == "array" {
+                        value["items"] = Self::input_schema(&f.nested);
                     } else {
                         value = Self::input_schema(&f.nested);
                     }
@@ -234,6 +236,18 @@ impl Catalog {
             tools.push(bot::spec());
         } else {
             tools.extend(delegation());
+            if shared {
+                let fields = delegate_fields();
+                tools.push(tool(
+                    "e_delegate_batch",
+                    "Use instead of separate e_delegate calls when parallel subagents should send one combined follow-up.",
+                    vec![Field {
+                        nested: fields,
+                        ..field("tasks", json!({"type":"array","minItems":2,"maxItems":crate::storage::DELEGATION_BATCH_LIMIT}),
+                            "Closed list of e_delegate arguments, in callback order. Every task must fit the available capacity; a member failure or cancellation does not end the wait.").required()
+                    }],
+                ));
+            }
         }
         if shared {
             tools.push(tool(
@@ -281,10 +295,8 @@ fn label(default: &'static str) -> Field {
     )
 }
 
-fn delegation() -> [Tool; 3] {
-    let task = id("task_id", "Task ID returned by e_delegate.").required();
-    [
-        tool("e_delegate", "Launch a subagent; completion arrives as a follow-up.", vec![
+fn delegate_fields() -> Vec<Field> {
+    vec![
             field("agent", json!({"type":"string","enum":Targets.names()}), "Available target from e_capabilities. Use only its listed optional_execution_limits for execution.").required(),
             field("prompt", json!({"type":"string","minLength":1,"maxLength":MAX_SUMMARY_BYTES}), "Self-contained task brief without secrets. The child has no parent history; the size limit is in UTF-8 bytes.").required(),
             field("execution", json!({"type":"string","enum":LIMITS.map(|(key, _)| key)}), e_runtime::delegation_guidance::EXECUTION_GUIDANCE),
@@ -293,9 +305,31 @@ fn delegation() -> [Tool; 3] {
             text("cwd", "Existing project worktree root, absolute or relative to the parent. Alternative to worktree; omit when specifying worktree."),
             text("model", "Exact provider/model-id. Omit to inherit a same-agent model when available, otherwise use native selection. Required on Bot assignments; omit for DSH."),
             text("reasoning_effort", "Native effort ID; requires an explicit or inherited model. Omit for native default or DSH. On Bot assignments follow the enabled route's effort policy."),
-        ]),
-        tool("e_task_status", "Inspect a subtask without consuming its result.", vec![task.clone()]),
-        tool("e_task_cancel", "Interrupt a subtask; the outcome arrives later.", vec![task]),
+    ]
+}
+
+fn delegation() -> [Tool; 3] {
+    let task = id(
+        "task_id",
+        "Task ID returned by e_delegate or e_delegate_batch.",
+    )
+    .required();
+    [
+        tool(
+            "e_delegate",
+            "Launch a subagent; completion arrives as a follow-up.",
+            delegate_fields(),
+        ),
+        tool(
+            "e_task_status",
+            "Inspect a subtask without consuming its result.",
+            vec![task.clone()],
+        ),
+        tool(
+            "e_task_cancel",
+            "Interrupt a subtask; the outcome arrives later.",
+            vec![task],
+        ),
     ]
 }
 

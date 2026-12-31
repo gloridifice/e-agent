@@ -115,7 +115,7 @@ function bridgeExecutor(action, stop) {
     const deadline = AbortSignal.timeout(action === "spawn_session" ? 90000 : rawRead ? 50000 : 8000);
     const combined = AbortSignal.any([stop, deadline, ...(signal ? [signal] : [])]);
     const parameters = action === "bot" ? { request: args, call_id: callId }
-      : ["delegate", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
+      : ["delegate", "delegate_batch", "command", "spawn_session"].includes(action) ? { ...args, call_id: callId } : args;
     const owner = sessionKey(ctx);
     for (let attempt = 0;; attempt++) {
       try {

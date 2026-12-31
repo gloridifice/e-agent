@@ -19,7 +19,7 @@ pub(super) struct SessionCallback {
 pub(crate) struct TerminalWrite {
     pub(crate) id: TaskId,
     lease: Conversation,
-    phase: State,
+    phase: Option<State>,
     callback: SessionCallback,
 }
 
@@ -34,7 +34,7 @@ impl SessionCallback {
         let write = TerminalWrite {
             id,
             lease: lease.clone(),
-            phase,
+            phase: Some(phase),
             callback: self,
         };
         write.commit(phase).await.err().map(|_| Box::new(write))
@@ -42,6 +42,19 @@ impl SessionCallback {
 }
 
 impl TerminalWrite {
+    pub(crate) fn lost_child(lease: Conversation, id: TaskId) -> Self {
+        Self {
+            id,
+            lease,
+            phase: None,
+            callback: SessionCallback {
+                state: State::Uncertain,
+                result: None,
+                reason: Some("Child worker exited before confirming settlement".into()),
+            },
+        }
+    }
+
     async fn commit(&self, mut phase: State) -> crate::storage::Result<()> {
         if self.callback.state == State::Cancelled && phase != State::Cancelling {
             self.lease
@@ -74,7 +87,15 @@ impl TerminalWrite {
         {
             return Ok(());
         }
-        if task.child_state != self.phase
+        if self.phase.is_none()
+            && !matches!(
+                task.child_state,
+                State::Queued | State::Running | State::Cancelling
+            )
+        {
+            return Ok(());
+        }
+        if self.phase.is_some_and(|phase| task.child_state != phase)
             && !(self.callback.state == State::Cancelled && task.child_state == State::Cancelling)
         {
             return Err(Error::Conflict("Application task outcome changed"));
@@ -183,7 +204,7 @@ impl CallbackBatch {
     ) -> anyhow::Result<Option<(Self, String)>> {
         const MAX_COMMANDS: usize = 16;
         const BATCH_BYTES: usize = 64 * 1024;
-        let mut tasks: Vec<_> = lease
+        let mut tasks = lease
             .ready_returns(
                 Some(destination.clone()),
                 destination.watches,
@@ -192,31 +213,47 @@ impl CallbackBatch {
                 MAX_COMMANDS,
             )
             .await?
-            .rows
-            .into_iter()
-            .map(|row| row.task)
-            .collect();
+            .rows;
         let Some(head) = tasks.first() else {
             return Ok(None);
         };
-        let format = |task: &AppTask| {
-            let label = rows.iter().find(|row| row.task == task.id.as_str());
-            result_prompt(task, label.map(|row| row.label.as_str()), target)
+        let format = |row: &crate::storage::ReadyReturn| {
+            let label = rows
+                .iter()
+                .find(|status| status.task == row.task.id.as_str());
+            result_prompt(
+                &row.task,
+                label.map(|row| row.label.as_str()),
+                target,
+                row.batch.is_some(),
+            )
         };
-        let command = head.target_agent == "command";
-        let watch = head.target_agent == crate::storage::WATCH_TARGET;
+        let command = head.task.target_agent == "command";
+        let watch = head.task.target_agent == crate::storage::WATCH_TARGET;
         let mut take = 1;
         let mut prompt = format(head);
-        if command && head.parent_run.is_some() {
-            for task in tasks.iter().skip(1) {
+        if head.batch.is_some() {
+            for row in tasks
+                .iter()
+                .skip(1)
+                .take_while(|row| row.batch == head.batch)
+            {
+                prompt.push('\n');
+                prompt.push_str(&format(row));
+                take += 1;
+            }
+            debug_assert!(prompt.len() <= BATCH_BYTES);
+        } else if command && head.task.parent_run.is_some() {
+            for row in tasks.iter().skip(1) {
+                let task = &row.task;
                 if task.target_agent != "command"
-                    || task.parent_run != head.parent_run
-                    || task.parent_binding != head.parent_binding
-                    || task.parent_epoch != head.parent_epoch
+                    || task.parent_run != head.task.parent_run
+                    || task.parent_binding != head.task.parent_binding
+                    || task.parent_epoch != head.task.parent_epoch
                 {
                     break;
                 }
-                let member = format(task);
+                let member = format(row);
                 if prompt.len() + 1 + member.len() > BATCH_BYTES {
                     break;
                 }
@@ -226,9 +263,12 @@ impl CallbackBatch {
             }
         }
         tasks.truncate(take);
-        let ids: Vec<_> = tasks.iter().map(|t| t.id.clone()).collect();
+        let ids = tasks.iter().map(|r| r.task.id.clone()).collect();
         let claim = lease.claim_returns(ids, destination, mode).await?;
-        let previews = tasks.iter().map(CallbackPreview::from_task).collect();
+        let previews = tasks
+            .iter()
+            .map(|r| CallbackPreview::from_task(&r.task))
+            .collect();
         Ok(Some((
             Self {
                 claim,

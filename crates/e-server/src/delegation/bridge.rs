@@ -9,7 +9,7 @@ use crate::{
     backends::pi::process::{PiAppBridge, PiTool},
     storage::{RunId, TaskId},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -33,6 +33,34 @@ fn limit<'de, D: serde::Deserializer<'de>>(
         .into_iter()
         .find_map(|(key, value)| (name == key).then_some(value))
         .ok_or_else(|| serde::de::Error::custom("execution must be read_only or workspace_write"))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChildArgs {
+    pub agent: String,
+    #[serde(
+        default,
+        deserialize_with = "limit",
+        serialize_with = "serialize_limit"
+    )]
+    pub execution: e_runtime::ExecutionBoundary,
+    pub prompt: String,
+    pub label: Option<String>,
+    pub cwd: Option<String>,
+    pub worktree: Option<String>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+fn serialize_limit<S: serde::Serializer>(
+    value: &e_runtime::ExecutionBoundary,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    LIMITS
+        .into_iter()
+        .find_map(|(name, limit)| (*value == limit).then_some(name))
+        .serialize(serializer)
 }
 
 #[derive(Deserialize)]
@@ -127,6 +155,10 @@ pub enum Action {
         worktree: Option<String>,
         model: Option<String>,
         reasoning_effort: Option<String>,
+        call_id: String,
+    },
+    DelegateBatch {
+        tasks: Vec<ChildArgs>,
         call_id: String,
     },
     Status {
@@ -423,6 +455,22 @@ impl Bridge {
         self.scoped_id(run.as_str(), caller, call_id)
     }
 
+    pub(crate) fn batch_member_id(
+        batch: &TaskId,
+        position: usize,
+        args: &ChildArgs,
+    ) -> anyhow::Result<TaskId> {
+        let mut digest = Sha256::new();
+        digest.update(batch.as_str().as_bytes());
+        digest.update(position.to_le_bytes());
+        digest.update(serde_json::to_vec(args)?);
+        let id: String = digest.finalize()[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Ok(TaskId::parse(&id)?)
+    }
+
     pub(crate) fn scoped_id(
         &self,
         scope: &str,
@@ -480,6 +528,7 @@ async fn serve(
             Ok(Call {
                 action:
                     Action::ToolHelp { .. }
+                    | Action::DelegateBatch { .. }
                     | Action::WorkspaceConfigHelp {}
                     | Action::Svg {}
                     | Action::HistorySearch(_)
