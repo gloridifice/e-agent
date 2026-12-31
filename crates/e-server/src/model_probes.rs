@@ -172,6 +172,81 @@ async fn discover(id: BackendId, cwd: PathBuf, executable: Option<PathBuf>) -> D
 mod tests {
     use super::*;
 
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn setup_follows_active_pnpm_shims_to_native_agents() {
+        const EXPECTED: &str = "EAGENT_TEST_PNPM_INSTALLED";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            let installed = installed_agents();
+            for agent in [BackendId::Codex, BackendId::Claude] {
+                assert_eq!(installed.contains(&agent), expected == "yes", "{agent:?}");
+            }
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let (arch, target) = if cfg!(target_arch = "aarch64") {
+            ("arm64", "aarch64-pc-windows-msvc")
+        } else {
+            ("x64", "x86_64-pc-windows-msvc")
+        };
+        let public = home.path().join(r"global\v11\active\node_modules");
+        let modules = home.path().join(r"store\node_modules");
+        for (name, entry, native) in [
+            (
+                "codex",
+                r"@openai\codex\bin\codex.js",
+                format!("@openai/codex-win32-{arch}/vendor/{target}/bin/codex.exe"),
+            ),
+            (
+                "claude",
+                r"@anthropic-ai\claude-code\bin\claude.exe",
+                format!("@anthropic-ai/claude-code-win32-{arch}/claude.exe"),
+            ),
+        ] {
+            for path in [modules.join(entry), modules.join(native)] {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, []).unwrap();
+            }
+            let package = std::path::Path::new(entry)
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap();
+            std::fs::create_dir_all(public.join(package).parent().unwrap()).unwrap();
+            assert!(std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(public.join(package))
+                .arg(modules.join(package))
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(
+                bin.join(format!("{name}.cmd")),
+                format!(r#"@"%~dp0\..\global\v11\active\node_modules\{entry}" %*"#),
+            )
+            .unwrap();
+        }
+        for expected in ["yes", "no"] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("setup_follows_active_pnpm_shims_to_native_agents")
+                .env_clear()
+                .env("PNPM_HOME", home.path())
+                .env(EXPECTED, expected)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            if expected == "yes" {
+                std::fs::rename(
+                    home.path().join("global/v11/active"),
+                    home.path().join("global/v11/stale"),
+                )
+                .unwrap();
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn dsh_scan_checks_explicit_launcher_without_fallback() {

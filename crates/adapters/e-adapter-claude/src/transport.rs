@@ -48,7 +48,15 @@ fn cleanup_error() -> RuntimeError {
 pub(super) fn locate(explicit: Option<PathBuf>) -> Result<PathBuf, RuntimeError> {
     match explicit {
         Some(path) => e_runtime::platform::is_executable(&path).then_some(path),
+        #[cfg(not(windows))]
         None => e_runtime::platform::find_executable("claude"),
+        #[cfg(windows)]
+        None => e_runtime::platform::find_node_binary(
+            "claude",
+            "@anthropic-ai/claude-code",
+            "bin/claude.exe",
+            "claude.exe",
+        ),
     }
     .ok_or_else(missing)
 }

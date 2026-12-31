@@ -6,6 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+mod node_package;
+#[cfg(windows)]
+pub use node_package::find_node_binary;
+
 pub mod paths;
 pub mod process;
 mod shell_path;
@@ -73,6 +78,9 @@ fn compose_path(recovered: impl IntoIterator<Item = PathBuf>) -> OsString {
     #[cfg(windows)]
     for (root, bin) in [
         ("APPDATA", "npm"),
+        ("PNPM_HOME", "bin"),
+        ("PNPM_HOME", ""),
+        ("LOCALAPPDATA", "pnpm/bin"),
         ("LOCALAPPDATA", "pnpm"),
         ("LOCALAPPDATA", "Volta/bin"),
         ("USERPROFILE", "scoop/shims"),
