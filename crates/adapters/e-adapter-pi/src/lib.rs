@@ -9,6 +9,7 @@ pub mod adapter;
 mod checkpoint;
 mod compaction_store;
 mod companion;
+pub mod continuation;
 mod discovery;
 mod dispatch_worker;
 pub mod framing;

@@ -2538,6 +2538,11 @@ impl Actor {
         }
         match kind {
             RuntimeEventKind::NativeCompaction(evidence) => {
+                if self.backend == BackendId::Pi {
+                    if let Some(log) = &mut self.log {
+                        log.pi_compaction = evidence.identity;
+                    }
+                }
                 self.native_compaction = Some(evidence);
             }
             RuntimeEventKind::NativeControlFinished => {}
@@ -2882,18 +2887,6 @@ impl Actor {
                                 !awaiting_admission || self.operations.record().is_some(),
                                 "Pi settled without confirming prompt admission"
                             );
-                            if log.switch_ready()
-                                && !log.history_incomplete()
-                                && pi::save_native(
-                                    self.lease.as_ref().expect("active lease"),
-                                    &self.cwd,
-                                    log,
-                                )
-                                .await
-                                .is_err()
-                            {
-                                log.mark_history_gap();
-                            }
                         }
                     }
                 }
@@ -2916,7 +2909,11 @@ impl Actor {
                     }
                 }
                 if pi_finished {
-                    self.settle_pi_callback().await?;
+                    if self.tasks.coordinator.awaiting_receipt() {
+                        self.settle_pi_callback().await?;
+                    } else {
+                        self.save_pi_head(None).await;
+                    }
                 } else if is_pi
                     && matches!(&event, AgentEvent::Timeline(TimelineEvent::Append(record))
                     if matches!(record.fact, e_runtime::agent::TimelineFact::RunStarted))

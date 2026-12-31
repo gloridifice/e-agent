@@ -65,6 +65,7 @@ struct Offer {
     receipt: crate::storage::OperationId,
     followup: PiFollowup,
     receipt_received: bool,
+    callback_digest: [u8; 32],
     timing: CallbackTiming,
 }
 
@@ -482,6 +483,11 @@ impl Delegation {
             ));
         }
         self.offer = Some(Offer {
+            callback_digest: crate::backends::pi::continuation::callback_digest(
+                batch.lead().as_str(),
+                receipt.as_str(),
+                &content,
+            ),
             batch,
             receipt: receipt.clone(),
             followup: PiFollowup::AwaitingStart(Instant::now() + Duration::from_secs(60)),
@@ -566,7 +572,9 @@ impl Delegation {
         }
         let mut offer = self.offer.take().expect("matched offer");
         offer.timing.received(consumed);
-        Some(offer.batch.finish(consumed, Vec::new()))
+        let mut receipt = offer.batch.finish(consumed, Vec::new());
+        receipt.pi_callback = consumed.then_some(offer.callback_digest);
+        Some(receipt)
     }
 
     pub(crate) fn suspend_receipts(&mut self, held: bool, receiver: &mut Option<Instant>) {

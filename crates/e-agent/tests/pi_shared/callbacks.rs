@@ -289,6 +289,15 @@ async fn grouped() {
             _ => {}
         }
     }
+    while !matches!(
+        next(&mut client).await,
+        ServerMessage::Update {
+            update: Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                e_runtime::agent::AgentStatus::Idle
+            ))),
+            ..
+        }
+    ) {}
     let conversation = ConversationId::parse(&conversation).unwrap();
     loop {
         let tasks = Store::read_task_list(endpoint.state_dir().to_owned(), conversation.clone())
@@ -304,6 +313,25 @@ async fn grouped() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     server.kill().await.unwrap();
+    let store = Store::open(Some(endpoint.state_dir().to_owned()))
+        .await
+        .unwrap();
+    let lease = store.acquire(conversation).await.unwrap();
+    let binding = lease
+        .bindings()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|b| b.agent_instance == "pi")
+        .unwrap();
+    assert!(
+        lease
+            .native_context_seal(binding.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "settled delegation must keep native resume available"
+    );
 }
 
 fn grouped_native(bridge: &TaskBridge) {
@@ -323,6 +351,16 @@ fn grouped_native(bridge: &TaskBridge) {
             {"agent":"codex", "prompt":CHILD_BRIEF, "label":"Second"}
         ]}),
     );
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&bridge.session)
+        .unwrap();
+    for entry in [
+        json!({"type":"message","message":{"role":"user","content":"callback-fixture:grouped"}}),
+        json!({"type":"message","message":{"role":"assistant","content":"Accepted grouped delegation"}}),
+    ] {
+        writeln!(file, "{entry}").unwrap();
+    }
     finish_pi_turn("Accepted grouped delegation");
     let delivery = bridge.ok(json!({"action":"receive"}));
     let rows = payloads(&delivery, "e_task_result");
@@ -333,10 +371,17 @@ fn grouped_native(bridge: &TaskBridge) {
     callback_start(&delivery);
     TaskBridge::callback_entry(&delivery["task_id"], delivery["receipt"].as_str().unwrap());
     emit(json!({"type":"turn_start"}));
-    finish_pi_turn("Received both children");
+    writeln!(file, "{}", json!({"type":"custom_message","customType":"pie-app-task-result","details":{"task_id":delivery["task_id"],"receipt":delivery["receipt"],"session":"fixture-id"},"content":delivery["content"]})).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"message","message":{"role":"assistant","content":"Received both children"}})
+    )
+    .unwrap();
     bridge.ok(
         json!({"action":"receipt", "task_id":delivery["task_id"], "receipt":delivery["receipt"]}),
     );
+    finish_pi_turn("Received both children");
 }
 
 pub(super) fn native(scenario: &str, bridge: TaskBridge) {

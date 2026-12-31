@@ -91,7 +91,7 @@ fn inspect(location: Location, kept: &str, summary: &str) -> Option<Completion> 
             if cursor["id"] != id {
                 return Some(Completion::Superseded);
             }
-            let identity = Some(identity(&file.id, &id));
+            let identity = Some(identity(&file.id, cursor)?);
             let reusable = qualify(&entries, &file.id, &id, kept, summary);
             return Some(Completion::Current(NativeCompaction { identity, reusable }));
         }
@@ -103,13 +103,15 @@ fn inspect(location: Location, kept: &str, summary: &str) -> Option<Completion> 
     None
 }
 
-fn identity(session: &str, id: &str) -> [u8; 32] {
-    let mut key = Sha256::new();
-    key.update(b"pi\0");
-    key.update(session.as_bytes());
-    key.update(b"\0");
-    key.update(id.as_bytes());
-    key.finalize().into()
+pub(super) fn identity(session: &str, entry: &Value) -> Option<[u8; 32]> {
+    let key = (
+        "pi",
+        session,
+        entry["id"].as_str()?,
+        entry["firstKeptEntryId"].as_str()?,
+        entry["summary"].as_str()?,
+    );
+    Some(Sha256::digest(serde_json::to_vec(&key).ok()?).into())
 }
 
 fn qualify(
@@ -154,7 +156,7 @@ fn qualify(
         (
             start,
             Some((
-                identity(session, previous["id"].as_str()?),
+                identity(session, previous)?,
                 previous["summary"].as_str()?.to_owned(),
             )),
         )

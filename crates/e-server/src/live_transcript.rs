@@ -48,6 +48,7 @@ pub struct LiveTranscript {
     context: Option<ContextReference>,
     pi_inputs: VecDeque<String>,
     pi_wire_hash: Option<[u8; 32]>,
+    pub(crate) pi_compaction: Option<[u8; 32]>,
     pi_verified_head: Option<Option<[u8; 32]>>,
     pi_run: Option<RunId>,
     outcome: Option<RunOutcome>,
@@ -249,6 +250,7 @@ impl LiveTranscript {
             context,
             pi_inputs: VecDeque::new(),
             pi_wire_hash: None,
+            pi_compaction: None,
             pi_verified_head: None,
             pi_run: None,
             outcome: None,
@@ -275,9 +277,19 @@ impl LiveTranscript {
         self.pi_verified_head = Some(head);
     }
 
-    pub(crate) fn take_pi_seal_anchor(&mut self) -> Option<([u8; 32], Option<[u8; 32]>)> {
-        let prior = self.pi_verified_head.take();
-        self.pi_wire_hash.take().zip(prior)
+    pub(crate) fn take_pi_seal_anchor(
+        &mut self,
+        callback: Option<[u8; 32]>,
+    ) -> Option<crate::backends::pi::continuation::Advance> {
+        let user = self.pi_wire_hash.take();
+        let compaction = self.pi_compaction.take();
+        let prior = self.pi_verified_head.take()?;
+        Some(crate::backends::pi::continuation::Advance {
+            prior,
+            user,
+            callback,
+            compaction,
+        })
     }
 
     pub fn session(&self) -> &str {

@@ -506,9 +506,16 @@ async fn initialize(
                     if message_count.is_some_and(|count| count != messages.len() as u64) {
                         return Err(startup_error("message count changed before readiness"));
                     }
-                    if !messages.iter().any(|m| m["role"] == "user")
-                        || !messages.iter().any(|m| m["role"] == "assistant")
-                    {
+                    let loaded = match launch.expected_projection {
+                        Some(expected) => {
+                            crate::continuation::loaded_projection(messages) == Some(expected)
+                        }
+                        None => {
+                            messages.iter().any(|m| m["role"] == "user")
+                                && messages.iter().any(|m| m["role"] == "assistant")
+                        }
+                    };
+                    if !loaded {
                         continuation = None;
                     }
                     startup_events.push(projector.shared_resume_snapshot(messages));

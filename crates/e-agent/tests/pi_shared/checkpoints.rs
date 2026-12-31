@@ -46,7 +46,7 @@ async fn resume_old_history() {
         route: None,
         project_approval: None,
     };
-    for phase in 0..5 {
+    for phase in 0..6 {
         let mut server = start_server(&endpoint, &tmp);
         let mut client = connect(&endpoint, &mut server).await;
         client
@@ -66,8 +66,10 @@ async fn resume_old_history() {
             cursor: None,
         };
         if phase == 2 {
-            fs::write(cwd.join("empty-native-history"), []).unwrap();
+            fs::write(cwd.join("wrong-native-summary"), []).unwrap();
         } else if phase == 3 {
+            fs::write(cwd.join("empty-native-history"), []).unwrap();
+        } else if phase == 4 {
             fs::write(cwd.join("reject-startup"), []).unwrap();
         }
         let mut binding = None;
@@ -77,7 +79,8 @@ async fn resume_old_history() {
                 .collect(),
             1 => vec!["resume once".to_owned()],
             2 => vec!["after stale resume".to_owned()],
-            3 => vec!["never delivered".to_owned(), "manual recovery".to_owned()],
+            3 => vec!["after empty resume".to_owned()],
+            4 => vec!["never delivered".to_owned(), "manual recovery".to_owned()],
             _ => vec!["after corruption".to_owned()],
         };
         for (n, text) in inputs.iter().enumerate() {
@@ -127,7 +130,7 @@ async fn resume_old_history() {
             }
         }
         server.kill().await.unwrap();
-        if phase == 3 {
+        if phase == 4 {
             fs::write(
                 fs::read_to_string(cwd.join("native-path")).unwrap(),
                 "corrupt\n",
@@ -148,6 +151,9 @@ async fn resume_old_history() {
             "resume",
             "fresh",
             "after stale resume",
+            "resume",
+            "fresh",
+            "after empty resume",
             "resume",
             "fresh",
             "manual recovery",
@@ -848,8 +854,17 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     let window = if small { 8192 } else { 262144 };
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":window});
-    let mut serial = 0u64;
-    let mut parent = None::<String>;
+    let entries: Vec<Value> = fs::read_to_string(session)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut serial = entries
+        .iter()
+        .filter(|e| e["message"]["role"] == "user")
+        .count() as u64;
+    let mut parent = entries.last().map(|e| e["id"].as_str().unwrap().to_owned());
     let mut lines = io::stdin().lock().lines();
     while let Some(line) = lines.next() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -871,18 +886,26 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             "get_commands" => {
                 reply(json!({"commands":[{"name":"__pie_btw_v1","source":"extension"}]}))
             }
-            "get_messages"
-                if resume_test && resumed && fs::remove_file("empty-native-history").is_ok() =>
-            {
+            "get_messages" if resumed && fs::remove_file("empty-native-history").is_ok() => {
                 reply(json!({"messages":[]}))
             }
             "get_messages" => {
-                let messages: Vec<_> = fs::read_to_string(session)
-                    .unwrap()
-                    .lines()
-                    .skip(1)
-                    .map(|line| serde_json::from_str::<Value>(line).unwrap()["message"].clone())
-                    .collect();
+                let mut messages = Vec::new();
+                let mut kept = entries.as_slice();
+                if let Some(cut) = entries.iter().rfind(|e| e["type"] == "compaction") {
+                    let summary = if fs::remove_file("wrong-native-summary").is_ok() {
+                        "wrong"
+                    } else {
+                        SUMMARY
+                    };
+                    messages.push(json!({"role":"compactionSummary", "summary":summary}));
+                    let start = entries
+                        .iter()
+                        .position(|e| e["id"] == cut["firstKeptEntryId"])
+                        .unwrap();
+                    kept = &entries[start..];
+                }
+                messages.extend(kept.iter().filter_map(|e| e.get("message").cloned()));
                 reply(json!({"messages":messages}));
             }
             "get_available_models" => reply(
@@ -927,6 +950,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         trace(text.lines().next().unwrap());
                         if text.starts_with("manual recovery")
                             || text.starts_with("after stale resume")
+                            || text.starts_with("after empty resume")
                             || text.starts_with("after corruption")
                         {
                             assert!(
@@ -1007,10 +1031,10 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         );
                     }
                     end_pi_turn(REPLY);
-                    if text == "Early turn 2" {
+                    if text == "Early turn 2" || text.starts_with("seed-3\n") {
                         emit(json!({"type":"compaction_start","reason":"threshold"}));
                         let mut file = fs::OpenOptions::new().append(true).open(session).unwrap();
-                        writeln!(file, "{}", json!({"type":"compaction","id":"c1","parentId":parent,"firstKeptEntryId":"u2","summary":SUMMARY})).unwrap();
+                        writeln!(file, "{}", json!({"type":"compaction","id":"c1","parentId":parent,"firstKeptEntryId":"u2","summary":SUMMARY,"fromHook":resume_test})).unwrap();
                         parent = Some("c1".into());
                         for _ in 0..2 {
                             emit(

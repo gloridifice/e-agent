@@ -321,6 +321,7 @@ impl CallbackBatch {
         let discarded = self.unentered_ids();
         earlier.push(self.claim);
         CallbackReceipt {
+            pi_callback: None,
             batch,
             claims: earlier,
             evidence: if consumed {
@@ -334,6 +335,7 @@ impl CallbackBatch {
 
     pub(super) fn release(self, evidence: ReturnEvidence) -> CallbackReceipt {
         CallbackReceipt {
+            pi_callback: None,
             batch: self.lead().clone(),
             claims: vec![self.claim],
             evidence,
@@ -344,6 +346,7 @@ impl CallbackBatch {
 
 /// Terminal evidence has no native operation, deadline, or callback authority.
 pub(crate) struct CallbackReceipt {
+    pub pi_callback: Option<[u8; 32]>,
     claims: Vec<ReturnClaim>,
     pub batch: TaskId,
     pub evidence: ReturnEvidence,

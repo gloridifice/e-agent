@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     backends::pi::{
+        continuation::{self, Advance, Seal},
         process::{PiAppBridge, PiLaunchOptions},
         session_index,
         session_worker::PiFactory,
@@ -105,7 +106,11 @@ impl Plan {
                             continue;
                         }
                     }
-                    if verify_seal(&directory, &cwd, &expected, None).await == Some(seal) {
+                    if let Some(verified) = verify_seal(&directory, &cwd, &expected, None)
+                        .await
+                        .filter(|verified| verified.digest == seal)
+                    {
+                        launch.expected_projection = verified.projection;
                         reuse = Some((entry.id, expected, seal));
                         break;
                     }
@@ -194,7 +199,10 @@ impl Plan {
                         || native.source_id != expected.source_id
                         || native.resume_ref != expected.resume_ref
                 })
-                || verify_seal(&self.directory, &self.cwd, expected, None).await != Some(*seal)
+                || verify_seal(&self.directory, &self.cwd, expected, None)
+                    .await
+                    .map(|s| s.digest)
+                    != Some(*seal)
             {
                 return Err(StaleContinuation.into());
             }
@@ -241,12 +249,15 @@ pub(super) async fn save_native(
     lease: &Conversation,
     cwd: &Path,
     log: &mut LiveTranscript,
+    callback: Option<[u8; 32]>,
 ) -> anyhow::Result<()> {
     let directory = lease.pi_session_dir().await?;
-    let anchor = log.take_pi_seal_anchor();
+    let anchor = log.take_pi_seal_anchor(callback);
     if let Some(session) = native(&directory, cwd, log.session()) {
         let seal = if let Some(anchor) = anchor {
-            verify_seal(&directory, cwd, &session, Some(anchor)).await
+            verify_seal(&directory, cwd, &session, Some(anchor))
+                .await
+                .map(|s| s.digest)
         } else {
             None
         };
@@ -262,88 +273,19 @@ async fn verify_seal(
     directory: &Path,
     cwd: &Path,
     session: &NativeSession,
-    anchor: Option<([u8; 32], Option<[u8; 32]>)>,
-) -> Option<[u8; 32]> {
+    anchor: Option<Advance>,
+) -> Option<Seal> {
     let directory = directory.to_owned();
     let cwd = cwd.to_owned();
     let session = session.clone();
     tokio::task::spawn_blocking(move || {
-        use std::io::{BufRead, BufReader, Read};
-
-        #[derive(serde::Deserialize)]
-        struct Entry {
-            #[serde(rename = "type")]
-            kind: String,
-            message: Option<serde_json::Value>,
-        }
-
-        let verified = session_index::verify_local_session(&directory, &cwd, &session.resume_ref)?;
-        if verified.id != session.source_id {
-            return None;
-        }
-        let file = std::fs::File::open(verified.path).ok()?;
-        let limit = crate::backends::pi::framing::DEFAULT_MAX_RECORD_BYTES as u64;
-        let size = file.metadata().ok()?.len();
-        if size > limit {
-            return None;
-        }
-        let mut reader = BufReader::new(file.take(size));
-        let mut hash = Sha256::new();
-        let mut line = Vec::new();
-        let mut read = 0u64;
-        let mut latest_user: Option<[u8; 32]> = None;
-        let mut has_answer = false;
-        let prior = anchor.and_then(|(_, prior)| prior);
-        let mut at_prior = prior.is_none();
-        let mut new_users = 0;
-        while reader.read_until(b'\n', &mut line).ok()? != 0 {
-            read += line.len() as u64;
-            if line.last() != Some(&b'\n') {
-                return None;
-            }
-            let entry = serde_json::from_slice::<Entry>(&line).ok()?;
-            match entry.kind.as_str() {
-                "compaction" | "branch_summary" => return None,
-                "model_change" | "thinking_level_change" | "session_info" => {}
-                "message" => {
-                    let message = entry.message?;
-                    match message["role"].as_str() {
-                        Some("user") => {
-                            new_users += usize::from(at_prior);
-                            let mut input = Sha256::new();
-                            if let Some(text) = message["content"].as_str() {
-                                input.update(text);
-                            } else {
-                                for block in message["content"].as_array()? {
-                                    if block["type"] != "text" {
-                                        return None;
-                                    }
-                                    input.update(block["text"].as_str()?);
-                                }
-                            }
-                            latest_user = Some(input.finalize().into());
-                            has_answer = false;
-                        }
-                        Some("assistant") => has_answer = true,
-                        _ => {}
-                    }
-                    hash.update(&line);
-                }
-                _ => hash.update(&line),
-            }
-            if !at_prior && line.starts_with(b"{") {
-                let current: [u8; 32] = hash.clone().finalize().into();
-                at_prior = Some(current) == prior;
-            }
-            line.clear();
-        }
-        (has_answer
-            && latest_user.is_some()
-            && anchor
-                .is_none_or(|(input, _)| at_prior && new_users == 1 && latest_user == Some(input))
-            && size == read
-            && reader.get_ref().get_ref().metadata().ok()?.len() == size)
-            .then(|| hash.finalize().into())
+        continuation::verify(
+            &directory,
+            &cwd,
+            &session.resume_ref,
+            &session.source_id,
+            anchor,
+        )
     })
     .await
     .ok()
@@ -356,7 +298,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn native_context_seal_is_bound_to_the_admitted_input_and_uncompacted_file(
+    async fn native_context_seal_requires_new_admitted_input_or_confirmed_callback(
     ) -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("conversation.jsonl");
@@ -369,7 +311,21 @@ mod tests {
         let assistant =
             json!({"type":"message","message":{"role":"assistant","content":"an answer"}});
         let anchor = Sha256::digest("admitted input").into();
-        let seal = |anchor| verify_seal(tmp.path(), tmp.path(), &native, anchor);
+        let seal = async |anchor: Option<([u8; 32], Option<[u8; 32]>)>| {
+            verify_seal(
+                tmp.path(),
+                tmp.path(),
+                &native,
+                anchor.map(|(user, prior)| Advance {
+                    prior,
+                    user: Some(user),
+                    callback: None,
+                    compaction: None,
+                }),
+            )
+            .await
+            .map(|s| s.digest)
+        };
         std::fs::write(&path, format!("{header}\n{user}\n"))?;
         assert!(seal(Some((anchor, None))).await.is_none());
         let complete = format!("{header}\n{user}\n{assistant}\n");
@@ -391,6 +347,32 @@ mod tests {
             format!("{complete}{}\n", json!({"type":"model_change","id":"1"})),
         )?;
         assert_eq!(seal(None).await, Some(expected));
+        let result = json!({"type":"custom_message","customType":"pie-app-task-result","details":{"session":"native","task_id":"task","receipt":"attempt"},"content":"done"});
+        let callback = async |receipt: &str| {
+            verify_seal(
+                tmp.path(),
+                tmp.path(),
+                &native,
+                Some(Advance {
+                    prior: Some(expected),
+                    user: None,
+                    callback: Some(continuation::callback_digest("task", receipt, "done")),
+                    compaction: None,
+                }),
+            )
+            .await
+        };
+        std::fs::write(&path, format!("{complete}{result}\n"))?;
+        assert!(callback("attempt").await.is_none());
+        let settled = format!("{complete}{result}\n{assistant}\n");
+        std::fs::write(&path, &settled)?;
+        assert!(callback("stale").await.is_none());
+        let next = callback("attempt")
+            .await
+            .context("confirmed result")?
+            .digest;
+        std::fs::write(&path, format!("{settled}{user}\n{assistant}\n"))?;
+        assert!(seal(Some((anchor, Some(next)))).await.is_some());
         std::fs::write(
             &path,
             format!(

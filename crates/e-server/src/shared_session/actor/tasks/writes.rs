@@ -154,6 +154,9 @@ impl Actor {
         let lease = self.lease.as_ref().expect("callback lease");
         match receipt.commit(lease).await {
             Ok(dismissed) => {
+                if let Some(callback) = receipt.pi_callback {
+                    self.save_pi_head(Some(callback)).await;
+                }
                 if receipt.releases() {
                     self.tasks.writes.refresh = true;
                     if self.discard_callbacks(dismissed).is_err() {

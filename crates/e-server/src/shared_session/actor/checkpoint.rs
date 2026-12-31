@@ -2,6 +2,27 @@ use super::*;
 use crate::{history::context, storage::context::MAX_SUMMARY_BYTES};
 
 impl Actor {
+    pub(super) async fn save_pi_head(&mut self, callback: Option<[u8; 32]>) {
+        let Some(log) = self
+            .log
+            .as_mut()
+            .filter(|log| log.switch_ready() && !log.history_incomplete())
+        else {
+            return;
+        };
+        if pi::save_native(
+            self.lease.as_ref().expect("active lease"),
+            &self.cwd,
+            log,
+            callback,
+        )
+        .await
+        .is_err()
+        {
+            log.mark_history_gap();
+        }
+    }
+
     pub(super) async fn advance_native_checkpoint(&mut self) {
         if self.native_compaction.is_none()
             || self.live.compacting()
@@ -20,6 +41,15 @@ impl Actor {
         {
             self.omission(Omission::History);
             return;
+        }
+        // Manual compaction can settle without a prompt or RunFinished.
+        if self
+            .log
+            .as_ref()
+            .is_some_and(|log| log.pi_compaction.is_some())
+            && !self.tasks.coordinator.awaiting_receipt()
+        {
+            self.save_pi_head(None).await;
         }
         if let Err(error) = self.native_checkpoint(evidence).await {
             let _ = self.broadcast(Update::Failure(format!(
