@@ -320,16 +320,8 @@ impl Desktop {
                     });
                     let fields = grouped(
                         [
-                            property_row(
-                                label(Glyph::Folder, path),
-                                div().w(rems(21.)).max_w_full().child(executable),
-                                narrow,
-                            ),
-                            property_row(
-                                label(Glyph::List, args),
-                                div().w(rems(21.)).max_w_full().child(arguments),
-                                narrow,
-                            ),
+                            surface::field_row(Glyph::Folder, path, executable, narrow),
+                            surface::field_row(Glyph::List, args, arguments, narrow),
                         ],
                         cx,
                     );

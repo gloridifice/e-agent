@@ -1,15 +1,10 @@
 use super::*;
-use std::{cell::RefCell, rc::Rc};
-use yummy_gpui::kit::{base::ElementExt, component::tooltip::Tooltip};
+use std::cell::RefCell;
 
 #[derive(Default)]
 pub(super) struct RowHelp {
     rows: RefCell<Vec<FocusHandle>>,
     pub(super) scroll: ScrollHandle,
-}
-
-fn tip(text: &'static str, w: &mut Window, cx: &mut App) -> AnyView {
-    Tooltip::new(text).max_w(px(320.)).build(w, cx)
 }
 
 impl RowHelp {
@@ -24,43 +19,9 @@ impl RowHelp {
         w: &mut Window,
         cx: &App,
     ) -> Stateful<Div> {
-        let id = Element::id(&row).expect("settings help requires a stable row id");
-        let (focus, entered) = w.with_global_id((id, "settings-help").into(), |key, w| {
-            w.with_element_state(key, |old: Option<(FocusHandle, bool)>, w| {
-                let (focus, was_focused) = old.unwrap_or_else(|| (cx.focus_handle(), false));
-                let focused = focus.is_focused(w) && w.last_input_was_keyboard();
-                ((focus.clone(), focused && !was_focused), (focus, focused))
-            })
-        });
-        self.rows.borrow_mut().push(focus.clone());
-        row.track_focus(&focus)
-            .aria_description(text)
-            .tooltip(move |w, cx| tip(text, w, cx))
-            .when(focus.is_focused(w) && w.last_input_was_keyboard(), |row| {
-                let scroll = self.scroll.clone();
-                row.bg(rgb(theme::colors(cx).hover))
-                    .on_prepaint(move |bounds, w, cx| {
-                        let view = w.content_mask().bounds;
-                        let dy = (view.top() - bounds.top()).max(px(0.))
-                            + (view.bottom() - bounds.bottom()).min(px(0.));
-                        if entered && dy != px(0.) && bounds.size.height <= view.size.height {
-                            scroll.set_offset(scroll.offset() + point(px(0.), dy));
-                            w.request_animation_frame();
-                            return;
-                        }
-                        if !view.intersects(&bounds) {
-                            return;
-                        }
-                        let view = tip(text, w, cx);
-                        w.set_tooltip(AnyTooltip {
-                            view,
-                            mouse_position: bounds.bottom_left(),
-                            check_visible_and_update: Rc::new(|_, w, _| {
-                                w.last_input_was_keyboard()
-                            }),
-                        });
-                    })
-            })
+        let (row, focus) = surface::help_row(row, text, &self.scroll, false, w, cx);
+        self.rows.borrow_mut().push(focus);
+        row
     }
 }
 

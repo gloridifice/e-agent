@@ -6,8 +6,8 @@ use e_native_ui::components::{
     input::{form_textarea, input, search_field},
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
     settings::{
-        self as surface, SettingsPage, branch, caption, card, grouped, property, property_row,
-        section,
+        self as surface, SettingsPage, branch, caption, card, grouped, label, property,
+        property_row, section, setting_icon,
     },
 };
 use yummy_gpui::kit::component::{
@@ -201,14 +201,6 @@ impl SettingsView {
     }
 }
 
-fn setting_icon(icon: Glyph) -> impl IntoElement {
-    glyph(icon, surface::ICON_SIZE).opacity(0.7)
-}
-
-fn label(icon: Glyph, title: &'static str) -> Div {
-    surface::leading(setting_icon(icon), title)
-}
-
 fn explained(icon: Glyph, title: &'static str, help: &'static str, cx: &App) -> Div {
     caption(setting_icon(icon), title, Some(help), cx)
 }
@@ -285,14 +277,9 @@ impl Desktop {
                 cx.notify();
             }),
         );
-        column()
-            .flex_1()
-            .min_h_0()
-            .gap(px(14.))
-            .when(!layout.compact, |nav| {
-                nav.child(surface::title(tr("设置", "Settings")).pl(px(8.)))
-                    .child(self.settings_search(cx))
-            })
+        layout
+            .rail(tr("设置", "Settings"))
+            .when(!layout.compact, |nav| nav.child(self.settings_search(cx)))
             .child(list.min_h_0())
     }
 
@@ -340,33 +327,29 @@ impl Desktop {
         let nav = self.settings_nav(layout, w, cx);
         let close = tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
             .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx)));
-        let header = row()
-            .flex_none()
-            .gap(px(10.))
-            .child(surface::title(title).flex_1().min_w_0())
+        let header = surface::header(title)
             .when(!searching && page == GENERAL, |bar| {
                 bar.child(
-                    ghost_button(w, cx, "initial-setup")
-                        .child(glyph(Glyph::Settings2, 16.))
-                        .child(tr("初始设置", "Initial setup"))
-                        .on_click(click(cx, |s, w, cx| {
-                            if s.prompts.pending.is_some() || s.prompts.dirty(cx) {
-                                s.dismiss_menu(w, cx);
-                            } else {
-                                s.open_setup(false, w, cx);
-                            }
-                        })),
+                    surface::header_action(
+                        w,
+                        cx,
+                        "initial-setup",
+                        Glyph::Settings2,
+                        tr("初始设置", "Initial setup"),
+                        false,
+                    )
+                    .on_click(click(cx, |s, w, cx| {
+                        if s.prompts.pending.is_some() || s.prompts.dirty(cx) {
+                            s.dismiss_menu(w, cx);
+                        } else {
+                            s.open_setup(false, w, cx);
+                        }
+                    })),
                 )
             })
             .child(close);
         let fade = effects::changed("settings-page-change", page, 150., w, cx);
-        let mut body = column()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .gap(px(12.))
-            .text_size(type_size(15.))
-            .child(header)
+        let mut body = surface::page_body(header)
             .when(layout.compact, |body| body.child(self.settings_search(cx)));
         body = if searching {
             body.child(self.search_results(&query, cx))

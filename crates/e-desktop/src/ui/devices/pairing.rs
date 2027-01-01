@@ -21,29 +21,6 @@ pub(super) fn address(input: &Entity<InputState>, cx: &App) -> Option<SocketAddr
         .filter(|a| a.ip().is_private() && a.port() != 0)
 }
 
-pub(super) fn input(
-    input: &Entity<InputState>,
-    label: &'static str,
-    hint: &'static str,
-    cx: &App,
-) -> Div {
-    controls()
-        .child(
-            form::description(label, cx)
-                .flex_none()
-                .min_w(type_size(94.)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(type_size(200.))
-                .max_w_full()
-                .child(text_input(input, hint, InputSize::Medium, cx, |i| {
-                    i.tab_index(0)
-                })),
-        )
-}
-
 pub(super) fn fingerprint(pin: &str, cx: &App) -> Div {
     let groups = pin
         .as_bytes()
@@ -145,175 +122,179 @@ impl Desktop {
         }
     }
 
+    pub(super) fn pairing_actions(
+        &self,
+        p: &Panel,
+        icons_only: bool,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> Div {
+        if p.entering {
+            return controls().child(
+                surface::header_action(
+                    w,
+                    cx,
+                    "device-back",
+                    Glyph::ArrowLeft,
+                    tr("返回设备列表", "Back to devices"),
+                    icons_only,
+                )
+                .tab_index(0)
+                .on_click(click(cx, |s, w, cx| {
+                    s.cancel_device_pairing();
+                    if let Some(p) = &mut s.devices.panel {
+                        p.entering = false;
+                        p.reset_target(w, cx);
+                        p.scroll = ScrollHandle::new();
+                        w.focus(&p.focus, cx);
+                    }
+                })),
+            );
+        }
+        let refresh = if self.devices.data.discovering {
+            tr("正在查找…", "Searching…")
+        } else {
+            tr("刷新", "Refresh")
+        };
+        controls()
+            .child(
+                surface::header_action(
+                    w,
+                    cx,
+                    "device-discover",
+                    Glyph::RefreshCw,
+                    refresh,
+                    icons_only,
+                )
+                .tab_index(0)
+                .on_click(click(cx, |s, _, _| s.device_command(Device::Discover))),
+            )
+            .child(
+                surface::header_action(
+                    w,
+                    cx,
+                    "device-manual",
+                    Glyph::Plus,
+                    tr("手动输入地址", "Enter address"),
+                    icons_only,
+                )
+                .tab_index(0)
+                .on_click(click(cx, |s, w, cx| s.enter_target(None, w, cx))),
+            )
+    }
+
     pub(super) fn pairing_panel(
         &self,
         mut body: Stateful<Div>,
         p: &Panel,
+        narrow: bool,
         w: &mut Window,
         cx: &Cx,
     ) -> Stateful<Div> {
         let data = &self.devices.data;
         let c = crate::theme::colors(cx);
         if !p.entering {
-            let refresh = ghost_button(w, cx, "device-discover")
-                .tab_index(0)
-                .child(glyph(Glyph::RefreshCw, 14.))
-                .child(if data.discovering {
-                    tr("正在查找…", "Searching…")
-                } else {
-                    tr("刷新", "Refresh")
-                })
-                .on_click(click(cx, |s, _, _| s.device_command(Device::Discover)));
-            body = body.child(
-                surface::card(cx).child(
-                    form::setting_row(surface::leading(
-                        glyph(Glyph::Radar, surface::ICON_SIZE),
-                        tr("局域网中的设备", "LAN devices"),
-                    ))
-                    .child(
-                        controls().child(refresh).child(
-                            button(w, cx, "device-manual")
-                                .tab_index(0)
-                                .child(glyph(Glyph::Plus, 14.))
-                                .child(tr("手动输入地址", "Enter address"))
-                                .on_click(click(cx, |s, w, cx| s.enter_target(None, w, cx))),
-                        ),
-                    ),
-                ),
-            );
+            body = body.child(surface::section(tr("局域网中的设备", "LAN devices"), cx));
             let mut hosts = nearby(data).peekable();
             if hosts.peek().is_none() {
                 let hint = tr(
                     "请确认对方已在同一局域网开启共享。",
                     "Check that sharing is on and both devices are on the same network.",
                 );
+                let title = if data.discovering {
+                    tr("正在查找附近的设备…", "Looking for devices…")
+                } else {
+                    tr("未发现新的设备", "No new devices found")
+                };
                 return body.child(
-                    surface::card(cx)
-                        .min_h(px(172.))
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            glyph(Glyph::MonitorSmartphone, 26.).text_color(rgb(c.text_secondary)),
-                        )
-                        .child(if data.discovering {
-                            tr("正在查找附近的设备…", "Looking for devices…")
-                        } else {
-                            tr("未发现新的设备", "No new devices found")
-                        })
+                    empty_card(Glyph::MonitorSmartphone, title, cx)
                         .child(form::description(hint, cx).text_center()),
                 );
             }
-            let mut devices = surface::card(cx).gap(px(4.));
-            for (peer, addr) in hosts {
+            let devices = hosts.map(|(peer, addr)| {
                 let addr = *addr;
                 let id = format!("device-use-{}", peer.fingerprint.to_ascii_lowercase());
-                let contents = row()
-                    .min_w_0()
-                    .gap(px(10.))
-                    .child(glyph(Glyph::Monitor, 16.))
-                    .child(
-                        column()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(peer.name.clone())
-                            .child(form::description(addr.to_string(), cx)),
-                    )
-                    .child(
-                        row()
-                            .flex_none()
-                            .gap(px(4.))
-                            .text_size(type_size(13.))
-                            .text_color(rgb(c.accent))
-                            .child(tr("连接", "Connect"))
-                            .child(glyph(Glyph::ChevronRight, 14.)),
-                    );
-                devices = devices.child(
-                    ghost_button(w, cx, id)
-                        .tab_index(0)
-                        .row_gutter()
-                        .py(px(8.))
-                        .text_size(type_size(15.))
-                        .text_color(rgb(c.text))
-                        .child(contents.flex_1())
-                        .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx))),
+                let label = surface::label(
+                    Glyph::Monitor,
+                    inline_details(&peer.name, addr.to_string(), cx),
                 );
-            }
-            return body.child(devices);
+                let connect = row()
+                    .flex_none()
+                    .gap(px(4.))
+                    .text_size(type_size(13.))
+                    .text_color(rgb(c.accent))
+                    .child(tr("连接", "Connect"))
+                    .child(glyph(Glyph::ChevronRight, 14.));
+                ghost_button(w, cx, id)
+                    .tab_index(0)
+                    .row_gutter()
+                    .py_0()
+                    .text_size(type_size(15.))
+                    .text_color(rgb(c.text))
+                    .child(surface::property_row(label, connect, false).flex_1())
+                    .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx)))
+            });
+            return body.child(surface::grouped(devices, cx));
         }
-        body.child(self.pairing_form(p, w, cx))
+        body.child(self.pairing_form(p, narrow, w, cx))
     }
 
-    fn pairing_form(&self, p: &Panel, w: &mut Window, cx: &Cx) -> Div {
+    fn pairing_form(&self, p: &Panel, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let data = &self.devices.data;
         let c = crate::theme::colors(cx);
-        let mut body = surface::card(cx).py(px(14.)).gap(px(14.));
-        let back = ghost_button(w, cx, "device-back")
-            .tab_index(0)
-            .child(glyph(Glyph::ArrowLeft, 14.))
-            .child(tr("返回设备列表", "Back to devices"))
-            .on_click(click(cx, |s, w, cx| {
-                s.cancel_device_pairing();
-                if let Some(p) = &mut s.devices.panel {
-                    p.entering = false;
-                    p.reset_target(w, cx);
-                    p.scroll = ScrollHandle::new();
-                    w.focus(&p.focus, cx);
-                }
-            }));
+        let mut body = surface::list();
         if let Some(addr) = p.target {
             let status = p.pair_request.map(|request| {
                 data.pairing
                     .filter(|(id, _)| *id == request)
                     .map_or(Pairing::Waiting, |(_, status)| status)
             });
-            body = body.child(
-                form::setting_row(surface::leading(
-                    glyph(Glyph::Monitor, surface::ICON_SIZE),
-                    addr.to_string(),
-                ))
-                .child(back),
-            );
+            body = body.child(surface::section(addr.to_string(), cx));
             match status {
                 Some(Pairing::Waiting) => {
-                    return body
-                        .child(form::description(
-                            tr(
-                                "正在配对，等待主机批准…",
-                                "Pairing and waiting for host approval…",
-                            ),
-                            cx,
-                        ))
-                        .child(controls().child(action(
-                            "pair-cancel",
-                            tr("取消配对", "Cancel pairing"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            |s, w, cx| {
-                                s.cancel_device_pairing();
-                                if let Some(panel) = &s.devices.panel {
-                                    panel.password.update(cx, |field, cx| field.focus(w, cx));
-                                }
-                            },
-                        )));
+                    let cancel = action(
+                        "pair-cancel",
+                        tr("取消配对", "Cancel pairing"),
+                        Variant::Default,
+                        w,
+                        cx,
+                        |s, w, cx| {
+                            s.cancel_device_pairing();
+                            if let Some(panel) = &s.devices.panel {
+                                panel.password.update(cx, |field, cx| field.focus(w, cx));
+                            }
+                        },
+                    );
+                    let message = tr(
+                        "正在配对，等待主机批准…",
+                        "Pairing and waiting for host approval…",
+                    );
+                    return body.child(surface::property(
+                        surface::label(Glyph::Hourglass, message),
+                        controls().child(cancel),
+                        narrow,
+                        cx,
+                    ));
                 }
                 Some(Pairing::Complete) => {
-                    return body
-                        .child(form::description(
-                            tr(
-                                "已连接。可在设备管理中添加项目。",
-                                "Connected. Add a workspace in Devices.",
-                            ),
-                            cx,
-                        ))
-                        .child(controls().child(action(
-                            "pair-devices",
-                            tr("设备管理", "Devices"),
-                            Variant::Primary,
-                            w,
-                            cx,
-                            |s, w, cx| s.device_page(Page::Manage, w, cx),
-                        )));
+                    let manage = action(
+                        "pair-devices",
+                        tr("设备管理", "Devices"),
+                        Variant::Primary,
+                        w,
+                        cx,
+                        |s, w, cx| s.device_page(Page::Manage, w, cx),
+                    );
+                    let message = tr(
+                        "已连接。可在设备管理中添加项目。",
+                        "Connected. Add a workspace in Devices.",
+                    );
+                    return body.child(surface::property(
+                        surface::label(Glyph::CircleCheck, message),
+                        controls().child(manage),
+                        narrow,
+                        cx,
+                    ));
                 }
                 Some(Pairing::Failed | Pairing::Incompatible) => {
                     let message = if status == Some(Pairing::Incompatible) {
@@ -331,78 +312,71 @@ impl Desktop {
                 }
                 None => (),
             }
-            body.child(input(
+            let password = p.input_row(
                 &p.password,
+                Glyph::Lock,
                 tr("配对码或密码", "Code or password"),
                 if self.demo {
                     tr("仅输入模拟密码", "Use a dummy secret only")
                 } else {
                     tr("由主机私下提供", "Shared privately by the host")
                 },
+                narrow,
                 cx,
-            ))
-            .child(
-                switch_row(
-                    "device-remember",
-                    tr("记住此设备", "Remember device"),
-                    column()
-                        .child(tr("记住此设备", "Remember device"))
-                        .child(form::description(
-                            tr("关闭后仅临时连接。", "Leave off for temporary access."),
-                            cx,
-                        )),
-                    p.remember,
-                    cx,
-                )
-                .on_toggle(
+            );
+            let title = tr("记住此设备", "Remember device");
+            let remember = switch_row(
+                "device-remember",
+                title,
+                surface::label(Glyph::MonitorSmartphone, title),
+                p.remember,
+                cx,
+            )
+            .on_toggle(
+                w,
+                cx,
+                click(cx, |s, _, _| {
+                    if let Some(p) = &mut s.devices.panel {
+                        p.remember = !p.remember;
+                    }
+                }),
+            );
+            let (remember, _) = surface::help_row(
+                remember,
+                tr("关闭后仅临时连接。", "Leave off for temporary access."),
+                &p.scroll,
+                true,
+                w,
+                cx,
+            );
+            body.child(surface::grouped([password, div().child(remember)], cx))
+                .child(controls().justify_end().child(action(
+                    "device-connect",
+                    tr("连接", "Connect"),
+                    Variant::Primary,
                     w,
                     cx,
-                    click(cx, |s, _, _| {
-                        if let Some(p) = &mut s.devices.panel {
-                            p.remember = !p.remember;
-                        }
-                    }),
-                )
-                .tab_index(0),
-            )
-            .child(
-                controls()
-                    .child(action(
-                        "device-connect",
-                        tr("连接", "Connect"),
-                        Variant::Primary,
-                        w,
-                        cx,
-                        Self::connect_device,
-                    ))
-                    .children(p.feedback(&p.password, cx)),
-            )
+                    Self::connect_device,
+                )))
         } else {
-            body.child(
-                form::setting_row(surface::leading(
-                    glyph(Glyph::Globe, surface::ICON_SIZE),
-                    tr("手动输入地址", "Enter address"),
-                ))
-                .child(back),
-            )
-            .child(input(
+            let address = p.input_row(
                 &p.address,
+                Glyph::Globe,
                 tr("主机地址", "Host address"),
                 "192.168.1.5:8443",
+                narrow,
                 cx,
-            ))
-            .child(
-                controls()
-                    .child(action(
-                        "device-address-next",
-                        tr("继续", "Continue"),
-                        Variant::Primary,
-                        w,
-                        cx,
-                        Self::choose_address,
-                    ))
-                    .children(p.feedback(&p.address, cx)),
-            )
+            );
+            body.child(surface::section(tr("手动输入地址", "Enter address"), cx))
+                .child(surface::control(address, cx))
+                .child(controls().justify_end().child(action(
+                    "device-address-next",
+                    tr("继续", "Continue"),
+                    Variant::Primary,
+                    w,
+                    cx,
+                    Self::choose_address,
+                )))
         }
     }
 }

@@ -28,7 +28,6 @@ impl Desktop {
     ) -> Stateful<Div> {
         let data = &self.devices.data;
         let host = &data.host;
-        let colors = crate::theme::colors(cx);
         let visitors = !host.incoming.is_empty() || !host.trusted.is_empty();
         if panel.fingerprints
             && let Some(me) = &host.identity
@@ -37,47 +36,51 @@ impl Desktop {
         }
         if data.outgoing.is_empty() && !visitors {
             return body.child(
-                surface::card(cx)
-                    .min_h(px(210.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_color(rgb(colors.text_secondary))
-                            .child(glyph(Glyph::MonitorSmartphone, 30.)),
-                    )
-                    .child(tr("暂无设备", "No devices yet"))
-                    .child(
-                        form::description(
-                            tr(
-                                "连接过的主机和本机访客会显示在这里。",
-                                "Hosts and visitors will appear here.",
-                            ),
-                            cx,
-                        )
-                        .text_center(),
-                    )
-                    .child(action(
-                        "manage-connect",
-                        tr("连接设备", "Connect a device"),
-                        Variant::Primary,
-                        w,
+                empty_card(
+                    Glyph::MonitorSmartphone,
+                    tr("暂无设备", "No devices yet"),
+                    cx,
+                )
+                .child(
+                    form::description(
+                        tr(
+                            "连接过的主机和本机访客会显示在这里。",
+                            "Hosts and visitors will appear here.",
+                        ),
                         cx,
-                        |s, w, cx| s.device_page(Page::Connect, w, cx),
-                    )),
+                    )
+                    .text_center(),
+                )
+                .child(action(
+                    "manage-connect",
+                    tr("连接设备", "Connect a device"),
+                    Variant::Primary,
+                    w,
+                    cx,
+                    |s, w, cx| s.device_page(Page::Connect, w, cx),
+                )),
             );
         }
         if !data.outgoing.is_empty() {
-            body = body.child(form::section(tr("远程主机", "Remote hosts"), cx));
+            body = body.child(surface::section(tr("远程主机", "Remote hosts"), cx));
+            let mut rows = Vec::new();
+            for device in &data.outgoing {
+                let (row, projects) = self.host_row(device, panel, w, cx);
+                rows.push(row);
+                if let Some(projects) = projects {
+                    body = body
+                        .child(cards::device_group(std::mem::take(&mut rows), cx))
+                        .child(surface::branch(projects, cx));
+                }
+            }
+            if !rows.is_empty() {
+                body = body.child(cards::device_group(rows, cx));
+            }
         }
-        for device in &data.outgoing {
-            body = body.child(self.host_card(device, panel, w, cx));
+        if !visitors {
+            return body;
         }
-        if visitors {
-            body = body.child(form::section(tr("本机访客", "Visitors to this device"), cx));
-        }
-        for peer in host
+        let rows = host
             .incoming
             .iter()
             .chain(host.trusted.iter().filter(|peer| {
@@ -86,20 +89,22 @@ impl Desktop {
                     .iter()
                     .any(|p| p.fingerprint == peer.fingerprint)
             }))
-        {
-            let remembered = host
-                .trusted
-                .iter()
-                .any(|p| p.fingerprint == peer.fingerprint);
-            let connected = host
-                .incoming
-                .iter()
-                .any(|p| p.fingerprint == peer.fingerprint);
-            body = body.child(cards::visitor_card(
-                peer, remembered, connected, panel, w, cx,
-            ));
-        }
-        body
+            .map(|peer| {
+                let remembered = host
+                    .trusted
+                    .iter()
+                    .any(|p| p.fingerprint == peer.fingerprint);
+                let connected = host
+                    .incoming
+                    .iter()
+                    .any(|p| p.fingerprint == peer.fingerprint);
+                cards::visitor_row(peer, remembered, connected, panel, w, cx)
+            });
+        body.child(
+            surface::section(tr("本机访客", "Visitors to this device"), cx)
+                .when(!data.outgoing.is_empty(), |heading| heading.mt(px(8.))),
+        )
+        .child(cards::device_group(rows, cx))
     }
 
     #[cfg(any(debug_assertions, feature = "device-entry"))]

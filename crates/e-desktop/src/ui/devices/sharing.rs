@@ -1,7 +1,8 @@
 use super::{
-    pairing::{address, fingerprint, input},
+    pairing::{address, fingerprint},
     *,
 };
+use e_native_ui::components::input::{input, read_only_field};
 
 #[cfg(test)]
 mod tests;
@@ -17,30 +18,28 @@ fn copy(
         .tab_index(0)
         .aria_label(label)
         .tooltip(tooltip(label))
-        .child(glyph(Glyph::Copy, 14.))
+        .child(glyph(Glyph::Copy, surface::ICON_SIZE))
         .on_click(click(cx, move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))
         }))
 }
 
 pub(super) fn identity(me: &e_runtime::remote::Peer, w: &mut Window, cx: &Cx) -> Div {
-    controls()
-        .child(form::description(tr("本机指纹", "Local fingerprint"), cx))
-        .child(
-            row()
-                .flex_basis(mono(cx, 296.))
-                .flex_grow(1.)
-                .max_w_full()
-                .gap(px(8.))
-                .child(fingerprint(&me.fingerprint, cx).flex_1())
-                .child(copy(
-                    "device-copy-pin",
-                    tr("复制指纹", "Copy fingerprint"),
-                    me.fingerprint.clone(),
-                    w,
-                    cx,
-                )),
-        )
+    let details = column()
+        .gap(px(4.))
+        .child(tr("本机指纹", "Local fingerprint"))
+        .child(fingerprint(&me.fingerprint, cx));
+    surface::property_row(
+        surface::label(Glyph::ShieldCheck, details),
+        copy(
+            "device-copy-pin",
+            tr("复制指纹", "Copy fingerprint"),
+            me.fingerprint.clone(),
+            w,
+            cx,
+        ),
+        false,
+    )
 }
 
 impl Desktop {
@@ -252,13 +251,12 @@ impl Desktop {
         let host_row = surface::parent_row(
             "device-share-group",
             (Glyph::MonitorUp, title),
-            Some(warning),
+            None,
             toggle,
             !p.share_collapsed,
             width < w.rem_size() * 27.,
             cx,
         )
-        .tab_index(0)
         .on_click(click(cx, |s, w, cx| {
             if let Some(p) = &mut s.devices.panel {
                 p.share_collapsed = !p.share_collapsed;
@@ -267,190 +265,208 @@ impl Desktop {
                 }
             }
         }));
-        body = body.child(surface::card(cx).child(host_row));
+        let (host_row, _) = surface::help_row(host_row, warning, &p.scroll, true, w, cx);
+        body = body.child(surface::control(host_row, cx));
         if p.share_collapsed {
             return body;
         }
-        let mut settings = surface::card(cx).py(px(12.)).gap(px(12.));
-        if let Some(addr) = host.listening {
+        let child_width = width - surface::label_inset();
+        let narrow = child_width < w.rem_size() * 34.;
+        let settings = if let Some(addr) = host.listening {
             let name = host.identity.as_ref().map_or("", |me| me.name.as_str());
-            settings = settings.child(
-                controls()
-                    .child(inline_details(name, addr.to_string(), cx).flex_1())
-                    .child(copy(
-                        "device-copy-address",
-                        tr("复制地址", "Copy address"),
-                        addr.to_string(),
-                        w,
-                        cx,
-                    )),
-            );
-            let active = self
-                .devices
-                .deadline
-                .filter(|(_, end)| *end > Instant::now());
-            settings = settings.child(
-                form::setting_row(tr("一次性配对", "One-time pairing")).child(action(
-                    "device-generate",
-                    if active.is_some() {
-                        tr("重新生成配对码", "Regenerate code")
-                    } else {
-                        tr("生成配对码", "Generate code")
-                    },
-                    Variant::Primary,
+            let device = surface::property_row(
+                surface::label(Glyph::Monitor, inline_details(name, addr.to_string(), cx)),
+                copy(
+                    "device-copy-address",
+                    tr("复制地址", "Copy address"),
+                    addr.to_string(),
                     w,
                     cx,
-                    |s, w, cx| s.issue(false, w, cx),
-                )),
+                ),
+                false,
             );
-            if p.issuing.is_some() {
-                settings = settings.child(form::description(
-                    tr("正在开启配对…", "Opening pairing…"),
+            let pairing = self.pairing_code(p, narrow, w, cx);
+            let title = tr("自定义密码", "Custom password");
+            let password = input(&p.custom, cx, |i| i.aria_label(title).tab_index(0));
+            let editor = controls()
+                .child(div().flex_1().min_w(px(100.)).max_w_full().child(password))
+                .child(action(
+                    "device-custom",
+                    tr("设置密码", "Set password"),
+                    Variant::Default,
+                    w,
                     cx,
+                    |s, w, cx| s.issue(true, w, cx),
                 ));
-            } else if let Some((generation, end)) = active {
-                let remaining = end.saturating_duration_since(Instant::now());
-                let left = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-                let countdown = format!(
+            let custom = column()
+                .gap(px(4.))
+                .child(surface::field_row(Glyph::Lock, title, editor, narrow))
+                .children(p.feedback(&p.custom, cx));
+            surface::grouped([device, pairing, custom], cx)
+        } else {
+            surface::grouped(
+                [
+                    p.input_row(
+                        &p.name,
+                        Glyph::Monitor,
+                        tr("设备名称", "Device name"),
+                        tr("在局域网中显示的名称", "Name shown on the network"),
+                        narrow,
+                        cx,
+                    ),
+                    p.input_row(
+                        &p.listen,
+                        Glyph::Globe,
+                        tr("本机地址与端口", "Local IP:port"),
+                        "192.168.1.10:8443",
+                        narrow,
+                        cx,
+                    ),
+                ],
+                cx,
+            )
+        };
+        body.child(surface::branches(
+            [settings, self.shared_projects(w, cx)],
+            cx,
+        ))
+    }
+
+    fn pairing_code(&self, p: &Panel, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+        let now = Instant::now();
+        let active = self.devices.deadline.filter(|(_, end)| *end > now);
+        let status = if p.issuing.is_some() {
+            form::description(tr("正在开启配对…", "Opening pairing…"), cx)
+        } else if let Some((_, end)) = active {
+            let remaining = end.saturating_duration_since(now);
+            let left = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+            form::description(
+                format!(
                     "{} · {}:{:02}",
                     tr("请私下分享", "Share privately"),
                     left / 60,
                     left % 60
-                );
-                let mut line = form::description(countdown, cx);
-                if let Some((_, code)) = p.code.as_ref().filter(|(id, _)| *id == generation) {
-                    let copy_label = tr("复制配对码", "Copy code");
-                    let details = controls()
-                        .child(div().font(mono_font(cx)).child(format!(
-                            "{} {}",
-                            &code[..4],
-                            &code[4..]
-                        )))
-                        .child(line);
-                    let actions = row()
-                        .flex_none()
-                        .gap(px(8.))
-                        .child(
-                            ghost_button(w, cx, "device-copy-code")
-                                .tab_index(0)
-                                .aria_label(copy_label)
-                                .tooltip(tooltip(copy_label))
-                                .child(glyph(Glyph::Copy, 14.))
-                                .on_click(click(cx, move |s, _, cx| {
-                                    if s.devices.deadline.is_some_and(|(id, end)| {
-                                        id == generation && end > Instant::now()
-                                    }) && let Some((_, code)) = s
-                                        .devices
-                                        .panel
-                                        .as_ref()
-                                        .and_then(|p| p.code.as_ref())
-                                        .filter(|(id, _)| *id == generation)
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            code.clone(),
-                                        ));
-                                    }
-                                })),
-                        )
-                        .child(action(
-                            "device-hide",
-                            tr("隐藏", "Hide"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            |s, _, _| {
-                                if let Some(p) = &mut s.devices.panel {
-                                    p.code = None;
-                                }
-                            },
-                        ));
-                    line = controls()
-                        .child(details.flex_1().min_w(mono(cx, 72.)).max_w_full())
-                        .child(actions);
-                }
-                settings = settings.child(line);
-            } else {
-                settings = settings.child(form::description(
-                    tr("未开启新设备配对。", "Not accepting new pairings."),
-                    cx,
-                ));
-            }
-            settings = settings
-                .child(
-                    controls()
-                        .child(div().flex_1().min_w(px(128.)).child(text_input(
-                            &p.custom,
-                            tr("自定义密码", "Custom password"),
-                            InputSize::Medium,
-                            cx,
-                            |i| i.tab_index(0),
-                        )))
-                        .child(action(
-                            "device-custom",
-                            tr("设置密码", "Set password"),
-                            Variant::Default,
-                            w,
-                            cx,
-                            |s, w, cx| s.issue(true, w, cx),
-                        )),
-                )
-                .children(p.feedback(&p.custom, cx));
+                ),
+                cx,
+            )
         } else {
-            settings = settings
-                .child(input(
-                    &p.name,
-                    tr("设备名称", "Device name"),
-                    tr("在局域网中显示的名称", "Name shown on the network"),
-                    cx,
-                ))
-                .children(p.feedback(&p.name, cx))
-                .child(input(
-                    &p.listen,
-                    tr("本机地址与端口", "Local IP:port"),
-                    "192.168.1.10:8443",
-                    cx,
-                ))
-                .children(p.feedback(&p.listen, cx));
+            form::description(tr("未开启新设备配对。", "Not accepting new pairings."), cx)
+        };
+        let label = column()
+            .gap(px(2.))
+            .child(tr("一次性配对", "One-time pairing"))
+            .child(status.text_size(type_size(12.)));
+        let (generate, variant) = if active.is_some() {
+            (tr("重新生成配对码", "Regenerate code"), Variant::Default)
+        } else {
+            (tr("生成配对码", "Generate code"), Variant::Primary)
+        };
+        let generate = action("device-generate", generate, variant, w, cx, |s, w, cx| {
+            s.issue(false, w, cx)
+        });
+        if let Some((generation, _)) = active
+            && let Some((_, code)) = p.code.as_ref().filter(|(id, _)| *id == generation)
+        {
+            let editor = controls()
+                .child(Self::code_field(generation, code, w, cx))
+                .child(generate);
+            surface::field_row(Glyph::Link, label, editor, narrow)
+        } else {
+            surface::property_row(surface::label(Glyph::Link, label), generate, false)
         }
+    }
+
+    fn code_field(
+        generation: u64,
+        code: &str,
+        w: &mut Window,
+        cx: &Cx,
+    ) -> impl IntoElement + use<> {
+        let copy = tool(
+            w,
+            cx,
+            "device-copy-code",
+            Glyph::Copy,
+            tr("复制配对码", "Copy code"),
+        )
+        .map_button(|b| b.tab_index(0))
+        .on_click(click(cx, move |s, _, cx| {
+            if s.devices
+                .deadline
+                .is_some_and(|(id, end)| id == generation && end > Instant::now())
+                && let Some((_, code)) = s
+                    .devices
+                    .panel
+                    .as_ref()
+                    .and_then(|p| p.code.as_ref())
+                    .filter(|(id, _)| *id == generation)
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+            }
+        }));
+        let hide = tool(w, cx, "device-hide", Glyph::EyeOff, tr("隐藏", "Hide"))
+            .map_button(|b| b.tab_index(0))
+            .on_click(click(cx, |s, _, _| {
+                if let Some(p) = &mut s.devices.panel {
+                    p.code = None;
+                }
+            }));
+        let digits = div()
+            .flex_none()
+            .font(mono_font(cx))
+            .text_size(mono(cx, 16.))
+            .child(format!("{} {}", &code[..4], &code[4..]));
+        read_only_field(cx)
+            .flex_grow(1.)
+            .flex_shrink_0()
+            .child(digits)
+            .child(div().flex_1().min_w(px(6.)))
+            .child(copy)
+            .child(hide)
+    }
+
+    fn shared_projects(&self, w: &mut Window, cx: &Cx) -> Div {
+        let host = &self.devices.data.host;
         let scope = tr(
             "共享对所有已获准的访客生效。隐藏项目不会停止共享。",
             "Sharing applies to all authorized visitors. Hiding a project does not stop sharing.",
         );
-        let mut projects = surface::card(cx)
-            .py(px(12.))
-            .gap(px(6.))
-            .child(tr("共享项目", "Shared projects"))
-            .child(form::description(scope, cx));
+        let heading = controls()
+            .child(surface::section(tr("共享项目", "Shared projects"), cx))
+            .child(
+                form::description(scope, cx)
+                    .text_size(type_size(12.))
+                    .max_w_full(),
+            );
+        let projects = surface::list().child(heading);
         if host.projects.is_empty() {
-            projects = projects.child(form::description(
+            return projects.child(form::description(
                 tr("暂无可共享的本地项目。", "No local projects to share."),
                 cx,
             ));
         }
-        for (project, enabled) in &host.projects {
+        let rows = host.projects.iter().map(|(project, enabled)| {
             let workspace = project.id.clone();
             let shared = *enabled;
-            projects = projects.child(
-                switch_row(
-                    format!("share-{}", workspace.0),
-                    project.name.clone(),
-                    cards::project_label(&project.name, &project.path, cx),
-                    shared,
-                    cx,
-                )
-                .on_toggle(
-                    w,
-                    cx,
-                    click(cx, move |s, _, _| {
-                        s.device_command(Device::Host(Host::Share {
-                            workspace: workspace.clone(),
-                            enabled: !shared,
-                        }))
-                    }),
-                )
-                .tab_index(0),
-            );
-        }
-        body.child(surface::branches([settings, projects], cx))
+            switch_row(
+                format!("share-{}", workspace.0),
+                project.name.clone(),
+                cards::project_label(&project.name, &project.path, cx),
+                shared,
+                cx,
+            )
+            .on_toggle(
+                w,
+                cx,
+                click(cx, move |s, _, _| {
+                    s.device_command(Device::Host(Host::Share {
+                        workspace: workspace.clone(),
+                        enabled: !shared,
+                    }))
+                }),
+            )
+            .tab_index(0)
+        });
+        projects.child(surface::grouped(rows, cx))
     }
 }

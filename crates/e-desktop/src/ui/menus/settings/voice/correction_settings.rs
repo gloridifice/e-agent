@@ -61,11 +61,7 @@ impl Desktop {
                 .aria_label(rules)
                 .context_menu(text_context(cx, self.voice.rules.clone()))
         });
-        let rules = property_row(
-            label(Glyph::FileText, rules),
-            div().w(rems(21.)).max_w_full().child(editor),
-            narrow,
-        );
+        let rules = surface::field_row(Glyph::FileText, rules, editor, narrow);
         let mut rows = vec![context.into_any_element(), rules.into_any_element()];
         if !self.demo {
             let help = tr(

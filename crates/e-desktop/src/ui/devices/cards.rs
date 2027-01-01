@@ -8,9 +8,13 @@ use e_client::devices::VisitorView;
 use e_native_ui::components::action::tool_with_hover;
 use e_runtime::remote::Peer;
 
-const ICON: f32 = 16.;
-const GAP: f32 = 10.;
-const TITLE_INSET: f32 = surface::ICON_SIZE + GAP + ICON + GAP;
+fn device_label_offset() -> Pixels {
+    surface::label_offset() * 2.
+}
+
+pub(super) fn device_group(rows: impl IntoIterator<Item = Stateful<Div>>, cx: &App) -> Div {
+    surface::grouped_at(rows, device_label_offset(), cx)
+}
 
 fn detail_tip(label: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |w, cx| {
@@ -21,29 +25,34 @@ fn detail_tip(label: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
 }
 
 pub(super) fn project_label(name: &str, path: &str, cx: &App) -> Div {
-    row()
-        .min_w_0()
-        .gap(px(GAP))
-        .child(glyph(Glyph::Folder, ICON))
-        .child(
-            column()
-                .id("project-details")
-                .flex_1()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .truncate()
-                        .text_ellipsis_middle()
-                        .child(name.to_owned()),
-                )
-                .child(
-                    form::description(path.to_owned(), cx)
-                        .text_size(type_size(12.))
-                        .truncate()
-                        .text_ellipsis_middle(),
-                )
-                .tooltip(detail_tip(format!("{name} · {path}"))),
-        )
+    surface::label(
+        Glyph::Folder,
+        row()
+            .id("project-details")
+            .min_w_0()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.55))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(name.to_owned()),
+            )
+            .child(
+                form::description(path.to_owned(), cx)
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(type_size(12.))
+                    .truncate()
+                    .text_ellipsis_middle(),
+            )
+            .tooltip(detail_tip(if path.ends_with(name) {
+                path.to_owned()
+            } else {
+                format!("{name} · {path}")
+            })),
+    )
 }
 
 fn connection(connected: bool, reconnecting: bool, cx: &App) -> Div {
@@ -146,7 +155,7 @@ impl Panel {
             })
     }
 
-    fn device_card(
+    fn device_row(
         &self,
         id: String,
         device: DeviceRow<'_>,
@@ -176,7 +185,6 @@ impl Panel {
             .interactive_row(cx)
             .flex_1()
             .min_w_0()
-            .gap(px(GAP))
             .when_some(device.expandable, |row, server| {
                 let target = server.clone();
                 row.tab_index(0)
@@ -192,16 +200,20 @@ impl Panel {
                         }
                     }))
             })
-            .child(marker)
-            .child(glyph(Glyph::Monitor, ICON))
             .child(
-                column()
-                    .id("identity")
-                    .flex_1()
-                    .gap(px(2.))
-                    .child(div().truncate().child(device.name.to_owned()))
-                    .child(form::description(device.detail, cx).truncate())
-                    .tooltip(detail_tip(tip)),
+                surface::leading(
+                    marker,
+                    surface::label(
+                        Glyph::Monitor,
+                        column()
+                            .id("identity")
+                            .gap(px(2.))
+                            .child(div().truncate().child(device.name.to_owned()))
+                            .child(form::description(device.detail, cx).truncate())
+                            .tooltip(detail_tip(tip)),
+                    ),
+                )
+                .flex_1(),
             );
         let header = self
             .card_row(format!("{id}-line"), w, cx)
@@ -209,24 +221,25 @@ impl Panel {
             .child(title)
             .child(connection(device.connected, device.reconnecting, cx))
             .child(actions.min_w(px(80.)).justify_end());
-        surface::card(cx)
+        column()
+            .flex_none()
             .id(id)
             .gap(px(4.))
             .child(header)
             .when(self.fingerprints, |card| {
-                card.child(fingerprint(device.pin, cx).pl(px(TITLE_INSET)).pb(px(4.)))
+                card.child(fingerprint(device.pin, cx).pl(device_label_offset()))
             })
     }
 }
 
 impl Desktop {
-    pub(super) fn host_card(
+    pub(super) fn host_row(
         &self,
         host: &VisitorView,
         panel: &Panel,
         w: &mut Window,
         cx: &Cx,
-    ) -> Div {
+    ) -> (Stateful<Div>, Option<Div>) {
         let pin = host.server.fingerprint();
         let online = host.connected && !host.reconnecting;
         let mut actions = row().flex_none().gap(px(4.));
@@ -267,18 +280,21 @@ impl Desktop {
             reconnecting: host.reconnecting,
             expandable: online.then_some(&host.server),
         };
-        let group =
-            surface::list().child(panel.device_card(format!("host-{pin}"), device, actions, w, cx));
-        if !online || panel.collapsed.contains(&host.server) {
-            return group;
-        }
-        let mut projects = surface::card(cx).when(host.available.is_empty(), |card| {
-            card.child(form::description(
-                tr("没有获准访问的项目。", "No authorized projects."),
+        let row = panel.device_row(format!("host-{pin}"), device, actions, w, cx);
+        let projects = (online && !panel.collapsed.contains(&host.server))
+            .then(|| self.host_projects(host, panel, w, cx));
+        (row, projects)
+    }
+
+    fn host_projects(&self, host: &VisitorView, panel: &Panel, w: &mut Window, cx: &Cx) -> Div {
+        if host.available.is_empty() {
+            return surface::control(
+                form::description(tr("没有获准访问的项目。", "No authorized projects."), cx),
                 cx,
-            ))
-        });
-        for workspace in &host.available {
+            );
+        }
+        let pin = host.server.fingerprint();
+        let projects = host.available.iter().map(|workspace| {
             let key = WorkspaceKey {
                 server: host.server.clone(),
                 workspace: workspace.id.0.clone(),
@@ -290,11 +306,12 @@ impl Desktop {
                 (Glyph::Plus, tr("添加项目", "Add project"))
             };
             let id = format!("mount-{pin}-{}", key.workspace);
-            let line = panel
+            panel
                 .card_row(format!("project-line-{id}"), w, cx)
                 .id(format!("project-{id}"))
+                .min_h(px(36.))
                 .gap(px(12.))
-                .py(px(4.))
+                .py(px(2.))
                 .child(project_label(&workspace.name, &workspace.path, cx).flex_1())
                 .child(icon_command(id, icon, label, w, cx, move || {
                     if attached {
@@ -302,14 +319,13 @@ impl Desktop {
                     } else {
                         Device::Attach(key.clone())
                     }
-                }));
-            projects = projects.child(line);
-        }
-        group.child(surface::branch(projects, cx))
+                }))
+        });
+        surface::grouped(projects, cx)
     }
 }
 
-pub(super) fn visitor_card(
+pub(super) fn visitor_row(
     peer: &Peer,
     remembered: bool,
     connected: bool,
@@ -368,7 +384,7 @@ pub(super) fn visitor_card(
         reconnecting: false,
         expandable: None,
     };
-    panel.device_card(format!("visitor-{pin}"), device, actions, w, cx)
+    panel.device_row(format!("visitor-{pin}"), device, actions, w, cx)
 }
 
 impl Desktop {
@@ -386,19 +402,13 @@ impl Desktop {
             "Blocked devices cannot access this computer. After you unblock a device, it must pair again.",
         ), cx));
         if blocked.is_empty() {
-            return body.child(
-                surface::card(cx)
-                    .min_h(px(172.))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        glyph(Glyph::Ban, 24.)
-                            .text_color(rgb(crate::theme::colors(cx).text_secondary)),
-                    )
-                    .child(tr("黑名单为空", "No blocked devices")),
-            );
+            return body.child(empty_card(
+                Glyph::Ban,
+                tr("黑名单为空", "No blocked devices"),
+                cx,
+            ));
         }
-        for entry in blocked {
+        let rows = blocked.into_iter().map(|entry| {
             let pin = &entry.peer.fingerprint;
             let target = pin.clone();
             let date = DateTime::from_timestamp_millis(entry.blocked_at_ms as i64)
@@ -413,8 +423,8 @@ impl Desktop {
                 .card_row(format!("blocked-line-{pin}"), w, cx)
                 .gap(px(12.))
                 .child(
-                    surface::leading(
-                        glyph(Glyph::Monitor, ICON),
+                    surface::label(
+                        Glyph::Monitor,
                         column()
                             .child(entry.peer.name.clone())
                             .child(form::description(label, cx)),
@@ -433,14 +443,13 @@ impl Desktop {
                         })
                     },
                 ));
-            body = body.child(
-                surface::card(cx)
-                    .id(format!("blocked-{pin}"))
-                    .py(px(12.))
-                    .child(header)
-                    .child(fingerprint(pin, cx).pl(px(34.))),
-            );
-        }
-        body
+            column()
+                .id(format!("blocked-{pin}"))
+                .flex_none()
+                .gap(px(4.))
+                .child(header)
+                .child(fingerprint(pin, cx).pl(surface::label_offset()))
+        });
+        body.child(surface::grouped(rows, cx))
     }
 }

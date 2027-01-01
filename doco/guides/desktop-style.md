@@ -41,6 +41,10 @@ Keep the composer in the reading flow. In a narrow split, let the side panel yie
 
 ## Settings
 
+Use the same [page and row components](../../crates/e-native-ui/src/components/settings.rs) in Settings and the [local network dialog](../specs/interaction-and-sessions.md#remote-workspaces). Keep leading icons muted and reserve color for status, disclosure and action feedback. On device rows with a disclosure marker, align the divider and fingerprint with the device name. Keep each project on one line, with a smaller, muted path after the name. Shorten long paths in the middle without crowding the action, and show the full path on hover.
+
+Put the LAN sharing explanation in the parent row’s tooltip. Keep the current sharing state, project scope and pairing countdown visible. Always show the execution risk in the visitor approval dialog.
+
 Use a filled [default button](../../crates/e-native-ui/src/components/action.rs) for property actions such as choosing a directory or restoring defaults. Give the main action a solid accent fill. Tint destructive actions and reserve solid danger fills for the final confirmation. Keep toolbar actions and navigation transparent at rest. Do not override action backgrounds at the call site: this hides hover feedback.
 
 Match single-line fields, select triggers, adjacent actions and stepper frames with the standard [control size](../../crates/e-native-ui/src/components/surface.rs). Use the [shared input surface](../../crates/e-native-ui/src/components/input/surface.rs) for form editors, search fields, select triggers and steppers. Tint the underlying surface with the theme foreground rather than painting a fixed background. Strengthen the fill and 2 px inset on hover and soften both when disabled. Focus strengthens only the fill, leaving the inset unchanged. Keep bounds steady and focus feedback inside the frame so scrolling parents cannot clip it. Embedded editors such as the composer retain their host's frame.

@@ -124,6 +124,17 @@ pub fn multiline(state: &Entity<TextareaState>, cx: &App) -> InputSurface {
     )
 }
 
+pub fn read_only_field(cx: &App) -> InputSurface {
+    InputSurface::face(
+        field_text(row())
+            .min_h(ControlSize::Default.height())
+            .rounded(ControlSize::Default.radius(cx))
+            .pl(FIELD_INSET)
+            .pr(px(2.)),
+        false,
+    )
+}
+
 pub fn disabled_field(cx: &App) -> InputSurface {
     InputSurface::face(
         field_text(div()).rounded(ControlSize::Default.radius(cx)),

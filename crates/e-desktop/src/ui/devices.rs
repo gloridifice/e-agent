@@ -150,9 +150,28 @@ impl Panel {
             .filter(|e| e.field == input.entity_id())
             .map(|e| {
                 form::description(e.message, cx)
-                    .max_w_full()
+                    .ml(surface::label_offset())
                     .text_color(rgb(crate::theme::colors(cx).error))
             })
+    }
+
+    fn input_row(
+        &self,
+        input: &Entity<InputState>,
+        icon: Glyph,
+        label: &'static str,
+        hint: &'static str,
+        narrow: bool,
+        cx: &App,
+    ) -> Div {
+        let field = text_input(input, hint, InputSize::Medium, cx, |i| {
+            i.aria_label(label).tab_index(0)
+        });
+        column()
+            .flex_none()
+            .gap(px(4.))
+            .child(surface::field_row(icon, label, field, narrow))
+            .children(self.feedback(input, cx))
     }
 
     fn reset_target(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -165,6 +184,16 @@ impl Panel {
 
 fn controls() -> Div {
     row().flex_none().flex_wrap().gap(px(8.))
+}
+
+fn empty_card(icon: Glyph, title: &'static str, cx: &App) -> Div {
+    surface::card(cx)
+        .min_h(px(172.))
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(glyph(icon, 24.).text_color(rgb(crate::theme::colors(cx).text_secondary)))
+        .child(title)
 }
 
 fn inline_details(name: &str, detail: impl Into<SharedString>, cx: &App) -> Div {
@@ -455,13 +484,8 @@ impl Desktop {
         let hint_height = self.key_hint_height(w);
         let t = e_native_ui::components::motion::entrance(Some(p.opened), 150., w, cx);
         let layout = surface::SettingsPage::new(width, height, rail, compact);
-        let network = tr("局域网", "Local network");
-        let nav = column()
-            .flex_1()
-            .gap(px(14.))
-            .when(!compact, |nav| {
-                nav.child(surface::title(network).pl(px(8.)))
-            })
+        let nav = layout
+            .rail(tr("局域网", "Local network"))
             .child(navigation_rows(
                 "device-nav",
                 Page::ALL.map(|page| {
@@ -490,10 +514,11 @@ impl Desktop {
                         .text_size(type_size(12.)),
                 )
             });
-        let header = row()
-            .flex_none()
-            .gap(px(10.))
-            .child(surface::title(p.page.item().1).flex_1().min_w_0())
+        let icons_only = layout.body_width < w.rem_size() * 28.;
+        let header = surface::header(p.page.item().1)
+            .when(p.page == Page::Connect, |bar| {
+                bar.child(self.pairing_actions(p, icons_only, w, cx))
+            })
             .when(
                 p.page == Page::Manage
                     && (self.devices.data.host.identity.is_some()
@@ -501,36 +526,38 @@ impl Desktop {
                         || !self.devices.data.host.incoming.is_empty()
                         || !self.devices.data.host.trusted.is_empty()),
                 |r| {
+                    let (icon, name) = if p.fingerprints {
+                        (Glyph::EyeOff, tr("隐藏指纹", "Hide fingerprints"))
+                    } else {
+                        (Glyph::Eye, tr("显示指纹", "Show fingerprints"))
+                    };
                     r.child(
-                        ghost_button(w, cx, "device-fingerprints")
-                            .tab_index(0)
-                            .child(glyph(
-                                if p.fingerprints {
-                                    Glyph::EyeOff
-                                } else {
-                                    Glyph::Info
-                                },
-                                14.,
-                            ))
-                            .child(if p.fingerprints {
-                                tr("隐藏指纹", "Hide fingerprints")
-                            } else {
-                                tr("显示指纹", "Show fingerprints")
-                            })
-                            .on_click(click(cx, |s, _, _| {
-                                if let Some(panel) = &mut s.devices.panel {
-                                    panel.fingerprints = !panel.fingerprints;
-                                }
-                            })),
+                        surface::header_action(
+                            w,
+                            cx,
+                            "device-fingerprints",
+                            icon,
+                            name,
+                            icons_only,
+                        )
+                        .tab_index(0)
+                        .on_click(click(cx, |s, _, _| {
+                            if let Some(panel) = &mut s.devices.panel {
+                                panel.fingerprints = !panel.fingerprints;
+                            }
+                        })),
                     )
                 },
             );
-        let close = ghost_button(w, cx, "devices-close")
-            .tab_index(0)
-            .child(glyph(Glyph::Close, 14.))
-            .tooltip(tooltip(tr("关闭 (Esc)", "Close (Esc)")))
-            .on_click(click(cx, Self::close_devices));
-        let header = layout.header(network, header, close, cx);
+        let close = tool(
+            w,
+            cx,
+            "devices-close",
+            Glyph::Close,
+            tr("关闭 (Esc)", "Close (Esc)"),
+        )
+        .map_button(|b| b.tab_index(0))
+        .on_click(click(cx, Self::close_devices));
         let mut body = column()
             .id(("devices-page", p.page as usize))
             .flex_1()
@@ -547,18 +574,14 @@ impl Desktop {
             ));
         }
         body = match p.page {
-            Page::Connect => self.pairing_panel(body, p, w, cx),
+            Page::Connect => {
+                self.pairing_panel(body, p, layout.body_width < w.rem_size() * 34., w, cx)
+            }
             Page::Share => self.sharing_panel(body, p, layout.body_width, w, cx),
             Page::Manage => self.connected_panel(body, p, w, cx),
             Page::Blocked => self.blocked_panel(body, p, w, cx),
         };
-        let panel = column()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .gap(px(12.))
-            .text_size(type_size(15.))
-            .child(header);
+        let panel = surface::page_body(header.child(close));
         Some(
             row()
                 .absolute()

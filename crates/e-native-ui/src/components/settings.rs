@@ -8,6 +8,9 @@ use super::{
 use crate::{Glyph, theme, typography::text};
 use yummy_gpui::kit::{prelude::FluentBuilder, *};
 
+mod help;
+pub use help::help_row;
+
 #[derive(Clone, Copy)]
 pub struct SettingsPage {
     pub compact: bool,
@@ -31,27 +34,12 @@ impl SettingsPage {
         }
     }
 
-    pub fn header(
-        self,
-        parent: &'static str,
-        title: Div,
-        close: impl IntoElement,
-        cx: &App,
-    ) -> Div {
-        if self.compact {
-            return title.child(close);
-        }
-        let trail = row()
-            .gap(px(5.))
-            .text_color(rgb(theme::colors(cx).text_secondary))
-            .text_size(text(14.))
-            .child(parent)
-            .child(super::glyph(crate::Glyph::ChevronRight, 12.));
+    pub fn rail(self, name: &'static str) -> Div {
         column()
-            .flex_none()
-            .gap(px(5.))
-            .child(row().justify_between().child(trail).child(close))
-            .child(title)
+            .flex_1()
+            .min_h_0()
+            .gap(px(14.))
+            .when(!self.compact, |rail| rail.child(title(name).pl(px(8.))))
     }
 
     pub fn surface(
@@ -102,7 +90,6 @@ const INSET: Pixels = px(16.);
 const ROW_PADDING: Pixels = px(6.);
 pub const ICON_SIZE: f32 = 16.;
 const ICON_GAP: Pixels = px(12.);
-pub const BRANCH_INSET: Pixels = px(44.);
 
 fn card_fill(cx: &App) -> Rgba {
     let c = theme::colors(cx);
@@ -111,6 +98,38 @@ fn card_fill(cx: &App) -> Rgba {
         theme::Preset::Dark => rgb(c.panel),
         theme::Preset::Light => rgb(0xffffff).opacity(0.4),
     }
+}
+
+pub fn header(name: &'static str) -> Div {
+    row()
+        .flex_none()
+        .gap(px(10.))
+        .child(title(name).flex_1().min_w_0())
+}
+
+pub fn header_action(
+    w: &mut Window,
+    cx: &App,
+    id: &'static str,
+    icon: Glyph,
+    name: &'static str,
+    icon_only: bool,
+) -> Stateful<Div> {
+    super::action::ghost_button(w, cx, id)
+        .aria_label(name)
+        .child(glyph(icon, ICON_SIZE))
+        .when(icon_only, |b| b.tooltip(super::tooltip(name)))
+        .when(!icon_only, |b| b.child(name))
+}
+
+pub fn page_body(header: Div) -> Div {
+    column()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .gap(px(12.))
+        .text_size(text(15.))
+        .child(header)
 }
 
 pub fn section(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -133,8 +152,12 @@ pub fn card(cx: &App) -> Div {
         .bg(card_fill(cx))
 }
 
+pub fn label_offset() -> Pixels {
+    px(ICON_SIZE) + ICON_GAP
+}
+
 pub fn label_inset() -> Pixels {
-    INSET + px(ICON_SIZE) + ICON_GAP
+    INSET + label_offset()
 }
 
 pub fn divider(cx: &App) -> Div {
@@ -145,12 +168,18 @@ pub fn divider(cx: &App) -> Div {
 }
 
 pub fn grouped(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    grouped_at(rows, label_offset(), cx)
+}
+
+pub fn grouped_at(
+    rows: impl IntoIterator<Item = impl IntoElement>,
+    offset: Pixels,
+    cx: &App,
+) -> Div {
     let mut group = card(cx);
     for (index, item) in rows.into_iter().enumerate() {
         group = group
-            .when(index != 0, |g| {
-                g.child(divider(cx).ml(label_inset() - INSET))
-            })
+            .when(index != 0, |g| g.child(divider(cx).ml(offset)))
             .child(item);
     }
     group
@@ -181,6 +210,14 @@ pub fn leading(icon: impl IntoElement, copy: impl IntoElement) -> Div {
                 .child(icon),
         )
         .child(div().min_w_0().flex_1().child(copy))
+}
+
+pub fn setting_icon(icon: Glyph) -> impl IntoElement {
+    glyph(icon, ICON_SIZE).opacity(0.7)
+}
+
+pub fn label(icon: Glyph, content: impl IntoElement) -> Div {
+    leading(setting_icon(icon), content)
 }
 
 pub fn caption(
@@ -250,6 +287,19 @@ pub fn property(label: impl IntoElement, editor: impl IntoElement, stacked: bool
     card(cx).child(property_row(label, editor, stacked))
 }
 
+pub fn field_row(
+    icon: Glyph,
+    name: impl IntoElement,
+    editor: impl IntoElement,
+    stacked: bool,
+) -> Div {
+    property_row(
+        label(icon, name),
+        div().w(rems(21.)).max_w_full().child(editor),
+        stacked,
+    )
+}
+
 pub fn property_row(label: impl IntoElement, editor: impl IntoElement, stacked: bool) -> Div {
     row()
         .flex_none()
@@ -315,7 +365,7 @@ fn branch_row(content: impl IntoElement, continued: bool, cx: &App) -> Div {
                 .ml(center - px(1.))
                 .mr(px(4.))
                 .mt(-gap)
-                .w(BRANCH_INSET - center - px(3.))
+                .w(label_inset() - center - px(3.))
                 .h(height)
                 .border_l_2()
                 .border_b_2()

@@ -215,19 +215,13 @@ impl Desktop {
             tr("查看指纹", "Show fingerprint")
         };
         let compact = width < w.rem_size() * 24.;
-        let pin = ghost_button(w, cx, "request-pin")
-            .aria_label(pin_label)
+        let icon = if review.show_pin {
+            Glyph::EyeOff
+        } else {
+            Glyph::Eye
+        };
+        let pin = surface::header_action(w, cx, "request-pin", icon, pin_label, compact)
             .tab_index(0)
-            .child(glyph(
-                if review.show_pin {
-                    Glyph::EyeOff
-                } else {
-                    Glyph::Info
-                },
-                14.,
-            ))
-            .when(compact, |b| b.tooltip(tooltip(pin_label)))
-            .when(!compact, |b| b.child(pin_label))
             .on_click(click(cx, move |s, _, _| {
                 if let Some(r) = &mut s.devices.review
                     && r.request == id
@@ -244,16 +238,18 @@ impl Desktop {
             .gap(px(12.))
             .child(
                 surface::card(cx)
-                    .py(px(12.))
-                    .child(surface::leading(
-                        glyph(Glyph::MonitorSmartphone, surface::ICON_SIZE),
+                    .child(surface::label(
+                        Glyph::MonitorSmartphone,
                         column()
                             .gap(px(3.))
                             .child(consent.peer.name.clone())
                             .child(form::description(access, cx)),
                     ))
                     .when(review.show_pin, |card| {
-                        card.child(pairing::fingerprint(&consent.peer.fingerprint, cx))
+                        card.child(
+                            pairing::fingerprint(&consent.peer.fingerprint, cx)
+                                .pl(surface::label_offset()),
+                        )
                     }),
             )
             .child(form::description(risk, cx).flex_none());
@@ -322,12 +318,7 @@ impl Desktop {
             .gap(px(16.))
             .text_size(type_size(15.))
             .line_height(relative(1.45))
-            .child(
-                controls()
-                    .justify_between()
-                    .child(surface::title(title))
-                    .child(pin),
-            )
+            .child(surface::header(title).child(pin))
             .child(details)
             .child(actions)
             .child(form::dialog_stroke(cx));
