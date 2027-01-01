@@ -4,6 +4,12 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_call:
+    secrets:
+      PREVIEW_UPDATE_PRIVATE_KEY:
+        required: true
+      UPDATE_PRIVATE_KEY:
+        description: Provided by release-signing on direct Stable tag pushes only. Do not forward.
+        required: false
     inputs:
       preview_tag:
         type: string

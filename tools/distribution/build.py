@@ -59,10 +59,10 @@ def workspace_version():
 def preview_linked(version):
     """Validate the source and distinguish a linked tag push from a manual dispatch."""
     event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
-    linked = event == 'push' and ref == f'refs/tags/v{version}'
-    require(os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GITHUB_REF_PROTECTED') == 'true' and
-            (linked or (event == 'workflow_dispatch' and ref == 'refs/heads/master')),
-            'Preview requires dispatch from protected master or a protected stable workspace tag push')
+    manual = event == 'workflow_dispatch' and ref == 'refs/heads/master'
+    linked = (event == 'push' and ref == f'refs/tags/v{version}' and os.getenv('GITHUB_REF_PROTECTED') == 'true')
+    require(os.getenv('GITHUB_ACTIONS') == 'true' and (manual or linked),
+            'Preview requires dispatch from master or a protected stable workspace tag push')
     return linked
 
 

@@ -15,9 +15,8 @@ concurrency:
 jobs:
   plan:
     if: >-
-      github.ref_protected &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
-       (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created))
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && github.ref_protected)
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
@@ -43,5 +42,7 @@ jobs:
       contents: write
       actions: write
     uses: ./.github/workflows/release.yml
+    secrets:
+      PREVIEW_UPDATE_PRIVATE_KEY: ${{ secrets.PREVIEW_UPDATE_PRIVATE_KEY }}
     with:
       preview_tag: ${{ needs.plan.outputs.tag }}

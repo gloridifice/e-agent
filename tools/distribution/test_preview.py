@@ -105,7 +105,7 @@ class PreviewPlan(unittest.TestCase):
 
                 clock.now.return_value = datetime(2026, 12, 19, tzinfo=UTC)
                 with (patch.object(publish, 'run', side_effect=download),
-                      patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REF_PROTECTED='true',
+                      patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REF_PROTECTED='false' if manual else 'true',
                                  GITHUB_REPOSITORY='test/repository', GITHUB_OUTPUT=str(result),
                                  PREVIEW_UPDATE_PUBLIC_KEY=(root / 'test-public-key.txt').read_text(),
                                  GITHUB_EVENT_NAME='workflow_dispatch' if manual else 'push',
