@@ -77,7 +77,7 @@ function buildId() {
   }
   return hash.digest('hex');
 }
-const names = { pi: 'pi', codex: 'codex', antigravity: 'agy', claude: 'claude', cursor: 'cursor-agent', dsh: 'dsh' };
+const names = { pi: 'pi', codex: 'codex', antigravity: 'agy', claude: 'claude', cursor: 'cursor-agent', dsh: 'dsh', omp: 'omp' };
 function inspectAgents(probe, env) {
   const agents = JSON.parse(
     exec(exe, [probe ? '--inventory' : '--installed'], { timeout: probe ? 145000 : 15000, env }),
@@ -97,7 +97,7 @@ function discover() {
   return { ...data, id: digest(data) };
 }
 function cliVersion(id) {
-  const override = process.env[`EAGENT_${id === 'dsh' ? 'DSH_ACP' : id.toUpperCase()}_EXECUTABLE`];
+  const override = process.env[`EAGENT_${['dsh', 'omp'].includes(id) ? id.toUpperCase() + '_ACP' : id.toUpperCase()}_EXECUTABLE`];
   try {
     const output = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       '$p = (Get-Command -CommandType Application -Name $env:E_ACCEPT_CLI -ErrorAction Stop | Select-Object -First 1).Source; & $p --version; exit $LASTEXITCODE'],
@@ -135,7 +135,7 @@ function compatibility(dir, inventory) {
 function desktopEnv() {
   return Object.fromEntries(
     Object.entries(process.env).filter(
-      ([k]) => !/^EAGENT_/i.test(k) || /^EAGENT_(PI|CODEX|CLAUDE|ANTIGRAVITY|CURSOR|DSH_ACP)_EXECUTABLE$/i.test(k),
+      ([k]) => !/^EAGENT_/i.test(k) || /^EAGENT_(PI|CODEX|CLAUDE|ANTIGRAVITY|CURSOR|DSH_ACP|OMP_ACP)_EXECUTABLE$/i.test(k),
     ),
   );
 }

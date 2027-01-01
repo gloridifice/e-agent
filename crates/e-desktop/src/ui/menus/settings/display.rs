@@ -2,11 +2,12 @@ use super::*;
 
 impl Desktop {
     pub(super) fn agent_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let agents = BackendId::ALL.into_iter().map(|id| {
+        let agents = BackendId::ALL.into_iter().filter(|id|id.available_for_selection()).map(|id| {
             let enabled = self.models.iter().any(|route| route.backend == id);
             let name = match id {
                 BackendId::Pi => "Pi",
                 BackendId::Dsh => "DSH",
+                BackendId::Omp => "OMP",
                 BackendId::Codex => "Codex",
                 BackendId::Antigravity => "Antigravity",
                 _ => id.display_name(),

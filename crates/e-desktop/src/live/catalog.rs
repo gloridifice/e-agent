@@ -164,6 +164,7 @@ impl Catalog {
             BackendId::Antigravity => "EAGENT_ANTIGRAVITY_EXECUTABLE",
             BackendId::Claude => "EAGENT_CLAUDE_EXECUTABLE",
             BackendId::Cursor => "EAGENT_CURSOR_EXECUTABLE",
+            BackendId::Omp => "EAGENT_OMP_ACP_EXECUTABLE",
             BackendId::Dsh => "EAGENT_DSH_ACP_EXECUTABLE",
         };
         let executable = env::var_os(var).map(PathBuf::from);
@@ -195,6 +196,11 @@ impl Catalog {
                 route: route.model,
             },
             BackendId::Cursor => AttachTarget::NewCursor {
+                cwd,
+                executable,
+                route: route.model,
+            },
+            BackendId::Omp => AttachTarget::NewOmp {
                 cwd,
                 executable,
                 route: route.model,

@@ -21,7 +21,7 @@ pub trait AgentLifecycle {
 
 impl AgentRegistry {
     pub fn contains(&self, backend: BackendId) -> bool {
-        !self.disabled.iter().any(|id| id == backend.name())
+        backend.available_for_selection() && !self.disabled.iter().any(|id| id == backend.name())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = BackendId> + '_ {

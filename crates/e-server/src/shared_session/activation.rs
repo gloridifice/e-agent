@@ -27,6 +27,7 @@ pub(super) enum Plan {
     Claude(claude::Plan),
     Cursor(cursor::Plan),
     Dsh(dsh::Plan, Bridge),
+    Omp(PathBuf, crate::storage::Watermark, Bridge),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,25 @@ impl Plan {
                     claude::Plan::open(lease, cwd, executable, route, binding, prompts).await?;
                 Ok((Self::Claude(plan), worker))
             }
+            BackendId::Omp => {
+                anyhow::ensure!(
+                    backend.available_for_selection(),
+                    "Experimental OMP requires an absolute EAGENT_OMP_ACP_EXECUTABLE"
+                );
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
+                let cwd = tokio::fs::canonicalize(cwd).await?;
+                let cwd = e_agent_adapter::path::native(&cwd).into_owned();
+                anyhow::ensure!(cwd.to_str().is_some(), "OMP requires a UTF-8 workspace");
+                let worker = crate::backends::omp::open_dispatch(
+                    binding,
+                    cwd.clone(),
+                    executable.or_else(crate::backends::omp::configured_executable),
+                    route,
+                    Some(bridge.host_mcp()),
+                    Some(prompts.for_backend(backend)),
+                )?;
+                Ok((Self::Omp(cwd, lease.watermark().await?, bridge), worker))
+            }
             BackendId::Dsh => {
                 let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let (plan, worker) = dsh::Plan::open(
@@ -135,7 +155,11 @@ impl Plan {
 
     pub fn requires_snapshot(&self) -> bool {
         match self {
-            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) | Self::Dsh(..) => false,
+            Self::Antigravity(..)
+            | Self::Claude(_)
+            | Self::Cursor(_)
+            | Self::Omp(..)
+            | Self::Dsh(..) => false,
             _ => true,
         }
     }
@@ -148,7 +172,11 @@ impl Plan {
         match self {
             Self::Codex(plan, _) => plan.validate_snapshot(records, truncated),
             Self::Pi(plan, _, _) => plan.validate_snapshot(records, truncated),
-            Self::Antigravity(..) | Self::Claude(_) | Self::Cursor(_) | Self::Dsh(..) => {
+            Self::Antigravity(..)
+            | Self::Claude(_)
+            | Self::Cursor(_)
+            | Self::Omp(..)
+            | Self::Dsh(..) => {
                 anyhow::bail!("Fresh binding unexpectedly replayed native history")
             }
         }
@@ -223,6 +251,46 @@ impl Plan {
                     )
                     .await?;
                 Ok((log, notice, bridge, None))
+            }
+            Self::Omp(cwd, watermark, bridge) => {
+                anyhow::ensure!(
+                    continuation.is_none()
+                        && !attached.id.is_empty()
+                        && attached.status == e_runtime::agent::AgentStatus::Idle
+                        && attached.protocol_version == Some(1)
+                        && attached
+                            .workspace
+                            .as_deref()
+                            .is_some_and(|path| crate::worktrees::same_path(Path::new(path), &cwd)),
+                    "OMP did not confirm a fresh idle session"
+                );
+                anyhow::ensure!(
+                    lease.watermark().await? == watermark
+                        && lease.unsettled(None).await?.is_empty(),
+                    "History changed during OMP startup"
+                );
+                anyhow::ensure!(bridge.listed(), "OMP did not list the application tools");
+                let context = crate::history::context::prepare_for(
+                    lease,
+                    BackendId::Omp,
+                    Default::default(),
+                    watermark,
+                    input,
+                    true,
+                )
+                .await?;
+                let (log, notice) = LiveTranscript::attach_with_route(
+                    lease.clone(),
+                    BackendId::Omp,
+                    attached,
+                    None,
+                    "omp-acp-v1".into(),
+                    None,
+                    context.map(crate::live_transcript::ContextReference::new),
+                    shared_route,
+                )
+                .await?;
+                Ok((log, notice, Some(bridge), None))
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");

@@ -244,6 +244,11 @@ impl HostCatalog {
                 executable,
                 route,
             },
+            BackendId::Omp => AttachTarget::NewOmp {
+                cwd,
+                executable,
+                route,
+            },
             BackendId::Dsh => AttachTarget::NewDsh {
                 cwd,
                 executable: None,

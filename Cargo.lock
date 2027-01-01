@@ -2455,6 +2455,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "e-adapter-omp"
+version = "0.5.4"
+dependencies = [
+ "e-agent-acp",
+ "e-agent-adapter",
+ "e-agent-kernel",
+ "e-runtime",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "e-adapter-pi"
 version = "0.5.4"
 dependencies = [
@@ -2722,6 +2735,7 @@ dependencies = [
  "e-adapter-codex",
  "e-adapter-cursor",
  "e-adapter-dsh",
+ "e-adapter-omp",
  "e-adapter-pi",
  "e-agent-acp",
  "e-agent-adapter",

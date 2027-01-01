@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 export const digest = (data) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-export const adapters = ['pi', 'codex', 'antigravity', 'claude', 'cursor', 'dsh'];
+export const adapters = ['pi', 'codex', 'antigravity', 'claude', 'cursor', 'dsh', 'omp'];
 export const offline = {
+  omp: { provider: 'acceptance', model: 'omp-test', effort: 'off', cost: 'loopback' },
   pi: { provider: 'acceptance', model: 'baseline', cost: 'loopback' },
   codex: { provider: 'offline', model: 'gpt-5.5', cost: 'loopback' },
   dsh: { provider: 'deepseek-official', model: 'deepseek-v4-flash', effort: 'low', cost: 'loopback' },
@@ -82,6 +83,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     cases = [],
     blocked = [];
   for (const id of adapters) {
+    if (!hosted && id === 'omp' && !process.env.EAGENT_OMP_ACP_EXECUTABLE && !only?.includes('omp')) continue;
     const c = choices[id];
     const reason = hosted
       ? checkRoute(id, c, inventory.agents[id])
@@ -175,8 +177,8 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
         full,
       );
     }
-    add('tools', a, null, hosted || pi || id === 'dsh', full || pi || id === 'dsh');
-    if (!hosted && id === 'dsh') add('approval', a);
+    add('tools', a, null, hosted || pi || ['dsh', 'omp'].includes(id), full || pi || ['dsh', 'omp'].includes(id));
+    if (!hosted && ['dsh', 'omp'].includes(id)) add('approval', a);
     add('alias', a, null, pi, full);
     add('history', a, null, managed && (hosted || pi || id === 'dsh'), full);
     add('interrupt', a, null, true, full);

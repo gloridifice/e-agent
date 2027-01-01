@@ -302,7 +302,7 @@ async fn collect_answer(
                             outcome = None;
                         }
                         TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
-                            if backend != BackendId::Dsh {
+                            if !matches!(backend, BackendId::Omp | BackendId::Dsh) {
                                 answer.clear();
                             }
                             ensure!(

@@ -116,6 +116,7 @@ pub fn settle_color(from: Color, to: Color, elapsed: std::time::Duration) -> Col
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrontendKind {
     Dsh,
+    Omp,
     #[default]
     Pi,
     Codex,
@@ -129,6 +130,7 @@ impl From<e_runtime::BackendId> for FrontendKind {
         match backend {
             e_runtime::BackendId::Pi => Self::Pi,
             e_runtime::BackendId::Dsh => Self::Dsh,
+            e_runtime::BackendId::Omp => Self::Omp,
             e_runtime::BackendId::Codex => Self::Codex,
             e_runtime::BackendId::Antigravity => Self::Antigravity,
             e_runtime::BackendId::Claude => Self::Claude,
@@ -150,6 +152,7 @@ impl FrontendKind {
         use e_runtime::BackendId;
         match self {
             Self::Dsh => BackendId::Dsh,
+            Self::Omp => BackendId::Omp,
             Self::Pi => BackendId::Pi,
             Self::Codex => BackendId::Codex,
             Self::Antigravity => BackendId::Antigravity,

@@ -1323,6 +1323,7 @@ impl LiveTranscript {
                 | BackendId::Antigravity
                 | BackendId::Claude
                 | BackendId::Cursor
+                | BackendId::Omp
                 | BackendId::Dsh
         )
     }

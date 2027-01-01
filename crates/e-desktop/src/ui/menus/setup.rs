@@ -5,7 +5,8 @@ use e_native_ui::components::{
     form::{Toggle, description, dialog, dialog_stroke, section},
 };
 
-const AGENTS: [(BackendId, &str, &str); 6] = [
+const AGENTS: [(BackendId, &str, &str); 7] = [
+    (BackendId::Omp, "OMP", "https://github.com/can1357/oh-my-pi"),
     (
         BackendId::Codex,
         "Codex",
@@ -207,6 +208,9 @@ impl Setup {
             )
             .child(description(status, cx).mb(px(6.)));
         for (id, name, url) in AGENTS {
+            if !id.available_for_selection() {
+                continue;
+            }
             let enabled = self.ready() && self.agents.contains(id);
             let found = self.installed.as_ref().is_some_and(|ids| ids.contains(&id));
             let status = row()

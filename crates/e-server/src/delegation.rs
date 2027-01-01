@@ -986,6 +986,7 @@ pub fn missing_executable(backend: BackendId) -> &'static str {
         BackendId::Antigravity => "Antigravity executable not found; install agy or set EAGENT_ANTIGRAVITY_EXECUTABLE to its absolute path before delegating",
         BackendId::Claude => "Claude Code does not support application delegation",
         BackendId::Dsh => "DSH executable not found; install a compatible DSH CLI or set EAGENT_DSH_ACP_EXECUTABLE to its absolute path before delegating",
+        BackendId::Omp => "Managed OMP delegation is not supported",
         BackendId::Cursor => "Managed Cursor delegation is not supported",
     }
 }

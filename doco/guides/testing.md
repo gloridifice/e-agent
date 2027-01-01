@@ -377,3 +377,9 @@ Before claiming compatibility for a terminal family, test Windows Terminal and C
 10. After an answer containing URLs and workspace paths settles, check Umber `~1`…`~z` tags. Press the link-copy binding then a tag, paste elsewhere, and verify the exact target without its suffix. Check Esc cancellation, preserved draft, input ownership, tag retirement on a new turn, and remapped or disabled `global.copy_link` without the old binding falling through.
 
 Record physical runs against the tested revision. Automated success alone does not mark this matrix complete; older observations do not establish delivery for new defaults.
+
+## OMP ACP isolated acceptance
+
+Build the IPC harness with `cargo test --locked -p e-agent --test omp_acp --no-run`. Pass its executable and a trusted OMP executable to `node crates/e-agent/tests/support/omp-loopback.mjs <harness> <omp>`. Repeat with a trailing `desktop` for the Desktop prompt contract. The runner creates a temporary home, workspace and local OpenAI-compatible endpoint. Only synthetic data belongs in that directory. A failed run leaves it available for inspection.
+
+For hidden Desktop tests set `EAGENT_OMP_ACP_EXECUTABLE` to the absolute OMP path and explicitly select the OMP offline cases. The loopback uses a separate OMP profile. Review the screenshots as well as the machine verdicts. Neither harness establishes release admission.

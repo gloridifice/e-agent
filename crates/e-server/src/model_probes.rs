@@ -14,13 +14,14 @@ pub fn installed_agents() -> Vec<BackendId> {
     let cwd = std::env::current_dir().unwrap_or_default();
     BackendId::ALL
         .into_iter()
+        .filter(|id| id.available_for_selection())
         .filter(|&id| match id {
             BackendId::Claude => claude::cli_available(),
             BackendId::Cursor => cursor::cli_available(),
             BackendId::Pi => pi::process::PiLaunchOptions::for_cwd(cwd.clone())
                 .locate_executable()
                 .is_some(),
-            BackendId::Codex | BackendId::Antigravity | BackendId::Dsh => {
+            BackendId::Codex | BackendId::Antigravity | BackendId::Omp | BackendId::Dsh => {
                 NativeLaunch::defaults(id, cwd.clone())
                     .locate_executable()
                     .is_some()
@@ -75,7 +76,7 @@ impl ModelProbes {
 
     pub fn supported(id: BackendId) -> bool {
         match id {
-            BackendId::Pi | BackendId::Codex | BackendId::Antigravity => true,
+            BackendId::Pi | BackendId::Codex | BackendId::Antigravity | BackendId::Omp => true,
             BackendId::Dsh | BackendId::Claude | BackendId::Cursor => false,
         }
     }

@@ -47,18 +47,23 @@ impl Actor {
         self.backend = route.backend;
         self.using_backend_default = requested.is_none();
         self.using_assignment_default = false;
-        self.using_explicit_dsh_effort = route.backend == BackendId::Dsh
+        self.using_explicit_acp_effort = matches!(route.backend, BackendId::Dsh | BackendId::Omp)
             && requested.is_some_and(|model| model.reasoning_effort.is_some());
         self.send_model.clone_from(&route.model);
         self.live_model.clone_from(&route.model);
         self.broadcast(Update::Route(route))
     }
 
-    pub(super) fn dsh_default_reset(&self, route: &Route) -> bool {
-        self.backend == BackendId::Dsh
-            && route.backend == BackendId::Dsh
-            && route.model.is_none()
-            && !self.using_backend_default
+    pub(super) fn acp_default_reset(&self, route: &Route) -> bool {
+        self.backend == route.backend
+            && matches!(route.backend, BackendId::Dsh | BackendId::Omp)
+            && ((route.model.is_none() && !self.using_backend_default)
+                || (route.backend == BackendId::Omp
+                    && self.using_explicit_acp_effort
+                    && route
+                        .model
+                        .as_ref()
+                        .is_some_and(|model| model.reasoning_effort.is_none())))
     }
 
     pub(super) fn log_continuation(
@@ -146,7 +151,7 @@ impl Actor {
         let refresh = route.backend == self.backend;
         if refresh {
             ensure!(
-                retried || self.needs_refresh() || self.dsh_default_reset(&route),
+                retried || self.needs_refresh() || self.acp_default_reset(&route),
                 "No eligible binding refresh"
             );
             self.facts().check(Operation::Refresh(source))?;

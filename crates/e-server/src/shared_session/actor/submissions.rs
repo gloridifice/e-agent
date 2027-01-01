@@ -210,7 +210,7 @@ impl Actor {
         );
         ensure!(
             self.operations.cancellation().is_none(),
-            "Waiting for DSH ACP cancellation and process-tree teardown"
+            "Waiting for ACP cancellation and process-tree teardown"
         );
         if self.live.compacting()
             || self.operations.control().is_some()
@@ -576,7 +576,7 @@ impl Actor {
             && match &head.route.model {
                 Some(expected) => self.live_model.as_ref().is_some_and(|current| {
                     confirms(current, expected)
-                        && !(self.using_explicit_dsh_effort && expected.reasoning_effort.is_none())
+                        && !(self.using_explicit_acp_effort && expected.reasoning_effort.is_none())
                 }),
                 None => self.using_backend_default,
             }
@@ -686,7 +686,7 @@ impl Actor {
             running: self.status == AgentStatus::Running,
             dispatch: self.facts().check(dispatch).is_ok(),
             route_matches,
-            can_interrupt: self.backend != BackendId::Dsh
+            can_interrupt: !matches!(self.backend, BackendId::Dsh | BackendId::Omp)
                 && !self.antigravity_work_unconfirmed()
                 && self.log.as_ref().is_some_and(LiveTranscript::admitted),
             can_steer: !self.scheduler.awaiting_user() && self.can_steer(),
@@ -744,7 +744,7 @@ impl Actor {
                     .await
             }
             Decision::Send => self.send_submission(&head, Delivery::Input).await,
-            Decision::Configure if self.dsh_default_reset(&head.route) => {
+            Decision::Configure if self.acp_default_reset(&head.route) => {
                 self.begin_submission(scheduler::Change::Prepare, SubmissionProgress::Switching)?;
                 self.begin_switch(head.route, head.id, true, false).await
             }

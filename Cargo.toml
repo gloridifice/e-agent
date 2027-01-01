@@ -10,6 +10,7 @@ members = [
     "crates/adapters/e-adapter-codex",
     "crates/adapters/e-adapter-cursor",
     "crates/adapters/e-adapter-dsh",
+    "crates/adapters/e-adapter-omp",
     "crates/adapters/e-adapter-pi",
     "crates/e-agent",
     "crates/e-agent-acp",
@@ -47,6 +48,7 @@ e-adapter-claude = { path = "crates/adapters/e-adapter-claude" }
 e-adapter-codex = { path = "crates/adapters/e-adapter-codex" }
 e-adapter-cursor = { path = "crates/adapters/e-adapter-cursor" }
 e-adapter-dsh = { path = "crates/adapters/e-adapter-dsh" }
+e-adapter-omp = { path = "crates/adapters/e-adapter-omp" }
 e-adapter-pi = { path = "crates/adapters/e-adapter-pi" }
 e-agent-acp = { path = "crates/e-agent-acp" }
 e-agent-adapter = { path = "crates/e-agent-adapter" }

@@ -1446,3 +1446,31 @@ async fn resume_picker_scopes_workspace_before_recent_limit() -> Result<()> {
     assert_eq!(ids, (1..6 + PAGE_SIZE).rev().map(id).collect::<Vec<_>>());
     Ok(())
 }
+
+#[tokio::test]
+async fn v33_catalog_upgrade_preserves_entries_and_accepts_omp() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    drop(Store::open(Some(state.clone())).await?);
+    let sql = rusqlite::Connection::open(state.join("history.sqlite3"))?;
+    sql.execute_batch("DROP TABLE detached_model_catalogs;
+    CREATE TABLE detached_model_catalogs (
+        backend TEXT PRIMARY KEY CHECK (backend IN ('pi','dsh','codex','antigravity','claude','cursor')),
+        catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+    ) STRICT;
+    INSERT INTO detached_model_catalogs VALUES ('pi',x'5b5d');
+    PRAGMA user_version=33;")?;
+    let store = Store::open(Some(state)).await?;
+    store
+        .save_detached_model_catalog(BackendId::Omp, &[])
+        .await?;
+    let mut ids: Vec<_> = store
+        .detached_model_catalogs()
+        .await?
+        .into_iter()
+        .map(|(id, _)| id.name())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["omp", "pi"]);
+    Ok(())
+}

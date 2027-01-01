@@ -1141,6 +1141,7 @@ pub(super) fn apply_ordinary_key(
                         |(session_id, cwd)| crate::execution_history::TraceIdentity {
                             frontend: match app.frontend {
                                 crate::FrontendKind::Dsh => "e-dsh",
+                                crate::FrontendKind::Omp => "e-omp",
                                 crate::FrontendKind::Pi => "e-pi",
                                 crate::FrontendKind::Codex => "e-codex",
                                 crate::FrontendKind::Antigravity => "e-antigravity",

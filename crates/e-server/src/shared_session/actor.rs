@@ -109,7 +109,7 @@ struct Actor {
     send_model: Option<ModelSelection>,
     using_backend_default: bool,
     using_assignment_default: bool,
-    using_explicit_dsh_effort: bool,
+    using_explicit_acp_effort: bool,
     scheduler: Scheduler,
     prompts: Arc<crate::prompts::Authority>,
     compacted_binding: Option<Binding>,
@@ -953,7 +953,7 @@ impl Actor {
             executable,
             using_backend_default: route.is_none(),
             using_assignment_default: false,
-            using_explicit_dsh_effort: false,
+            using_explicit_acp_effort: false,
             send_model: route,
             scheduler: Scheduler::default(),
             operations: Operations::default(),
@@ -1890,10 +1890,10 @@ impl Actor {
                 {
                     return Ok(None);
                 }
-                if self.backend == BackendId::Dsh {
+                if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
                     ensure!(
                         self.operations.cancellation().is_none(),
-                        "DSH ACP cancellation is already pending"
+                        "ACP cancellation is already pending"
                     );
                     ensure!(
                         stopping
@@ -2568,7 +2568,7 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|log| log.matches(operation, &request_id, &session_id))
                 {
-                    if self.backend == BackendId::Dsh {
+                    if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
                         self.operations.match_cancellation()?;
                     } else if self
                         .log
@@ -2693,6 +2693,7 @@ impl Actor {
                         | BackendId::Antigravity
                         | BackendId::Claude
                         | BackendId::Cursor
+                        | BackendId::Omp
                         | BackendId::Dsh
                 ) =>
             {
@@ -2752,7 +2753,7 @@ impl Actor {
                 }
                 let mut cancelled_without_admission = false;
                 let mut dsh_settled = false;
-                if self.backend == BackendId::Dsh {
+                if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
                     match &event {
                         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                             request_id,
@@ -2765,13 +2766,13 @@ impl Actor {
                         {
                             ensure!(
                                 self.operations.cancellation() == Some(DshCancellation::Matched),
-                                "DSH ACP prompt ended without confirming cancellation"
+                                "ACP prompt ended without confirming cancellation"
                             );
                             dsh_settled = true;
                             cancelled_without_admission = self
                                 .log
                                 .as_mut()
-                                .context("Missing DSH ACP transcript")?
+                                .context("Missing ACP transcript")?
                                 .settle_unobserved_cancellation(operation, request_id, session_id)
                                 .await?;
                         }
@@ -3164,7 +3165,7 @@ impl Actor {
         let _ = self.withdraw_question("retired");
         let _ = self.resolve_follow_up("retired");
         self.pi_decision_ids.clear();
-        if self.backend == BackendId::Dsh {
+        if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
             self.operations.retire_cancellation();
         }
         let owned_dsh = self.backend == BackendId::Dsh

@@ -391,7 +391,7 @@ impl Bridge {
         memory: bool,
     ) -> io::Result<Self> {
         use e_runtime::BackendId::*;
-        if !matches!(backend, Codex | Antigravity | Dsh | Claude | Cursor) {
+        if !matches!(backend, Codex | Antigravity | Omp | Dsh | Claude | Cursor) {
             return Err(io::Error::other("No qualified application MCP transport"));
         }
         Self::open(Scope::SharedMcp(backend, bot, memory)).await

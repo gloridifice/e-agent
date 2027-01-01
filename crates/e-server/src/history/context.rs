@@ -504,6 +504,7 @@ pub(crate) fn text_limit(backend: BackendId) -> usize {
         BackendId::Antigravity => crate::backends::antigravity::MAX_PROMPT_TEXT,
         BackendId::Claude => crate::backends::claude::MAX_CONTEXT_FRAME,
         BackendId::Cursor => crate::backends::cursor::MAX_PROMPT_TEXT,
+        BackendId::Omp => crate::backends::omp::MAX_TEXT,
         BackendId::Dsh => crate::backends::dsh::MAX_TEXT,
     }
 }

@@ -161,6 +161,11 @@ pub enum AttachTarget {
         executable: Option<PathBuf>,
         route: Option<ModelSelection>,
     },
+    NewOmp {
+        cwd: Option<PathBuf>,
+        executable: Option<PathBuf>,
+        route: Option<ModelSelection>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]

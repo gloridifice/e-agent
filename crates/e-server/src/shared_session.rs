@@ -470,6 +470,20 @@ impl Service {
                     route,
                 }),
             ),
+            AttachTarget::NewOmp {
+                cwd,
+                executable,
+                route,
+            } => (
+                ConversationId::random()?,
+                Some(activation::New {
+                    project_approval: None,
+                    backend: e_runtime::BackendId::Omp,
+                    cwd,
+                    executable,
+                    route,
+                }),
+            ),
             AttachTarget::NewClaude {
                 cwd,
                 executable,
@@ -703,6 +717,7 @@ impl Service {
             | AttachTarget::NewAntigravity { cwd, .. }
             | AttachTarget::NewClaude { cwd, .. }
             | AttachTarget::NewCursor { cwd, .. }
+            | AttachTarget::NewOmp { cwd, .. }
             | AttachTarget::NewDsh { cwd, .. } => (None, cwd.as_deref()),
         };
         let selected_workspace = workspace

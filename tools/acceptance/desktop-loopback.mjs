@@ -12,6 +12,7 @@ export function isolated(home) {
   for (const k of ['PATH', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'WINDIR', 'SystemDrive', 'TEMP', 'TMP'])
     if (process.env[k]) env[k] = process.env[k];
   return Object.assign(env, {
+    ...(process.env.EAGENT_OMP_ACP_EXECUTABLE ? { EAGENT_OMP_ACP_EXECUTABLE: process.env.EAGENT_OMP_ACP_EXECUTABLE } : {}),
     HOME: home,
     USERPROFILE: home,
     APPDATA: home,
@@ -93,7 +94,7 @@ function dshReply(res, model, reply, tools, turn) {
 }
 const call = (name, args = {}) => ({ name, args });
 
-async function replyFor(ctx, messages, dsh = false) {
+async function replyFor(ctx, messages, dsh = false, omp = false) {
   const index = messages.findLastIndex((m) => m.role === 'user');
   const delivered = textOf(messages[index]);
   const question = delivered.match(/^<e_agent_instructions>\n[\s\S]*?\n<\/e_agent_instructions>\n\n<user_request>\n([\s\S]*)\n<\/user_request>$/)?.[1] ?? delivered;
@@ -182,7 +183,8 @@ async function replyFor(ctx, messages, dsh = false) {
     if (!n) return call('resolve_model_alias', { letter: 'p' });
     return JSON.parse(results[0]).model;
   }
-  if (dsh && ctx.kind === 'approval') {
+  if ((dsh || omp) && ctx.kind === 'approval') {
+    if (!n && omp) return call('write', { path: 'not-approved.txt', content: 'synthetic' });
     if (!n) return call('pwsh', {
       command: 'Set-Content -LiteralPath not-approved.txt -Value synthetic',
       description: 'Exercise a one-time approval on a disposable file', workdir: ctx.cwd,
@@ -203,7 +205,7 @@ async function replyFor(ctx, messages, dsh = false) {
     if (!n) return call('read', dsh ? { file_path: 'marker.txt' } : { path: 'marker.txt' });
     const marker = results[0].match(/QA_[A-F0-9]{12}/)?.[0];
     if (!marker) return 'NO_FILE';
-    if (dsh) return marker;
+    if (dsh || omp) return marker;
     if (n === 1) return call('write', { path: 'result.txt', content: marker });
     if (n === 2) return call('edit', { path: 'result.txt', oldText: marker, newText: marker + '-EDIT' });
     if (n === 3) return call('bash', { command: 'grep QA_ result.txt' });
@@ -267,6 +269,12 @@ export async function loopback(ctx, env) {
         if (!res.destroyed) dshReply(res, model, reply, tools ?? [], turn);
         return;
       }
+      if (req.url === '/v1/chat/completions' && model === offline.omp.model) {
+        if (req.headers.authorization !== 'Bearer offline') throw Error('OMP token mismatch');
+        const reply = await replyFor(ctx, messages, false, true);
+        if (!res.destroyed) piReply(res, model, reply);
+        return;
+      }
       const pi = req.url.endsWith('completions');
       if (
         model !== offline[pi ? 'pi' : 'codex'].model ||
@@ -301,6 +309,18 @@ export async function loopback(ctx, env) {
       NODE_USE_ENV_PROXY: '1', DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'workspace-write',
       DEEPSEEK_BASE_URL: base, DEEPSEEK_API_KEY: 'sk-desktop-acceptance-only',
     });
+    if (ctx.policy.sends.some(route => route.backend === 'omp')) {
+      env.OMP_PROFILE = 'acceptance';
+      const agent = join(env.HOME, '.omp', 'profiles', env.OMP_PROFILE, 'agent');
+      mkdirSync(agent, { recursive: true });
+      const { model, provider } = offline.omp;
+      const route = provider + '/' + model;
+      writeFileSync(join(agent, 'config.yml'), JSON.stringify({ modelRoles: { default: route }, enabledModels: [route] }));
+      writeFileSync(join(agent, 'models.yml'), JSON.stringify({ providers: {
+        [provider]: { baseUrl: base + '/v1', api: 'openai-completions', apiKey: 'offline',
+          models: [{ id: model, name: model, contextWindow: 32000, maxTokens: 2048 }] },
+      } }));
+    }
     mkdirSync(env.PI_CODING_AGENT_DIR);
     if (ctx.kind === 'approval') env.EAGENT_ACCEPTANCE_MODE = 'offline-review';
     if (ctx.kind === 'steering') {

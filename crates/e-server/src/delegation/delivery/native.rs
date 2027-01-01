@@ -240,6 +240,7 @@ impl NativeDelivery {
                                 | (BackendId::Codex, Some("completed"))
                                 | (
                                     BackendId::Antigravity
+                                        | BackendId::Omp
                                         | BackendId::Dsh
                                         | BackendId::Claude
                                         | BackendId::Cursor,

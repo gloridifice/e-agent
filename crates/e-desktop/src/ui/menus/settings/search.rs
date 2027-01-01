@@ -154,6 +154,9 @@ impl Desktop {
             }
         }
         for agent in BackendId::ALL {
+            if !agent.available_for_selection() {
+                continue;
+            }
             if agent.display_name().to_lowercase().contains(query) || agent.name().contains(query) {
                 hits.push(Hit {
                     page: AGENTS,

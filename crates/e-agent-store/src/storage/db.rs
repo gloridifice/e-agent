@@ -16,7 +16,7 @@ use super::bot;
 use super::{model::*, root, ConflictReason, Error, Result};
 
 const APPLICATION_ID: i64 = 0x45414754;
-const SCHEMA_VERSION: i64 = 33;
+const SCHEMA_VERSION: i64 = 34;
 
 fn local_tool_facts(value: Option<&str>, summary: &str) -> e_runtime::shared_session::ToolFacts {
     use e_runtime::shared_session::{ToolFacts, ToolStatus};
@@ -307,6 +307,17 @@ impl Database {
                          CHECK ((batch IS NULL AND position IS NULL) OR
                                 (batch IS NOT NULL AND position IS NOT NULL AND position >= 0));
                      CREATE UNIQUE INDEX app_returns_batch ON app_returns(batch, position) WHERE batch IS NOT NULL;",
+                )?;
+            }
+            if version < 34 {
+                tx.execute_batch(
+                    "ALTER TABLE detached_model_catalogs RENAME TO detached_model_catalogs_v33;
+                     CREATE TABLE detached_model_catalogs (
+                         backend TEXT PRIMARY KEY CHECK (backend IN ('pi', 'dsh', 'codex', 'antigravity', 'claude', 'cursor', 'omp')),
+                         catalog BLOB NOT NULL CHECK (length(catalog) <= 2097152)
+                     ) STRICT;
+                     INSERT INTO detached_model_catalogs SELECT backend, catalog FROM detached_model_catalogs_v33;
+                     DROP TABLE detached_model_catalogs_v33;",
                 )?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

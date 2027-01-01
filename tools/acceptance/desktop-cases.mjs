@@ -210,16 +210,16 @@ export async function exercise(ctx) {
   } else if (kind === 'tools') {
     writeFileSync(join(cwd, 'marker.txt'), token);
     const shell = a.backend !== 'claude';
-    const dshRead = !ctx.hosted && a.backend === 'dsh';
+    const readOnly = !ctx.hosted && ['dsh', 'omp'].includes(a.backend);
     await send(
       'Read marker.txt with a file tool.' +
-        (dshRead ? '' : ' Write its content to result.txt then edit that file to append -EDIT.' +
+        (readOnly ? '' : ' Write its content to result.txt then edit that file to append -EDIT.' +
           (shell ? ' Search for QA_ in result.txt with a shell command.' : '')) +
         ' Reply only with the original code.',
     );
     const c = await answer(a, token);
-    if (!dshRead) check(readFileSync(join(cwd, 'result.txt'), 'utf8').trim() === token + '-EDIT', 'file result mismatch');
-    const expected = dshRead ? ['read'] : ['read', 'write', 'edit', ...(shell ? ['command'] : [])];
+    if (!readOnly) check(readFileSync(join(cwd, 'result.txt'), 'utf8').trim() === token + '-EDIT', 'file result mismatch');
+    const expected = readOnly ? ['read'] : ['read', 'write', 'edit', ...(shell ? ['command'] : [])];
     const names = new Map([
       ['read', 'read'],
       ['write', 'write'],
@@ -245,7 +245,7 @@ export async function exercise(ctx) {
     await send('Request approval for the synthetic shell write.');
     step('wait for native one-time review');
     await until((s) => s.chat?.decision, 18000);
-    await capture('Native DSH one-time permission');
+    await capture(`Native ${a.backend.toUpperCase()} one-time permission`);
     const { chat: review } = await until((s) => s.chat?.deny, 3000);
     const [x, y] = review.deny.map(n => Math.round(n * desk.ready.scale));
     step('click Deny in the review');

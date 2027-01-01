@@ -52,6 +52,7 @@ const NATIVE_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/temporary-session.svg"),
     ),
     // Monochrome marks from @lobehub/icons-static-svg 1.107.0 (assets/agents/LICENSE-LobeHub).
+    ("agents/omp.svg", include_bytes!("../assets/agents/omp.svg")),
     ("agents/pi.svg", include_bytes!("../assets/agents/pi.svg")),
     ("agents/dsh.svg", include_bytes!("../assets/agents/dsh.svg")),
     (

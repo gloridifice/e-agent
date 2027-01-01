@@ -10,6 +10,7 @@ pub(crate) fn registered(backend: BackendId) -> &'static dyn Handler {
         BackendId::Antigravity => backends::antigravity::PERMISSION_HANDLER,
         BackendId::Cursor => backends::cursor::PERMISSION_HANDLER,
         BackendId::Dsh => backends::dsh::PERMISSION_HANDLER,
+        BackendId::Omp => backends::omp::PERMISSION_HANDLER,
     }
 }
 

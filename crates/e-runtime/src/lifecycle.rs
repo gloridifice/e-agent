@@ -30,6 +30,7 @@ pub enum BackendId {
     Antigravity,
     Claude,
     Cursor,
+    Omp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,23 +41,30 @@ pub enum CompactionKind {
 }
 
 impl BackendId {
+    pub fn available_for_selection(self) -> bool {
+        self != Self::Omp
+            || std::env::var_os("EAGENT_OMP_ACP_EXECUTABLE")
+                .is_some_and(|path| std::path::Path::new(&path).is_absolute())
+    }
+
     pub const fn compaction(self) -> CompactionKind {
         match self {
             Self::Pi => CompactionKind::NativeWithOptions,
             Self::Codex => CompactionKind::NativeBare,
-            Self::Claude | Self::Cursor | Self::Antigravity | Self::Dsh => {
+            Self::Claude | Self::Cursor | Self::Antigravity | Self::Dsh | Self::Omp => {
                 CompactionKind::LocalHandoff
             }
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Pi,
         Self::Dsh,
         Self::Codex,
         Self::Antigravity,
         Self::Claude,
         Self::Cursor,
+        Self::Omp,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -67,6 +75,7 @@ impl BackendId {
             Self::Antigravity => "antigravity",
             Self::Claude => "claude",
             Self::Cursor => "cursor",
+            Self::Omp => "omp",
         }
     }
 
@@ -74,6 +83,7 @@ impl BackendId {
         match self {
             Self::Claude => "Claude Code",
             Self::Cursor => "Cursor",
+            Self::Omp => "OMP",
             _ => self.name(),
         }
     }

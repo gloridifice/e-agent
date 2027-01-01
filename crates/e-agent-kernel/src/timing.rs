@@ -33,7 +33,7 @@ pub fn startup_budget(backend: BackendId, now: Instant) -> Budget {
     Budget::new(
         now,
         Duration::from_secs(match backend {
-            BackendId::Cursor | BackendId::Dsh => 120,
+            BackendId::Omp | BackendId::Cursor | BackendId::Dsh => 120,
             BackendId::Pi => 75,
             BackendId::Codex | BackendId::Antigravity | BackendId::Claude => 60,
         }),
@@ -93,7 +93,7 @@ impl Readiness {
 fn stop_stage(backend: BackendId) -> Duration {
     Duration::from_secs(match backend {
         BackendId::Dsh | BackendId::Claude => 8,
-        BackendId::Cursor | BackendId::Antigravity => 15,
+        BackendId::Omp | BackendId::Cursor | BackendId::Antigravity => 15,
         BackendId::Pi | BackendId::Codex => 30,
     })
 }

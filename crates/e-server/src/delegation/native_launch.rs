@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::bail;
 use e_runtime::{BackendId, Binding, LaunchPolicy, LaunchRequest, RuntimeHandle};
 
-use crate::backends::{antigravity::AntigravityFactory, codex::CodexFactory, dsh};
+use crate::backends::{antigravity::AntigravityFactory, codex::CodexFactory, dsh, omp};
 
 #[derive(Clone)]
 pub struct NativeLaunch {
@@ -33,6 +33,7 @@ impl NativeLaunch {
                     std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE").map(PathBuf::from)
                 }
                 BackendId::Dsh => dsh::configured_executable(),
+                BackendId::Omp => omp::configured_executable(),
                 _ => None,
             },
         }
@@ -46,6 +47,9 @@ impl NativeLaunch {
     pub fn locate_executable(&self) -> Option<PathBuf> {
         if self.backend == BackendId::Dsh {
             return dsh::locate_executable(self.executable.clone());
+        }
+        if self.backend == BackendId::Omp {
+            return omp::locate_executable(self.executable.clone());
         }
         if self.backend == BackendId::Pi {
             return self
@@ -88,6 +92,7 @@ impl NativeLaunch {
                 .await
             }
             BackendId::Dsh => dsh::discover_models(&self.cwd, self.executable).await,
+            BackendId::Omp => omp::discover_models(&self.cwd, self.executable).await,
             _ => Err(e_runtime::RuntimeError::new(
                 e_runtime::RuntimeErrorKind::Rejected,
                 "Unsupported native discovery target",
@@ -120,6 +125,20 @@ impl NativeLaunch {
                 "DSH requires a fresh ACP session with its native execution boundary"
             );
             return Ok(dsh::open_dispatch(
+                binding,
+                self.cwd,
+                self.executable,
+                initial_route,
+                host_mcp,
+                None,
+            )?);
+        }
+        if self.backend == BackendId::Omp {
+            anyhow::ensure!(
+                continuation.is_none() && self.execution == e_runtime::ExecutionBoundary::Native,
+                "OMP requires a fresh ACP session with its native execution boundary"
+            );
+            return Ok(omp::open_dispatch(
                 binding,
                 self.cwd,
                 self.executable,

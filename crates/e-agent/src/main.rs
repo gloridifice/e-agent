@@ -17,8 +17,9 @@ use anyhow::{bail, Context};
 use e_agent::storage::{ArtifactId, ConversationId, Inspection, TaskId};
 use e_runtime::BackendId;
 
-const HELP: &str = "e [--state-dir <path>] [--agent pi|dsh|codex|antigravity|claude|cursor] [native options]\n\n\
+const HELP: &str = "e [--state-dir <path>] [--agent pi|omp|dsh|codex|antigravity|claude|cursor] [native options]\n\n\
     Pi (default): --cwd <dir>, --approve | --no-approve, --pi <absolute path>\n\
+    OMP:         e omp [--cwd <dir>] [--executable <absolute path>] (experimental, set EAGENT_OMP_ACP_EXECUTABLE to an absolute path)\n\
     DSH:         --cwd <dir>, --executable <absolute path> (requires DSH with the ACP profile)\n\
     Codex:       --cwd <dir>, --executable <absolute path>\n\
     Antigravity: --cwd <dir>, --executable <absolute path> (requires installed agy; live ACP unverified)\n\
@@ -122,7 +123,7 @@ async fn run() -> anyhow::Result<()> {
     }
     let mut agent = if matches!(
         args.peek().map(String::as_str),
-        Some("claude" | "cursor" | "dsh")
+        Some("claude" | "cursor" | "omp" | "dsh")
     ) {
         args.next()
     } else {

@@ -1,0 +1,21 @@
+[package]
+name = "e-adapter-omp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+description = "Native Oh My Pi ACP adapter for e"
+
+[features]
+acceptance = ["e-agent-adapter/acceptance"]
+
+[dependencies]
+e-agent-acp.workspace = true
+e-agent-kernel.workspace = true
+e-runtime.workspace = true
+e-agent-adapter.workspace = true
+tempfile = "3"
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }

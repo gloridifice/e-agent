@@ -635,7 +635,7 @@ impl Conversation {
                  SELECT c.id, b.id FROM conversations c JOIN bindings b
                  ON b.conversation = c.id AND b.id = c.active_binding
                  WHERE c.id = ?1 AND b.id = ?2 AND (
-                    (?4 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor'))
+                    (?4 AND b.agent_instance IN ('pi', 'codex', 'antigravity', 'claude', 'cursor', 'omp'))
                     OR (?5 AND b.agent_instance = 'dsh')
                  )
                  AND NOT EXISTS (SELECT 1 FROM unresolved_deliveries
