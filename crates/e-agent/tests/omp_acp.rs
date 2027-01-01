@@ -132,6 +132,7 @@ async fn scenario() {
             .await
             .unwrap();
         let mut answer = String::new();
+        let mut streamed = String::new();
         let mut reviewed = false;
         let mut ended = false;
         loop {
@@ -158,7 +159,7 @@ async fn scenario() {
                     update: Update::Btw { exchange, .. },
                     ..
                 } if exchange.state != BtwState::Pending => {
-                    assert_eq!(exchange.state, BtwState::Answered("answer-side".into()));
+                    assert_eq!(exchange.state, BtwState::Answered("answer- side".into()));
                     break;
                 }
                 ServerMessage::Update {
@@ -193,7 +194,10 @@ async fn scenario() {
                     AgentEvent::Timeline(TimelineEvent::Append(record)) => match record.fact {
                         TimelineFact::AssistantMessage { text, .. } => {
                             answer.push_str(&text);
-                            if stage == "stop" && answer == "waiting" {
+                        }
+                        TimelineFact::AssistantChunk { text, .. } => {
+                            streamed.push_str(&text);
+                            if stage == "stop" && streamed == "waiting" {
                                 id += 1;
                                 connection
                                     .send(&ClientMessage::Act {
@@ -229,6 +233,7 @@ async fn scenario() {
             continue;
         }
         if stage != "stop" {
+            assert_eq!(streamed, answer);
             assert!(answer.contains(&format!("answer-{stage}")), "{answer}");
         }
         if stage == "deny" {

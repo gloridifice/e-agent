@@ -36,14 +36,13 @@ async function respond(req, res) {
     body.includes('omp-probe-' + name),
   );
   if (!stage) {
-    res.writeHead(400).end();
-    return;
+    throw Error('unexpected inference outside a test prompt');
   }
   const last = JSON.stringify(request.messages.at(-1));
   let tool = ['deny', 'allow', 'history'].includes(stage) && last.includes('omp-probe-' + stage);
   let mcp;
   if (stage === 'history') {
-    assert(body.includes('answer-allow') && !body.includes('answer-side'));
+    assert(body.includes('answer-allow') && !body.includes('answer- side'));
     if (tool) mcp = ['e_tool_help', { tools: [{ name: 'e_history_search' }, { name: 'e_history_read' }] }];
     else if (last.includes('e_history_read') && last.includes('e_history_search'))
       mcp = ['e_history_search', { kind: 'user', keyword: 'omp-probe-hello', limit: 1 }];
@@ -56,7 +55,7 @@ async function respond(req, res) {
   }
   if (stage === 'after') {
     assert(body.includes('answer-history'));
-    assert(!body.includes('answer-side'));
+    assert(!body.includes('answer- side'));
   }
   console.log('model', stage, tool);
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -75,7 +74,7 @@ async function respond(req, res) {
     const args = { path: stage + '.txt', content: 'verified-' + stage };
     if (stage === 'history') {
       const [name, args] = mcp;
-      const command = 'mcp-e_agent ' + name + " -j '" + JSON.stringify(args) + "'";
+      const command = 'mcp__e_agent_' + name + " -j '" + JSON.stringify(args) + "'";
       event({
         tool_calls: [
           {
@@ -102,7 +101,9 @@ async function respond(req, res) {
     event({ content: 'waiting' });
     return;
   } else {
-    event({ content: 'answer-' + stage });
+    event({ content: 'answer-' });
+    if (stage === 'side') event({ content: ' ' });
+    event({ content: stage });
   }
   event({}, tool ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
@@ -116,16 +117,14 @@ writeFileSync(
         baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
         apiKey: 'dummy-key',
         api: 'openai-completions',
-        models: [
-          {
-            id: 'localtest',
-            name: 'Localtest',
-            contextWindow: 128000,
-            maxTokens: 4096,
-            input: ['text'],
-            reasoning: false,
-          },
-        ],
+        models: ['default-test', 'localtest'].map((id) => ({
+          id,
+          name: id,
+          contextWindow: 128000,
+          maxTokens: 4096,
+          input: ['text'],
+          reasoning: false,
+        })),
       },
     },
   }),
@@ -133,8 +132,8 @@ writeFileSync(
 writeFileSync(
   join(agent, 'config.yml'),
   JSON.stringify({
-    modelRoles: { default: 'probe/localtest' },
-    enabledModels: ['probe/localtest'],
+    modelRoles: { default: 'probe/default-test' },
+    enabledModels: ['probe/default-test', 'probe/localtest'],
     tools: { approvalMode: 'always-ask' },
   }),
 );

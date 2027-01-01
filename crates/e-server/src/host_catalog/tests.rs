@@ -297,7 +297,25 @@ async fn launch_rechecks_enabled_routes_and_uses_only_host_defaults() -> Result<
     let catalog = host.catalog().await?;
     let project = host.dir("project")?;
     let id = catalog.register(project.clone()).await?;
+    store
+        .save_detached_model_catalog(
+            BackendId::Omp,
+            &serde_json::from_str::<Vec<_>>(
+                r#"[{"id":"p","name":"provider","models":[{"id":"m","name":"test"}]}]"#,
+            )?,
+        )
+        .await?;
     let models = catalog.models(&id).await?;
+    assert!(!models
+        .choices
+        .iter()
+        .any(|choice| choice.route.backend == BackendId::Omp));
+    let omp = Route {
+        backend: BackendId::Omp,
+        model: None,
+    };
+    assert!(catalog.route(&omp).await.is_err());
+    assert!(catalog.new_target(&id, Some(&omp)).await.is_err());
     assert_eq!(models.choices[0].mark, Some('a'));
     let AttachTarget::NewPi {
         cwd,

@@ -94,11 +94,6 @@ impl Service {
             | AttachTarget::NewCursor {
                 cwd: Some(path), ..
             }
-            | AttachTarget::NewOmp {
-                cwd: Some(path),
-                executable: None,
-                ..
-            }
             | AttachTarget::NewDsh {
                 cwd: Some(path),
                 executable: None,

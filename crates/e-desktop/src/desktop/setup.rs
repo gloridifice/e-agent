@@ -45,7 +45,10 @@ impl Setup {
             self.baseline = configured.unwrap_or_default();
             self.agents = self.baseline.clone();
             if seed && let Some(ids) = &installed {
-                for id in BackendId::ALL {
+                for id in BackendId::ALL
+                    .into_iter()
+                    .filter(|id| id.available_for_selection())
+                {
                     self.agents.set(id, ids.contains(&id));
                 }
             }
@@ -127,7 +130,10 @@ impl Desktop {
         }
         if configured.is_none() && (!setup.first || installed.is_none()) {
             let mut active = AgentRegistry::default();
-            for id in BackendId::ALL {
+            for id in BackendId::ALL
+                .into_iter()
+                .filter(|id| id.available_for_selection())
+            {
                 active.set(id, self.models.iter().any(|r| r.backend == id));
             }
             configured = Some(active);

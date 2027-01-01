@@ -152,6 +152,11 @@ impl Actor {
     }
 
     pub(super) fn permits_remote(&self, action: &Action) -> bool {
+        if self.backend == BackendId::Omp
+            || matches!(action, Action::Submit { route, .. } if route.backend == BackendId::Omp)
+        {
+            return false;
+        }
         match action {
             Action::Submit { .. }
             | Action::Interrupt

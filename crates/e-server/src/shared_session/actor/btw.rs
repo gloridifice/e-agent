@@ -301,7 +301,10 @@ async fn collect_answer(
                             answer.clear();
                             outcome = None;
                         }
-                        TimelineFact::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                        TimelineFact::AssistantMessage { text, .. }
+                            if !text.is_empty()
+                                && (backend == BackendId::Omp || !text.trim().is_empty()) =>
+                        {
                             if !matches!(backend, BackendId::Omp | BackendId::Dsh) {
                                 answer.clear();
                             }
@@ -342,6 +345,6 @@ async fn collect_answer(
         matches!(reason, "completed" | "end_turn" | "stop"),
         "Side question ended: {reason}"
     );
-    ensure!(!answer.is_empty(), NO_ANSWER);
+    ensure!(!answer.trim().is_empty(), NO_ANSWER);
     Ok(answer)
 }

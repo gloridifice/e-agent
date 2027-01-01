@@ -57,12 +57,12 @@ impl Catalog {
         if !self.prefs.agents.contains(backend) {
             return Ok(());
         }
-        if backend == BackendId::Dsh {
+        if matches!(backend, BackendId::Dsh | BackendId::Omp) {
             if providers.iter().all(|p| p.models.is_empty()) {
                 return Ok(());
             }
             if live && let Some(previous) = self.directories.get(&backend) {
-                enrich_dsh_choices(&mut providers, current, previous);
+                enrich_acp_choices(&mut providers, current, previous);
             }
         }
         if live && matches!(backend, BackendId::Claude | BackendId::Cursor) {
@@ -212,7 +212,7 @@ impl Catalog {
 
 // ACP reports reasoning only for the current model and no context windows.
 // Keep matching metadata without adding routes that ACP did not advertise.
-fn enrich_dsh_choices(
+fn enrich_acp_choices(
     providers: &mut [ModelProvider],
     current: Option<&ModelSelection>,
     previous: &[ModelProvider],

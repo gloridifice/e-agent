@@ -67,24 +67,36 @@ pub(super) fn command(
 fn launch_transport(
     cwd: &std::path::Path,
     executable: Option<PathBuf>,
-) -> Result<Transport, RuntimeError> {
+) -> Result<(Transport, tempfile::TempPath), RuntimeError> {
     let hint = executable.as_ref().map(|path| format!(
         "OMP executable {} is not usable; configure an absolute launcher path in EAGENT_OMP_ACP_EXECUTABLE.",
         path.display()
     ));
     let executable = locate_executable(executable)
         .ok_or_else(|| install_hint(hint.as_deref().unwrap_or(omp_notice::MISSING)))?;
-    let cmd = command(&executable, cwd);
-    Transport::spawn(cmd, "OMP", 8 * 1024 * 1024).map_err(|cause| {
-        let (stage, cause) = match cause {
-            ProcessError::Spawn(cause) => ("launch", cause),
-            ProcessError::Own(cause) => ("contain", cause),
-        };
-        err(format!(
-            "Cannot {stage} {} acp: {cause}",
-            executable.display()
-        ))
-    })
+    // Grouped MCP namespaces trigger an auxiliary model request before route confirmation.
+    let config = tempfile::Builder::new()
+        .suffix(".yml")
+        .tempfile()
+        .map_err(|_| err("Cannot create isolated OMP configuration"))?
+        .into_temp_path();
+    std::fs::write(&config, "mcp:\n  namespaceThreshold: 0\n")
+        .map_err(|_| err("Cannot write isolated OMP configuration"))?;
+    let mut cmd = command(&executable, cwd);
+    cmd.arg("--config").arg(&config);
+
+    Transport::spawn(cmd, "OMP", 8 * 1024 * 1024)
+        .map(|io| (io, config))
+        .map_err(|cause| {
+            let (stage, cause) = match cause {
+                ProcessError::Spawn(cause) => ("launch", cause),
+                ProcessError::Own(cause) => ("contain", cause),
+            };
+            err(format!(
+                "Cannot {stage} {} acp: {cause}",
+                executable.display()
+            ))
+        })
 }
 
 struct Prompt {
@@ -92,10 +104,37 @@ struct Prompt {
     operation: OperationId,
     text: Option<String>,
     next_message: u64,
+    segment: String,
+    thinking: bool,
     tools: HashMap<String, Tool>,
     settled: std::collections::HashSet<String>,
     approvals: std::collections::VecDeque<Pending>,
     decisions: u64,
+}
+
+impl Prompt {
+    fn flush_segment(&mut self) -> Option<TimelineFact> {
+        if self.segment.is_empty() {
+            return None;
+        }
+        let step = self.next_message;
+        self.next_message += 1;
+        let body = std::mem::take(&mut self.segment);
+        let (text, reasoning) = if self.thinking {
+            (String::new(), body)
+        } else {
+            (body, String::new())
+        };
+        Some(TimelineFact::AssistantMessage {
+            saved_sequence: None,
+            text,
+            reasoning,
+            content: Vec::new(),
+            turn: Some(self.operation.0),
+            step: Some(step),
+            usage: None,
+        })
+    }
 }
 
 struct Tool {
@@ -118,12 +157,16 @@ fn merged_input(previous: Option<&Value>, raw: &Value) -> Option<Value> {
 
 fn public_call(update: &Value, previous: Option<&ToolCall>) -> ToolCall {
     let raw = &update["rawInput"];
+    let mut call = e_agent_acp::tool::call(update, raw, previous);
     if update["name"] == "bash" {
-        return ToolCall::command(Shell::Bash, e_agent_acp::tool::command_line(raw), None);
+        if let ToolCall::Command { shell, .. } = &mut call {
+            *shell = Shell::Bash;
+        }
     }
-    e_agent_acp::tool::call(update, raw, previous)
+    call
 }
 struct Pending {
+    side_request: bool,
     event: InteractionEvent,
     tool: String,
     id: Value,
@@ -362,29 +405,22 @@ fn project_update<'a>(
             let text = acp::text(&update["content"])
                 .filter(|s| s.len() <= MAX_TEXT)
                 .ok_or_else(|| err("Invalid OMP ACP text update"))?;
-            let (text, reasoning, content) = if update["sessionUpdate"] == "agent_message_chunk" {
-                (
-                    text.to_owned(),
-                    String::new(),
-                    ContentBlock::Text(text.into()),
-                )
+            let thinking = update["sessionUpdate"] == "agent_thought_chunk";
+            if thinking != p.thinking || p.segment.len() + text.len() > MAX_TEXT {
+                facts.extend(p.flush_segment());
+            }
+            p.thinking = thinking;
+            p.segment.push_str(text);
+            let (text, reasoning) = if thinking {
+                (String::new(), text.into())
             } else {
-                (
-                    String::new(),
-                    text.to_owned(),
-                    ContentBlock::Reasoning(text.into()),
-                )
+                (text.into(), String::new())
             };
-            // These OMP blocks are already displayable. Give each its own display identity.
-            let step = p.next_message;
-            p.next_message += 1;
-            TimelineFact::AssistantMessage {
-                saved_sequence: None,
+            TimelineFact::AssistantChunk {
                 text,
                 reasoning,
-                content: vec![content],
                 turn: Some(op.0),
-                step: Some(step),
+                step: Some(p.next_message),
                 usage: None,
             }
         }
@@ -403,13 +439,16 @@ fn project_update<'a>(
                 return Err(err("Invalid OMP ACP tool identity"));
             };
             if p.settled.contains(id) {
-                return Ok(None);
+                return Ok((state.is_some()
+                    && p.approvals.iter().any(|r| r.side_request && r.tool == id))
+                .then_some(id));
             }
             let initial = initial && !p.tools.contains_key(id);
             if state.is_some() && p.settled.len() >= 4096 {
                 return Err(err("Excess OMP ACP tool identities"));
             }
             if initial {
+                facts.extend(p.flush_segment());
                 let label = identifier(&update["title"]);
                 if p.tools.len() >= MAX_TOOLS {
                     return Err(err("Excess OMP ACP tool calls"));
@@ -489,27 +528,31 @@ fn project_update<'a>(
 fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option<Pending> {
     let call = &params["toolCall"];
     let tool_id = identifier(&call["toolCallId"])?;
-    if tool_id.starts_with("omp-side:")
-        && call["kind"] == "other"
-        && call["status"] == "pending"
-        && !p.tools.contains_key(tool_id)
-        && !p.settled.contains(tool_id)
-        && p.tools.len() < MAX_TOOLS
-    {
+    // OMP namespace approvals are reverse requests, not native tool announcements.
+    let mut side;
+    let side_request = tool_id.starts_with("omp-side:") && !p.tools.contains_key(tool_id);
+    let tool = if side_request {
+        if call["kind"] != "other"
+            || call["status"] != "pending"
+            || !call["rawInput"].is_object()
+            || p.settled.len() >= 4096
+            || !p.settled.insert(tool_id.to_owned())
+        {
+            return None;
+        }
         let title = identifier(&call["title"])?;
-        p.tools.insert(
-            tool_id.into(),
-            Tool {
-                invocation: public_call(call, None).invoke(tool_id, ActivityState::Waiting),
-                evidence: Default::default(),
-                result: ToolResult::default(),
-                label: title.into(),
-                kind: Some("other".into()),
-                input: None,
-            },
-        );
-    }
-    let tool = p.tools.get_mut(tool_id)?;
+        side = Tool {
+            invocation: public_call(call, None).invoke(tool_id, ActivityState::Waiting),
+            evidence: Default::default(),
+            result: ToolResult::default(),
+            label: title.into(),
+            kind: Some("other".into()),
+            input: None,
+        };
+        &mut side
+    } else {
+        p.tools.get_mut(tool_id)?
+    };
     if tool_id.starts_with("interaction_")
         || (!call["status"].is_null()
             && !matches!(call["status"].as_str(), Some("pending" | "in_progress")))
@@ -572,20 +615,29 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
     let operation = Acp.operation(AcpCall {
         kind,
         mcp: Acp::mcp(call),
-        command: input.get("command").and_then(Value::as_str),
+        command: raw.as_ref().and_then(e_agent_acp::tool::command_line),
         exact: false,
     });
-    // The live one-time OMP callback is sufficient for Full, not for inspection auto-approval.
-    review.automation = Acp::correlate(
-        operation.or(Some(e_runtime::ToolOperation::Native)),
-        conflict,
-    )
-    .ok()?;
+    if review.fields.is_empty() {
+        for (label, key) in [("Locations", "locations"), ("Content", "content")] {
+            if call[key]
+                .as_array()
+                .is_some_and(|entries| !entries.is_empty())
+            {
+                review.fields.push(ApprovalField {
+                    label: label.into(),
+                    value: call[key].to_string(),
+                });
+            }
+        }
+    }
+    review.automation = Acp::correlate(operation, conflict).ok()?;
     if !review.is_reviewable(&label) {
         label = "OMP native tool".into();
         review = e_agent_adapter::permission::full_only(key.clone(), ApprovalAction::Permission);
     }
     Some(Pending {
+        side_request,
         id,
         tool: tool_id.into(),
         key: key.clone(),

@@ -96,6 +96,7 @@ impl HostCatalog {
         let mut choices: Vec<_> = prefs
             .agents
             .iter()
+            .filter(|backend| *backend != BackendId::Omp)
             .map(|backend| ModelChoice {
                 route: Route {
                     backend,
@@ -108,7 +109,8 @@ impl HostCatalog {
         choices.sort_by_key(|c| c.route.backend == BackendId::Dsh);
         let mut seen = HashSet::new();
         for (backend, providers) in self.inspection.detached_model_catalogs().await? {
-            if !prefs.agents.contains(backend) || backend == BackendId::Dsh {
+            if !prefs.agents.contains(backend) || matches!(backend, BackendId::Dsh | BackendId::Omp)
+            {
                 continue;
             }
             for provider in providers {
@@ -137,7 +139,10 @@ impl HostCatalog {
             .as_ref()
             .and_then(|s| Some((BackendId::from_name(&s.agent)?, &s.provider, &s.model)))
             .filter(|(b, p, m)| {
-                *b != BackendId::Dsh && prefs.agents.contains(*b) && valid(p) && valid(m)
+                !matches!(*b, BackendId::Dsh | BackendId::Omp)
+                    && prefs.agents.contains(*b)
+                    && valid(p)
+                    && valid(m)
             })
             .map(|(backend, provider, model)| {
                 let first = choices
@@ -244,11 +249,7 @@ impl HostCatalog {
                 executable,
                 route,
             },
-            BackendId::Omp => AttachTarget::NewOmp {
-                cwd,
-                executable,
-                route,
-            },
+            BackendId::Omp => anyhow::bail!(DENIED),
             BackendId::Dsh => AttachTarget::NewDsh {
                 cwd,
                 executable: None,

@@ -52,10 +52,10 @@ A Unix worker that owns a process group must signal it before reaping the leader
 
 ### Experimental OMP parent
 
-OMP remains outside general selection pending [agent admission](agent-admission.md). Set `EAGENT_OMP_ACP_EXECUTABLE` to an absolute path in the local client and server environment for isolated testing. The shared disabled list still applies. Use `e omp` with an isolated state directory and profile. Remote clients cannot supply the executable.
+OMP remains outside general selection pending [agent admission](agent-admission.md). Set `EAGENT_OMP_ACP_EXECUTABLE` to an absolute path in the local client and server environment for isolated testing. The shared disabled list still applies. Use `e omp` with an isolated state directory and profile. The LAN catalog excludes OMP and remote visitors cannot launch it, switch to it or act on a live OMP binding.
 
 - Use ACP v1 over stdio with one-time permission prompts. Discovery uses a disposable directory, no tools and no prompt. Resolve exact provider/model IDs and thinking choices from the active session's config options. Verify changes before dispatch. Clearing an explicit effort starts a fresh binding.
-- The parent requires HTTP MCP and evidence of tool listing before submission. Side questions use an isolated worker without the parent bridge. OMP cannot be selected as a delegated child.
+- The parent requires HTTP MCP and evidence of tool listing before submission. A temporary OMP configuration overlay disables MCP namespace grouping to avoid an extra default-model request during startup. Permission-only MCP callbacks do not create tool calls or delay settlement after a decision. Side questions use an isolated worker without the parent bridge. OMP cannot be selected as a delegated child.
 - Correlate permission, output and settlement to the active prompt. Wait for the matching terminal response after cancellation. Reopening, local compaction and handoff use fresh context. Native resume and steering are unavailable.
 
 ## Conversation context handoff

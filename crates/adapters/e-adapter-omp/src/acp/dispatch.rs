@@ -130,6 +130,16 @@ impl Protocol for Omp {
     }
 
     fn validate(s: &State, slot: Slot, _: Target, scope: Option<&Scope>) -> Result<(), Refusal> {
+        if slot == Slot::Interrupt
+            && s.foreground
+                .as_ref()
+                .is_some_and(|p| p.pending_end.is_some())
+        {
+            return Err(Refusal::Failed(error(
+                RuntimeErrorKind::Rejected,
+                "OMP already ended this prompt and is settling its tools",
+            )));
+        }
         if slot == Slot::ToolDecision
             && !matches!(scope, Some(Scope::Decision(d)) if head(s.foreground.as_ref(), d).is_some())
         {
@@ -343,7 +353,7 @@ async fn run(
     if *shutdown.borrow() {
         return Ok(());
     }
-    let mut io = launch_transport(&cwd, executable)?;
+    let (mut io, _config) = launch_transport(&cwd, executable)?;
     let setup = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
@@ -538,6 +548,8 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                         operation: key.operation,
                         text: Some(text.to_owned()),
                         next_message: 0,
+                        segment: String::new(),
+                        thinking: false,
                         tools: HashMap::new(),
                         settled: Default::default(),
                         approvals: Default::default(),
@@ -766,6 +778,9 @@ fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Ef
     let mut out = vec![];
     // The candidate collects admission, turn end, settlement and idle in one batch.
     admit(&s.session, &mut s.instructed, p, &mut out);
+    if let Some(message) = p.prompt.flush_segment() {
+        out.push(timeline(p.key, message));
+    }
     out.push(Effect::Candidate(p.key, Settlement::Run, vec![]));
     out.push(Effect::Prove(step));
     out.push(turn_end(p.key, reason));
@@ -950,10 +965,9 @@ fn decision_key(key: Attempt, review: &Pending) -> DecisionKey {
 
 fn head<'a>(p: Option<&'a Foreground>, d: &DecisionKey) -> Option<&'a Pending> {
     let p = p.filter(|p| p.key == d.owner && p.stop.is_none())?;
-    p.prompt
-        .approvals
-        .front()
-        .filter(|r| r.key.request_id == d.request && p.prompt.tools.contains_key(&r.tool))
+    p.prompt.approvals.front().filter(|r| {
+        r.key.request_id == d.request && (r.side_request || p.prompt.tools.contains_key(&r.tool))
+    })
 }
 
 impl Negative {
@@ -1349,10 +1363,128 @@ fn normalize_review(mut params: Value, cwd: &std::path::Path) -> Value {
     params
 }
 fn resolve_input(tool: &mut Value, cwd: &std::path::Path) {
-    if let Some(path) = tool["rawInput"]["path"]
-        .as_str()
-        .filter(|p| !p.is_empty() && !p.contains("://") && std::path::Path::new(p).is_relative())
+    use e_agent_acp::tool::{CWD, DESTINATION, TARGET};
+    if tool["_meta"]["is_mcp_tool_call"] == true
+        || tool["toolCallId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("omp-side:"))
     {
-        tool["rawInput"]["path"] = json!(cwd.join(path));
+        return;
+    }
+    let resolve = |value: &mut Value| {
+        if let Some(path) = value.as_str().filter(|p| {
+            !p.is_empty() && !p.contains("://") && std::path::Path::new(p).is_relative()
+        }) {
+            *value = json!(cwd.join(path));
+        }
+    };
+    if let Some(input) = tool.get_mut("rawInput") {
+        for key in CWD.iter().chain(TARGET).chain(DESTINATION) {
+            if let Some(path) = input.get_mut(*key) {
+                resolve(path);
+            }
+        }
+    }
+    for key in ["locations", "content"] {
+        if let Some(entries) = tool.get_mut(key).and_then(Value::as_array_mut) {
+            for entry in entries {
+                if key == "locations" || entry["type"] == "diff" {
+                    if let Some(path) = entry.get_mut("path") {
+                        resolve(path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt() -> Prompt {
+        Prompt {
+            id: 1,
+            operation: OperationId(1),
+            text: None,
+            next_message: 0,
+            segment: String::new(),
+            thinking: false,
+            tools: HashMap::new(),
+            settled: Default::default(),
+            approvals: Default::default(),
+            decisions: 0,
+        }
+    }
+
+    #[test]
+    fn side_decisions_do_not_create_phantom_tool_calls() {
+        let mut p = prompt();
+        let binding = Binding {
+            instance: 1,
+            epoch: 2,
+        };
+        let params = json!({"toolCall":{"toolCallId":"omp-side:123","kind":"other","title":"e_agent/e_history_read","status":"pending","rawInput":{"id":"record"}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]});
+        assert!(review(binding, &mut p, json!(7), &params).is_some());
+        assert!(p.tools.is_empty());
+        assert!(review(binding, &mut p, json!(8), &params).is_none());
+        let mut facts = vec![];
+        project_update(&mut p,&json!({"sessionUpdate":"tool_call_update","toolCallId":"omp-side:123","status":"completed"}),&mut facts).unwrap();
+        assert!(facts.is_empty());
+    }
+
+    #[test]
+    fn path_aliases_agree_without_hiding_different_targets() {
+        let cwd = std::env::current_dir().unwrap();
+        let mut update = json!({"kind":"edit","rawInput":{"file_path":"one","path":"one","cwd":"src"},"locations":[{"path":"one"}],"content":[{"type":"diff","path":"one"}]});
+        resolve_input(&mut update, &cwd);
+        assert_eq!(update["locations"][0]["path"], json!(cwd.join("one")));
+        let mut evidence = e_agent_acp::tool::Evidence::default();
+        assert!(evidence.observe(&update));
+        assert!(!evidence.observe(&json!({"kind":"edit","locations":[{"path":cwd.join("two")}]})));
+    }
+
+    #[test]
+    fn sparse_bash_update_keeps_operands() {
+        let cwd = std::env::current_dir().unwrap();
+        let call = public_call(
+            &json!({"kind":"execute","name":"bash","rawInput":{"command":"pwd","cwd":cwd}}),
+            None,
+        );
+        assert_eq!(
+            call,
+            ToolCall::command(Shell::Bash, Some("pwd"), cwd.to_str())
+        );
+        assert_eq!(
+            public_call(&json!({"name":"bash","status":"completed"}), Some(&call)),
+            call
+        );
+    }
+
+    #[test]
+    fn chunks_preserve_whitespace_and_finalize_once_per_segment() {
+        let mut p = prompt();
+        let mut facts = vec![];
+        for (kind, text) in [
+            ("agent_thought_chunk", "thinking"),
+            ("agent_message_chunk", "a"),
+            ("agent_message_chunk", " "),
+            ("agent_message_chunk", "b"),
+        ] {
+            project_update(
+                &mut p,
+                &json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}),
+                &mut facts,
+            )
+            .unwrap();
+        }
+        assert_eq!(facts.len(), 5);
+        assert!(
+            matches!(&facts[1],TimelineFact::AssistantMessage{ reasoning,step:Some(0),.. } if reasoning=="thinking")
+        );
+        assert!(
+            matches!(p.flush_segment(),Some(TimelineFact::AssistantMessage{ text,step:Some(1),.. }) if text=="a b")
+        );
+        assert!(p.flush_segment().is_none());
     }
 }
