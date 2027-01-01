@@ -27,13 +27,11 @@ impl Desktop {
             "即使离线识别，也会将识别文本、词典和规则发给 DeepSeek Flash。不发送音频或附件。远程会话只插入原文。",
             "DeepSeek Flash receives recognized text, vocabulary and rules even after offline recognition. No audio or attachments. Remote chats use recognition only.",
         );
-        let page = surface::list().child(self.settings_view.parent(
-            Group::Correction,
-            Some(help),
-            picker,
-            narrow,
-            cx,
-        ));
+        let parent = self
+            .settings_view
+            .parent_row(Group::Correction, None, picker, narrow, cx);
+        let page =
+            surface::list().child(card(cx).child(self.settings_view.help.row(parent, help, w, cx)));
         if !self.settings_view.expanded(Group::Correction) {
             return page;
         }
@@ -44,8 +42,11 @@ impl Desktop {
         let context = toggle(
             "voice-correction-context",
             Glyph::FileText,
-            tr("使用近期对话和草稿", "Include recent dialogue and draft"),
-            Some(context_help),
+            tr(
+                "向 DeepSeek 发送近期对话和草稿",
+                "Send recent dialogue and draft to DeepSeek",
+            ),
+            None,
             config.use_context,
             cx,
         )
@@ -56,6 +57,7 @@ impl Desktop {
                 s.voice.config.correction.use_context = !s.voice.config.correction.use_context;
             }),
         );
+        let context = self.settings_view.help.row(context, context_help, w, cx);
         let editor = form_textarea(&self.voice.rules, cx, |editor| {
             editor
                 .aria_label(rules)
@@ -69,15 +71,30 @@ impl Desktop {
                 "The OS credential store takes precedence over DEEPSEEK_API_KEY. Remove the saved key to use the environment variable.",
             );
             let secret = input(&self.voice.correction_key, cx, |i| i.aria_label(key));
+            let field = property_row(
+                label(Glyph::Lock, key),
+                div().w(rems(21.)).max_w_full().child(secret),
+                narrow,
+            )
+            .id("voice-correction-key");
             rows.push(
-                property_row(
-                    explained(Glyph::Lock, key, help, cx),
-                    div().w(rems(21.)).max_w_full().child(secret),
-                    narrow,
-                )
-                .into_any_element(),
+                self.settings_view
+                    .help
+                    .row(field, help, w, cx)
+                    .into_any_element(),
             );
         }
+        let check_help = if self.demo {
+            tr(
+                "演示不访问网络或系统凭据。连接测试只使用示例文本，不发送对话、草稿、词典或规则。",
+                "Demo mode uses sample text only. No network or credential access.",
+            )
+        } else {
+            tr(
+                "连接测试只发送示例文本，不发送对话、草稿、词典或规则。",
+                "The connection test sends only a built-in example, not your dialogue, draft, vocabulary or rules.",
+            )
+        };
         let mut actions = row().flex_wrap().gap(px(8.));
         for (id, label, action) in [
             (
@@ -114,25 +131,19 @@ impl Desktop {
                         },
                     )
                     .child(label)
+                    .when(action == KeyAction::Check, |button| {
+                        self.settings_view.help.row(button, check_help, w, cx)
+                    })
                     .on_click(click(cx, move |s, w, cx| {
                         s.correction_action(action, w, cx)
                     })),
                 );
             }
         }
-        let status = self.voice.correction_status.unwrap_or_else(|| {
-            if self.demo {
-                tr("演示不访问网络或系统凭据。连接测试只使用示例文本，不发送对话、草稿、词典或规则。",
-                    "Demo mode uses sample text only. No network or credential access.")
-            } else {
-                tr("连接测试只发送示例文本，不发送对话、草稿、词典或规则。",
-                    "The connection test sends only a built-in example, not your dialogue, draft, vocabulary or rules.")
-            }
+        let actions = actions.when_some(self.voice.correction_status, |actions, status| {
+            actions.child(description(status, cx))
         });
-        page.child(branch(
-            grouped(rows, cx).child(actions.child(description(status, cx))),
-            cx,
-        ))
+        page.child(branch(grouped(rows, cx).child(actions), cx))
     }
 
     fn correction_action(&mut self, action: KeyAction, w: &mut Window, cx: &mut Cx) {

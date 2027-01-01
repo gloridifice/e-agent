@@ -72,7 +72,13 @@ impl Group {
                 tr("启用提示词注入", "Enable prompt injection"),
             ),
             Self::Engine => (Glyph::AudioLines, tr("识别引擎", "Speech engine")),
-            Self::Correction => (Glyph::Sparkles, tr("识别后校正", "Dictation correction")),
+            Self::Correction => (
+                Glyph::Sparkles,
+                tr(
+                    "识别后校正（发送文本到云端）",
+                    "Dictation correction (sends text to the cloud)",
+                ),
+            ),
             Self::Shell => (Glyph::SquareTerminal, tr("默认 Shell", "Default shell")),
         }
     }
@@ -238,10 +244,6 @@ impl SettingsView {
             }
         }))
     }
-}
-
-fn explained(icon: Glyph, title: &'static str, help: &'static str, cx: &App) -> Div {
-    caption(setting_icon(icon), title, Some(help), cx)
 }
 
 fn toggle(
