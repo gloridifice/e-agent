@@ -17,6 +17,7 @@ import {
   ChevronDown,
   Ellipsis,
   Folder,
+  Globe,
   Minus,
   PanelLeft,
   PanelRight,
@@ -46,6 +47,7 @@ export interface ReplicaProps extends Pick<ConversationProps, 'galleryAttachment
   maskPreviews: boolean
   onMaskChange: (enabled: boolean) => void
   onOpenSettings?: () => void
+  onOpenDevices?: () => void
   resetLayoutRef?: Ref<() => void>
   showDiff?: boolean
   initialTabs?: string[]
@@ -88,7 +90,7 @@ interface WindowProps extends ReplicaProps {
 
 export function DesktopWindow({
   theme, language: lang, onLanguageChange: setLang, onThemeChange: setTheme, maskPreviews,
-  onMaskChange, onOpenSettings, resetLayoutRef, galleryAttachments, showKeyHints, launch, tabs, active, rows, dispatch, bots, toolbar,
+  onMaskChange, onOpenSettings, onOpenDevices, resetLayoutRef, galleryAttachments, showKeyHints, launch, tabs, active, rows, dispatch, bots, toolbar,
 }: WindowProps) {
   const t = useMemo(() => translate(lang), [lang])
   const current = rows.find((s) => s.id === active)
@@ -478,6 +480,7 @@ export function DesktopWindow({
                   </label>}
                   <div className="projects">
                     {t('projects')}
+                    {onOpenDevices && <button onClick={onOpenDevices} title={t.copy('局域网', 'LAN')}><Globe /></button>}
                     <button onClick={menu('project')} title={t('projectActions')}>
                       <Folder />
                     </button>

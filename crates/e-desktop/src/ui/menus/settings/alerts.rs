@@ -20,7 +20,7 @@ impl Desktop {
             .iter()
             .position(|(mode, _)| *mode == prefs.mode)
             .unwrap_or(modes.len() - 1);
-        let options = Segments::new("alert-mode", selected, w);
+        let options = Segments::settings("alert-mode", selected, w);
         let mut tabs = options
             .container(cx)
             .w(rems(7.5 * modes.len() as f32))
@@ -58,7 +58,6 @@ impl Desktop {
                     name,
                     div().child(name),
                     *field(&mut prefs),
-                    cx,
                 )
                 .on_toggle(
                     w,
@@ -81,7 +80,7 @@ impl Desktop {
             .child(test)
             .on_click(click(cx, |s, _, _| s.alerts.preview()));
         if prefs.mode == Mode::Sound {
-            let choices = Segments::new("alert-tone", usize::from(prefs.soft), w);
+            let choices = Segments::settings("alert-tone", usize::from(prefs.soft), w);
             let mut tones = choices.container(cx).w(rems(12.)).max_w_full();
             for (i, name) in [tr("清脆", "Bright"), tr("柔和", "Soft")]
                 .into_iter()

@@ -1,22 +1,24 @@
 use super::*;
 
+fn general_switch(id: &'static str, icon: Glyph, title: &'static str, checked: bool) -> Toggle {
+    switch_row(id, title, label(icon, title), checked)
+}
+
 impl Desktop {
     pub(super) fn general_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
         let language = tr("语言", "Language");
-        let picker = e_native_ui::components::input::select(
+        let picker = select(
             &self.settings_view.language,
             language,
             false,
             cx,
             |picker| picker,
         );
-        let mask = toggle(
+        let mask = general_switch(
             "settings-mask-sensitive-previews",
             Glyph::Lock,
             tr("隐私内容遮蔽", "Mask sensitive previews"),
-            None,
             self.mask_sensitive_previews,
-            cx,
         )
         .on_toggle(
             w,
@@ -51,7 +53,7 @@ impl Desktop {
                 ),
                 div().child(mask),
                 self.project_memory_settings(w, cx),
-                self.paste_settings(narrow, w, cx),
+                self.paste_settings(cx),
                 column().child(self.directory_settings(narrow, w, cx)),
             ],
             cx,
@@ -72,13 +74,11 @@ impl Desktop {
         use e_runtime::project_memory::Preference;
         let selected = self.project_memory.value;
         let pending = self.project_memory.pending.is_some();
-        let switch = toggle(
+        let switch = general_switch(
             "settings-project-memory",
             Glyph::BookOpen,
             label(),
-            None,
             selected.unwrap_or(false),
-            cx,
         )
         .disabled(selected.is_none() || pending)
         .on_toggle(
@@ -113,30 +113,34 @@ impl Desktop {
                 || self.chats.get(&self.current).is_some_and(|chat| {
                     chat.remote.is_none() && chat.session.controller && chat.session.connected
                 }));
-        let mut permissions = choice_buttons()
-            .max_w_full()
-            .when(!narrow, |r| r.justify_end().max_w(rems(26.)));
-        for level in PERMISSION_LEVELS {
+        let selected = PERMISSION_LEVELS
+            .iter()
+            .position(|level| Some(*level) == self.permission_level);
+        let options = Segments::settings("default-permission", selected, w);
+        let (width, stacked) = match self.language {
+            Language::English | Language::French => (28., narrow),
+            Language::German | Language::Spanish => (29.5, true),
+            _ => (22.5, narrow),
+        };
+        let mut permissions = options.container(cx).w(rems(width)).max_w_full();
+        for (index, level) in PERMISSION_LEVELS.into_iter().enumerate() {
             permissions = permissions.child(
-                choice_button(
-                    level.name(),
-                    permission_label(level),
-                    self.permission_level == Some(level),
-                    w,
-                    cx,
-                )
-                .when(can_edit, |b| {
-                    b.on_click(click(cx, move |s, _, _| {
-                        if s.permission_level != Some(level) {
-                            s.dispatch(Command::SetPermissionLevel(s.current, level));
-                        }
-                    }))
-                })
-                .when(!can_edit, |b| b.opacity(0.5).cursor_default()),
+                options
+                    .item(index, level.name(), permission_label(level), cx)
+                    .flex_auto()
+                    .min_w_0()
+                    .when(can_edit, |b| {
+                        b.on_click(click(cx, move |s, _, _| {
+                            if s.permission_level != Some(level) {
+                                s.dispatch(Command::SetPermissionLevel(s.current, level));
+                            }
+                        }))
+                    })
+                    .when(!can_edit, |b| b.opacity(0.5).cursor_default()),
             );
         }
         let copy = label(Glyph::ShieldCheck, tr("默认权限", "Default access"));
-        property_row(copy, permissions, narrow)
+        property_row(copy, permissions, stacked)
     }
 
     fn directory_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Stateful<Div> {
@@ -182,16 +186,13 @@ impl Desktop {
                         .detach();
                     })),
             )
-            .child(
-                ghost_button(w, cx, "reset-temporary")
-                    .child(tr("恢复默认", "Restore default"))
-                    .when(self.temporary_root.is_none(), |b| {
-                        b.opacity(0.55).cursor_default()
-                    })
-                    .when(self.temporary_root.is_some(), |b| {
-                        b.on_click(click(cx, |s, _, _| s.temporary_root = None))
-                    }),
-            );
+            .when(self.temporary_root.is_some(), |buttons| {
+                buttons.child(
+                    ghost_button(w, cx, "reset-temporary")
+                        .child(tr("恢复默认", "Restore default"))
+                        .on_click(click(cx, |s, _, _| s.temporary_root = None)),
+                )
+            });
         let actions = row()
             .flex_wrap()
             .gap(px(8.))
@@ -221,12 +222,18 @@ impl Desktop {
         )
     }
 
-    pub(in crate::ui::menus) fn apply_paste_limit(&mut self, cx: &mut Cx) {
+    pub(crate) fn apply_paste_limit(&mut self, cx: &mut Cx) {
+        if !std::mem::take(&mut self.paste_limit_dirty) {
+            return;
+        }
+        cx.notify();
         let text = self.paste_limit.read(cx).value();
         match text.trim().parse::<usize>() {
             Ok(bytes) if i64::try_from(bytes).is_ok() => {
                 self.paste_limit_error = None;
-                self.dispatch(Command::PasteLimit(bytes));
+                if bytes != self.paste_file_bytes {
+                    self.dispatch(Command::PasteLimit(bytes));
+                }
             }
             _ => {
                 self.paste_limit_error = Some(tr(
@@ -237,37 +244,22 @@ impl Desktop {
         }
     }
 
-    fn paste_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        let current = if self.demo {
-            tr("当前值（仅演示）", "Current (demo only)")
-        } else {
-            tr("当前值", "Current")
-        };
+    fn paste_settings(&self, cx: &Cx) -> Div {
         let threshold = tr("转为文本文件的阈值（字节）", "Text file threshold (bytes)");
-        let editor = row()
-            .flex_wrap()
-            .gap(px(8.))
+        let editor = div()
+            .w(px(128.))
             .max_w_full()
-            .when(!narrow, |r| r.justify_end().max_w(rems(22.)))
-            .child(
-                description(format!("{current}: {}", self.paste_file_bytes), cx)
-                    .text_size(type_size(12.)),
-            )
-            .child(div().w(px(128.)).child(input(&self.paste_limit, cx, |i| {
+            .on_mouse_down_out(cx.listener(|s, _, _, cx| s.apply_paste_limit(cx)))
+            .child(input(&self.paste_limit, cx, |i| {
                 i.aria_label(threshold)
                     .context_menu(text_context(cx, self.paste_limit.clone()))
-            })))
-            .child(
-                button_with(w, cx, "settings-paste-apply", Variant::Primary)
-                    .child(tr("应用", "Apply"))
-                    .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
-            );
+            }));
         column()
             .gap(px(4.))
             .child(property_row(
                 label(Glyph::FileText, threshold),
                 editor,
-                narrow,
+                false,
             ))
             .when_some(self.paste_limit_error, |r, error| {
                 r.child(div().text_color(rgb(theme::colors(cx).error)).child(error))
@@ -275,29 +267,20 @@ impl Desktop {
     }
 
     pub(super) fn terminal_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        use crate::shell::ShellKind;
-        let mut choices = choice_buttons()
-            .max_w_full()
-            .when(!narrow, |r| r.w(rems(26.)).justify_end());
-        for shell in ShellKind::ALL {
-            let name = shell.label();
-            choices = choices.child(
-                choice_button(name, name, self.shell.shell == shell, w, cx).on_click(click(
-                    cx,
-                    move |s, w, cx| {
-                        s.shell.shell = shell;
-                        w.focus(&s.focus, cx);
-                    },
-                )),
-            );
-        }
+        let (icon, title) = Group::Shell.heading();
+        let choices = div().w(rems(11.)).max_w_full().child(select(
+            &self.settings_view.shell,
+            title,
+            false,
+            cx,
+            |picker| picker,
+        ));
         let help = tr("新终端生效", "Applies to new terminals");
         let custom = self.shell.shell == ShellKind::Custom;
         let shell = if custom {
             self.settings_view
                 .parent_row(Group::Shell, None, choices, narrow, cx)
         } else {
-            let (icon, title) = Group::Shell.heading();
             property_row(label(icon, title), choices, narrow)
                 .id("settings-shell")
                 .aria_label(title)
@@ -315,9 +298,11 @@ impl Desktop {
                     });
                     let arguments = form_textarea(&self.shell.args, cx, |editor| {
                         editor
+                            .text_size(type_size(14.))
                             .aria_label(args)
                             .context_menu(text_context(cx, self.shell.args.clone()))
-                    });
+                    })
+                    .flat();
                     let fields = grouped(
                         [
                             surface::field_row(Glyph::Folder, path, executable, narrow),

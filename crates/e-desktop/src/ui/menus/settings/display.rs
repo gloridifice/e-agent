@@ -17,7 +17,7 @@ impl Desktop {
                 .size(px(surface::ICON_SIZE))
                 .text_color(rgb(theme::colors(cx).text));
             let copy = surface::leading(mark, name);
-            let switch = switch_row(id.name(), name, copy, enabled, cx).on_toggle(
+            let switch = switch_row(id.name(), name, copy, enabled).on_toggle(
                 w,
                 cx,
                 click(cx, move |s, _, _| {
@@ -35,7 +35,7 @@ impl Desktop {
             .flex_none()
             .gap(px(2.))
             .rounded(px(theme::radius(cx).sm.into()))
-            .bg(rgb(c.background))
+            .bg(rgb(c.panel))
             .px(px(12.))
             .py(px(8.))
             .child(
@@ -95,7 +95,7 @@ impl Desktop {
     }
 
     fn activity_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        let choices = Segments::new("tool-call-mode", usize::from(self.compact_tool_calls), w);
+        let choices = Segments::settings("tool-call-mode", usize::from(self.compact_tool_calls), w);
         let wide_labels = matches!(
             self.language,
             Language::English | Language::French | Language::German | Language::Spanish
@@ -136,7 +136,6 @@ impl Desktop {
                                     title,
                                     div().child(title),
                                     self.show_activity_icons,
-                                    cx,
                                 )
                                 .on_toggle(
                                     w,
@@ -158,7 +157,6 @@ impl Desktop {
                     title,
                     div().child(title),
                     self.edit_overview,
-                    cx,
                 )
                 .on_toggle(
                     w,

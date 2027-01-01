@@ -14,6 +14,7 @@ pub struct InputSurface {
     id: Option<ElementId>,
     focus: Option<FocusHandle>,
     disabled: bool,
+    flat: bool,
 }
 
 impl InputSurface {
@@ -23,6 +24,7 @@ impl InputSurface {
             id: Some(("input-surface", state.entity_id()).into()),
             focus: Some(state.focus_handle(cx)),
             disabled: false,
+            flat: false,
         }
     }
 
@@ -44,6 +46,7 @@ impl InputSurface {
             id: Some((id, "stepper-frame").into()),
             focus: Some(focus),
             disabled,
+            flat: true,
         }
     }
 
@@ -53,7 +56,13 @@ impl InputSurface {
             id: None,
             focus: None,
             disabled,
+            flat: false,
         }
+    }
+
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
+        self
     }
 
     pub(super) fn with_disabled(mut self, disabled: bool) -> Self {
@@ -96,11 +105,10 @@ impl RenderOnce for InputSurface {
         } else {
             (fill, edge)
         };
-        let ink = rgb(c.text).opacity(edge);
-        let frame = self
-            .base
-            .bg(rgb(c.text).opacity(fill))
-            .shadow(vec![inset(ink)]);
+        let mut frame = self.base.bg(rgb(c.text).opacity(fill));
+        if !self.flat || focused {
+            frame = frame.shadow(vec![inset(rgb(c.text).opacity(edge))]);
+        }
         match (self.id, hover) {
             (Some(id), Some((_, listen))) => frame.id(id).on_hover(listen).into_any_element(),
             _ => frame.into_any_element(),

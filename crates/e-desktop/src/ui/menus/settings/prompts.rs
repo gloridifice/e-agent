@@ -1,14 +1,5 @@
 use super::*;
 use crate::prompts::Change;
-use e_native_ui::components::action::disabled_button;
-
-fn guidance_label(icon: Glyph, title: &'static str) -> Div {
-    row()
-        .min_w_0()
-        .gap(px(10.))
-        .child(glyph(icon, 16.))
-        .child(title)
-}
 
 impl Desktop {
     fn save_prompts(&mut self, change: Change, cx: &mut Cx) {
@@ -86,8 +77,7 @@ impl Desktop {
         let busy = editor.pending.is_some() || !can_save;
         let (_, title) = Group::Prompts.heading();
         let master = Toggle::new("prompts-master", title, s.enabled)
-            .outlined()
-            .content(state_label(s.enabled, cx))
+            .settings()
             .disabled(busy)
             .on_toggle(
                 w,
@@ -101,17 +91,17 @@ impl Desktop {
             "从下一条普通消息起生效，不中断当前任务。",
             "Changes apply to the next ordinary message without interrupting running tasks.",
         );
-        let parent =
-            self.settings_view
-                .parent_row(Group::Prompts, None, master.w(rems(6.5)), false, cx);
+        let parent = self
+            .settings_view
+            .parent_row(Group::Prompts, None, master, false, cx);
         body = body.child(card(cx).child(self.settings_view.help.row(parent, help, w, cx)));
         if self.settings_view.expanded(Group::Prompts) {
             let custom = card(cx)
-                .py(px(14.))
-                .gap(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
                 .child(self.prompt_fields(s.enabled, narrow, cx))
                 .child(self.prompt_save_row(busy, w, cx));
-            let mut guidance = card(cx).gap(px(6.));
+            let mut guidance = card(cx);
             for (i, (icon, label, checked, change)) in [
                 (
                     Glyph::Layers,
@@ -136,14 +126,15 @@ impl Desktop {
             .enumerate()
             {
                 guidance = guidance
-                    .when(i != 0, |g| g.child(surface::divider(cx).ml(px(26.))))
+                    .when(i != 0, |g| {
+                        g.child(surface::divider(cx).ml(surface::label_offset()))
+                    })
                     .child(
                         switch_row(
                             ("prompts-option", i),
                             label,
-                            guidance_label(icon, label),
+                            surface::label(icon, label),
                             checked,
-                            cx,
                         )
                         .disabled(!s.enabled || busy)
                         .on_toggle(
@@ -171,7 +162,7 @@ impl Desktop {
     fn prompt_fields(&self, enabled: bool, narrow: bool, cx: &Cx) -> Div {
         let mut fields = row()
             .items_stretch()
-            .gap(px(16.))
+            .gap(px(20.))
             .when(narrow, |el| el.flex_col());
         let labels = [
             (
@@ -196,30 +187,34 @@ impl Desktop {
             let limit = e_runtime::delegation_guidance::MAX_SECTION_BYTES;
             let counter = description(format!("{bytes} / {limit} {}", tr("字节", "bytes")), cx)
                 .absolute()
-                .bottom(px(6.))
-                .right(px(10.))
-                .text_size(type_size(11.))
+                .bottom(px(8.))
+                .right(surface::INSET)
+                .text_size(type_size(14.))
                 .when(bytes > limit, |d| {
                     d.text_color(rgb(theme::colors(cx).error))
                 });
             let input = if enabled {
                 form_textarea(area, cx, |editor| {
                     editor
+                        .text_size(type_size(14.))
                         .aria_label(label)
                         .context_menu(text_context(cx, area.clone()))
                 })
                 .when(bytes == 0, |frame| {
                     frame.child(
                         description(hint, cx)
+                            .text_size(type_size(14.))
                             .absolute()
-                            .top(px(8.))
-                            .left(px(8.))
-                            .right(px(8.)),
+                            .top(px(10.))
+                            .left(surface::INSET)
+                            .right(surface::INSET),
                     )
                 })
             } else {
                 e_native_ui::components::input::disabled_field(cx)
-                    .p(px(8.))
+                    .text_size(type_size(14.))
+                    .py(px(10.))
+                    .px(surface::INSET)
                     .child(
                         div()
                             .line_clamp(7)
@@ -231,7 +226,7 @@ impl Desktop {
                 .gap(px(8.))
                 .flex_wrap()
                 .child(label)
-                .child(description(scope, cx).text_size(type_size(11.)));
+                .child(description(scope, cx).text_size(type_size(12.)));
             fields = fields.child(
                 field(heading)
                     .gap(px(8.))
@@ -240,10 +235,11 @@ impl Desktop {
                     .when(!narrow, |d| d.flex_1())
                     .child(
                         input
+                            .flat()
                             .relative()
                             .flex_grow(1.)
-                            .min_h(type_size(104.))
-                            .pb(type_size(26.))
+                            .min_h(type_size(128.))
+                            .pb(type_size(28.))
                             .child(counter),
                     ),
             );
@@ -293,7 +289,7 @@ impl Desktop {
             row().child(
                 ghost_button(w, cx, "prompts-preview")
                     .ml(px(-8.))
-                    .child(guidance_label(icon, label))
+                    .child(surface::label(icon, label))
                     .on_click(click(cx, |s, _, _| s.prompts.preview = !s.prompts.preview)),
             ),
         );

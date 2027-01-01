@@ -111,11 +111,15 @@ pub fn navigation_rows(
                 .item(i, row().id((id, i)))
                 .cursor_pointer()
                 .flex_shrink_0()
-                .min_h(px(if tree && !compact { 32. } else { 36. }))
+                .min_h(if tree && !compact {
+                    super::settings::ROW_HEIGHT
+                } else {
+                    px(36.)
+                })
                 .px(px(if tree && !compact { 12. } else { 9. }))
                 .gap(px(if tree { 12. } else { 9. }))
                 .aria_label(label)
-                .text_size(text(if tree { 14.5 } else { 13. }))
+                .text_size(text(if tree { 14. } else { 13. }))
                 .line_height(relative(1.22))
                 .text_color(ink)
                 .when(tree && active > 0., |r| {

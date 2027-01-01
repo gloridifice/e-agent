@@ -28,7 +28,7 @@ dialog .activity-sample {
   width: auto;
   margin: 10px 12px 0;
   &:last-child { margin-bottom: 10px }
-  & .sample-pane { padding: 9px 14px; gap: 4px; border-radius: 0; background: var(--background); height: 134px }
+  & .sample-pane { padding: 9px 14px; gap: 4px; border-radius: 0; background: var(--panel); height: 134px }
   &:has(.step-details) .sample-pane { height: 214px }
   & .transcript { display: block; overflow: auto; scrollbar-width: thin; overscroll-behavior: auto }
   & :is(.activities, .compact-group) { margin: 0; font-size: 14px }

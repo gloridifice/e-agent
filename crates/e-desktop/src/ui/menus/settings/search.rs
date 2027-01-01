@@ -220,8 +220,8 @@ impl Desktop {
                 .flex_none()
                 .cursor_pointer()
                 .rounded(px(theme::radius(cx).md.into()))
-                .px(px(16.))
-                .py(px(12.))
+                .px(surface::INSET)
+                .min_h(surface::ROW_HEIGHT)
                 .gap(px(12.))
                 .when(index == self.settings_view.cursor, |el| {
                     el.bg(rgb(colors.accent).opacity(0.13))

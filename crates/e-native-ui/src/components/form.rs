@@ -5,6 +5,7 @@ use crate::{
         input::InputSurface,
         motion::{SlidingHighlights, changed, fade, hover_state, interactive, mix},
         row,
+        settings::CONTROL_HEIGHT,
         surface::{ControlSize, FIELD_INSET, Surface, field_text},
     },
     theme,
@@ -59,7 +60,7 @@ pub struct Toggle {
     content: Option<AnyElement>,
     checked: bool,
     disabled: bool,
-    outlined: bool,
+    settings: bool,
 }
 
 impl Toggle {
@@ -70,12 +71,12 @@ impl Toggle {
             content: None,
             checked,
             disabled: false,
-            outlined: false,
+            settings: false,
         }
     }
 
-    pub fn outlined(mut self) -> Self {
-        self.outlined = true;
+    pub fn settings(mut self) -> Self {
+        self.settings = true;
         self
     }
 
@@ -101,9 +102,11 @@ impl Toggle {
         });
         let base = property_row()
             .id(self.id.clone())
+            .role(Role::Switch)
             .aria_label(self.label.clone())
+            .aria_toggled(self.checked.into())
             .interactive_row(cx)
-            .when(self.outlined, |row| row.py(px(2.)).gap(px(12.)));
+            .when(self.settings, |row| row.py_0().gap(px(12.)));
         let (base, over) = if self.disabled {
             (base.opacity(0.55).cursor_default(), 0.)
         } else {
@@ -121,8 +124,8 @@ impl Toggle {
                 over,
             )
         };
-        let (width, thumb, fill, on) = if self.outlined {
-            (40., 12., rgb(c.accent).opacity(t), c.background)
+        let (width, thumb, fill, on) = if self.settings {
+            (40., 12., mix(c.background, c.accent, t), c.background)
         } else {
             (34., 14., mix(c.border, c.accent, t), c.panel)
         };
@@ -130,12 +133,8 @@ impl Toggle {
             .flex_none()
             .w(px(width))
             .h(px(20.))
-            .px(px(3.))
+            .px(px((20. - thumb) / 2.))
             .rounded_full()
-            .when(self.outlined, |d| {
-                d.border_1()
-                    .border_color(mix(c.text_secondary, c.accent, t))
-            })
             .bg(fill.blend(rgb(c.text).opacity(0.12 * over)))
             .child(
                 div()
@@ -144,12 +143,12 @@ impl Toggle {
                     .rounded_full()
                     .bg(mix(c.text_secondary, on, t)),
             );
-        base.child(
-            div().min_w_0().flex_1().child(
-                self.content
-                    .unwrap_or_else(|| self.label.into_any_element()),
-            ),
-        )
+        let content = self
+            .content
+            .or_else(|| (!self.settings).then(|| self.label.into_any_element()));
+        base.when_some(content, |r, content| {
+            r.child(div().min_w_0().flex_1().child(content))
+        })
         .child(track)
     }
 }
@@ -183,14 +182,29 @@ pub fn dialog_backdrop(progress: f32) -> Div {
 
 pub struct Segments {
     highlights: SlidingHighlights<usize>,
-    selected: usize,
+    selected: Option<usize>,
+    settings: bool,
 }
 
 impl Segments {
     pub fn new(id: impl Into<ElementId>, selected: usize, w: &mut Window) -> Self {
         Self {
             highlights: SlidingHighlights::new(id, Some(selected), w),
+            selected: Some(selected),
+            settings: false,
+        }
+    }
+
+    pub fn settings(
+        id: impl Into<ElementId>,
+        selected: impl Into<Option<usize>>,
+        w: &mut Window,
+    ) -> Self {
+        let selected = selected.into();
+        Self {
+            highlights: SlidingHighlights::new(id, selected, w),
             selected,
+            settings: true,
         }
     }
 
@@ -204,7 +218,7 @@ impl Segments {
             .gap(px(2.))
             .bg(rgb(c.background))
             .rounded(ControlSize::Default.radius(cx))
-            .inset_stroke(cx)
+            .when(!self.settings, |el| el.inset_stroke(cx))
             .child(self.highlights.layer(
                 rgb(c.text).opacity(0.07),
                 rgb(theme::control_selection(cx)),
@@ -227,9 +241,16 @@ impl Segments {
             .max_w_full()
             .flex_1()
             .min_w(type_size(88.))
-            .when(self.selected == index, |el| el.text_color(rgb(c.accent)))
+            .when(self.settings, |el| {
+                el.min_h(CONTROL_HEIGHT - px(6.)).px(px(5.))
+            })
+            .when(self.selected == Some(index), |el| {
+                el.text_color(rgb(c.accent))
+            })
             .active(|s| s.bg(rgb(c.text).opacity(0.12)));
-        self.highlights.item(index, item).child(label.into())
+        self.highlights
+            .item(index, item)
+            .child(div().min_w_0().text_center().child(label.into()))
     }
 }
 
@@ -276,6 +297,7 @@ pub fn choice_button(
             )
         });
     field_text(ControlSize::Default.apply(row().id(id), cx))
+        .min_h(CONTROL_HEIGHT)
         .px(FIELD_INSET)
         .relative()
         .cursor_pointer()
@@ -291,8 +313,7 @@ pub fn choice_button(
                 .absolute()
                 .inset_0()
                 .rounded(ControlSize::Default.radius(cx))
-                .bg(rgb(c.text).opacity(0.07 + 0.06 * over))
-                .inset_stroke(cx),
+                .bg(rgb(c.text).opacity(0.07 + 0.06 * over)),
         )
         .child(mark)
         .child(label.into())
@@ -339,13 +360,14 @@ pub fn stepper<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
         button
             .flex_none()
             .w(FIELD_INSET * 2. + px(14.))
-            .min_h(ControlSize::Default.height())
+            .min_h(CONTROL_HEIGHT)
             .justify_center()
             .rounded(ControlSize::Default.radius(cx))
             .aria_label(format!("{label} {symbol}"))
             .child(glyph(icon, 14.))
     };
     let base = field_text(ControlSize::Default.apply(row(), cx))
+        .min_h(CONTROL_HEIGHT)
         .flex_none()
         .px_0()
         .child(adjust(

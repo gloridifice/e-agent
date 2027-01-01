@@ -21,20 +21,19 @@ dialog .key-editor {
   & .key-tools, & .key-save { display: flex; gap: 12px; align-items: center; flex: none }
   & .key-tools { padding-bottom: 14px }
   & .filter { flex: 1 }
-  & .key-tools button { width: 40px; height: 40px; justify-content: center; color: var(--muted) }
+  & .key-tools button { flex: none; width: var(--control-height); height: var(--control-height); justify-content: center; color: var(--muted) }
   & .key-list { flex: 1; overflow: auto; padding-right: 10px; margin-right: -20px; scrollbar-gutter: stable }
   & .key-list:hover { scrollbar-color: var(--border) transparent }
   & .key-list > div:first-child h3 { margin-top: 0 }
   & .key-list > p { text-align: center; padding: 40px }
-  & .key-row { display: grid; grid-template-columns: minmax(270px, 1fr) minmax(0, 1.42fr) 72px; align-items: center; gap: 12px; padding: 9px 12px 9px 24px; position: relative; background: var(--card); border-radius: 9px; margin-bottom: 5px; font-size: 17px }
+  & .key-row { display: grid; grid-template-columns: minmax(270px, 1fr) minmax(0, 1.42fr) 72px; align-items: center; gap: 8px; padding: 9px 12px 9px 24px; position: relative; background: var(--card); border-radius: 9px; margin-bottom: 5px; font-size: 17px }
   & .key-row:is(:hover,:focus-within) { background: var(--hover) }
-  & .key-row[data-changed=true]::before { content: ''; position: absolute; left: 9px; width: 6px; height: 6px; background: var(--accent); border-radius: 50% }
-  & .keycaps { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px }
+  & .key-row[data-changed=true]::before { content: ''; position: absolute; left: calc(var(--row-inset) / 2 - 3px); width: 6px; height: 6px; background: var(--accent); border-radius: 50% }
+  & .keycaps { display: flex; flex-wrap: wrap; justify-content: end; gap: inherit }
   & .keycaps > span { color: var(--muted); font-size: 15px }
-  & .keycaps button { background: var(--background); padding: 6px 12px; border: 1px solid var(--line) }
+  & .keycaps button { background: var(--background); padding: 6px 12px; border: 1px solid transparent }
   & .keycaps button:hover { color: var(--accent); border-color: currentColor }
-  & .key-actions { display: flex; position: relative; opacity: 0 }
-  & .key-row:is(:hover,:focus-within) .key-actions { opacity: 1 }
+  & .key-actions { display: flex; position: relative; gap: inherit }
   & .key-actions > button { width: 36px; height: 36px; justify-content: center; color: var(--muted) }
   & .key-actions > button:is(:hover, [aria-expanded=true]) { color: var(--text); background: var(--field) }
   & .key-menu { position: absolute; z-index: 2; right: 0; top: calc(100% + 4px); padding: 6px; width: max-content; min-width: 174px; border-radius: 10px; background: var(--panel); box-shadow: 0 6px 24px #0003, inset 0 0 0 1px var(--line) }

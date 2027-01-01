@@ -1,13 +1,13 @@
 use super::*;
-use crate::{i18n::Language, theme};
+use crate::{i18n::Language, shell::ShellKind, theme};
 use e_native_ui::components::{
-    action::{Variant, button_with},
+    action::Variant,
     form::{Segments, Toggle, choice_button, choice_buttons, description, field, secondary_label},
-    input::{form_textarea, input, search_field},
+    input::{form_textarea, select},
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
     settings::{
-        self as surface, SettingsPage, branch, caption, card, grouped, label, property,
-        property_row, section, setting_icon,
+        self as surface, SettingsPage, branch, button, button_with, caption, card, disabled_button,
+        grouped, input, label, property, property_row, search_field, section, setting_icon,
     },
 };
 use yummy_gpui::kit::component::{
@@ -90,15 +90,43 @@ impl SelectItem for Language {
     }
 }
 
+impl SelectItem for ShellKind {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        self.label().into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+}
+
 pub(crate) struct SettingsView {
     filter: Entity<InputState>,
     help: help::RowHelp,
     pub(super) language: Entity<SelectState<Vec<Language>>>,
+    pub(super) shell: Entity<SelectState<Vec<ShellKind>>>,
     collapsed: std::collections::HashSet<Group>,
     pub(super) fold_appearance: bool,
     cursor: usize,
     results: ScrollHandle,
     samples: std::cell::OnceCell<Vec<crate::attachments::Card>>,
+}
+
+fn settings_picker<T: SelectItem + 'static>(
+    items: Vec<T>,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Entity<SelectState<Vec<T>>> {
+    let picker = cx.new(|cx| SelectState::new(items, None, w, cx));
+    cx.subscribe_in(&picker, w, |s, picker, _: &DismissEvent, w, cx| {
+        if picker.focus_handle(cx).is_focused(w) {
+            w.focus(&s.focus, cx);
+        }
+    })
+    .detach();
+    picker
 }
 
 impl SettingsView {
@@ -112,20 +140,23 @@ impl SettingsView {
             }
         })
         .detach();
-        let language = cx.new(|cx| SelectState::new(Language::ALL.to_vec(), None, w, cx));
+        let language = settings_picker(Language::ALL.to_vec(), w, cx);
         cx.subscribe_in(&language, w, |s, _, event, w, cx| {
             if let SelectEvent::Confirm(Some(language)) = event {
                 s.change_language(*language, w, cx);
             }
         })
         .detach();
-        cx.subscribe_in(&language, w, |s, picker, _: &DismissEvent, w, cx| {
-            if picker.focus_handle(cx).is_focused(w) {
-                w.focus(&s.focus, cx);
+        let shell = settings_picker(ShellKind::ALL.to_vec(), w, cx);
+        cx.subscribe_in(&shell, w, |s, _, event, _, cx| {
+            if let SelectEvent::Confirm(Some(shell)) = event {
+                s.shell.shell = *shell;
+                cx.notify();
             }
         })
         .detach();
         Self {
+            shell,
             filter,
             help: Default::default(),
             language,
@@ -142,11 +173,19 @@ impl SettingsView {
                 .update(cx, |field, cx| field.set_value("", w, cx));
         }
     }
-    pub(super) fn reset(&mut self, language: Language, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn reset(
+        &mut self,
+        language: Language,
+        shell: ShellKind,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         self.clear_search(w, cx);
         self.help = Default::default();
         self.language
             .update(cx, |picker, cx| picker.set_selected_value(&language, w, cx));
+        self.shell
+            .update(cx, |picker, cx| picker.set_selected_value(&shell, w, cx));
         self.collapsed = [Group::Fonts].into();
         self.fold_appearance = false;
     }
@@ -214,7 +253,7 @@ fn toggle(
     cx: &App,
 ) -> Toggle {
     let copy = caption(setting_icon(icon), title, help, cx);
-    switch_row(id, title, copy, checked, cx)
+    switch_row(id, title, copy, checked)
 }
 
 impl Desktop {
@@ -354,7 +393,11 @@ impl Desktop {
         body = if searching {
             body.child(self.search_results(&query, cx))
         } else if page == KEYS {
-            body.child(self.shortcut_editor(layout.body_width < w.rem_size() * 26., w, cx))
+            body.gap(surface::HEADER_GAP).child(self.shortcut_editor(
+                layout.body_width < w.rem_size() * 25.,
+                w,
+                cx,
+            ))
         } else {
             let contents = match page {
                 GENERAL => self.general_settings(narrow, w, cx),
@@ -363,7 +406,12 @@ impl Desktop {
                 VOICE => self.voice_settings(narrow, w, cx),
                 TERMINAL => self.terminal_settings(narrow, w, cx),
                 AGENTS => self.agent_settings(w, cx),
-                PROMPTS => self.prompt_settings(narrow, w, cx),
+                PROMPTS => self.prompt_settings(
+                    layout.body_width - surface::label_inset() - surface::INSET * 2.
+                        < w.rem_size() * 40. + px(20.),
+                    w,
+                    cx,
+                ),
                 UPDATES => self.update_settings(w, cx),
                 _ => unreachable!(),
             };

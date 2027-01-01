@@ -316,7 +316,7 @@ impl Desktop {
             .items_stretch()
             .p(px(20.))
             .gap(px(16.))
-            .text_size(type_size(15.))
+            .text_size(type_size(14.))
             .line_height(relative(1.45))
             .child(surface::header(title).child(pin))
             .child(details)

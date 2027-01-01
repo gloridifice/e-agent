@@ -5,7 +5,7 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
-use e_native_ui::components::{action::disabled_button, popup::OptionsPopup, shortcut::keycap};
+use e_native_ui::components::{popup::OptionsPopup, shortcut::keycap};
 
 struct ShortcutList {
     fields: std::rc::Rc<[(usize, Field)]>,
@@ -162,7 +162,8 @@ impl Desktop {
         let bindings = self.shortcuts.draft.bindings(scope, action);
         let changed = bindings != self.shortcuts.active.bindings(scope, action);
         let (r, over) = interactive(("binding", index), w, cx);
-        let mut keys = row().min_w_0().flex_wrap().justify_end().gap(px(5.));
+        let gap = px(if narrow { 4. } else { 8. });
+        let mut keys = row().min_w_0().flex_wrap().justify_end().gap(gap);
         if bindings.is_empty() {
             keys = keys.child(
                 div()
@@ -175,8 +176,9 @@ impl Desktop {
             let (cap, amount) = interactive(("replace", i), w, cx);
             keys = keys.child(
                 keycap(cap, key.to_string(), amount, cx)
-                    .min_h(px(26.))
-                    .px(px(10.))
+                    .min_h(px(24.))
+                    .rounded(px(theme::radius(cx).sm.into()))
+                    .text_size(mono(cx, 11.))
                     .bg(rgb(c.background).blend(rgb(c.active).opacity(amount)))
                     .border_color(rgb(c.accent).opacity(amount))
                     .tooltip(e_native_ui::components::tooltip(tr(
@@ -188,65 +190,68 @@ impl Desktop {
                     })),
             );
         }
+        let action_size = px(26.);
         let controls = row()
-            .w(px(52.))
+            .gap(gap)
             .flex_none()
-            .opacity(over)
-            .when(over > 0., |r| {
-                r.child(
-                    tool(w, cx, "add", Glyph::Plus, tr("添加快捷键", "Add shortcut"))
-                        .on_click(click(cx, move |s, w, cx| s.record_key(field, None, w, cx))),
+            .child(
+                tool(w, cx, "add", Glyph::Plus, tr("添加快捷键", "Add shortcut"))
+                    .map_button(|b| b.min_w(action_size).min_h(action_size))
+                    .on_click(click(cx, move |s, w, cx| s.record_key(field, None, w, cx))),
+            )
+            .child(
+                tool(
+                    w,
+                    cx,
+                    "more",
+                    Glyph::Ellipsis,
+                    tr("更多操作", "More actions"),
                 )
-                .child(
-                    tool(
-                        w,
-                        cx,
-                        "more",
-                        Glyph::Ellipsis,
-                        tr("更多操作", "More actions"),
-                    )
-                    .on_click(click(cx, move |s, w, cx| {
-                        w.focus(&s.focus, cx);
-                        s.shortcut_menu = Some(ShortcutMenu {
-                            field,
-                            anchor: w.mouse_position(),
-                            index: 0,
-                            opened: Instant::now(),
-                        });
-                    })),
-                )
-            });
+                .map_button(|b| b.min_w(action_size).min_h(action_size))
+                .on_click(click(cx, move |s, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.shortcut_menu = Some(ShortcutMenu {
+                        field,
+                        anchor: w.mouse_position(),
+                        index: 0,
+                        opened: Instant::now(),
+                    });
+                })),
+            );
         r.w_full()
             .flex_none()
             .text_size(type_size(14.))
-            .min_h(px(43.))
-            .py(px(6.))
-            .px(px(8.))
-            .gap(px(8.))
+            .min_h(surface::ROW_HEIGHT)
+            .px(surface::INSET)
+            .gap(gap)
             .rounded(px(theme::radius(cx).md.into()))
             .bg(rgb(c.hover).opacity(over * 0.65))
             .when(narrow, |r| r.flex_col().items_start())
             .child(
                 row()
-                    .w(relative(if narrow { 1. } else { 0.38 }))
+                    .relative()
+                    .when(narrow, |r| r.w_full())
+                    .when(!narrow, |r| r.flex_1())
                     .min_w_0()
-                    .gap(px(7.))
-                    .child(
-                        div()
-                            .size(px(5.))
-                            .flex_none()
-                            .rounded_full()
-                            .when(changed, |r| r.bg(rgb(c.accent))),
-                    )
-                    .child(div().flex_1().min_w_0().child(action_name(action))),
+                    .when(changed, |r| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(-surface::INSET / 2. - px(3.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(c.accent)),
+                        )
+                    })
+                    .child(div().min_w_0().child(action_name(action))),
             )
             .child(
                 row()
                     .when(narrow, |r| r.w_full())
-                    .when(!narrow, |r| r.flex_1())
+                    .when(!narrow, |r| r.max_w(relative(0.65)))
                     .min_w_0()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(gap)
                     .child(keys)
                     .child(controls),
             )
@@ -380,7 +385,7 @@ impl Desktop {
                                 )
                             })
                             .child(
-                                surface::group_item(heading, last, px(20.), cx)
+                                surface::group_item(heading, last, surface::INSET, cx)
                                     .child(s.shortcut_row(index, field, narrow, w, cx)),
                             )
                             .into_any_element()
@@ -408,11 +413,11 @@ impl Desktop {
         let mut body = column()
             .relative()
             .flex_1()
-            .gap(px(10.))
+            .gap(surface::HEADER_GAP)
             .child(
                 row()
                     .flex_none()
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .child(div().min_w_0().flex_1().child(search_field(
                         &self.key_filter,
                         tr("搜索操作或快捷键", "Find an action or shortcut"),
@@ -427,6 +432,10 @@ impl Desktop {
                             Glyph::RefreshCw,
                             tr("重新加载", "Reload"),
                         )
+                        .map_button(|b| {
+                            b.min_w(surface::CONTROL_HEIGHT)
+                                .min_h(surface::CONTROL_HEIGHT)
+                        })
                         .on_click(click(cx, |s, _, _| {
                             match s.shortcuts.reload() {
                                 Ok(()) => s.refresh_key_hints(),

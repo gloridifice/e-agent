@@ -306,7 +306,7 @@ npm run dev
 
 Open the local URL Vite prints. Changes to the React components and CSS appear without a manual rebuild. Stop the server with Ctrl+C. Run `npm ci` again after switching to a different lockfile.
 
-Open `/settings-demo.html` on the same server for the [standalone settings reference](../../website/settings-demo.html). It starts in Appearance. Close Settings to see how the choices affect the sample workspace. Reload to discard changes. Service actions, downloads, connection tests and updates are simulated in memory. Local font discovery requires an explicit request and browser permission. The native application does not embed this page.
+Open `/settings-demo.html` on the same server for the [standalone settings reference](../../website/settings-demo.html). It starts in General. Edit the `desktop-style` block in that HTML file to tune the shared layout and Ferra palette. Close Settings to see how the choices affect the sample workspace. The globe beside Projects opens the LAN preview. For a specific scene append `#connect`, `#share`, `#devices`, `#blocked` or `#request` to the URL. Reload to discard changes. Service actions, downloads, connections, sharing and updates are simulated in memory. Local font discovery requires an explicit request and browser permission. The native application does not embed this page.
 
 To check the production build, stay in `website/` and run:
 

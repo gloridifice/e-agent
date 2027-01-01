@@ -105,7 +105,7 @@ function LocalModels({ values, change }: Props) {
   </>
 }
 
-export function EngineFields({ fields, values, change, searching }: Props & { fields: Property[]; searching: boolean }) {
+export function EngineFields({ fields, values, change }: Props & { fields: Property[] }) {
   const cloud = values.engine === '云端 API'
   const model = values.engine === 'Whisper' ? 'whisper' : 'sense'
   const mirror = fields.find(field => field.id === 'mirror')
@@ -119,7 +119,7 @@ export function EngineFields({ fields, values, change, searching }: Props & { fi
       {api.map(field => <label key={field.id}>{field.label}{input(field)}</label>)}
     </> : <>
       {local && <LocalModels key={String(values[model])} values={values} change={change} />}
-      {mirror && <details className="mirror" open={searching}>
+      {mirror && <details className="mirror">
         <summary><ChevronRight />{mirror.label}{!!String(values.mirror).trim() && <span>已配置</span>}</summary>
         {input(mirror)}<small>{mirror.help}</small>
       </details>}

@@ -4,7 +4,7 @@ use e_client::{
     directory::{ServerId, WorkspaceKey},
 };
 use e_native_ui::components::{
-    action::{Variant, button_with},
+    action::Variant,
     form::{self, Toggle},
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
     settings as surface, tooltip,
@@ -164,9 +164,11 @@ impl Panel {
         narrow: bool,
         cx: &App,
     ) -> Div {
-        let field = text_input(input, hint, InputSize::Medium, cx, |i| {
+        let field = text_input(input, hint, InputSize::Small, cx, |i| {
             i.aria_label(label).tab_index(0)
-        });
+        })
+        .flat()
+        .h(surface::CONTROL_HEIGHT);
         column()
             .flex_none()
             .gap(px(4.))
@@ -214,7 +216,7 @@ fn action(
     cx: &Cx,
     run: impl Fn(&mut Desktop, &mut Window, &mut Cx) + 'static,
 ) -> Stateful<Div> {
-    button_with(w, cx, id, variant)
+    surface::button_with(w, cx, id, variant)
         .tab_index(0)
         .child(label)
         .on_click(click(cx, run))

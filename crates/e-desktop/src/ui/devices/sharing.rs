@@ -2,7 +2,7 @@ use super::{
     pairing::{address, fingerprint},
     *,
 };
-use e_native_ui::components::input::{input, read_only_field};
+use e_native_ui::components::{input::read_only_field, settings::input};
 
 #[cfg(test)]
 mod tests;
@@ -243,11 +243,9 @@ impl Desktop {
         let title = tr("允许局域网设备连接", "Allow LAN connections");
         let enabled = host.listening.is_some();
         let toggle = Toggle::new("device-host", title, enabled)
-            .outlined()
-            .content(state_label(enabled, cx))
+            .settings()
             .on_toggle(w, cx, click(cx, Self::toggle_host))
-            .tab_index(0)
-            .w(px(68.) + w.rem_size() * 2.);
+            .tab_index(0);
         let host_row = surface::parent_row(
             "device-share-group",
             (Glyph::MonitorUp, title),
@@ -417,6 +415,8 @@ impl Desktop {
             .text_size(mono(cx, 16.))
             .child(format!("{} {}", &code[..4], &code[4..]));
         read_only_field(cx)
+            .flat()
+            .min_h(surface::CONTROL_HEIGHT)
             .flex_grow(1.)
             .flex_shrink_0()
             .child(digits)
@@ -453,7 +453,6 @@ impl Desktop {
                 project.name.clone(),
                 cards::project_label(&project.name, &project.path, cx),
                 shared,
-                cx,
             )
             .on_toggle(
                 w,

@@ -229,7 +229,7 @@ impl Desktop {
                     .tab_index(0)
                     .row_gutter()
                     .py_0()
-                    .text_size(type_size(15.))
+                    .text_size(type_size(14.))
                     .text_color(rgb(c.text))
                     .child(surface::property_row(label, connect, false).flex_1())
                     .on_click(click(cx, move |s, w, cx| s.enter_target(Some(addr), w, cx)))
@@ -330,7 +330,6 @@ impl Desktop {
                 title,
                 surface::label(Glyph::MonitorSmartphone, title),
                 p.remember,
-                cx,
             )
             .on_toggle(
                 w,

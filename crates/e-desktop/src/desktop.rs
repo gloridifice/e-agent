@@ -153,6 +153,7 @@ pub struct Desktop {
     pub drag: Option<Drag>,
     pub(crate) toasts: crate::notifications::Queue,
     notice_wake: Option<(Instant, Task<()>)>,
+    pub(crate) paste_limit_dirty: bool,
     pub(crate) paste_limit_error: Option<&'static str>,
     pub message_clock: crate::content::AnimationClock,
     pub elapsed_tick: Option<Task<()>>,
@@ -325,6 +326,17 @@ impl Desktop {
             .map(|s| s.attachment_style)
             .unwrap_or_default();
         let paste_limit = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
+        cx.subscribe(&paste_limit, |this, _, event, cx| match event {
+            InputEvent::Blur => this.apply_paste_limit(cx),
+            InputEvent::Change => {
+                this.paste_limit_dirty = true;
+                if this.paste_limit_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        })
+        .detach();
         let language = initial.as_ref().map(|s| s.language).unwrap_or_default();
         language.activate();
         let key_path = if demo {
@@ -579,6 +591,7 @@ impl Desktop {
             drag: None,
             toasts: Default::default(),
             notice_wake: None,
+            paste_limit_dirty: false,
             paste_limit_error: None,
             message_clock: Default::default(),
             elapsed_tick: None,
@@ -2448,8 +2461,10 @@ impl Desktop {
             Prompts(result) => self.prompts.load(result, w, cx),
             PasteLimit(limit) => {
                 self.paste_file_bytes = limit;
-                self.paste_limit
-                    .update(cx, |e, cx| e.set_value(limit.to_string(), w, cx));
+                if !self.paste_limit_dirty && self.paste_limit_error.is_none() {
+                    self.paste_limit
+                        .update(cx, |e, cx| e.set_value(limit.to_string(), w, cx));
+                }
             }
             TemporaryCreated(info, dock) => {
                 let key = self.alloc();

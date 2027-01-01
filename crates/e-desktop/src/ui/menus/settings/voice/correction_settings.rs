@@ -100,8 +100,7 @@ impl Desktop {
                 continue;
             }
             if !shown || busy {
-                actions =
-                    actions.child(e_native_ui::components::action::disabled_button(cx, label));
+                actions = actions.child(disabled_button(cx, label));
             } else {
                 actions = actions.child(
                     button_with(

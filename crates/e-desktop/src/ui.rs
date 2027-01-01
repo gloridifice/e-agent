@@ -206,32 +206,15 @@ fn click(
     })
 }
 
-fn state_label(checked: bool, cx: &App) -> Div {
-    let label = if checked {
-        tr("开", "On")
-    } else {
-        tr("关", "Off")
-    };
-    e_native_ui::components::form::secondary_label(label, cx).flex_none()
-}
-
 fn switch_row(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
     copy: Div,
     checked: bool,
-    cx: &App,
 ) -> e_native_ui::components::form::Toggle {
     e_native_ui::components::form::Toggle::new(id, title, checked)
-        .outlined()
-        .content(
-            row()
-                .min_w_0()
-                .min_h(px(32.))
-                .gap(px(12.))
-                .child(copy.flex_1())
-                .child(state_label(checked, cx)),
-        )
+        .settings()
+        .content(copy)
 }
 
 fn disclosure(

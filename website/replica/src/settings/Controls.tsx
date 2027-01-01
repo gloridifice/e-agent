@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react'
-import { Check, ChevronRight, ChevronsUpDown, Minus, Plus, RotateCcw } from 'lucide-react'
+import { AudioLines, ChevronDown, ChevronRight, Minus, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { AgentIcon } from '../controls'
 import type { Theme } from '../theme'
 import { ThemePicker } from './ThemePicker'
@@ -12,6 +12,10 @@ import { DirectoryPicker } from './WorkspaceControls'
 
 type Value = Property['initial']
 type Change = (id: string, value: Value) => void
+
+export function SwitchTrack() {
+  return <span className="toggle" aria-hidden="true"><i /></span>
+}
 
 function Stepper({ label, value, zoom, update }: {
   label: string; value: number; zoom: boolean; update: (value: number) => void
@@ -29,21 +33,19 @@ function Stepper({ label, value, zoom, update }: {
 function PasteLimit({ value, change }: { value: string; change: Change }) {
   const [draft, setDraft] = useState(value)
   const [error, setError] = useState(false)
-  return (
-    <form className="paste" noValidate onSubmit={e => {
-      e.preventDefault()
-      const text = draft.trim()
-      const bytes = /^\+?\d+$/.test(text) ? BigInt(text) : null
-      if (bytes === null || bytes > 9_223_372_036_854_775_807n) return setError(true)
-      setDraft(String(bytes))
-      change('paste', String(bytes))
-    }}>
-      <span className="paste-status" role="status" data-invalid={error}>{error ? '请输入有效的非负整数字节数' : `当前值（仅演示）：${value}`}</span>
-      <input inputMode="numeric" aria-label="转为文本文件的阈值（字节）" aria-invalid={error} autoComplete="off"
-        value={draft} onChange={e => { setDraft(e.target.value); setError(false) }} />
-      <button>应用</button>
-    </form>
-  )
+  function commit() {
+    const text = draft.trim()
+    const bytes = /^\+?\d+$/.test(text) ? BigInt(text) : null
+    if (bytes === null || bytes > 9_223_372_036_854_775_807n) return setError(true)
+    setDraft(String(bytes))
+    change('paste', String(bytes))
+  }
+  return <div className="paste">
+    <input inputMode="numeric" aria-label="转为文本文件的阈值（字节）" aria-invalid={error} autoComplete="off"
+      onBlur={commit} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit() }}
+      value={draft} onChange={e => { setDraft(e.target.value); setError(false) }} />
+    {error && <small role="alert">请输入有效的非负整数字节数</small>}
+  </div>
 }
 
 function FontPreview({ values }: { values: Record<string, Value> }) {
@@ -57,8 +59,8 @@ function FontPreview({ values }: { values: Record<string, Value> }) {
 
 type Controls = { values: Record<string, Value>; change: Change; promptDraft?: PromptDraft }
 
-export function PropertyGroup({ group, values, change, reset, searching, fonts }: Controls & {
-  group: Group; reset: (keys: string[]) => void; searching: boolean; fonts: ReturnType<typeof useLocalFonts>
+export function PropertyGroup({ group, values, change, reset, fonts }: Controls & {
+  group: Group; reset: (keys: string[]) => void; fonts: ReturnType<typeof useLocalFonts>
 }) {
   const { icon: Icon, children } = group
   const changes = changedKeys(typography.children, values)
@@ -70,8 +72,8 @@ export function PropertyGroup({ group, values, change, reset, searching, fonts }
     return <PropertyRow key={row.id} row={field} values={values} change={change} />
   }
   return (
-    <details className="branch" open={searching} onToggle={e => {
-      if (!searching && e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' })
+    <details className="branch" data-group={group.id} onToggle={e => {
+      if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' })
     }}>
       <summary className="property">
         <Icon />
@@ -100,20 +102,44 @@ export function PropertyGroup({ group, values, change, reset, searching, fonts }
   )
 }
 
-function DependentRow({ row, values, change, searching, copy, editor, promptDraft }: Controls & {
-  row: Parent; searching: boolean; copy: ReactNode; editor: ReactNode
+function NotificationOptions({ sound }: { sound: boolean }) {
+  const [tested, test] = useState(false)
+  const [soft, setSoft] = useState(false)
+  const [volume, setVolume] = useState(80)
+  const preview = <button className="action" onClick={() => test(true)}>{sound ? '试听' : '发送测试通知'}</button>
+  if (!sound) return <div className="property" tabIndex={0} aria-description="发送测试通知可检查系统权限">
+    <span>通知权限{tested && <small role="status">系统通知已允许（模拟）</small>}</span>{preview}
+  </div>
+  return <>
+    <div className="property"><AudioLines /><span>提示音</span><div className="row-actions">
+      <div className="segments"><button aria-pressed={!soft} onClick={() => setSoft(false)}>清脆</button>
+        <button aria-pressed={soft} onClick={() => setSoft(true)}>柔和</button></div>{preview}
+      {tested && <small role="status">已模拟试听</small>}
+    </div></div>
+    <div className="property"><SlidersHorizontal /><span>音量</span><span className="stepper">
+      <button aria-label="降低音量" disabled={!volume} onClick={() => setVolume(volume - 5)}><Minus /></button>
+      <output>{volume}%</output>
+      <button aria-label="提高音量" disabled={volume === 100} onClick={() => setVolume(volume + 5)}><Plus /></button>
+    </span></div>
+  </>
+}
+
+function DependentRow({ row, values, change, copy, editor, promptDraft, tip }: Controls & {
+  row: Parent; copy: ReactNode; editor: ReactNode; tip?: string
 }) {
   const [expanded, setExpanded] = useState(true)
   const branchId = useId()
   const active = row.activeWhen === undefined || values[row.id] === row.activeWhen
-  const showFields = active || row.inactive === 'disable' || searching
+  const showFields = active || row.inactive === 'disable'
   const render = (child: Property) => <PropertyRow key={child.id} row={child} values={values} change={change} />
   const preview = row.id === 'mode' ? <ActivityPreview values={values} /> : null
-  if (!showFields && !preview) return <div className="property">{copy}{editor}</div>
+  if ((!showFields && !preview) || (row.id === 'alerts' && values.alerts === '关闭')) {
+    return <div className="property" data-row={row.id} aria-description={tip}>{copy}{editor}</div>
+  }
   return (
-    <div className="branch">
-      <div className="property controller">
-        <button className="branch-trigger" aria-label={row.label}
+    <div className="branch" data-group={row.id}>
+      <div className="property controller" data-row={row.id} aria-description={tip}>
+        <button className="branch-trigger" aria-label={row.label} aria-description={tip}
           aria-expanded={expanded} aria-controls={branchId} onClick={() => setExpanded(!expanded)}>
           {copy}<ChevronRight className="chevron" />
         </button>
@@ -124,8 +150,11 @@ function DependentRow({ row, values, change, searching, copy, editor, promptDraf
           <div className="dependent-fields">
             {preview}
             {row.control === 'engine'
-              ? <EngineFields fields={row.children} values={values} change={change} searching={searching} />
-              : showFields && <fieldset disabled={!active} aria-label={row.label}>{row.children.map(render)}</fieldset>}
+              ? <EngineFields fields={row.children} values={values} change={change} />
+              : <fieldset disabled={!active && !preview} aria-label={row.label}>
+                {row.children.filter(field => showFields || field.id === 'overview').map(render)}
+                {row.id === 'alerts' && <NotificationOptions key={String(values.alerts)} sound={values.alerts === '仅声音提示'} />}
+              </fieldset>}
           </div>
         )}
       </div>
@@ -133,8 +162,8 @@ function DependentRow({ row, values, change, searching, copy, editor, promptDraf
   )
 }
 
-export function PropertyRow({ row, values, change, searching = false, systemMotion = false, promptDraft }: Controls & {
-  row: Property | Parent; searching?: boolean; systemMotion?: boolean
+export function PropertyRow({ row, values, change, systemMotion = false, promptDraft }: Controls & {
+  row: Property | Parent; systemMotion?: boolean
 }) {
   const { id, icon: Icon, label, control, options } = row
   const locked = id === 'motion' && systemMotion
@@ -156,16 +185,18 @@ export function PropertyRow({ row, values, change, searching = false, systemMoti
   if (id === 'correction' && value === 'DeepSeek') help = '即使离线识别，也会将识别文本、词典和规则发给 DeepSeek Flash。不发送音频或附件。远程会话只插入原文。'
   if (id === 'vocabulary' && values.engine === 'SenseVoice') help = '用逗号分隔。SenseVoice 识别不使用词典，校正仍可使用。'
   if (control === 'rules') return <CorrectionRules label={label} value={String(value)} change={v => change(id, v)} />
+  const inline = locked || (control === 'engine' && value === '云端 API') || (id === 'correction' && value === 'DeepSeek')
+  const tip = inline ? undefined : help
   const copy = <>
     {typeof Icon === 'string' ? <AgentIcon agent={Icon} /> : <Icon />}
-    <span className="copy"><strong>{label}</strong>{help && <small>{help}</small>}</span>
+    <span className="copy"><strong>{label}</strong>{inline && <small>{help}</small>}</span>
   </>
   const parent = 'children' in row
   function editor() {
     if (typeof value === 'boolean') return (
       <button className={parent ? 'parent-switch' : 'property'} role="switch" aria-label={label}
-        aria-checked={value} disabled={locked} onClick={() => change(id, !value)}>
-        {!parent && copy}<span className="toggle">{value ? '开' : '关'}<i /></span>
+        aria-checked={value} aria-description={tip} data-row={id} disabled={locked} onClick={() => change(id, !value)}>
+        {!parent && copy}<SwitchTrack />
       </button>
     )
     if (id === 'temp') return <DirectoryPicker value={String(value)} choose={v => change(id, v)} />
@@ -175,20 +206,18 @@ export function PropertyRow({ row, values, change, searching = false, systemMoti
       placeholder={'-NoLogo\n-NoProfile'} spellCheck={false} onChange={e => change(id, e.target.value)} />
     if (id === 'vocabulary') return <input className="voice-text vocabulary" aria-label={label} placeholder="例如：GPUI, Rust, e-agent"
       value={String(value)} onChange={e => change(id, e.target.value)} />
-    if (control === 'select') return <label className="select adapter">
-      <select aria-label="校正适配器" value={String(value)} onChange={e => change(id, e.target.value)}>
+    if (control === 'select') return <label className="select">
+      <select aria-label={label} value={String(value)} onChange={e => change(id, e.target.value)}>
         {options?.map(option => <option key={option}>{option}</option>)}
-      </select><ChevronsUpDown />
+      </select><ChevronDown />
     </label>
     if (control === 'paste') return <PasteLimit key={String(value)} value={String(value)} change={change} />
     if (control === 'zoom') return <Stepper label={label} value={Number(value)} zoom update={v => change(id, v)} />
     if (!options) return <span className="value">{value}</span>
-    if (control === 'choices' || control === 'segments' || control === 'engine') return (
+    if (control === 'segments' || control === 'engine') return (
       <div className={control === 'engine' ? 'segments engines' : control} role="group" aria-label={label}>
         {options.map(option => (
-          <button key={option} aria-pressed={value === option} onClick={() => change(id, option)}>
-            {control === 'choices' && <span><Check /></span>}{option}
-          </button>
+          <button key={option} aria-pressed={value === option} onClick={() => change(id, option)}>{option}</button>
         ))}
       </div>
     )
@@ -197,7 +226,7 @@ export function PropertyRow({ row, values, change, searching = false, systemMoti
       {control === 'font' && <Stepper label={label + '字号'} value={Number(values[id + 'Size'])} zoom={false} update={v => change(id + 'Size', v)} />}
     </div>
   }
-  if (parent) return <DependentRow promptDraft={promptDraft} row={row} values={values} change={change} searching={searching} copy={copy} editor={editor()} />
+  if (parent) return <DependentRow tip={tip} promptDraft={promptDraft} row={row} values={values} change={change} copy={copy} editor={editor()} />
   if (typeof value === 'boolean') return editor()
-  return <div className="property">{copy}{editor()}</div>
+  return <div className="property" data-row={id} aria-description={tip} tabIndex={tip ? 0 : undefined}>{copy}{editor()}</div>
 }

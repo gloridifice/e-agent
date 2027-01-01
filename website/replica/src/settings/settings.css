@@ -133,9 +133,9 @@ dialog:where(.settings-dialog) {
 
 dialog:where(.settings-dialog) {
   & .toggle { display: flex; align-items: center; gap: 15px; color: var(--muted) }
-  & .toggle i { width: 50px; height: 25px; border-radius: 20px; border: 1px solid currentColor; padding: 4px }
+  & .toggle i { width: 50px; height: 25px; border-radius: 20px; background: var(--background); padding: 5px }
   & .toggle i::before { content: ''; display: block; width: 15px; height: 15px; border-radius: 50%; background: currentColor }
-  & [aria-checked=true] .toggle i { background: var(--accent); border-color: var(--accent) }
+  & [aria-checked=true] .toggle i { background: var(--accent) }
   & [aria-checked=true] .toggle i::before { transform: translateX(25px); background: var(--background) }
   & .themes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; margin-bottom: 18px }
   & .themes button { flex-direction: column; gap: 5px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 11px; font-size: 16px; line-height: 20px }

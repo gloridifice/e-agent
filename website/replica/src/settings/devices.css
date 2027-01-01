@@ -1,0 +1,58 @@
+dialog.native-settings .devices {
+  & .identity { display: flex; min-width: 0; gap: 10px; align-items: baseline; white-space: nowrap }
+  & .identity > span, & .identity small span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+  & .identity > span { flex: none; max-width: 65% }
+  & .identity small { margin: 0; min-width: 0; display: flex; font-size: var(--secondary-size) }
+  & .identity small span:last-child { flex-shrink: 0; max-width: 60% }
+  & section > .share-page[hidden] + .group-heading { margin-top: 0 }
+  & button[role=switch] .identity small { font-size: var(--detail-size) }
+  & .icon-action { width: 24px; height: 24px; justify-content: center; color: var(--muted); position: relative }
+  & .icon-action [role=status] { position: absolute; right: 0; bottom: 100%; background: var(--panel); border-radius: 6px; padding: 4px 8px; white-space: nowrap; font-size: var(--detail-size) }
+  & .connect-link { display: flex; align-items: center; color: var(--highlight); gap: 5px; font-size: var(--secondary-size) }
+  & .connect-link svg { width: 12px }
+  & form > .primary { margin: var(--group-gap) 0 0 auto }
+  & .property input { width: min(336px, 48cqw); max-width: 100% }
+  & .row-actions { width: min(336px, 100cqw - 80px); flex-wrap: nowrap }
+  & [data-row=pair-code] .row-actions { justify-content: end }
+  & .share-page .parent-switch { margin: 0; padding-inline: 0 }
+  & .share-page .parent-switch .toggle { margin-right: 2px }
+  & .share-page .icon-action { flex: none }
+  & .row-actions :is(input, .pair-code) { min-width: 0; flex: 1 }
+  & .pair-code { display: flex; align-items: center; padding: 0 2px 0 8px }
+  & .pair-code code { font: 16px eMono, monospace; margin-right: auto; white-space: pre }
+  & .branches .project-group { padding: 0; margin: 0; background: transparent }
+  & .project-group .group-heading { flex-wrap: wrap; row-gap: 0 }
+  & .project-group::before { height: calc(var(--group-gap) + 10px) }
+  & .device-row { grid-template-columns: minmax(0, 1fr) auto 80px }
+  & .device-row .row-actions { width: 100%; gap: 4px; justify-content: end }
+  & .device-row code { grid-column: 1 / -1; font: var(--detail-size) eMono, monospace; overflow-wrap: anywhere; color: var(--muted) }
+  & .device-name { min-width: 0; display: flex; align-items: center; gap: var(--icon-gap) }
+  & .device-name span, & .device-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .device-name svg { color: var(--muted) }
+  & .device-name svg:first-child { color: var(--highlight) }
+  & .device-name i { flex: none; width: 5px; height: 5px; margin-inline: 5.5px; background: var(--text_muted); border-radius: 50% }
+  & .device-name[aria-expanded=true] svg:first-child { transform: rotate(90deg) }
+  & .device-state { display: flex; align-items: center; gap: 6px; font-size: var(--secondary-size); color: var(--muted) }
+  & .device-state::before { content: ''; width: 6px; height: 6px; background: currentColor; border-radius: 50% }
+  & .device-state[data-online=true] { color: var(--success) }
+  & .empty { display: grid; justify-items: center; align-content: center; gap: 8px; height: 172px; background: var(--card); border-radius: var(--card-radius) }
+  & .empty svg { width: 24px; height: 24px; color: var(--muted) }
+}
+dialog.native-settings .consent {
+  font: inherit; color: inherit; width: min(512px, 100vw - 24px); background: var(--card); padding: 20px;
+  border-radius: var(--xl); border: 1px solid var(--line); overflow-wrap: anywhere;
+  &::backdrop { background: #0007 }
+  & .device-name { display: flex; align-items: center; gap: var(--icon-gap); margin: 24px 12px }
+  & .row-actions { margin-top: 16px }
+  & .danger { color: var(--error); margin-right: auto }
+}
+@container (width < 450px) {
+  dialog.native-settings .devices {
+    & .device-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px }
+    & .device-name { grid-column: 1 / -1 }
+    & .property .row-actions { flex-wrap: wrap }
+    & .property .pair-code { min-width: min(100%, 150px) }
+    & .property input { width: 100% }
+    & .identity > span { max-width: 75% }
+  }
+}

@@ -1,0 +1,253 @@
+/* Standalone preview only. Edit the design values in settings-demo.html. */
+.settings-hints {
+  position: fixed; bottom: 0; left: 0; right: 0; height: 24px; padding: 0 14px;
+  display: flex; align-items: center; gap: 8px; color: var(--text_secondary); background: var(--background);
+  font: 12px eInter, 'Microsoft YaHei UI', sans-serif;
+  & kbd { margin-left: 10px; color: var(--accent); font: 12px eMono, monospace }
+}
+dialog.native-settings {
+  --rail: var(--rail-color, var(--panel));
+  --card: var(--card-color, var(--panel));
+  --muted: var(--muted-color, var(--text_secondary));
+  --field: var(--field-color, color-mix(in srgb, var(--text) 7%, var(--card)));
+  --line: var(--divider-color, color-mix(in srgb, var(--border) 65%, var(--card)));
+  --highlight: var(--accent-color, var(--accent));
+  --right: 0px;
+  --row-size: calc(var(--row-height) + 2 * var(--row-padding));
+  --hint-height: 0px;
+  &[data-hints=true] { --hint-height: 24px }
+  &[data-theme=daylight] { --card: color-mix(in srgb, var(--panel) 60%, white); --rail: var(--surface); --page-color: var(--panel) }
+  &[open] { grid-template-columns: var(--sidebar) minmax(0, 1fr); gap: 0 }
+  width: min(var(--dialog-width), 100vw - 24px);
+  height: min(var(--dialog-height), 100dvh - 24px - var(--hint-height));
+  bottom: var(--hint-height);
+  padding: 0;
+  background: var(--page-color, var(--surface));
+  font-size: var(--label-size);
+  line-height: 1.4;
+  &::backdrop { background: rgb(0 0 0 / 44%) }
+  &::after { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--text) 4%, transparent) }
+  box-shadow: none;
+  & [hidden] { display: none }
+  & svg { width: var(--icon); height: var(--icon); stroke-width: 2 }
+  & h1, & h2 { font-size: var(--title-size); font-weight: 600; line-height: 1.4; margin: 0 }
+  & h1 { padding-left: 8px }
+  & .title h2 { margin-right: auto }
+  & aside { padding: 16px 12px 12px; background: var(--rail) }
+  & aside, & main:has(> .key-editor) { gap: 14px }
+  & .filter { padding: 0 8px; height: var(--control-height); flex: none; gap: 6px; font-size: var(--secondary-size); border-radius: var(--control-radius) }
+  & .filter svg, & .key-tools button svg { width: 14px; height: 14px }
+  & .filter input { height: 100%; outline: none }
+  & .key-tools .filter { flex: 1 }
+  & nav { margin: 0 -8px 0 0; padding-right: 8px; font-size: var(--nav-size) }
+  & nav > div { margin-bottom: 4px }
+  & nav button { gap: var(--icon-gap); height: var(--control-height); padding: 0 12px; border-radius: 6px }
+  & nav svg + svg { width: 12px }
+  & nav [aria-current=true]::before { width: 3px; height: 16px; background: var(--highlight) }
+  & nav :is([aria-expanded=true],[aria-current=true]) svg:first-child { color: var(--highlight) }
+  & nav .sub { margin-top: 4px; padding-left: 40px }
+  & nav .sub svg { display: none }
+  & aside footer { padding: 0 8px; font-size: var(--detail-size) }
+  & main { padding: 16px var(--inset) 12px; gap: 12px; min-width: 0; container-type: inline-size }
+  & main > header { padding: 0; flex: none }
+  & .title { gap: 10px; margin: 0; min-height: 28px }
+  & .title button { height: 28px; font-size: var(--secondary-size); color: var(--muted); gap: 7px; padding: 0 9px }
+  & .title .close { position: static; width: 24px; height: 24px; padding: 0; justify-content: center; flex: none }
+  & .close svg { width: 14px; height: 14px }
+  & section { padding: 0 8px; margin-inline: -8px; scrollbar-gutter: auto; scrollbar-width: none; overflow-x: hidden; overscroll-behavior: contain }
+  & .group-heading { margin: calc(2 * var(--group-gap)) 0 var(--group-gap); font-size: var(--secondary-size); color: var(--muted); font-weight: 400; gap: 8px; line-height: 1.4 }
+  & .group-heading:first-child { margin-top: 0 }
+  & .group-heading::after { content: none }
+  & p, & .value, & .summary-value { font-size: var(--secondary-size); line-height: 1.4; color: var(--muted) }
+  & section > .group-heading + p { font-size: var(--label-size) }
+  & strong { font-size: inherit; line-height: inherit }
+  & small { margin-top: 2px; font-size: var(--detail-size); line-height: 1.4 }
+  & [role=alert] { color: var(--error) }
+  & .row-tooltip {
+    position: fixed; z-index: 20; pointer-events: none;
+    max-width: min(320px, 100vw - 16px); padding: 6px 9px;
+    font-size: var(--secondary-size); line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere;
+    background: var(--card); color: var(--text); border-radius: 7px; border: 1px solid var(--border); box-shadow: 0 3px 12px #0003;
+  }
+}
+
+/* Adjacent rows share a surface; headings and branches break the group. */
+dialog.native-settings {
+  & .property, & .branches fieldset .property, & .branches .property {
+    position: relative; display: grid; min-width: 0; width: 100%;
+    grid-template-columns: var(--icon) minmax(0, 1fr) auto;
+    gap: var(--icon-gap); align-items: center; min-height: var(--row-size);
+    padding: var(--row-padding) var(--row-inset); margin: 0;
+    background: var(--card); border-radius: var(--card-radius); font-size: inherit;
+  }
+  & .branches fieldset > button.property:is(:first-child,:last-child), & .branches fieldset button.property { margin: 0; padding-inline: var(--row-inset); width: 100% }
+  & .property > svg, & .agent, & .branch-trigger > svg:first-child { width: var(--icon); height: var(--icon); opacity: .7; stroke-width: 2 }
+  & .property:has(+ .property), & [data-row=permission]:has(+ [data-group=alerts]) { border-bottom-left-radius: 0; border-bottom-right-radius: 0 }
+  & .property + .property, & .branches fieldset > .property + .property, & [data-row=permission] + [data-group=alerts] > .property {
+    border-top-left-radius: 0; border-top-right-radius: 0; padding-top: calc(var(--row-padding) + var(--rule)); min-height: calc(var(--row-size) + var(--rule));
+    &::after { content: ''; position: absolute; top: 0; left: var(--rule-inset); right: var(--row-inset); height: var(--rule); background: var(--line); pointer-events: none }
+  }
+  & button.property:hover:enabled, & .branches button.property:hover:enabled, & .controller:has(.branch-trigger:hover:enabled), & summary.property:hover { background: color-mix(in srgb, var(--text) 5%, var(--card)) }
+  & .branch:not(:first-child), & .branch + .property, & .attachment-sample { margin-top: var(--group-gap) }
+  & .group-heading + .branch, & .property + [data-group=alerts] { margin-top: 0 }
+  & .controller { grid-template-columns: minmax(0, 1fr) auto; padding-right: calc(var(--row-inset) + var(--icon-gap) + 14px) }
+  & .branch-trigger { grid-template-columns: var(--icon) minmax(0, 1fr); gap: var(--icon-gap); min-width: 0; min-height: var(--row-height) }
+  & .branch-trigger[aria-expanded=true] > svg, & .branch[open] summary > svg { color: var(--highlight); opacity: 1 }
+  & .chevron { right: var(--row-inset); width: 14px; height: 14px }
+  & .parent-switch { padding: 0 6px; margin: 0 -6px; height: var(--row-height) }
+  & .branches { margin: var(--group-gap) 0 0 var(--rule-inset); padding: 0 }
+  & .branches > * { margin: 0 0 var(--group-gap); border-radius: var(--card-radius); padding: var(--row-padding) var(--row-inset) }
+  & .branches > :last-child { margin-bottom: 0 }
+  & .branches > *::before, & .branches > :not(:last-child)::after {
+    left: calc(var(--row-inset) + var(--icon) / 2 - var(--rule-inset) - 1px); width: calc(var(--icon-gap) + var(--icon) / 2 - 6px);
+    top: calc(-1 * var(--group-gap)); border-color: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+  & .branches > *::before { height: calc(var(--group-gap) + var(--row-size) / 2 - 1px) }
+  & .branches .dependent-fields { padding: 0 }
+  & :is([data-group=alerts],[data-group=mode]) fieldset {
+    --rule-inset: var(--row-inset);
+    & .property:not(:has(.stepper,.row-actions)) { grid-template-columns: minmax(0, 1fr) auto }
+    & .property[role=switch] > svg { display: none }
+  }
+  & .search-hit[aria-current=true] { background: var(--selection) }
+  & .summary-value { gap: 10px }
+  & .summary-value svg { width: 14px }
+  & .toggle i { width: var(--switch-width); height: var(--switch-height); display: flex; align-items: center; padding: 0 4px }
+  & .toggle i::before { width: var(--thumb); height: var(--thumb) }
+  & [aria-checked=true] .toggle i { background: var(--highlight) }
+  & [aria-checked=true] .toggle i::before { transform: translateX(calc(var(--switch-width) - var(--thumb) - 8px)) }
+  & .row-actions, & .choices, & .paste { gap: 8px; max-width: 100%; min-width: 0; font-size: var(--secondary-size) }
+  & .choices { max-width: 416px }
+  & .choices button, & .stepper, & .action, & select, & .paste input, & input.path-input, & .voice-text, & .font-picker input, & .devices input, & .pair-code {
+    height: var(--control-height); font-size: var(--secondary-size); border-radius: var(--control-radius); color: var(--text);
+    background: var(--field); border: 0; box-shadow: none;
+  }
+  & .choices button, & .action { gap: 6px; padding-inline: 8px; white-space: nowrap }
+  & .choices button { padding-inline: 8px; font-size: var(--secondary-size) }
+  & .choices { justify-content: flex-end }
+  & .choices button[aria-pressed=true] { background: var(--selection); color: var(--highlight) }
+  & .choices span { width: 14px; height: 14px }
+  & .choices span::before { width: 5px; height: 5px }
+  & .action { padding-inline: 10px }
+  & .action.primary { color: var(--background); background: var(--highlight) }
+  & .action.ghost { color: var(--muted); background: transparent; box-shadow: none }
+  & .segments { display: flex; padding: 3px; width: 256px; max-width: 100%; height: var(--control-height); background: var(--background); border-radius: var(--control-radius); box-shadow: none }
+  & .segments::before { content: none }
+  & .segments button { flex: 1; font-size: var(--secondary-size); white-space: nowrap }
+  & .segments button[aria-pressed=true] { background: var(--activity); color: var(--highlight) }
+  & [data-group=alerts] .row-actions .segments { width: 192px }
+  & .select { width: 176px; max-width: 100% }
+  & [data-row=correction] .select { width: 232px }
+  & .select svg { top: 50%; transform: translateY(-50%); right: 8px; width: 14px }
+  & select, & .paste input, & .devices input { padding-inline: 8px }
+  & select { padding-right: 28px }
+  & .paste input { width: 128px }
+  & .paste [role=alert] { height: auto; background: none; border: none; font-size: var(--secondary-size) }
+  & [data-row=paste]:has([role=alert]) { padding-bottom: 26px }
+  & .paste [role=alert] { position: absolute; left: var(--row-inset); bottom: var(--row-padding) }
+  & .folder-path { max-width: min(280px, 65cqw); font-size: var(--detail-size) }
+  & [data-row=temp] .row-actions { justify-content: end }
+  & [data-row=temp] .action { gap: 6px }
+  & [data-row=temp] .action svg { width: 14px; height: 14px }
+  & :is([data-row=permission], [data-row=alerts]) .segments { width: 360px }
+  & [data-row=permission] .segments button { padding-inline: 6px; text-wrap-style: balance }
+  & .row-actions input.path-input { width: min(235px, 100%) }
+  & .branches .property :is(.path-input,.shell-editor), & .voice-text.vocabulary { width: min(336px, 45cqw) }
+  & .property kbd { font-size: var(--detail-size) }
+}
+
+/* Page-specific controls use the same density as General. */
+dialog.native-settings {
+  & .themes { gap: 10px; margin: 0 0 var(--group-gap) }
+  & .themes button { font-size: var(--secondary-size); padding: 4px; gap: 2px }
+  & .mini { height: 54px }
+  & .type-branch { grid-template-columns: minmax(0, 1fr) }
+  & .type-actions { margin: 4px 0 4px var(--rule-inset); flex-wrap: wrap }
+  & .type-actions::before { left: -21px }
+  & .type-branch .branches { margin-top: 4px }
+  & .type-branch .branches .property { grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr); padding-inline: 0 }
+  & .type-branch .branches .property strong { font-size: inherit }
+  & .type-branch .zoom-fields { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)) }
+  & .type-branch .zoom-fields .property { grid-template-columns: auto auto; justify-content: space-between }
+  & .stepper, & .type-branch .stepper { width: 116px }
+  & .setup-agent .property { min-height: var(--row-size) }
+  & .setup-agent:has(+ .setup-agent) { margin-bottom: var(--group-gap) }
+  & .branches .builtin-fields .property { min-height: var(--row-size) }
+  & .stepper button { width: 30px }
+  & .engine-fields, & .correction-fields { padding: 8px var(--row-inset); gap: 8px }
+  & .engine-fields .model-row { gap: 6px; font-size: var(--secondary-size) }
+  & .engine-fields > label { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); font-size: inherit }
+  & .segments.engines { width: 300px }
+  & .mirror summary { font-size: var(--secondary-size) }
+  & .key-editor { padding: 0; margin: 0 }
+  & .key-editor .key-row { min-height: var(--row-size); padding: var(--row-padding) var(--row-inset); margin: 0; font-size: inherit; grid-template-columns: minmax(0, 1fr) fit-content(60%) auto }
+  & .key-list > div:has(+ div > .key-row:first-child) .key-row { border-bottom-left-radius: 0; border-bottom-right-radius: 0 }
+  & .key-list > div + div > .key-row:first-child {
+    border-top-left-radius: 0; border-top-right-radius: 0;
+    min-height: calc(var(--row-size) + var(--rule)); padding-top: calc(var(--row-padding) + var(--rule));
+    &::after { content: ''; position: absolute; top: 0; inset-inline: var(--row-inset); height: var(--rule); background: var(--line) }
+  }
+  & .key-list > div + div .group-heading { margin-top: 12px }
+  & .attachment-sample { padding: 12px var(--row-inset); position: relative; min-width: 0; grid-template-columns: minmax(0, 1fr) }
+  & .attachment-sample .sample-messages { font-size: var(--label-size) }
+  & .attachment-sample .deck { zoom: 1; padding-inline: 12px }
+  & .attachment-sample .composer { padding: 12px }
+  & .attachment-sample .toolbar { flex-wrap: wrap; font-size: var(--secondary-size) }
+  & .key-actions > button { width: 26px; height: 26px }
+  & .keycaps button { padding: 3px 7px; min-height: 24px }
+  & .keycaps kbd { font-size: 11px }
+  & .key-row .key-menu kbd, & .key-save { font-size: var(--secondary-size) }
+  & .key-list { padding: 0; margin: 0; scrollbar-gutter: auto; scrollbar-width: none }
+  & .key-save { padding: 12px 0 0 }
+  & .setup-steps { gap: 4px; flex-wrap: wrap; padding-bottom: 10px }
+  & .setup-steps button { font-size: var(--secondary-size); gap: 4px; padding: 4px }
+  & .setup-agent > span { top: 10px; font-size: var(--secondary-size) }
+}
+
+@media (width < 784px) {
+  dialog.native-settings[open] {
+    --sidebar: 58px;
+    --inset: 14px;
+    & aside { padding-inline: 8px }
+    & aside :is(h1,footer) { display: none }
+    & aside .filter { position: absolute; top: 56px; left: calc(var(--sidebar) + var(--inset)); right: var(--inset); z-index: 1 }
+    & nav button { font-size: 0; justify-content: center; gap: 0; padding: 0 }
+    & nav button svg + svg { display: none }
+    & nav .sub svg { display: block; width: 13px }
+    & aside:has(.filter) + main > header { margin-bottom: calc(var(--control-height) + 12px) }
+  }
+}
+@container (width < 608px) {
+  dialog.native-settings {
+    & .property:is([data-row=permission],[data-row=temp],[data-row=mode],[data-row=engine],[data-row=alerts],[data-row=pair-code],[data-row=password]) {
+      grid-template-columns: var(--icon) minmax(0, 1fr); padding-right: var(--row-inset); row-gap: 6px;
+      & .branch-trigger, & > :last-child { grid-column: 1 / -1 }
+      & .choices, & .row-actions { justify-content: start }
+      & .chevron { top: 12px }
+    }
+    & .attachment-sample .deck { zoom: .74 }
+    & .summary-value { font-size: 0; gap: 0 }
+    & .summary-value span { display: none }
+    & .type-branch .branches .property, & .engine-fields > label { grid-template-columns: minmax(0, 1fr); gap: 4px }
+    & .type-branch .font-controls { grid-template-columns: minmax(0, 1fr); gap: 4px }
+  }
+}
+@container (width < 400px) {
+  dialog.native-settings {
+    & .key-editor .key-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px }
+    & .key-editor .key-row > :first-child { grid-column: 1 / -1 }
+    & .property:not([role=switch],.controller,.device-row):has(input,select,.action,.segments,.choices,.row-actions) { grid-template-columns: var(--icon) minmax(0, 1fr); row-gap: 5px; & > :last-child { grid-column: 1 / -1 } }
+    & .attachment-sample .deck { zoom: .42 }
+    & .title .action { padding: 4px; font-size: 0; gap: 0 }
+    & .title { gap: 4px }
+    & .title h2 { font-size: 17px }
+    & .title .setup-button { padding: 0 3px }
+    & .themes { grid-template-columns: minmax(0, 1fr) }
+    & .property .segments { height: auto; min-height: var(--control-height) }
+    & .segments button { white-space: normal }
+    & .property .folder-path, & .property .voice-text { max-width: 100% }
+    & .branches { margin-left: 22px }
+    & .branch .controller { grid-template-columns: minmax(0, 1fr); row-gap: 4px }
+    & .branch .parent-switch { justify-content: end }
+  }
+}

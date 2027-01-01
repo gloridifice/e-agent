@@ -1,10 +1,11 @@
 import {
   AlignLeft, AppWindow, AudioLines, BookOpen, ChartColumn, Cloud, FileText, Folder, Gauge, Globe,
   Image, Keyboard, Layers, List, ListCollapse, Lock, Mic, Monitor, Palette, PanelLeft,
-  Paperclip, RefreshCw, RotateCw, Settings, ShieldCheck, Sparkles, SquareTerminal,
+  Paperclip, Radar, RefreshCw, RotateCw, Settings, ShieldCheck, Sparkles, SquareTerminal,
   Type, Wrench, ZoomIn, type LucideIcon,
 } from 'lucide-react'
 import { version } from 'desktop:settings'
+import { languageNames } from '../i18n'
 import type { ComponentProps } from 'react'
 import type { AgentIcon } from '../controls'
 import type { Theme } from '../theme'
@@ -20,7 +21,7 @@ export interface Property {
   help?: string
   initial: string | boolean | number
   options?: string[]
-  control?: 'themes' | 'segments' | 'choices' | 'paste' | 'font' | 'zoom' | 'engine' | 'rules' | 'select' | 'prompt' | 'path' | 'args'
+  control?: 'themes' | 'segments' | 'paste' | 'font' | 'zoom' | 'engine' | 'rules' | 'select' | 'prompt' | 'path' | 'args'
 }
 
 export interface Group {
@@ -67,14 +68,15 @@ export const display: Page = {
   rows: [
     { id: 'theme', icon: Palette, label: '主题', initial: 'ferra', control: 'themes' },
     typography,
-    { id: 'hints', icon: Keyboard, label: '显示快捷键提示栏', initial: true },
     {
       id: 'mode', icon: ListCollapse, label: '条目显示模式', help: '显示全部条目，长分组结束后折叠中间部分。',
       initial: '标准', options: ['标准', '精简（实验性）'], control: 'segments',
       activeWhen: '标准', inactive: 'hide', children: [
         { id: 'icons', icon: Wrench, label: '显示操作图标', initial: false },
+        { id: 'overview', icon: FileText, label: '显示本轮文件变更（仅 Edit 类工具）', initial: false },
       ],
     },
+    { id: 'hints', icon: Keyboard, label: '显示快捷键提示栏', initial: true },
     { id: 'motion', icon: Gauge, label: '减少动态效果', initial: false },
     { id: 'align', icon: AlignLeft, label: '侧边栏展开时左对齐会话', initial: true },
     { id: 'layoutReset', icon: PanelLeft, label: '工作区布局', help: '恢复默认布局', initial: '' },
@@ -146,7 +148,7 @@ export const prompts: Parent = {
 export const promptPage: Page = { name: '提示词注入', rows: [prompts] }
 
 export const agentRows: Property[] = Object.entries(agents).map(([id, label]) => ({ id, icon: id as keyof typeof agents, label, initial: true }))
-export const language: Property = { id: 'language', icon: Globe, label: '界面语言', help: '仅切换预览中的桌面工作区语言。', initial: '简体中文', options: ['简体中文', 'English'], control: 'choices' }
+export const language: Property = { id: 'language', icon: Globe, label: '语言', initial: '简体中文', options: Object.values(languageNames), control: 'select' }
 
 export const updates: Page = {
   name: '更新',
@@ -163,9 +165,19 @@ export const categories: Category[] = [
   category(Settings, '常规', [
     language,
     { id: 'mask', icon: Lock, label: '隐私内容遮蔽', help: '遮蔽标记为敏感的工具预览。单击可查看，切换预览后重新遮蔽。', initial: true },
+    { id: 'memory', icon: BookOpen, label: '项目记忆', help: '同一工作区中的不同会话共享项目记忆。', initial: true },
     { id: 'paste', icon: FileText, label: '转为文本文件的阈值（字节）', help: '超过此 UTF-8 字节数的粘贴内容会保存为临时文本文件。0 表示关闭。', initial: '4096', control: 'paste' },
     { id: 'temp', icon: Folder, label: '临时会话目录', help: '仅影响以后新建的临时会话。', initial: '默认：e 缓存目录 / temporary-sessions' },
-    { id: 'permission', icon: ShieldCheck, label: '默认权限', help: '默认值与终端共用，可按会话更改。已授予的权限不会撤销。', initial: '完全访问', options: ['完全访问', '自动审批（实验性）', '手动审批（实验性）'], control: 'choices' },
+    { id: 'permission', icon: ShieldCheck, label: '默认权限', help: '默认值与终端共用，可按会话更改。已授予的权限不会撤销。', initial: '完全访问', options: ['完全访问', '自动审批（实验性）', '手动审批（实验性）'], control: 'segments' },
+    {
+      id: 'alerts', icon: Radar, label: '通知', initial: '系统提示', options: ['系统提示', '仅声音提示', '关闭'],
+      control: 'segments', inactive: 'hide', children: [
+        { id: 'completed', label: '任务完成', icon: Radar, initial: true },
+        { id: 'failed', label: '任务失败', icon: Radar, initial: true },
+        { id: 'approval', label: '等待审批', icon: Radar, initial: true },
+        { id: 'question', label: '等待回答', icon: Radar, initial: true },
+      ],
+    },
     { id: 'service', icon: Monitor, label: '服务', initial: '模拟数据，不连接 e-server' },
   ]),
   { icon: Palette, name: '外观', pages: [display, attachments] },
@@ -174,7 +186,7 @@ export const categories: Category[] = [
   category(SquareTerminal, '终端', [
     {
       id: 'shell', icon: SquareTerminal, label: '默认 Shell', help: '仅对新终端生效。自动检测依次尝试 PowerShell 7、Windows PowerShell 和 CMD。',
-      initial: '自动检测', options: ['自动检测', 'PowerShell 7', 'Windows PowerShell', 'CMD', 'Git Bash', 'WSL', '自定义'], control: 'choices',
+      initial: '自动检测', options: ['自动检测', 'PowerShell 7', 'Windows PowerShell', 'CMD', 'Git Bash', 'WSL', '自定义'], control: 'select',
       activeWhen: '自定义', inactive: 'hide', children: [
         { id: 'executable', icon: Folder, label: '可执行文件路径', initial: '', control: 'path' },
         { id: 'args', icon: List, label: '启动参数（每行一个）', initial: '', control: 'args' },

@@ -1,12 +1,20 @@
 //! Stateless settings layout. The host owns search, disclosure state and actions.
 use super::{
+    action::{self, Variant},
     column,
     form::{description, dialog, dialog_stroke},
     glyph, row,
     surface::Surface,
 };
 use crate::{Glyph, theme, typography::text};
-use yummy_gpui::kit::{prelude::FluentBuilder, *};
+use yummy_gpui::kit::{
+    component::{
+        Sizable, Size,
+        input::{Input, InputState},
+    },
+    prelude::FluentBuilder,
+    *,
+};
 
 mod help;
 pub use help::help_row;
@@ -38,7 +46,7 @@ impl SettingsPage {
         column()
             .flex_1()
             .min_h_0()
-            .gap(px(14.))
+            .gap(HEADER_GAP)
             .when(!self.compact, |rail| rail.child(title(name).pl(px(8.))))
     }
 
@@ -86,8 +94,11 @@ impl SettingsPage {
     }
 }
 
-const INSET: Pixels = px(16.);
-const ROW_PADDING: Pixels = px(6.);
+pub const INSET: Pixels = px(12.);
+pub const HEADER_GAP: Pixels = px(14.);
+pub const CONTROL_HEIGHT: Pixels = px(28.);
+const ROW_PADDING: Pixels = px(4.);
+pub const ROW_HEIGHT: Pixels = px(32.);
 pub const ICON_SIZE: f32 = 16.;
 const ICON_GAP: Pixels = px(12.);
 
@@ -128,7 +139,7 @@ pub fn page_body(header: Div) -> Div {
         .min_h_0()
         .min_w_0()
         .gap(px(12.))
-        .text_size(text(15.))
+        .text_size(text(14.))
         .child(header)
 }
 
@@ -142,9 +153,53 @@ pub fn list() -> Div {
     column().flex_none().gap(px(8.)).line_height(relative(1.4))
 }
 
+pub fn button(w: &mut Window, cx: &App, id: impl Into<ElementId>) -> Stateful<Div> {
+    button_with(w, cx, id, Variant::Default)
+}
+
+pub fn button_with(
+    w: &mut Window,
+    cx: &App,
+    id: impl Into<ElementId>,
+    variant: Variant,
+) -> Stateful<Div> {
+    action::button_with(w, cx, id, variant)
+        .min_h(CONTROL_HEIGHT)
+        .shadow(vec![])
+}
+
+pub fn disabled_button(cx: &App, label: impl Into<SharedString>) -> Div {
+    action::disabled_button(cx, label)
+        .min_h(CONTROL_HEIGHT)
+        .shadow(vec![])
+}
+
+pub fn input(
+    state: &Entity<InputState>,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> super::input::InputSurface {
+    super::input::input(state, cx, |i| configure(i.with_size(Size::Small)))
+        .flat()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .min_h(CONTROL_HEIGHT)
+}
+
+pub fn search_field(
+    state: &Entity<InputState>,
+    label: &'static str,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> super::input::InputSurface {
+    super::input::search_field(state, label, cx, configure).min_h(CONTROL_HEIGHT)
+}
+
 /// Full-row controls extend 8 px beyond their text. Keep the remaining gutter inside the card.
 pub fn card(cx: &App) -> Div {
     list()
+        .text_size(text(14.))
         .px(INSET)
         .gap(ROW_PADDING)
         .py(ROW_PADDING)
@@ -191,7 +246,9 @@ pub fn group_item(first: bool, last: bool, label_start: Pixels, cx: &App) -> Div
     column()
         .flex_none()
         .bg(card_fill(cx))
-        .when(first, |row| row.rounded_t(radius))
+        .pb(ROW_PADDING)
+        .gap(ROW_PADDING)
+        .when(first, |row| row.pt(ROW_PADDING).rounded_t(radius))
         .when(last, |row| row.rounded_b(radius))
         .when(!first, |row| {
             row.child(divider(cx).ml(label_start).mr(INSET))
@@ -304,8 +361,7 @@ pub fn property_row(label: impl IntoElement, editor: impl IntoElement, stacked: 
     row()
         .flex_none()
         .min_w_0()
-        .min_h(px(36.))
-        .py(px(2.))
+        .min_h(ROW_HEIGHT)
         .gap(px(if stacked { 6. } else { 12. }))
         .when(stacked, |r| r.flex_col().items_start())
         .child(
@@ -342,8 +398,8 @@ fn branch_row(content: impl IntoElement, continued: bool, cx: &App) -> Div {
     let line = rgb(c.text).opacity(0.16);
     let center = INSET + px(ICON_SIZE / 2.);
     let bend = px(9.);
-    let height = px(34.);
     let gap = px(8.);
+    let height = gap + ROW_PADDING + ROW_HEIGHT / 2.;
     row()
         .items_start()
         .flex_none()

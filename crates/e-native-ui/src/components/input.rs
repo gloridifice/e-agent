@@ -40,7 +40,7 @@ pub fn select<D: SelectDelegate>(
     configure: impl FnOnce(Select<D>) -> Select<D>,
 ) -> InputSurface {
     let select = field_text(Select::new(state).with_size(InputSize::Small))
-        .h(ControlSize::Default.height())
+        .h(super::settings::CONTROL_HEIGHT)
         .px(FIELD_INSET)
         .menu_max_h(rems(17.5))
         .appearance(false)
@@ -51,7 +51,9 @@ pub fn select<D: SelectDelegate>(
         .min_w_0()
         .rounded(ControlSize::Default.radius(cx))
         .child(configure(select).disabled(disabled));
-    InputSurface::field(base, state, cx).with_disabled(disabled)
+    InputSurface::field(base, state, cx)
+        .with_disabled(disabled)
+        .flat()
 }
 
 pub fn search_field(

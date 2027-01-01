@@ -25,10 +25,8 @@ dialog {
   & .voice-text::placeholder { color: var(--muted) }
   & .voice-text.vocabulary { width: min(38vw, 560px) }
   & .mirror input, & .correction-fields textarea { margin: 10px 0 6px }
-  & .select.adapter { width: 232px }
   & .correction-fields { padding-top: 6px; gap: 8px }
   & .correction-fields textarea { height: 96px; resize: vertical; min-height: 64px }
-  & .correction-fields label { font-size: 17px }
   & .property .action kbd { border: none; font-size: 15px; padding: 3px 8px }
   & .property .action svg { width: 16px; color: var(--muted) }
 }

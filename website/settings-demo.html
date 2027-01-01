@@ -6,6 +6,43 @@
     <meta name="darkreader-lock" />
     <title>设置预览 · e Desktop</title>
     <link rel="icon" href="../readme/logo.png" />
+    <!-- 调样式：修改下面的值并保存。常规和局域网共用；单独覆盖可用 [data-page="share"] 等选择器。 -->
+    <style id="desktop-style">
+      dialog.native-settings {
+        --dialog-width: 900px;
+        --dialog-height: 700px;
+        --sidebar: 200px;
+        --inset: 24px;
+        --title-size: 20px;
+        --label-size: 14px;
+        --nav-size: var(--label-size);
+        --secondary-size: 13px;
+        --detail-size: 12px;
+        --icon: 16px;
+        --icon-gap: 12px;
+        --group-gap: 8px;
+        --card-radius: 11px;
+        --row-inset: 12px;
+        --row-padding: 4px;
+        --row-height: 32px;
+        --control-height: 28px;
+        --control-radius: 8px;
+        --switch-width: 40px;
+        --switch-height: 20px;
+        --thumb: 12px;
+        --rule: 1px;
+        --rule-inset: calc(var(--row-inset) + var(--icon) + var(--icon-gap));
+      }
+      dialog.native-settings[data-theme="ferra"] {
+        --page-color: #232225;
+        --rail-color: #232225;
+        --card-color: #302e32;
+        --divider-color: #403c42;
+        --field-color: #3e3c40;
+        --muted-color: #aba5af;
+        --accent-color: #ffbc96;
+      }
+    </style>
   </head>
   <body style="margin:0">
     <div id="root"></div>

@@ -22,7 +22,7 @@ export function DirectoryPicker({ value, choose }: { value: string; choose: (val
   return <div className="row-actions">
     <span className="folder-path" title={value}>{value}</span>
     <button className="action" onClick={() => { setPath(value === defaults.temp ? '' : value); edit(true) }}><FolderOpen />选择目录</button>
-    <button className="action" disabled={value === defaults.temp} onClick={() => choose(String(defaults.temp))}>恢复默认</button>
+    {value !== defaults.temp && <button className="action ghost" onClick={() => choose(String(defaults.temp))}>恢复默认</button>}
   </div>
 }
 

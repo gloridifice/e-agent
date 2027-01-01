@@ -459,7 +459,8 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
-            self.settings_view.reset(self.language, w, cx);
+            self.settings_view
+                .reset(self.language, self.shell.shell, w, cx);
             self.prompts.saved = None;
             self.prompts.error = None;
             self.prompts.discard = false;
@@ -469,6 +470,8 @@ impl Desktop {
             self.shortcut_menu = None;
             self.shortcuts.capture = None;
             self.voice.mirror_expanded = false;
+            self.paste_limit_dirty = false;
+            self.paste_limit_error = None;
             self.paste_limit.update(cx, |field, cx| {
                 field.set_value(self.paste_file_bytes.to_string(), w, cx)
             });
@@ -575,6 +578,7 @@ impl Desktop {
     }
     fn select_settings_page(&mut self, page: usize, w: &mut Window, cx: &mut Cx) {
         if page != self.menu_index {
+            self.apply_paste_limit(cx);
             self.settings_view.reset_content();
             self.voice.clear_key(w, cx);
             self.voice.mirror_expanded = false;
@@ -600,6 +604,7 @@ impl Desktop {
             self.statistics = None;
         }
         if self.active_menu() == Some(Menu::Settings) {
+            self.apply_paste_limit(cx);
             self.voice.clear_key(w, cx);
             if self.prompts.pending.is_some() {
                 return;
@@ -916,6 +921,8 @@ impl Desktop {
             }
             if (self.menu_index == settings::GENERAL
                 && self.settings_view.language.focus_handle(cx).is_focused(w))
+                || (self.menu_index == settings::TERMINAL
+                    && self.settings_view.shell.focus_handle(cx).is_focused(w))
                 || (self.menu_index == settings::VOICE
                     && self.voice.correction_adapter.focus_handle(cx).is_focused(w))
             {
@@ -972,7 +979,7 @@ impl Desktop {
                         && !e.is_held
                         && !m.modified() =>
                 {
-                    self.apply_paste_limit(cx)
+                    self.apply_paste_limit(cx);
                 }
                 _ => return,
             }

@@ -3,7 +3,6 @@ use crate::{
     installation::Source,
     releases::{self, ManualCheck},
 };
-use e_native_ui::components::action::disabled_button;
 
 fn source_name(source: Source) -> &'static str {
     match source {

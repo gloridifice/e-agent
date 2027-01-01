@@ -23,7 +23,7 @@ impl Desktop {
             .iter()
             .position(|(a, _)| *a == config.adapter)
             .unwrap();
-        let choices = Segments::new("voice-engine", selected, w);
+        let choices = Segments::settings("voice-engine", selected, w);
         let mut tabs = choices.container(cx);
         for (i, (adapter, label)) in adapters.into_iter().enumerate() {
             tabs = tabs.child(
@@ -488,13 +488,15 @@ impl Desktop {
         let words = text_input(
             &self.voice.fields[3],
             tr("例如：GPUI, Rust, e-agent", "Example: GPUI, Rust, e-agent"),
-            InputSize::default(),
+            InputSize::Small,
             cx,
             |i| {
                 i.aria_label(vocabulary)
                     .context_menu(text_context(cx, self.voice.fields[3].clone()))
             },
-        );
+        )
+        .flat()
+        .min_h(surface::CONTROL_HEIGHT);
         let words = self.settings_view.help.row(
             property_row(
                 label(Glyph::BookOpen, vocabulary),

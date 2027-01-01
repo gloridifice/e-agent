@@ -183,6 +183,7 @@ impl Panel {
         let title = row()
             .id("device-summary")
             .interactive_row(cx)
+            .py_0()
             .flex_1()
             .min_w_0()
             .when_some(device.expandable, |row, server| {
@@ -309,9 +310,8 @@ impl Desktop {
             panel
                 .card_row(format!("project-line-{id}"), w, cx)
                 .id(format!("project-{id}"))
-                .min_h(px(36.))
+                .min_h(surface::ROW_HEIGHT)
                 .gap(px(12.))
-                .py(px(2.))
                 .child(project_label(&workspace.name, &workspace.path, cx).flex_1())
                 .child(icon_command(id, icon, label, w, cx, move || {
                     if attached {
