@@ -54,6 +54,16 @@ class Mirror(unittest.TestCase):
         self.assertEqual(uploads, ['preview.json', 'SHA256SUMS'])
         self.assertCountEqual(verified, files)
 
+    def test_existing_tag_without_a_release_returns_json_null(self):
+        release = dict(name='v0.5.4', body='Notes', isPrerelease=False)
+        with (patch.object(gitee.urllib.request, 'urlopen', return_value=io.BytesIO(b'null')),
+              patch.object(gitee.subprocess, 'run') as command):
+            self.assertEqual(gitee.mirror_assets('v0.5.4', 'a' * 40, release), set())
+        args = command.call_args.args[0]
+        self.assertEqual(args[:3], ['gitee', 'release', 'create'])
+        self.assertEqual(args[args.index('--tag') + 1], 'v0.5.4')
+        self.assertNotIn('--prerelease', args)
+
     def test_wrong_bytes_never_qualify_as_a_mirror(self):
         asset = dict(name='pkg', size=3, digest='sha256:' + hashlib.sha256(b'abc').hexdigest())
         for bad in (b'ab', b'abcd', b'abx'):

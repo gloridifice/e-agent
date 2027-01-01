@@ -34,6 +34,9 @@ def mirror_assets(tag, commit, release):
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        error.close()
+        current = None
+    if current is None:
         subprocess.run(['gitee', 'release', 'create', '--repo', REPO, '--tag', tag, '--target', commit,
                         '--name', release['name'] or tag, '--notes', release['body'],
                         *(['--prerelease'] if release['isPrerelease'] else [])], check=True)
