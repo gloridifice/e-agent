@@ -139,16 +139,19 @@ impl Desktop {
         }
         surface::list()
             .child(section("e Desktop", cx))
-            .child(property(
-                super::label(Glyph::AppWindow, tr("当前构建", "Current build")),
-                secondary_label(build, cx),
-                false,
-                cx,
-            ))
-            .child(property(
-                super::label(Glyph::Folder, tr("安装来源", "Installed via")),
-                secondary_label(source_name(self.install_source), cx),
-                false,
+            .child(grouped(
+                [
+                    property_row(
+                        super::label(Glyph::AppWindow, tr("当前构建", "Current build")),
+                        secondary_label(build, cx),
+                        false,
+                    ),
+                    property_row(
+                        super::label(Glyph::Folder, tr("安装来源", "Installed via")),
+                        secondary_label(source_name(self.install_source), cx),
+                        false,
+                    ),
+                ],
                 cx,
             ))
             .child(section(tr("更新建议", "How to update"), cx).mt(px(8.)))

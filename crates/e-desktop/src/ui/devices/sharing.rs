@@ -249,7 +249,7 @@ impl Desktop {
             .on_toggle(w, cx, click(cx, Self::toggle_host))
             .tab_index(0)
             .w(px(68.) + w.rem_size() * 2.);
-        let host_card = surface::parent(
+        let host_row = surface::parent_row(
             "device-share-group",
             (Glyph::MonitorUp, title),
             Some(warning),
@@ -267,7 +267,7 @@ impl Desktop {
                 }
             }
         }));
-        body = body.child(host_card);
+        body = body.child(surface::card(cx).child(host_row));
         if p.share_collapsed {
             return body;
         }

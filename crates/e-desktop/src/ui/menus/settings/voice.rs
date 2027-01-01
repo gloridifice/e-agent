@@ -374,10 +374,12 @@ impl Desktop {
             .engine_tabs(w, cx)
             .when(!stacked, |r| r.w(rems(19.)))
             .max_w_full();
-        let parent = self
-            .settings_view
-            .parent(Group::Engine, Some(help), tabs, stacked, cx);
-        let mut page = surface::list().child(parent);
+        let cloud = config.adapter == Adapter::Cloud;
+        let engine =
+            self.settings_view
+                .parent_row(Group::Engine, cloud.then_some(help), tabs, stacked, cx);
+        let engine = engine.when(!cloud, |row| self.settings_view.help.row(row, help, w, cx));
+        let mut page = surface::list().child(card(cx).child(engine));
         if self.settings_view.expanded(Group::Engine) {
             let mut body = card(cx);
             if config.adapter == Adapter::Cloud {
@@ -462,13 +464,16 @@ impl Desktop {
                 s.voice.config.hold_space = !s.voice.config.hold_space
             }),
         );
-        let mic = explained(
-            Glyph::Mic,
-            tr("开始或停止听写", "Toggle dictation"),
+        let mic = tr("开始或停止听写", "Toggle dictation");
+        let shortcut = self.settings_view.help.row(
+            property_row(label(Glyph::Mic, mic), edit, narrow)
+                .id("dictation-shortcut")
+                .aria_label(mic),
             tr(
                 "使用系统默认麦克风，每次最多录制 2 分钟。",
                 "Uses the default microphone, up to two minutes per recording.",
             ),
+            w,
             cx,
         );
         let vocabulary = tr("自定义词典", "Vocabulary");
@@ -490,18 +495,23 @@ impl Desktop {
                     .context_menu(text_context(cx, self.voice.fields[3].clone()))
             },
         );
+        let words = self.settings_view.help.row(
+            property_row(
+                label(Glyph::BookOpen, vocabulary),
+                div().w(rems(20.)).max_w_full().child(words),
+                narrow,
+            )
+            .id("dictation-vocabulary")
+            .aria_label(vocabulary),
+            help,
+            w,
+            cx,
+        );
         page.when_some(self.voice.message.clone(), |el, m| {
             el.child(secondary_label(m, cx))
         })
         .child(section(tr("听写", "Dictation"), cx).mt(px(8.)))
-        .child(control(space, cx))
-        .child(property(mic, edit, narrow, cx))
-        .child(property(
-            explained(Glyph::BookOpen, vocabulary, help, cx),
-            div().w(rems(20.)).max_w_full().child(words),
-            narrow,
-            cx,
-        ))
+        .child(grouped([space, shortcut, words], cx))
         .child(self.correction_settings(narrow, w, cx))
     }
 }

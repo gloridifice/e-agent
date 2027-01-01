@@ -204,7 +204,6 @@ impl Desktop {
             .id("settings-results")
             .flex_1()
             .min_h_0()
-            .gap(px(8.))
             .overflow_y_scroll()
             .track_scroll(&self.settings_view.results);
         if hits.is_empty() {
@@ -213,34 +212,36 @@ impl Desktop {
                 cx,
             ));
         }
+        let count = hits.len();
         for (index, hit) in hits.into_iter().enumerate() {
             let (icon, parent) = pages[hit.page];
-            list = list.child(
-                row()
-                    .id(("setting-hit", index))
-                    .flex_none()
-                    .cursor_pointer()
-                    .rounded(px(theme::radius(cx).md.into()))
-                    .px(px(16.))
-                    .py(px(12.))
-                    .gap(px(12.))
-                    .bg(surface::card_fill(cx))
-                    .when(index == self.settings_view.cursor, |el| {
-                        el.bg(rgb(colors.accent).opacity(0.13))
-                    })
-                    .hover(|s| s.bg(rgb(colors.hover)))
-                    .child(
-                        surface::leading(
-                            setting_icon(icon),
-                            column()
-                                .gap(px(3.))
-                                .child(hit.label.clone())
-                                .when(hit.label != parent, |el| el.child(description(parent, cx))),
-                        )
-                        .flex_1(),
+            let entry = row()
+                .id(("setting-hit", index))
+                .flex_none()
+                .cursor_pointer()
+                .rounded(px(theme::radius(cx).md.into()))
+                .px(px(16.))
+                .py(px(12.))
+                .gap(px(12.))
+                .when(index == self.settings_view.cursor, |el| {
+                    el.bg(rgb(colors.accent).opacity(0.13))
+                })
+                .hover(|s| s.bg(rgb(colors.hover)))
+                .child(
+                    surface::leading(
+                        setting_icon(icon),
+                        column()
+                            .gap(px(3.))
+                            .child(hit.label.clone())
+                            .when(hit.label != parent, |el| el.child(description(parent, cx))),
                     )
-                    .child(glyph(Glyph::ChevronRight, 14.))
-                    .on_click(click(cx, move |s, w, cx| s.open_hit(&hit, w, cx))),
+                    .flex_1(),
+                )
+                .child(glyph(Glyph::ChevronRight, 14.))
+                .on_click(click(cx, move |s, w, cx| s.open_hit(&hit, w, cx)));
+            list = list.child(
+                surface::group_item(index == 0, index + 1 == count, surface::label_inset(), cx)
+                    .child(entry),
             );
         }
         list

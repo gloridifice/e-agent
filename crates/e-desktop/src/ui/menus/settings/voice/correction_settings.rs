@@ -61,22 +61,26 @@ impl Desktop {
                 .aria_label(rules)
                 .context_menu(text_context(cx, self.voice.rules.clone()))
         });
-        let mut body = card(cx).child(context).child(surface::property_row(
+        let rules = property_row(
             label(Glyph::FileText, rules),
             div().w(rems(21.)).max_w_full().child(editor),
             narrow,
-        ));
+        );
+        let mut rows = vec![context.into_any_element(), rules.into_any_element()];
         if !self.demo {
             let help = tr(
                 "密钥仅存于系统凭据库，优先于 DEEPSEEK_API_KEY 环境变量。移除已保存密钥后可使用环境变量。",
                 "The OS credential store takes precedence over DEEPSEEK_API_KEY. Remove the saved key to use the environment variable.",
             );
             let secret = input(&self.voice.correction_key, cx, |i| i.aria_label(key));
-            body = body.child(surface::property_row(
-                explained(Glyph::Lock, key, help, cx),
-                div().w(rems(21.)).max_w_full().child(secret),
-                narrow,
-            ));
+            rows.push(
+                property_row(
+                    explained(Glyph::Lock, key, help, cx),
+                    div().w(rems(21.)).max_w_full().child(secret),
+                    narrow,
+                )
+                .into_any_element(),
+            );
         }
         let mut actions = row().flex_wrap().gap(px(8.));
         for (id, label, action) in [
@@ -131,7 +135,7 @@ impl Desktop {
             }
         });
         page.child(branch(
-            body.child(actions.child(description(status, cx))),
+            grouped(rows, cx).child(actions.child(description(status, cx))),
             cx,
         ))
     }

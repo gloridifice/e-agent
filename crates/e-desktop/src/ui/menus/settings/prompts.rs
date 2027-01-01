@@ -101,13 +101,10 @@ impl Desktop {
             "从下一条普通消息起生效，不中断当前任务。",
             "Changes apply to the next ordinary message without interrupting running tasks.",
         );
-        body = body.child(self.settings_view.parent(
-            Group::Prompts,
-            Some(help),
-            master.w(rems(6.5)),
-            false,
-            cx,
-        ));
+        let parent =
+            self.settings_view
+                .parent_row(Group::Prompts, None, master.w(rems(6.5)), false, cx);
+        body = body.child(card(cx).child(self.settings_view.help.row(parent, help, w, cx)));
         if self.settings_view.expanded(Group::Prompts) {
             let custom = card(cx)
                 .py(px(14.))
@@ -138,21 +135,23 @@ impl Desktop {
             .into_iter()
             .enumerate()
             {
-                guidance = guidance.child(
-                    switch_row(
-                        ("prompts-option", i),
-                        label,
-                        guidance_label(icon, label),
-                        checked,
-                        cx,
-                    )
-                    .disabled(!s.enabled || busy)
-                    .on_toggle(
-                        w,
-                        cx,
-                        click(cx, move |s, _, cx| s.save_prompts(change, cx)),
-                    ),
-                );
+                guidance = guidance
+                    .when(i != 0, |g| g.child(surface::divider(cx).ml(px(26.))))
+                    .child(
+                        switch_row(
+                            ("prompts-option", i),
+                            label,
+                            guidance_label(icon, label),
+                            checked,
+                            cx,
+                        )
+                        .disabled(!s.enabled || busy)
+                        .on_toggle(
+                            w,
+                            cx,
+                            click(cx, move |s, _, cx| s.save_prompts(change, cx)),
+                        ),
+                    );
             }
             guidance = guidance.child(self.prompt_templates(w, cx));
             body = body.child(surface::branches([custom, guidance], cx));

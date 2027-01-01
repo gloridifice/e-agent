@@ -3,6 +3,7 @@ use super::{
     column,
     form::{description, dialog, dialog_stroke},
     glyph, row,
+    surface::Surface,
 };
 use crate::{Glyph, theme, typography::text};
 use yummy_gpui::kit::{prelude::FluentBuilder, *};
@@ -61,10 +62,10 @@ impl SettingsPage {
         cx: &App,
     ) -> Div {
         let c = theme::colors(cx);
-        let (rail_bg, panel_bg) = if theme::is_light(cx) {
-            (c.surface, c.panel)
-        } else {
-            (c.panel, c.surface)
+        let (rail_bg, panel_bg) = match theme::selected(cx) {
+            theme::Preset::Ferra => (c.panel, c.panel),
+            theme::Preset::Dark => (c.panel, c.surface),
+            theme::Preset::Light => (c.surface, c.panel),
         };
         let radius = px(theme::radius(cx).xl.into());
         let top = px(16.);
@@ -98,17 +99,24 @@ impl SettingsPage {
 }
 
 const INSET: Pixels = px(16.);
-pub const ICON_SIZE: f32 = 18.;
-const ICON_GAP: Pixels = px(16.);
+const ROW_PADDING: Pixels = px(6.);
+pub const ICON_SIZE: f32 = 16.;
+const ICON_GAP: Pixels = px(12.);
 pub const BRANCH_INSET: Pixels = px(44.);
 
-pub fn card_fill(cx: &App) -> Rgba {
+fn card_fill(cx: &App) -> Rgba {
     let c = theme::colors(cx);
     match theme::selected(cx) {
-        theme::Preset::Ferra => rgb(c.panel).opacity(0.5),
+        theme::Preset::Ferra => rgb(c.surface),
         theme::Preset::Dark => rgb(c.panel),
         theme::Preset::Light => rgb(0xffffff).opacity(0.4),
     }
+}
+
+pub fn section(label: impl Into<SharedString>, cx: &App) -> Div {
+    description(label, cx)
+        .flex_none()
+        .line_height(relative(1.4))
 }
 
 pub fn list() -> Div {
@@ -119,9 +127,46 @@ pub fn list() -> Div {
 pub fn card(cx: &App) -> Div {
     list()
         .px(INSET)
-        .py(px(8.))
-        .rounded(px(theme::radius(cx).md.into()))
+        .gap(ROW_PADDING)
+        .py(ROW_PADDING)
+        .rounded(px(theme::radius(cx).lg.into()))
         .bg(card_fill(cx))
+}
+
+pub fn label_inset() -> Pixels {
+    INSET + px(ICON_SIZE) + ICON_GAP
+}
+
+pub fn divider(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .bg(rgb(theme::colors(cx).border).opacity(0.65))
+}
+
+pub fn grouped(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    let mut group = card(cx);
+    for (index, item) in rows.into_iter().enumerate() {
+        group = group
+            .when(index != 0, |g| {
+                g.child(divider(cx).ml(label_inset() - INSET))
+            })
+            .child(item);
+    }
+    group
+}
+
+/// Keep one scroll target per item in indexed or virtualized lists.
+pub fn group_item(first: bool, last: bool, label_start: Pixels, cx: &App) -> Div {
+    let radius = px(theme::radius(cx).lg.into());
+    column()
+        .flex_none()
+        .bg(card_fill(cx))
+        .when(first, |row| row.rounded_t(radius))
+        .when(last, |row| row.rounded_b(radius))
+        .when(!first, |row| {
+            row.child(divider(cx).ml(label_start).mr(INSET))
+        })
 }
 
 pub fn leading(icon: impl IntoElement, copy: impl IntoElement) -> Div {
@@ -159,7 +204,7 @@ pub fn caption(
     )
 }
 
-pub fn parent(
+pub fn parent_row(
     id: impl Into<ElementId>,
     (icon, title): (Glyph, &'static str),
     help: Option<&'static str>,
@@ -171,7 +216,9 @@ pub fn parent(
     let c = theme::colors(cx);
     let color = rgb(if open { c.accent } else { c.text_secondary });
     let copy = caption(glyph(icon, ICON_SIZE).text_color(color), title, help, cx);
-    card(cx)
+    list()
+        .interactive_row(cx)
+        .py_0()
         .id(id)
         .aria_label(title)
         .cursor_pointer()

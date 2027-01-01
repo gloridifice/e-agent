@@ -459,7 +459,7 @@ impl Desktop {
             _ => None,
         };
         if m == Menu::Settings {
-            self.settings_view.reset(w, cx);
+            self.settings_view.reset(self.language, w, cx);
             self.prompts.saved = None;
             self.prompts.error = None;
             self.prompts.discard = false;
@@ -575,6 +575,7 @@ impl Desktop {
     }
     fn select_settings_page(&mut self, page: usize, w: &mut Window, cx: &mut Cx) {
         if page != self.menu_index {
+            self.settings_view.reset_content();
             self.voice.clear_key(w, cx);
             self.voice.mirror_expanded = false;
         }
@@ -899,14 +900,24 @@ impl Desktop {
             if self.settings_search_key(e, w, cx) {
                 return;
             }
+            if !m.modified() && matches!(key, "left" | "right") && self.can_browse_setting_help(w) {
+                self.browse_setting_help(key == "left", w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+                return;
+            }
             if matches!(self.menu_index, settings::TERMINAL | settings::PROMPTS)
                 && key != "escape"
                 && !self.focus.is_focused(w)
+                && !self.can_browse_setting_help(w)
             {
                 return;
             }
-            if self.menu_index == settings::VOICE
-                && self.voice.correction_adapter.focus_handle(cx).is_focused(w)
+            if (self.menu_index == settings::GENERAL
+                && self.settings_view.language.focus_handle(cx).is_focused(w))
+                || (self.menu_index == settings::VOICE
+                    && self.voice.correction_adapter.focus_handle(cx).is_focused(w))
             {
                 return;
             }

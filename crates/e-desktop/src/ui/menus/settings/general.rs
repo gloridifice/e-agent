@@ -2,15 +2,14 @@ use super::*;
 
 impl Desktop {
     pub(super) fn general_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
-        let mut languages = choice_buttons();
-        for lang in Language::ALL {
-            let name = lang.name();
-            languages = languages.child(
-                choice_button(name, name, lang == self.language, w, cx)
-                    .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
-            );
-        }
-        let language = label(Glyph::Globe, tr("语言", "Language"));
+        let language = tr("语言", "Language");
+        let picker = e_native_ui::components::input::select(
+            &self.settings_view.language,
+            language,
+            false,
+            cx,
+            |picker| picker,
+        );
         let mask = toggle(
             "settings-mask-sensitive-previews",
             Glyph::Lock,
@@ -43,14 +42,27 @@ impl Desktop {
                 "Local e-server, model settings shared with the terminal",
             )
         };
+        let general = grouped(
+            [
+                property_row(
+                    label(Glyph::Globe, language),
+                    div().w(rems(11.)).max_w_full().child(picker),
+                    false,
+                ),
+                div().child(mask),
+                self.project_memory_settings(w, cx),
+                self.paste_settings(narrow, w, cx),
+                column().child(self.directory_settings(narrow, w, cx)),
+            ],
+            cx,
+        );
+        let access = self.permission_settings(narrow, w, cx);
+        let (alerts, details) = self.alert_settings(narrow, w, cx);
         surface::list()
-            .child(property(language, languages, true, cx))
-            .child(control(mask.min_h(px(36.)), cx))
-            .child(self.project_memory_settings(w, cx))
-            .child(self.paste_settings(narrow, w, cx))
-            .child(self.directory_settings(narrow, w, cx))
-            .child(self.permission_settings(narrow, w, cx))
-            .child(self.alert_settings(narrow, w, cx))
+            .child(general)
+            .child(section(tr("权限与通知", "Permissions and notifications"), cx).mt(px(8.)))
+            .child(grouped([access.into_any_element(), alerts], cx))
+            .children(details)
             .child(section(tr("服务", "Service"), cx).mt(px(8.)))
             .child(secondary_label(service, cx))
     }
@@ -64,10 +76,7 @@ impl Desktop {
             "settings-project-memory",
             Glyph::BookOpen,
             label(),
-            Some(tr(
-                "按工作区存储的轻量化 Agent 记忆系统，统一工作区不同会话共享记忆。",
-                "Lightweight agent memory stored per workspace and shared across its conversations.",
-            )),
+            None,
             selected.unwrap_or(false),
             cx,
         )
@@ -81,9 +90,13 @@ impl Desktop {
                 }
             }),
         );
+        let help = tr(
+            "同一工作区中的不同会话共享项目记忆。",
+            "Lightweight agent memory stored per workspace and shared across its conversations.",
+        );
         column()
             .gap(px(4.))
-            .child(control(switch.min_h(px(36.)), cx))
+            .child(self.settings_view.help.row(switch, help, w, cx))
             .when_some(self.project_memory.error.as_ref(), |d, e| {
                 d.child(description(e.clone(), cx).text_color(rgb(theme::colors(cx).error)))
                     .child(
@@ -123,10 +136,10 @@ impl Desktop {
             );
         }
         let copy = label(Glyph::ShieldCheck, tr("默认权限", "Default access"));
-        property(copy, permissions, narrow, cx)
+        property_row(copy, permissions, narrow)
     }
 
-    fn directory_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Div {
+    fn directory_settings(&self, narrow: bool, w: &mut Window, cx: &Cx) -> Stateful<Div> {
         let path = self
             .temporary_root
             .as_ref()
@@ -193,18 +206,17 @@ impl Desktop {
                     .tooltip(e_native_ui::components::tooltip(path)),
             )
             .child(buttons);
-        property(
-            explained(
-                Glyph::Folder,
-                tr("临时会话目录", "Temporary session directory"),
-                tr(
-                    "仅影响以后新建的临时会话。",
-                    "Applies only to new temporary sessions.",
-                ),
-                cx,
+        let title = tr("临时会话目录", "Temporary session directory");
+        let row = property_row(label(Glyph::Folder, title), actions, narrow)
+            .id("settings-directory")
+            .aria_label(title);
+        self.settings_view.help.row(
+            row,
+            tr(
+                "仅影响以后新建的临时会话。",
+                "Applies only to new temporary sessions.",
             ),
-            actions,
-            narrow,
+            w,
             cx,
         )
     }
@@ -250,7 +262,13 @@ impl Desktop {
                     .child(tr("应用", "Apply"))
                     .on_click(click(cx, |s, _, cx| s.apply_paste_limit(cx))),
             );
-        property(label(Glyph::FileText, threshold), editor, narrow, cx)
+        column()
+            .gap(px(4.))
+            .child(property_row(
+                label(Glyph::FileText, threshold),
+                editor,
+                narrow,
+            ))
             .when_some(self.paste_limit_error, |r, error| {
                 r.child(div().text_color(rgb(theme::colors(cx).error)).child(error))
             })
@@ -274,44 +292,49 @@ impl Desktop {
             );
         }
         let help = tr("新终端生效", "Applies to new terminals");
-        let page = surface::list();
-        if self.shell.shell != ShellKind::Custom {
+        let custom = self.shell.shell == ShellKind::Custom;
+        let shell = if custom {
+            self.settings_view
+                .parent_row(Group::Shell, None, choices, narrow, cx)
+        } else {
             let (icon, title) = Group::Shell.heading();
-            return page.child(property(
-                explained(icon, title, help, cx),
-                choices,
-                narrow,
-                cx,
-            ));
-        }
-        let parent = self
-            .settings_view
-            .parent(Group::Shell, Some(help), choices, narrow, cx);
-        page.child(parent)
-            .when(self.settings_view.expanded(Group::Shell), |body| {
-                let path = tr("可执行文件路径", "Executable path");
-                let args = tr("启动参数（每行一个）", "Arguments (one per line)");
-                let executable = input(&self.shell.executable, cx, |i| {
-                    i.aria_label(path)
-                        .context_menu(text_context(cx, self.shell.executable.clone()))
-                });
-                let arguments = form_textarea(&self.shell.args, cx, |editor| {
-                    editor
-                        .aria_label(args)
-                        .context_menu(text_context(cx, self.shell.args.clone()))
-                });
-                let fields = card(cx)
-                    .child(surface::property_row(
-                        label(Glyph::Folder, path),
-                        div().w(rems(21.)).max_w_full().child(executable),
-                        narrow,
-                    ))
-                    .child(surface::property_row(
-                        label(Glyph::List, args),
-                        div().w(rems(21.)).max_w_full().child(arguments),
-                        narrow,
-                    ));
-                body.child(branch(fields, cx))
-            })
+            property_row(label(icon, title), choices, narrow)
+                .id("settings-shell")
+                .aria_label(title)
+        };
+        surface::list()
+            .child(card(cx).child(self.settings_view.help.row(shell, help, w, cx)))
+            .when(
+                custom && self.settings_view.expanded(Group::Shell),
+                |body| {
+                    let path = tr("可执行文件路径", "Executable path");
+                    let args = tr("启动参数（每行一个）", "Arguments (one per line)");
+                    let executable = input(&self.shell.executable, cx, |i| {
+                        i.aria_label(path)
+                            .context_menu(text_context(cx, self.shell.executable.clone()))
+                    });
+                    let arguments = form_textarea(&self.shell.args, cx, |editor| {
+                        editor
+                            .aria_label(args)
+                            .context_menu(text_context(cx, self.shell.args.clone()))
+                    });
+                    let fields = grouped(
+                        [
+                            property_row(
+                                label(Glyph::Folder, path),
+                                div().w(rems(21.)).max_w_full().child(executable),
+                                narrow,
+                            ),
+                            property_row(
+                                label(Glyph::List, args),
+                                div().w(rems(21.)).max_w_full().child(arguments),
+                                narrow,
+                            ),
+                        ],
+                        cx,
+                    );
+                    body.child(branch(fields, cx))
+                },
+            )
     }
 }

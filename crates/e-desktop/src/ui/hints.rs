@@ -82,8 +82,12 @@ impl Desktop {
             }
             Menu::Settings if self.shortcut_menu.is_none() => {
                 h.name = tr("设置", "Settings");
-                if self.focus.is_focused(w) {
+                let help = self.can_browse_setting_help(w);
+                if self.focus.is_focused(w) || help {
                     h.key("↑↓", tr("切换页面", "Switch page"));
+                }
+                if help {
+                    h.key("←→", tr("帮助", "Help"));
                 }
                 h.close();
             }

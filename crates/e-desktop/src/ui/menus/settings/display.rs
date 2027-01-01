@@ -2,8 +2,7 @@ use super::*;
 
 impl Desktop {
     pub(super) fn agent_settings(&self, w: &mut Window, cx: &Cx) -> Div {
-        let mut agents = surface::list();
-        for id in BackendId::ALL {
+        let agents = BackendId::ALL.into_iter().map(|id| {
             let enabled = self.models.iter().any(|route| route.backend == id);
             let name = match id {
                 BackendId::Pi => "Pi",
@@ -12,12 +11,12 @@ impl Desktop {
                 BackendId::Antigravity => "Antigravity",
                 _ => id.display_name(),
             };
-            let help = (!enabled).then(|| tr("与终端共用。停用后不再自动检查模型，不影响已有会话。",
-                "Shared with the terminal. Disabled agents skip model discovery. Existing chats stay available."));
+            let help = tr("与终端共用。停用后不再自动检查模型，不影响已有会话。",
+                "Shared with the terminal. Disabled agents skip model discovery. Existing chats stay available.");
             let mark = agent_mark(id)
                 .size(px(surface::ICON_SIZE))
                 .text_color(rgb(theme::colors(cx).text));
-            let copy = caption(mark, name, help, cx);
+            let copy = surface::leading(mark, name);
             let switch = switch_row(id.name(), name, copy, enabled, cx).on_toggle(
                 w,
                 cx,
@@ -25,9 +24,9 @@ impl Desktop {
                     s.dispatch(Command::SetAgent(id, !enabled));
                 }),
             );
-            agents = agents.child(control(switch, cx));
-        }
-        agents
+            self.settings_view.help.row(switch, help, w, cx)
+        });
+        grouped(agents, cx)
     }
 
     fn activity_preview(&self, w: &Window, cx: &App) -> Div {
@@ -130,20 +129,24 @@ impl Desktop {
                     !self.compact_tool_calls,
                     |child| {
                         let title = tr("显示操作图标", "Show activity icons");
-                        child.child(
-                            switch_row(
-                                "settings-activity-icons",
-                                title,
-                                div().child(title),
-                                self.show_activity_icons,
-                                cx,
+                        child
+                            .child(
+                                switch_row(
+                                    "settings-activity-icons",
+                                    title,
+                                    div().child(title),
+                                    self.show_activity_icons,
+                                    cx,
+                                )
+                                .on_toggle(
+                                    w,
+                                    cx,
+                                    click(cx, |s, _, _| {
+                                        s.show_activity_icons = !s.show_activity_icons
+                                    }),
+                                ),
                             )
-                            .on_toggle(
-                                w,
-                                cx,
-                                click(cx, |s, _, _| s.show_activity_icons = !s.show_activity_icons),
-                            ),
-                        )
+                            .child(surface::divider(cx))
                     },
                 );
                 let title = tr(
@@ -250,14 +253,19 @@ impl Desktop {
                     cx,
                 ))
             })
-            .child(control(hints, cx))
             .child(self.activity_settings(narrow, w, cx))
-            .child(control(motion, cx))
-            .child(control(align, cx))
-            .child(property(
-                label(Glyph::PanelLeft, tr("工作区布局", "Workspace layout")),
-                reset,
-                narrow,
+            .child(grouped(
+                [
+                    hints.into_any_element(),
+                    motion.into_any_element(),
+                    align.into_any_element(),
+                    property_row(
+                        label(Glyph::PanelLeft, tr("工作区布局", "Workspace layout")),
+                        reset,
+                        narrow,
+                    )
+                    .into_any_element(),
+                ],
                 cx,
             ))
     }
@@ -311,9 +319,7 @@ impl Desktop {
             }),
         );
         surface::list()
-            .child(control(rotate, cx))
-            .child(control(align, cx))
-            .child(control(thumbnails, cx))
+            .child(grouped([rotate, align, thumbnails], cx))
             .child(self.attachment_preview(width, w, cx))
     }
 

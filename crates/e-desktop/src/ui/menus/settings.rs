@@ -2,19 +2,23 @@ use super::*;
 use crate::{i18n::Language, theme};
 use e_native_ui::components::{
     action::{Variant, button_with},
-    form::{
-        Segments, Toggle, choice_button, choice_buttons, description, field, secondary_label,
-        section,
-    },
+    form::{Segments, Toggle, choice_button, choice_buttons, description, field, secondary_label},
     input::{form_textarea, input, search_field},
     navigation::{NavigationLayout, NavigationRow, navigation_rows},
-    settings::{self as surface, SettingsPage, branch, caption, card, control, property},
+    settings::{
+        self as surface, SettingsPage, branch, caption, card, grouped, property, property_row,
+        section,
+    },
 };
-use yummy_gpui::kit::component::input::{InputEvent, InputState};
+use yummy_gpui::kit::component::{
+    input::{InputEvent, InputState},
+    select::{SelectEvent, SelectItem, SelectState},
+};
 mod alerts;
 mod appearance;
 mod display;
 mod general;
+mod help;
 mod prompts;
 mod search;
 mod shortcuts;
@@ -74,8 +78,22 @@ impl Group {
     }
 }
 
+impl SelectItem for Language {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        self.name().into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+}
+
 pub(crate) struct SettingsView {
     filter: Entity<InputState>,
+    help: help::RowHelp,
+    pub(super) language: Entity<SelectState<Vec<Language>>>,
     collapsed: std::collections::HashSet<Group>,
     pub(super) fold_appearance: bool,
     cursor: usize,
@@ -94,8 +112,23 @@ impl SettingsView {
             }
         })
         .detach();
+        let language = cx.new(|cx| SelectState::new(Language::ALL.to_vec(), None, w, cx));
+        cx.subscribe_in(&language, w, |s, _, event, w, cx| {
+            if let SelectEvent::Confirm(Some(language)) = event {
+                s.change_language(*language, w, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&language, w, |s, picker, _: &DismissEvent, w, cx| {
+            if picker.focus_handle(cx).is_focused(w) {
+                w.focus(&s.focus, cx);
+            }
+        })
+        .detach();
         Self {
             filter,
+            help: Default::default(),
+            language,
             collapsed: [Group::Fonts].into(),
             fold_appearance: false,
             cursor: 0,
@@ -109,15 +142,31 @@ impl SettingsView {
                 .update(cx, |field, cx| field.set_value("", w, cx));
         }
     }
-    pub(super) fn reset(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn reset(&mut self, language: Language, w: &mut Window, cx: &mut Cx) {
         self.clear_search(w, cx);
+        self.help = Default::default();
+        self.language
+            .update(cx, |picker, cx| picker.set_selected_value(&language, w, cx));
         self.collapsed = [Group::Fonts].into();
         self.fold_appearance = false;
+    }
+    pub(super) fn reset_content(&mut self) {
+        self.help = Default::default();
     }
     fn expanded(&self, group: Group) -> bool {
         !self.collapsed.contains(&group)
     }
     fn parent(
+        &self,
+        group: Group,
+        help: Option<&'static str>,
+        editor: impl IntoElement,
+        stacked: bool,
+        cx: &Cx,
+    ) -> Div {
+        card(cx).child(self.parent_row(group, help, editor, stacked, cx))
+    }
+    fn parent_row(
         &self,
         group: Group,
         help: Option<&'static str>,
@@ -134,7 +183,7 @@ impl SettingsView {
                     .on_click(|_, _, cx| cx.stop_propagation())
             })
             .child(editor);
-        surface::parent(
+        surface::parent_row(
             ("settings-group", group as usize),
             group.heading(),
             help,
@@ -272,6 +321,7 @@ impl Desktop {
 
     pub(super) fn settings_modal(&self, progress: f32, w: &mut Window, cx: &mut Cx) -> Div {
         let page = self.menu_index;
+        self.settings_view.help.begin_page();
         let layout = self.settings_layout(w);
         let narrow = layout.body_width < w.rem_size() * 38.;
         let query = self
@@ -290,11 +340,6 @@ impl Desktop {
         let nav = self.settings_nav(layout, w, cx);
         let close = tool(w, cx, "close-settings", Glyph::Close, tr("关闭", "Close"))
             .on_click(click(cx, |s, w, cx| s.dismiss_menu(w, cx)));
-        let parent = if !searching && matches!(page, APPEARANCE | ATTACHMENTS) {
-            tr("外观", "Appearance")
-        } else {
-            tr("设置", "Settings")
-        };
         let header = row()
             .flex_none()
             .gap(px(10.))
@@ -312,8 +357,8 @@ impl Desktop {
                             }
                         })),
                 )
-            });
-        let header = layout.header(parent, header, close, cx);
+            })
+            .child(close);
         let fade = effects::changed("settings-page-change", page, 150., w, cx);
         let mut body = column()
             .flex_1()
@@ -342,6 +387,7 @@ impl Desktop {
             body.child(
                 column()
                     .id(("settings-content", page))
+                    .track_scroll(&self.settings_view.help.scroll)
                     .row_gutter()
                     .flex_1()
                     .min_h_0()

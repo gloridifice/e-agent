@@ -15,7 +15,20 @@
 - [x] 2.2 Apply the shared settings hierarchy to the LAN dialog.
   - Acceptance: Keep disclosure separate from sharing and connection actions. Check inline validation, fingerprints, long project paths and pairing controls in normal and compact offline fixtures.
 
+- [x] 2.3 Group related Desktop settings and use the Ferra rail background across the dialog.
+  - Acceptance: Inset dividers align with setting labels, with no rule at the ends of a group. Selection, scrolling, disclosure and responsive controls still work.
+
+- [x] 2.4 Simplify the Settings header and language choice.
+  - Acceptance: The page title shares one row with its actions. General shows the current language without wrapping a row of buttons. Verify the seven options, switching languages and reopening Settings.
+
+- [x] 2.5 Move routine setting descriptions into row tooltips.
+  - Acceptance: Show wrapped help after a half-second hover or on keyboard focus, without shifting rows. Keep values, errors and privacy warnings visible. Preserve control and editor behavior.
+
 ## Verification
+- Row help: Built the locked Desktop binary and used `--hidden --mock` at 2400 × 1600 and 1350 × 980. Project memory showed no tooltip at 330 ms and showed one after continued hover, including over the switch. Toggling still worked. English help wrapped. Checked the directory button, agent and shell rows, Left/Right help focus and scrolling to notification permission. The cloud audio and API key warning stayed visible.
+- Header and language: `cargo build --locked -p e-desktop --bin e-desktop` passed. The Windows hidden mock at 2400 × 1600 showed a single header row and seven native language names. Down and Enter switched to English, which remained selected after reopening. Escape canceled the open picker without dismissing Settings. Clicking Korean updated the page immediately and the language row stayed on one line at 1350 × 1000.
+- Section headings: Rebuilt Desktop and checked General, Keyboard Shortcuts, Voice Input and Updates in the 2400 × 1600 Windows mock. Permissions and notifications and Service align with the card edge without trailing rules. Inset row dividers remain visible.
+- Grouped cards: Windows `--hidden --mock` at 200% scaling, 2400 × 1600 and 1350 × 1000. Ferra General showed the same panel color on both sides, with 1 logical px rules starting at the label and ending 16 px before the card edge. After reducing icon size and spacing, General and Agents retained label alignment. In General the divider start moved from 50 to 44 logical px without changing row heights. Checked a row toggle, notification collapse and expansion, keyboard search selection, shortcut scrolling, attachment preview, and English Light layout and dismissal in the compact window.
 - LAN: Windows `--hidden --fixture` in Chinese and English at 125% display scaling, including 760 × 680, 960 × 580 and 1606 × 916, up to 200% text size. Clicking the heading or pressing Enter preserved the sharing state, name and project permissions. The switch stopped sharing while collapsed. Address and password errors cleared on edit. Verified simulated pairing, code generation and hiding, visitor approval, project add/remove, disconnect/reconnect and Escape dismissal. Tab brought offscreen visitor actions into view. Fingerprints wrapped and hovering a truncated project revealed the full name and path. No live LAN service was used.
 - LAN regression checks: `cargo test --locked -p e-desktop --bin e-desktop -- ui::devices:: desktop_keyboard_ownership_and_live_editing live_projects_device_entry_starts_discovery_only_in_enabled_builds` passed all four selected tests. The locked desktop build, `cargo fmt --all --check` and `cargo clippy --locked -p e-native-ui -p e-desktop --all-targets` passed. Clippy warnings were outside the changed files.
 - Website: TypeScript and Vite built both HTML entries. Edge at 1606 × 916 and 1280 × 800 showed 8 px gutters on both sides of the first and last guidance rows, including when disabled. Disabled rows had no hover fill. The dialog, pane, section and nested card had no horizontal overflow. Vite warned about chunks over 500 kB.

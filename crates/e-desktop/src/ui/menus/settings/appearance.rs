@@ -98,7 +98,10 @@ impl Desktop {
             .flex_none()
             .gap(px(7.))
             .when(self.setup.is_some(), |body| {
-                body.child(section(tr("主题", "Theme"), cx))
+                body.child(e_native_ui::components::form::section(
+                    tr("主题", "Theme"),
+                    cx,
+                ))
             })
             .child(choices)
     }

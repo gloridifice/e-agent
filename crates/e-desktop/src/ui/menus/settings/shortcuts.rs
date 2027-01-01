@@ -5,9 +5,7 @@ use crate::{
     i18n::{action_name, scope_name},
     shortcuts::{Capture, Field},
 };
-use e_native_ui::components::{
-    action::disabled_button, form::section, popup::OptionsPopup, shortcut::keycap,
-};
+use e_native_ui::components::{action::disabled_button, popup::OptionsPopup, shortcut::keycap};
 
 struct ShortcutList {
     fields: std::rc::Rc<[(usize, Field)]>,
@@ -226,7 +224,7 @@ impl Desktop {
             .px(px(8.))
             .gap(px(8.))
             .rounded(px(theme::radius(cx).md.into()))
-            .bg(surface::card_fill(cx).blend(rgb(c.hover).opacity(over * 0.65)))
+            .bg(rgb(c.hover).opacity(over * 0.65))
             .when(narrow, |r| r.flex_col().items_start())
             .child(
                 row()
@@ -368,20 +366,23 @@ impl Desktop {
         list(state, move |i, w, cx| {
             let (index, field @ (scope, _)) = fields[i];
             let heading = i == 0 || (fields[i - 1].1).0 != scope;
+            let last = i + 1 == fields.len() || (fields[i + 1].1).0 != scope;
             owner
                 .update(cx, |s, cx| {
                     w.with_element_namespace(("shortcut", index), |w| {
                         column()
                             .w_full()
-                            .pb(px(4.))
                             .when(heading, |r| {
                                 r.child(
                                     section(scope_name(scope), cx)
                                         .when(i != 0, |r| r.mt(px(12.)))
-                                        .mb(px(3.)),
+                                        .mb(px(8.)),
                                 )
                             })
-                            .child(s.shortcut_row(index, field, narrow, w, cx))
+                            .child(
+                                surface::group_item(heading, last, px(20.), cx)
+                                    .child(s.shortcut_row(index, field, narrow, w, cx)),
+                            )
                             .into_any_element()
                     })
                 })
