@@ -41,6 +41,9 @@ pub enum CompactionKind {
 }
 
 impl BackendId {
+    pub const OMP_OPT_IN: &'static str =
+        "Experimental OMP requires an absolute EAGENT_OMP_ACP_EXECUTABLE";
+
     pub fn available_for_selection(self) -> bool {
         self != Self::Omp
             || std::env::var_os("EAGENT_OMP_ACP_EXECUTABLE")

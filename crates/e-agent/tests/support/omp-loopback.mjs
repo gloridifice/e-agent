@@ -14,7 +14,16 @@ mkdirSync(agent, { recursive: true });
 mkdirSync(cwd);
 console.log(root);
 let historyResult = false;
-const server = createServer(async (req, res) => {
+let failure;
+const server = createServer((req, res) => {
+  respond(req, res).catch((error) => {
+    failure ??= error;
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+  });
+});
+
+async function respond(req, res) {
   let body = '';
   for await (const chunk of req) body += chunk;
   if (!req.url.endsWith('/chat/completions')) {
@@ -97,7 +106,7 @@ const server = createServer(async (req, res) => {
   }
   event({}, tool ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
-});
+}
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 writeFileSync(
   join(agent, 'models.yml'),
@@ -153,6 +162,7 @@ if (frontend === 'desktop') env.E_TEST_OMP_DESKTOP = '1';
 try {
   const child = spawn(resolve(harness), ['--ignored', '--nocapture'], { cwd, env, stdio: 'inherit' });
   const [code] = await once(child, 'exit');
+  if (failure) throw failure;
   assert.equal(code, 0);
   assert(historyResult, 'missing MCP history search/read result');
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });

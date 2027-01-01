@@ -110,10 +110,7 @@ impl Plan {
                 Ok((Self::Claude(plan), worker))
             }
             BackendId::Omp => {
-                anyhow::ensure!(
-                    backend.available_for_selection(),
-                    "Experimental OMP requires an absolute EAGENT_OMP_ACP_EXECUTABLE"
-                );
+                anyhow::ensure!(backend.available_for_selection(), BackendId::OMP_OPT_IN);
                 let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let cwd = tokio::fs::canonicalize(cwd).await?;
                 let cwd = e_agent_adapter::path::native(&cwd).into_owned();
@@ -154,14 +151,7 @@ impl Plan {
     }
 
     pub fn requires_snapshot(&self) -> bool {
-        match self {
-            Self::Antigravity(..)
-            | Self::Claude(_)
-            | Self::Cursor(_)
-            | Self::Omp(..)
-            | Self::Dsh(..) => false,
-            _ => true,
-        }
+        matches!(self, Self::Pi(..) | Self::Codex(..))
     }
 
     pub fn validate_snapshot(

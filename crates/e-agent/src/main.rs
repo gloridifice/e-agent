@@ -158,5 +158,8 @@ async fn run() -> anyhow::Result<()> {
         }
         _ => {}
     }
+    if backend.is_some_and(|id| !id.available_for_selection()) {
+        bail!(BackendId::OMP_OPT_IN);
+    }
     shared_frontend::fresh(backend, native, state_dir, scratch).await
 }

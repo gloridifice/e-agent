@@ -158,7 +158,7 @@ struct Actor {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DshCancellation {
+enum AcpCancellation {
     Requested,
     Matched,
 }
@@ -1903,7 +1903,7 @@ impl Actor {
                     );
                     let operation = self.dispatch(AgentRequest::Interrupt).await?;
                     self.operations
-                        .start(Barrier::Cancellation(DshCancellation::Requested))?;
+                        .start(Barrier::Cancellation(AcpCancellation::Requested))?;
                     return Ok(Some(operation));
                 }
                 if self.antigravity_work_unconfirmed()
@@ -2752,7 +2752,7 @@ impl Actor {
                     _ => (),
                 }
                 let mut cancelled_without_admission = false;
-                let mut dsh_settled = false;
+                let mut acp_settled = false;
                 if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
                     match &event {
                         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
@@ -2765,10 +2765,10 @@ impl Actor {
                             }) =>
                         {
                             ensure!(
-                                self.operations.cancellation() == Some(DshCancellation::Matched),
+                                self.operations.cancellation() == Some(AcpCancellation::Matched),
                                 "ACP prompt ended without confirming cancellation"
                             );
-                            dsh_settled = true;
+                            acp_settled = true;
                             cancelled_without_admission = self
                                 .log
                                 .as_mut()
@@ -2783,7 +2783,7 @@ impl Actor {
                                     e_runtime::agent::TimelineFact::UserMessage { .. }
                                 )
                                 && !(self.operations.cancellation()
-                                    == Some(DshCancellation::Matched)
+                                    == Some(AcpCancellation::Matched)
                                     && matches!(
                                         record.fact,
                                         e_runtime::agent::TimelineFact::TurnEnd { .. }
@@ -2972,9 +2972,9 @@ impl Actor {
                 if let Some(recovery) = recovery {
                     self.broadcast(Update::ContextRecovery(recovery))?;
                 }
-                if dsh_settled
+                if acp_settled
                     && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
-                    && self.operations.cancellation() == Some(DshCancellation::Matched)
+                    && self.operations.cancellation() == Some(AcpCancellation::Matched)
                 {
                     if cancelled_without_admission && self.owns_prompt(operation) {
                         self.cancel_unadmitted()?;

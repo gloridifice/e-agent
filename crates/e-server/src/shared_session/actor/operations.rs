@@ -11,7 +11,7 @@ pub(super) enum Barrier {
     Control(controls::PendingControl),
     Record(records::Execution),
     Mcp(mcp::Operation),
-    Cancellation(DshCancellation),
+    Cancellation(AcpCancellation),
 }
 
 pub(super) struct RouteControl {
@@ -78,7 +78,7 @@ impl Operations {
         }
     }
 
-    pub fn cancellation(&self) -> Option<DshCancellation> {
+    pub fn cancellation(&self) -> Option<AcpCancellation> {
         match &self.barrier {
             Some(Barrier::Cancellation(state)) => Some(*state),
             _ => None,
@@ -87,10 +87,10 @@ impl Operations {
 
     pub fn match_cancellation(&mut self) -> anyhow::Result<()> {
         if let Some(Barrier::Cancellation(state)) = &mut self.barrier {
-            *state = DshCancellation::Matched;
+            *state = AcpCancellation::Matched;
             return Ok(());
         }
-        self.start(Barrier::Cancellation(DshCancellation::Matched))
+        self.start(Barrier::Cancellation(AcpCancellation::Matched))
     }
 
     pub fn retire_cancellation(&mut self) {

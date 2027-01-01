@@ -509,6 +509,12 @@ impl Service {
                 }),
             ),
         };
+        if new
+            .as_ref()
+            .is_some_and(|plan| !plan.backend.available_for_selection())
+        {
+            anyhow::bail!(e_runtime::BackendId::OMP_OPT_IN);
+        }
         loop {
             let retiring = {
                 let mut sessions = self.0.sessions.lock().unwrap();
