@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,13 +38,29 @@ def mirror_assets(tag, commit, release):
         error.close()
         current = None
     if current is None:
-        subprocess.run(['gitee', 'release', 'create', '--repo', REPO, '--tag', tag, '--target', commit,
-                        '--name', release['name'] or tag, '--notes', release['body'],
-                        *(['--prerelease'] if release['isPrerelease'] else [])], check=True)
-        return set()
-    if current['tag_name'] != tag or current['prerelease'] != release['isPrerelease']:
+        current = json.loads(output('gitee', 'release', 'create', '--repo', REPO, '--tag', tag, '--target', commit,
+                                    '--name', release['name'] or tag, '--notes', release['body'],
+                                    *(['--prerelease'] if release['isPrerelease'] else []), '--json'))
+    if (current['tag_name'] != tag or current['prerelease'] != release['isPrerelease']
+            or not isinstance(current['id'], int) or current['id'] <= 0):
         raise ValueError('Gitee release identity mismatch')
-    return {asset['name'] for asset in current['assets']}
+    return current['id'], {asset['name'] for asset in current['assets'] or []}
+
+
+def upload(tag, release_id, path):
+    token = os.getenv('GITEE_TOKEN')
+    if not token:
+        subprocess.run(['gitee', 'release', 'upload', '--repo', REPO, tag, path], check=True)
+        return
+    # gitee-cli-rs 0.2.3 limits the entire multipart request to 30 seconds.
+    url = f'https://gitee.com/api/v5/repos/{REPO}/releases/{release_id}/attach_files'
+    response = subprocess.run(['curl', '-q', '--silent', '--show-error', '--fail', '--connect-timeout', '20',
+                               '--max-time', '480', '--header', '@-', '--form', f'file=@{path.name}',
+                               '--output', os.devnull, '--write-out', '%{http_code}', url],
+                              cwd=path.parent, input=f'Authorization: token {token}\n'.encode(),
+                              stdout=subprocess.PIPE, check=True)
+    if not response.stdout.startswith(b'2'):
+        raise ValueError(f'Unexpected upload status: {response.stdout!r}')
 
 
 def verify(stream, asset):
@@ -86,7 +103,7 @@ def sync(tag):
         if not (re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.+-]*', name) and asset['size'] > 0
                 and re.fullmatch('sha256:[0-9a-f]{64}', asset['digest'] or '')):
             raise ValueError(f'Invalid release asset: {name}')
-    existing = mirror_assets(tag, push('refs/tags/' + tag), release)
+    release_id, existing = mirror_assets(tag, push('refs/tags/' + tag), release)
     # Discovery requires the checksum attachment. Publish it only after round-trip verification.
     for name in sorted(assets, key=lambda n: n == 'SHA256SUMS'):
         if name not in existing:
@@ -96,7 +113,7 @@ def sync(tag):
                 path = Path(folder) / name
                 with path.open('rb') as file:
                     verify(file, assets[name])
-                subprocess.run(['gitee', 'release', 'upload', '--repo', REPO, tag, path], check=True)
+                upload(tag, release_id, path)
         verify_public(tag, assets[name])
         print('Verified', name, flush=True)
 
