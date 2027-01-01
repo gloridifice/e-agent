@@ -12,16 +12,20 @@ fn control(control: NativeControl) -> Action {
     Action::NativeControl { control }
 }
 
-async fn settled(client: &mut Connection) {
+pub(super) async fn settled(client: &mut Connection) {
     loop {
-        if matches!(
-            next(client).await,
+        match next(client).await {
             ServerMessage::Update {
                 update: Update::Agent(AgentEvent::Session(SessionEvent::ControlPending(false))),
                 ..
+            } => return,
+            ServerMessage::Update {
+                update: Update::ContextRecovery(notice),
+                ..
+            } => {
+                panic!("control reported context recovery: {notice:?}")
             }
-        ) {
-            return;
+            _ => (),
         }
     }
 }

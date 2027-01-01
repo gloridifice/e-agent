@@ -14,7 +14,7 @@ use e_runtime::{
 
 mod persistence;
 mod returns;
-use e_runtime::shared_session::TaskReturn;
+use e_runtime::shared_session::{ContextRecovery, TaskReturn};
 pub(crate) use returns::{ReturnContext, ReturnWithdrawal};
 #[cfg(test)]
 mod tests;
@@ -142,6 +142,7 @@ struct Input {
     wire_text: String,
     artifacts: Vec<storage::ArtifactId>,
     context: Option<storage::OperationId>,
+    recovery: Option<ContextRecovery>,
 }
 
 #[derive(Clone, Copy)]
@@ -863,7 +864,7 @@ impl LiveTranscript {
             }
             _ => provider,
         };
-        let (context, wire_text) = if let Some(context) = &mut self.context {
+        let (context, wire_text, recovery) = if let Some(context) = &mut self.context {
             let wire_text = context.context.prompt(self.backend, &provider)?;
             let handoff = match context.prepared.take() {
                 Some(id) => id,
@@ -878,12 +879,13 @@ impl LiveTranscript {
                     state: DeliveryState::Prepared,
                 }),
                 wire_text,
+                context.context.recovery(&self.conversation).await,
             )
         } else {
             if matches!(purpose, Purpose::Ordinary(Some(_)) | Purpose::Bot(..)) {
                 crate::history::context::validate_input(self.backend, &provider, None)?;
             }
-            (None, provider.into_owned())
+            (None, provider.into_owned(), None)
         };
         let mut input = Input {
             op,
@@ -908,6 +910,7 @@ impl LiveTranscript {
             wire_text: wire_text.clone(),
             artifacts,
             context: context.as_ref().map(|d| d.operation.clone()),
+            recovery,
         };
         let prepared = Delivery {
             operation: input.delivery.clone(),
@@ -1095,7 +1098,7 @@ impl LiveTranscript {
         op: Option<OperationId>,
         event: &AgentEvent,
         model: Option<storage::UsedModel>,
-    ) -> storage::Result<()> {
+    ) -> storage::Result<Option<ContextRecovery>> {
         if matches!(
             event,
             AgentEvent::Session(SessionEvent::Status(e_runtime::agent::AgentStatus::Idle))
@@ -1103,7 +1106,7 @@ impl LiveTranscript {
             let _ = self.reconcile_history().await;
         }
         if self.tracks_native_admission() && !self.owns(op) {
-            return Ok(());
+            return Ok(None);
         }
         match event {
             AgentEvent::Interaction(InteractionEvent::PromptDispatched {
@@ -1112,10 +1115,10 @@ impl LiveTranscript {
                 record_id,
             }) if *session_id == self.session => {
                 let Some(input) = &mut self.native_input else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if input.request_id.is_some() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if self.backend == BackendId::Pi {
                     let owned = match (input.record, record_id) {
@@ -1124,7 +1127,7 @@ impl LiveTranscript {
                         _ => false,
                     };
                     if !owned || op != Some(input.op) {
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
                 input.request_id = Some(request_id.clone());
@@ -1134,7 +1137,7 @@ impl LiveTranscript {
                 session_id,
                 expects_run: true,
             }) if self.matches(op, request_id, session_id) => {
-                self.accept(model).await?;
+                return self.accept(model).await;
             }
             AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                 request_id,
@@ -1224,7 +1227,7 @@ impl LiveTranscript {
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) async fn finish_record(
@@ -1263,10 +1266,13 @@ impl LiveTranscript {
         }
     }
 
-    async fn accept(&mut self, model: Option<storage::UsedModel>) -> storage::Result<()> {
+    async fn accept(
+        &mut self,
+        model: Option<storage::UsedModel>,
+    ) -> storage::Result<Option<ContextRecovery>> {
         let input = self.native_input.as_mut().expect("matched input");
         if input.state != DeliveryState::Uncertain {
-            return Ok(());
+            return Ok(None);
         }
         if self.backend == BackendId::Dsh && !input.context_excluded {
             input.usage = Some(usage::Capture::new(self.backend, model.as_ref()));
@@ -1283,11 +1289,12 @@ impl LiveTranscript {
             self.pi_wire_hash = (!input.record && !input.context_excluded)
                 .then(|| Sha256::digest(input.wire_text.as_bytes()).into());
         }
+        let recovery = input.recovery.take();
         // A local write error leaves the admission pending, not the native prompt.
         if self.persist_input(false).await.is_err() {
             self.discard_native_evidence();
         }
-        Ok(())
+        Ok(recovery)
     }
 
     async fn settle(&mut self) -> storage::Result<()> {

@@ -111,7 +111,8 @@ supports_websockets = false
     await ctx.step(`Codex turn ${received}: ${model} request verified and loopback reply rendered`);
   }
   await ctx.submit('/compact');
-  await ctx.expect('Conversation history fallback', 30000);
+  await ctx.expect('compacting complete', 30000);
+  if (/Conversation history fallback|Restored (partial )?context/.test(ctx.screen())) throw new Error('Premature context recovery');
   if (rejected || !compacted || received !== turns.length) throw new Error('Codex did not finish the native control exactly once');
-  await ctx.step('Codex completed native compaction and retained recent turns without another inference');
+  await ctx.step('Codex completed native compaction without another inference or premature fallback');
 }

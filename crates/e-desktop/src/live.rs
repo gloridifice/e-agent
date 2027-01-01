@@ -2322,6 +2322,9 @@ impl Client {
                     .into(),
                 )
             }
+            Update::ContextRecovery(recovery) => self
+                .transcript
+                .notice(crate::i18n::context_recovery(recovery)),
             Update::Notice(message) => self.transcript.notice(message),
             Update::Failure(message) => self.failure(message),
             Update::ChildDecisions(decisions) => self.decisions.children(decisions),

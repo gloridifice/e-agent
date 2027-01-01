@@ -1,4 +1,8 @@
-use e_runtime::{agent::CatalogEvent, shared_session::ContextSettings, BackendId};
+use e_runtime::{
+    agent::CatalogEvent,
+    shared_session::{ContextRecovery, ContextSettings},
+    BackendId,
+};
 
 #[cfg(test)]
 mod tests;
@@ -13,9 +17,29 @@ pub(crate) struct Context {
     pub selected: Vec<RecordId>,
     reference: String,
     token_budget: Option<u64>,
+    reduction: Option<Reduction>,
+}
+
+enum Reduction {
+    Summary,
+    Gap(Watermark),
 }
 
 impl Context {
+    pub(crate) async fn recovery(&self, chat: &Conversation) -> Option<ContextRecovery> {
+        match self.reduction.as_ref()? {
+            Reduction::Summary => Some(ContextRecovery::Summary),
+            Reduction::Gap(after) => {
+                let turns = chat
+                    .complete_turns(*after, self.through)
+                    .await
+                    .ok()
+                    .and_then(std::num::NonZeroU32::new);
+                Some(ContextRecovery::Partial { turns })
+            }
+        }
+    }
+
     pub(crate) fn reference_bytes(&self) -> usize {
         self.reference.len()
     }
@@ -353,6 +377,11 @@ impl View<'_> {
             selected,
             reference,
             token_budget: self.input.token_budget,
+            reduction: if gap {
+                Some(Reduction::Gap(omitted))
+            } else {
+                summary.map(|_| Reduction::Summary)
+            },
         };
         context.prompt(self.backend, self.input.text)?;
         if excerpts && gap && self.backend.compaction() == e_runtime::CompactionKind::LocalHandoff {

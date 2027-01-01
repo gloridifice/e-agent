@@ -168,6 +168,17 @@ fn snapshot_and_live_timeline_rebuild_nested_payloads_without_losing_stream_slot
         matches!(&records[2].fact, F::AssistantMessage { text, saved_sequence: Some(17), .. } if text == "public reply")
     );
     assert_eq!(records.len(), 3);
+    let recovery = Arc::new(ServerMessage::Update {
+        sequence: 29,
+        update: Update::ContextRecovery(e_runtime::shared_session::ContextRecovery::Summary),
+    });
+    assert!(matches!(
+        project(recovery, None).unwrap().as_ref(),
+        ServerMessage::Update {
+            sequence: 29,
+            update: Update::Agent(AgentEvent::Interaction(InteractionEvent::Heartbeat)),
+        }
+    ));
     for (sequence, event) in [
         (30, AgentEvent::Timeline(TimelineEvent::Append(tool))),
         (32, AgentEvent::Timeline(TimelineEvent::Append(notice))),

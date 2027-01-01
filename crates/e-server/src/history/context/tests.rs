@@ -286,6 +286,10 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
     .await?
     .unwrap();
     assert!(indexed.selected.is_empty());
+    assert_eq!(
+        indexed.recovery(&chat).await,
+        Some(ContextRecovery::Partial { turns: None })
+    );
     let index: Value = serde_json::from_str(
         indexed
             .reference
@@ -354,6 +358,12 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         .unwrap();
     let retained = payload(&fallback.prompt(BackendId::Codex, user)?, user);
     assert_eq!(&retained[1..], &expected[244..]);
+    assert_eq!(
+        fallback.recovery(&chat).await,
+        Some(ContextRecovery::Partial {
+            turns: std::num::NonZeroU32::new(10)
+        })
+    );
     chat.append(Record {
         id: RecordId::random()?,
         binding: binding.clone(),
@@ -384,10 +394,12 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         .unwrap();
     let text = payload(&fresh.prompt(BackendId::Codex, user)?, user);
     assert_eq!(text[0], "Decisions from earlier turns");
+    assert_eq!(fresh.recovery(&chat).await, Some(ContextRecovery::Summary));
     assert_eq!(&text[1..], &expected[262..]);
     let reuse = prepare(&chat, BackendId::Pi, covered, mark, input)
         .await?
         .unwrap();
+    assert_eq!(reuse.recovery(&chat).await, None);
     assert_eq!(
         payload(&reuse.prompt(BackendId::Pi, user)?, user),
         expected[262..]

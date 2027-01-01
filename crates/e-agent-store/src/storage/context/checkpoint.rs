@@ -124,6 +124,18 @@ impl Conversation {
         .await
     }
 
+    pub async fn complete_turns(&self, after: Watermark, through: Watermark) -> Result<u32> {
+        self.request(move |db, id| {
+            Ok(db.sql.query_row(
+                "SELECT count(*) FROM conversation_turn_ends
+                 WHERE conversation = ? AND through_seq > ? AND through_seq <= ?",
+                params![id, after.0, through.0],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     pub async fn tail_boundaries(
         &self,
         after: Watermark,

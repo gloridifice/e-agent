@@ -161,7 +161,7 @@ impl Actor {
                         lease
                             .commit_checkpoint(owner, source, native.text, Some(identity))
                             .await?;
-                        return self.broadcast(Update::Notice("Conversation checkpoint saved. New bindings can use it; original history remains available.".into()));
+                        return Ok(());
                     }
                 }
                 Err(crate::storage::Error::Missing(_) | crate::storage::Error::Conflict(_)) => (),
@@ -169,9 +169,7 @@ impl Actor {
             }
         }
         let turns = context::fallback_turns().await;
-        if lease.commit_omission(owner, identity, turns).await? {
-            self.broadcast(Update::Notice(format!("Conversation history fallback: keeping up to {turns} recent turns and all later messages. Original records remain available.")))?;
-        }
+        lease.commit_omission(owner, identity, turns).await?;
         Ok(())
     }
 }

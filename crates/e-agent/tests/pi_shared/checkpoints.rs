@@ -1,5 +1,5 @@
 use super::*;
-use e_runtime::shared_session::Route;
+use e_runtime::shared_session::{ContextRecovery, Route};
 
 const SUMMARY: &str = "Recovered decisions from the supplied prefix.";
 const REPLY: &str = "Fixture answer 雪";
@@ -107,6 +107,10 @@ async fn resume_old_history() {
                         update: Update::Binding(b),
                         ..
                     } => binding = b,
+                    ServerMessage::Update {
+                        update: Update::ContextRecovery(notice),
+                        ..
+                    } => panic!("native resume or full history in phase {phase}: {notice:?}"),
                     ServerMessage::Update {
                         update: Update::SubmissionEcho { record, .. },
                         ..
@@ -278,18 +282,6 @@ async fn run(tmp: &tempfile::TempDir) {
         }
     }
     let pi = binding.unwrap();
-    loop {
-        if let ServerMessage::Update {
-            update: Update::Notice(text),
-            ..
-        } = next(&mut client).await
-        {
-            assert!(!text.starts_with("Conversation history fallback"), "{text}");
-            if text.starts_with("Conversation checkpoint saved") {
-                break;
-            }
-        }
-    }
     assert_eq!(
         act(
             &mut client,
@@ -325,22 +317,7 @@ async fn run(tmp: &tempfile::TempDir) {
         act(&mut client, control.generation, 21, pi, unqualified).await,
         None
     );
-    loop {
-        let next: ServerMessage = client.recv().await.unwrap().expect("compaction lifecycle");
-        match next {
-            ServerMessage::Update {
-                update: Update::Notice(text),
-                ..
-            } if text.starts_with("Conversation history fallback: keeping up to 4") => break,
-            ServerMessage::Update {
-                update: Update::Notice(text),
-                ..
-            } if text.starts_with("Conversation checkpoint saved") => {
-                panic!("unqualified or repeated compaction was saved")
-            }
-            _ => {}
-        }
-    }
+    controls::settled(&mut client).await;
     assert!(
         !cwd.join("isolated-checkpoints").is_file(),
         "reusable and boundary-free results took no additional inference"
@@ -350,26 +327,32 @@ async fn run(tmp: &tempfile::TempDir) {
             "Long turn {index}: {}",
             "雪".repeat(if index == 8 { 43680 } else { 15000 })
         );
-        assert_eq!(
-            act(
-                &mut client,
-                control.generation,
-                20 + index,
-                pi,
-                submit(&text, PromptDelivery::AfterTurn)
-            )
-            .await,
-            None
-        );
-        while !matches!(
-            next(&mut client).await,
-            ServerMessage::Update {
-                update: Update::Agent(AgentEvent::Session(SessionEvent::Status(
-                    e_runtime::agent::AgentStatus::Idle
-                ))),
-                ..
+        client
+            .send(&ClientMessage::Act {
+                generation: control.generation,
+                id: 20 + index,
+                binding: Some(pi),
+                action: submit(&text, PromptDelivery::AfterTurn),
+            })
+            .await
+            .unwrap();
+        loop {
+            match next(&mut client).await {
+                ServerMessage::Reply { error, .. } => assert_eq!(error, None),
+                ServerMessage::Update {
+                    update: Update::ContextRecovery(_) | Update::Notice(_),
+                    ..
+                } => panic!("unexpected notice while continuing in the same Pi session"),
+                ServerMessage::Update {
+                    update:
+                        Update::Agent(AgentEvent::Session(SessionEvent::Status(
+                            e_runtime::agent::AgentStatus::Idle,
+                        ))),
+                    ..
+                } => break,
+                _ => (),
             }
-        ) {}
+        }
     }
     let send = |text: &str| Action::Submit {
         text: text.into(),
@@ -390,6 +373,10 @@ async fn run(tmp: &tempfile::TempDir) {
                 update: Update::Binding(current),
                 ..
             } => assert_eq!(current, Some(pi)),
+            ServerMessage::Update {
+                update: Update::ContextRecovery(notice),
+                ..
+            } => panic!("rejected handoff reported recovery: {notice:?}"),
             ServerMessage::Update {
                 update: Update::Submissions(items),
                 ..
@@ -434,7 +421,13 @@ async fn run(tmp: &tempfile::TempDir) {
         .await,
         None
     );
-    wait_settled(&mut client).await;
+    wait_settled(
+        &mut client,
+        ContextRecovery::Partial {
+            turns: std::num::NonZeroU32::new(3),
+        },
+    )
+    .await;
     client.send(&ClientMessage::Detach).await.unwrap();
     drop(client);
     assert!(server.wait().await.unwrap().success());
@@ -467,7 +460,13 @@ async fn run(tmp: &tempfile::TempDir) {
         })
         .await
         .unwrap();
-    let active_acy = wait_settled(&mut client).await;
+    let active_acy = wait_settled(
+        &mut client,
+        ContextRecovery::Partial {
+            turns: std::num::NonZeroU32::new(4),
+        },
+    )
+    .await;
     let model_inputs = fs::read_to_string(cwd.join("acy-wire")).unwrap();
     let inputs: Vec<Value> = model_inputs
         .lines()
@@ -535,7 +534,7 @@ async fn run(tmp: &tempfile::TempDir) {
         .await,
         None
     );
-    let codex = wait_settled(&mut client).await;
+    let codex = wait_settled(&mut client, ContextRecovery::Summary).await;
     let wire = fs::read_to_string(cwd.join("codex-wire")).unwrap();
     for text in [
         SUMMARY,
@@ -566,27 +565,10 @@ async fn run(tmp: &tempfile::TempDir) {
         .await,
         None
     );
-    loop {
-        let next: ServerMessage = client
-            .recv()
-            .await
-            .unwrap()
-            .expect("Codex compaction lifecycle");
-        match next {
-            ServerMessage::Update {
-                update: Update::Notice(text),
-                ..
-            } if text.starts_with("Conversation history fallback: keeping up to 4") => break,
-            ServerMessage::Update {
-                update: Update::Notice(text),
-                ..
-            } if text.starts_with("Conversation checkpoint saved") => {
-                panic!("Codex reported success without a qualified checkpoint")
-            }
-            _ => {}
-        }
-    }
+    controls::settled(&mut client).await;
     fs::write(cwd.join("return-pi"), []).unwrap();
+    let mut recovery = None;
+    let mut echoed = false;
     assert_eq!(
         act(
             &mut client,
@@ -600,6 +582,16 @@ async fn run(tmp: &tempfile::TempDir) {
     );
     loop {
         match next(&mut client).await {
+            ServerMessage::Update {
+                update: Update::SubmissionEcho { .. },
+                ..
+            } => echoed = true,
+            ServerMessage::Update {
+                update: Update::ContextRecovery(notice),
+                ..
+            } => {
+                assert!(echoed && recovery.replace(notice).is_none());
+            }
             ServerMessage::Update {
                 update: Update::Submissions(items),
                 ..
@@ -624,6 +616,12 @@ async fn run(tmp: &tempfile::TempDir) {
             _ => (),
         }
     }
+    assert_eq!(
+        recovery,
+        Some(ContextRecovery::Partial {
+            turns: std::num::NonZeroU32::new(4)
+        })
+    );
     let inherited = fs::read_to_string(cwd.join("pi-inherited")).unwrap();
     let tail: Vec<Value> = inherited
         .lines()
@@ -837,8 +835,9 @@ async fn connect(endpoint: &Endpoint, server: &mut tokio::process::Child) -> Con
     }
 }
 
-async fn wait_settled(client: &mut Connection) -> Binding {
+async fn wait_settled(client: &mut Connection, expected: ContextRecovery) -> Binding {
     let mut active = None;
+    let mut recovery = None;
     loop {
         match next(client).await {
             ServerMessage::Update {
@@ -846,13 +845,22 @@ async fn wait_settled(client: &mut Connection) -> Binding {
                 ..
             } => active = binding,
             ServerMessage::Update {
+                update: Update::ContextRecovery(notice),
+                ..
+            } => {
+                assert!(recovery.replace(notice).is_none(), "duplicate recovery");
+            }
+            ServerMessage::Update {
                 update:
                     Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                         confirmed: true,
                         ..
                     })),
                 ..
-            } => return active.unwrap(),
+            } => {
+                assert_eq!(recovery, Some(expected));
+                return active.unwrap();
+            }
             _ => (),
         }
     }

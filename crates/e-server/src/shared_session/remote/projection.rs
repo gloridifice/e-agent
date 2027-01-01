@@ -343,6 +343,7 @@ fn live(update: &Update, receipts: Receipts<'_>, sequence: u64) -> Update {
         | Update::Btw { .. }
         | Update::SessionCreated(_)
         | Update::Workspace(_)
+        | Update::ContextRecovery(_)
         | Update::Notice(_) => Update::Agent(heartbeat()),
     }
 }

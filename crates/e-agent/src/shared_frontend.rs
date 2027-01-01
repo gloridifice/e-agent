@@ -19,9 +19,9 @@ use e_runtime::{
     },
     shared_session::{
         cancellable_submission, Action, AttachTarget, BranchChoice, BranchContinuation,
-        BranchPoint, ChildTaskStatus, Control, HistoryEntry, HistoryFact, RecoveryState, Route,
-        ServerMessage, Submission, SubmissionPhase, SubmissionProgress, Update,
-        WorkspaceTrustReview,
+        BranchPoint, ChildTaskStatus, ContextRecovery, Control, HistoryEntry, HistoryFact,
+        RecoveryState, Route, ServerMessage, Submission, SubmissionPhase, SubmissionProgress,
+        Update, WorkspaceTrustReview,
     },
     AgentEvent, BackendId, Binding, PromptInput,
 };
@@ -1789,6 +1789,21 @@ impl Client {
                 Update::Submissions(entries) => self.install_submissions(entries),
                 Update::SubmissionEcho { submission, record } => {
                     self.state.lock().unwrap().routed_echo(submission, record);
+                }
+                Update::ContextRecovery(recovery) => {
+                    use e_tui::i18n::{tr, tr_args};
+                    let language = self.config.language;
+                    self.notice(match recovery {
+                        ContextRecovery::Summary => tr(language, "context.recovery.summary"),
+                        ContextRecovery::Partial { turns: Some(turns) } => tr_args(
+                            language,
+                            "context.recovery.recent",
+                            &[("count", turns.to_string())],
+                        ),
+                        ContextRecovery::Partial { turns: None } => {
+                            tr(language, "context.recovery.partial")
+                        }
+                    });
                 }
                 Update::Notice(message)
                     if message == e_runtime::shared_session::LOCAL_COMPACT_NOTICE =>

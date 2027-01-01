@@ -107,6 +107,24 @@ pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
     Language::active().text(zh, en)
 }
 
+pub fn context_recovery(recovery: e_runtime::shared_session::ContextRecovery) -> String {
+    use e_runtime::shared_session::ContextRecovery;
+    match recovery {
+        ContextRecovery::Summary => tr(
+            "已使用会话摘要恢复上下文。",
+            "Restored context from the conversation summary.",
+        ).into(),
+        ContextRecovery::Partial { turns: Some(turns) } => tr(
+            "已用最近 {count} 轮对话恢复部分上下文，完整历史仍可查看。",
+            "Restored partial context. Recent turns included: {count}. Full history is still available.",
+        ).replace("{count}", &turns.to_string()),
+        ContextRecovery::Partial { turns: None } => tr(
+            "仅恢复了部分上下文，完整历史仍可查看。",
+            "Restored partial context. Full history is still available.",
+        ).into(),
+    }
+}
+
 pub fn session_failure(message: &str) -> std::borrow::Cow<'_, str> {
     use e_runtime::agent::dsh_notice as dsh;
     let language = Language::active();

@@ -723,8 +723,16 @@ pub enum Update {
     },
     CallbackDiscarded(Vec<String>),
     Submissions(Vec<Submission>),
+    ContextRecovery(ContextRecovery),
     Notice(String),
     Failure(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRecovery {
+    Summary,
+    Partial { turns: Option<std::num::NonZeroU32> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

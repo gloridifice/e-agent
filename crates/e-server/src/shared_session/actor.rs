@@ -1204,7 +1204,9 @@ impl Actor {
         #[cfg(feature = "acceptance")]
         match &update {
             Update::Failure(_) => crate::acceptance::voxel("failure", ()),
-            Update::Notice(_) => crate::acceptance::voxel("notice", ()),
+            Update::Notice(_) | Update::ContextRecovery(_) => {
+                crate::acceptance::voxel("notice", ())
+            }
             Update::Permissions(p) => crate::acceptance::voxel("permissions", p),
             Update::Route(r) => crate::acceptance::voxel("route", (self.binding(), r)),
             Update::Binding(b) => crate::acceptance::voxel("binding", b),
@@ -2832,6 +2834,7 @@ impl Actor {
                         .as_ref()
                         .is_some_and(|log| log.owns(operation) && !log.admitted());
                 let mut admitted = false;
+                let mut recovery = None;
                 let mut handled_locally = false;
                 let mut record_echo = false;
                 if let AgentEvent::Timeline(TimelineEvent::Append(record)) = &mut event {
@@ -2892,7 +2895,7 @@ impl Actor {
                         self.store.refresh_worktrees(&self.id);
                     }
                     log.link_tool_preview(&mut event);
-                    log.observe(operation, &event, model).await?;
+                    recovery = log.observe(operation, &event, model).await?;
                     admitted = awaiting_admission && log.admitted();
                     if is_pi {
                         log.original_echo(&mut event);
@@ -2964,6 +2967,9 @@ impl Actor {
                         is_pi && (admitted || record_echo),
                         event,
                     )?;
+                }
+                if let Some(recovery) = recovery {
+                    self.broadcast(Update::ContextRecovery(recovery))?;
                 }
                 if dsh_settled
                     && self.log.as_ref().is_some_and(LiveTranscript::switch_ready)
