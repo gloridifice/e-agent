@@ -1041,6 +1041,10 @@ impl Actor {
         use subscriptions::{Join, Start};
         if let Some(visitor) = &remote {
             ensure!(
+                self.backend != BackendId::Omp || !visitor.creating,
+                "OMP requires local control"
+            );
+            ensure!(
                 self.bot.is_none() && !self.temporary && visitor.scope.workspace == self.cwd,
                 "Workspace unavailable"
             );
@@ -1565,6 +1569,10 @@ impl Actor {
                     .fence(client, id, generation)
                     .and_then(|()| self.require_no_local_shell())
                     .and_then(|()| {
+                        ensure!(
+                            self.backend != BackendId::Omp || !self.subscriptions.remote(client),
+                            "OMP requires local control"
+                        );
                         if let Some(registration) = self.subscriptions.registration(client) {
                             self.prompts.publish(registration)?;
                         }

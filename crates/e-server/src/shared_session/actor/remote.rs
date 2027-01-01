@@ -201,3 +201,66 @@ impl Actor {
         }
     }
 }
+
+#[tokio::test]
+async fn omp_observers_cannot_take_or_recover_control() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir_in(e_runtime::platform::paths::storage_path(
+        std::env::temp_dir(),
+    ))?;
+    let root = temp.path().join("state");
+    let store = Store::open(Some(root.clone())).await?;
+    let catalog =
+        crate::host_catalog::HostCatalog::open(Some(root), temp.path().join("config.toml")).await?;
+    let mount = catalog.register(temp.path().to_owned()).await?;
+    let scope = Scope::open(catalog, mount).await?;
+    let id = ConversationId::random()?;
+    let route = |backend| Route {
+        backend,
+        model: None,
+    };
+    store
+        .create(id.clone(), scope.workspace.clone(), "control".into())
+        .await?
+        .save_shared_route(serde_json::to_string(&route(BackendId::Pi))?)
+        .await?;
+    let mut actor = Actor::open(store, id, 1, None, BranchLaunch::default(), Weak::new()).await?;
+    let (_sender, link) = watch::channel(());
+    let visitor = || Remote {
+        scope: scope.clone(),
+        link: link.clone(),
+        creating: false,
+        evict: Default::default(),
+        #[cfg(feature = "lan")]
+        content: None,
+    };
+    let (local, _local_rx) = mpsc::channel(64);
+    actor.join(1, None, None, None, local).await?;
+    let (out, _rx) = mpsc::channel(64);
+    actor.join(2, Some(visitor()), None, None, out).await?;
+    for reconnect in [false, true] {
+        actor.update_subscriptions(|peers| peers.take_control(2))?;
+        if reconnect {
+            actor.update_subscriptions(|peers| peers.leave(2, false));
+            assert!(actor.subscriptions.reserved());
+        }
+        actor.publish_confirmed_route(route(BackendId::Omp), None)?;
+        assert!(!actor.subscriptions.reserved());
+        let generation = actor.subscriptions.generation();
+        assert_eq!(actor.subscriptions.owner(), Some((1, generation)));
+        let client = if reconnect { 3 } else { 2 };
+        let (out, _rx2) = mpsc::channel(64);
+        if reconnect {
+            actor.join(client, Some(visitor()), None, None, out).await?;
+        }
+        actor
+            .message(
+                client,
+                ClientMessage::TakeControl { generation, id: 1 },
+                None,
+            )
+            .await;
+        assert_eq!(actor.subscriptions.owner(), Some((1, generation)));
+        actor.publish_confirmed_route(route(BackendId::Pi), None)?;
+    }
+    Ok(())
+}

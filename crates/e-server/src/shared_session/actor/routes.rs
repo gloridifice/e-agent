@@ -45,6 +45,9 @@ impl Actor {
         requested: Option<&ModelSelection>,
     ) -> anyhow::Result<()> {
         self.backend = route.backend;
+        if self.backend == BackendId::Omp {
+            self.update_subscriptions(SubscriptionSet::require_local_control);
+        }
         self.using_backend_default = requested.is_none();
         self.using_assignment_default = false;
         self.using_explicit_acp_effort = matches!(route.backend, BackendId::Dsh | BackendId::Omp)

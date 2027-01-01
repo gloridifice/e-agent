@@ -466,6 +466,12 @@ impl SubscriptionSet {
         }
     }
 
+    pub(super) fn require_local_control(&mut self) {
+        if self.reserved() || self.controller.is_some_and(|id| self.remote(id)) {
+            self.restore_local();
+        }
+    }
+
     fn restore_local(&mut self) {
         self.reservation = None;
         loop {
