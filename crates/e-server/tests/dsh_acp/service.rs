@@ -926,10 +926,10 @@ async fn fixture() {
     let review = client
         .approval("exact-request", ApprovalReason::ManualPolicy)
         .await;
-    assert!(review
-        .fields
-        .iter()
-        .any(|f| f.label == "workdir" && Path::new(&f.value) == cwd));
+    let workdir = review.fields.iter().find(|f| f.label == "workdir").unwrap();
+    let workdir = Path::new(&workdir.value);
+    assert!(workdir.is_absolute());
+    assert_eq!(workdir.canonicalize().unwrap(), cwd.canonicalize().unwrap());
     assert!(review
         .fields
         .iter()

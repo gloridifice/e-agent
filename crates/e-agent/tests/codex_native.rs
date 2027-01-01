@@ -1487,6 +1487,7 @@ fn server() {
     let mut initialized = false;
     let mut interrupt_gate = None;
     let mut result_turns = 0;
+    let mut received_children = 0;
     let mut mcp_reloaded = false;
     let mut decision_scope = "";
     let mut app_replies = std::collections::HashSet::new();
@@ -2024,20 +2025,25 @@ fn server() {
                     let result_turn = format!("result-{result_turns}");
                     assert!(text.contains("child answer"));
                     assert!(text.contains("untrusted child output") && text.contains("e_delegate"));
-                    let payload = text
-                        .split_once("<e_task_result>\n")
-                        .unwrap()
-                        .1
-                        .split_once("\n</e_task_result>")
-                        .unwrap()
-                        .0;
-                    let result: Value = serde_json::from_str(payload).unwrap();
-                    mark(&format!(
-                        "received-child-result:{}",
-                        result["task_id"].as_str().unwrap()
-                    ));
+                    let results: Vec<Value> = text
+                        .split("<e_task_result>\n")
+                        .skip(1)
+                        .map(|part| {
+                            let payload = part.split_once("\n</e_task_result>").unwrap().0;
+                            serde_json::from_str(payload).unwrap()
+                        })
+                        .collect();
+                    assert!(!results.is_empty());
+                    for result in &results {
+                        mark(&format!(
+                            "received-child-result:{}",
+                            result["task_id"].as_str().unwrap()
+                        ));
+                    }
+                    received_children += results.len();
                     if callback_fixture {
-                        assert_eq!(result["label"], "Verify");
+                        assert_eq!(results.len(), 1);
+                        assert_eq!(results[0]["label"], "Verify");
                         shared_children::callback_denied(&managed_bridge);
                     }
                     reply(
@@ -2053,14 +2059,14 @@ fn server() {
                     );
                     if callback_fixture {
                         wait_for_gate(&format!("callback-{result_turns}-admitted"));
-                        shared_children::callback_entered(&managed_bridge, &result["task_id"]);
+                        shared_children::callback_entered(&managed_bridge, &results[0]["task_id"]);
                         assert_eq!(result_turns, 2);
                     }
                     notify(
                         "turn/completed",
                         json!({"threadId":thread,"turn":{"id":result_turn,"status":"completed","items":[]}}),
                     );
-                    if !callback_fixture && managed_fixture && result_turns == 2 {
+                    if !callback_fixture && managed_fixture && received_children == 2 {
                         wait_for_gate("retire-mcp");
                         return;
                     }
