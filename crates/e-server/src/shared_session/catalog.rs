@@ -55,11 +55,13 @@ impl Service {
     }
 
     async fn catalog_reply(&self, request: Request) -> io::Result<Reply> {
-        if matches!(
-            request,
-            Request::Installed | Request::Models { .. } | Request::Usage { .. }
-        ) {
-            e_runtime::platform::prepare_search_path().await;
+        match &request {
+            Request::Installed => e_runtime::platform::refresh_search_path(Duration::ZERO).await,
+            Request::Models { .. } => {
+                e_runtime::platform::refresh_search_path(Duration::from_secs(10)).await;
+            }
+            Request::Usage { .. } => e_runtime::platform::prepare_search_path().await,
+            _ => {}
         }
         Ok(match request {
             Request::ProjectMemory(request) => Reply::ProjectMemory(

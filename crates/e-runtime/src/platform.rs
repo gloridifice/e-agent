@@ -15,7 +15,7 @@ pub mod paths;
 pub mod process;
 mod shell_path;
 
-pub use shell_path::prepare_search_path;
+pub use shell_path::{prepare_search_path, refresh_search_path};
 
 /// The same ordered directories are used for discovery and child PATH.
 pub fn search_path() -> OsString {
@@ -192,6 +192,9 @@ async fn npm_launcher_survives_unavailable_profile() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod bash_tests;
 
 #[cfg(all(unix, test))]
 #[tokio::test]
