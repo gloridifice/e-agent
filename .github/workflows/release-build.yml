@@ -1,0 +1,150 @@
+name: Rehearse Stable
+
+on:
+  push:
+    branches: ['release/**']
+  workflow_call:
+    inputs:
+      preview_tag:
+        type: string
+      warm:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-build-${{ inputs.preview_tag && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      mode: ${{ steps.plan.outputs.mode }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: plan
+        name: Validate release source and workspace
+        env:
+          MODE: ${{ inputs.warm && 'warm' || (inputs.preview_tag && 'preview' || 'candidate') }}
+          RELEASE_TAG: ${{ inputs.preview_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$MODE" == candidate ]]; then
+            export RELEASE_TAG="v${GITHUB_REF_NAME#release/}"
+            python -I tools/package.py check --mode candidate
+            baseline=$(gh release view --json tagName --jq .tagName)
+            echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          elif [[ "$MODE" == preview ]]; then
+            python -I tools/package.py check --mode preview
+          else
+            test "$GITHUB_REF" = refs/heads/master
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  qualify-runtime:
+    uses: ./.github/workflows/runtime-qualification.yml
+    with:
+      warm_only: ${{ inputs.warm || false }}
+      overwrite_artifacts: true
+
+  build:
+    name: Build standalone Windows CLI
+    needs: validate
+    if: needs.validate.outputs.mode != 'preview'
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ env.TARGET }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile CLI pair
+        if: inputs.warm
+        run: cargo build --release --locked --target ${{ env.TARGET }} -p e-agent --bins
+      - name: Package CLI pair
+        if: ${{ !inputs.warm }}
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: python -I tools/package.py cli --mode candidate --target ${{ env.TARGET }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.warm }}
+        with:
+          name: release-${{ env.TARGET }}
+          overwrite: true
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: validate
+    uses: ./.github/workflows/windows-desktop.yml
+    with:
+      release_tag: ${{ needs.validate.outputs.tag }}
+      mode: ${{ needs.validate.outputs.mode }}
+      baseline: ${{ needs.validate.outputs.baseline }}
+
+  macos:
+    needs: validate
+    uses: ./.github/workflows/macos.yml
+    with:
+      release_tag: ${{ needs.validate.outputs.tag }}
+      mode: ${{ needs.validate.outputs.mode }}
+
+  linux:
+    needs: validate
+    uses: ./.github/workflows/linux-desktop.yml
+    with:
+      release_tag: ${{ needs.validate.outputs.tag }}
+      mode: ${{ needs.validate.outputs.mode }}
+
+  seal:
+    needs: [validate, qualify-runtime, build, desktop, macos, linux]
+    if: needs.validate.outputs.mode == 'candidate'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify unsigned packages and seal rehearsal
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          STABLE_BASELINE: ${{ needs.validate.outputs.baseline }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          MACOS_SIGNING_MODE: ${{ vars.MACOS_SIGNING_MODE || (vars.MACOS_RELEASE_ENABLED == 'true' && 'developer-id' || 'adhoc') }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -I tools/package.py seal --mode candidate --artifacts-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-receipt-${{ github.run_attempt }}
+          path: dist/receipt.json
+          if-no-files-found: error
+          retention-days: 7

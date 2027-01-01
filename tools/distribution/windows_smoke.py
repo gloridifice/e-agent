@@ -131,23 +131,23 @@ def smoke(out, names, profile, product, build):
     before = user_path()
     options = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']
     try:
-        upgrade = build.mode == 'manual' and os.getenv('GITHUB_REF', '').startswith('refs/heads/release/')
+        upgrade = build.mode == 'candidate'
         state = temp / 'upgrade-state'
         if upgrade:
             schema, command, previous_history = upgrade_from_previous(app, state, options, build)
-        for _ in range(1 if upgrade else 2):
+        for _ in range(2):
             run(out / names['setup'], *options, '/TASKS=addpath', f'/DIR={app}')
             require(installed(product) and user_path().casefold().split(';').count(str(app).casefold()) == 1,
                     'Incorrect Setup registration')
             for name in FILES:
                 require(digest(app / name) == digest(portable / name), 'Setup mismatch: ' + name)
-        if upgrade:
-            expected = int(re.search(r'const SCHEMA_VERSION: i64 = (\d+);',
-                                     Path('crates/e-agent-store/src/storage/db.rs').read_text('utf-8'))[1])
-            require(start_and_read_schema(app, state, expected) >= schema, 'History schema regressed')
-            require(read_history(command) == previous_history, 'Setup upgrade changed existing history')
-            require(original.read_text() == '# original', 'Setup upgrade changed existing configuration')
-            print('Upgraded previous Stable Setup and verified saved history, config and PATH')
+            if upgrade:
+                expected = int(re.search(r'const SCHEMA_VERSION: i64 = (\d+);',
+                                         Path('crates/e-agent-store/src/storage/db.rs').read_text('utf-8'))[1])
+                require(start_and_read_schema(app, state, expected) >= schema, 'History schema regressed')
+                require(read_history(command) == previous_history, 'Setup changed existing history')
+                require(original.read_text() == '# original', 'Setup changed existing configuration')
+                print('Verified saved history, config and PATH after Setup')
         history(app / 'e.exe', prod)
         require(not (app / 'data').exists(), 'Setup created private data')
         run(app / 'e-server.exe', '--help')

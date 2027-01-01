@@ -79,6 +79,8 @@ def inputs(stage, build):
 def baseline(directory, version):
     tag = run('gh', 'release', 'view', '--json', 'tagName', '--jq', '.tagName')
     require(tag.startswith('v') and semver(tag[1:]) < semver(version), 'Expected a newer stable tag')
+    if expected := os.getenv('STABLE_BASELINE'):
+        require(tag == expected, 'Stable baseline changed during rehearsal')
     if os.environ.get('BOOTSTRAP_TAG') == 'v' + version:
         assets = json.loads(run('gh', 'release', 'view', tag, '--json', 'assets'))['assets']
         require(not any(a['name'].startswith('latest.json') for a in assets), 'Cannot reset existing revisions')
@@ -135,7 +137,7 @@ def prepare(stage, out, build):
     version = build.version
     ipc = ipc_version()
     with tempfile.TemporaryDirectory() as temp:
-        previous = baseline(Path(temp), version) if build.mode == 'stable' else None
+        previous = baseline(Path(temp), version) if build.channel == 'stable' else None
         parts = components(stage, Path(temp), version, inputs(stage, build), previous)
         if build.preview_tag:
             for part in parts.values():

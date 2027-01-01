@@ -9,13 +9,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from distribution.build import ROOT, Build, require
 
 
+def warm(build):
+    import tempfile
+    from distribution import voice
+    from distribution.build import build_clients, helper_pins, target_directory
+
+    if sys.platform == 'win32':
+        from distribution.windows import toolchain
+        toolchain()
+    elif sys.platform == 'darwin':
+        from distribution.macos import MIN_OS
+        os.environ['MACOSX_DEPLOYMENT_TARGET'] = MIN_OS
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        voice.engines(stage)
+        pins = helper_pins(stage, '.exe' if sys.platform == 'win32' else '')
+        build_clients(stage, pins, build, target_directory(build) / 'cargo')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', nargs='?', default='package', choices=[
         'package', 'helpers', 'sign-helpers', 'build-clients', 'sign-package', 'smoke',
-        'preview-tag', 'check-source', 'check', 'sign', 'verify', 'publish', 'cli'])
+        'preview-tag', 'check-source', 'check', 'sign', 'verify', 'publish', 'cli',
+        'warm', 'seal', 'preflight', 'promote'])
     parser.add_argument('--target', help='Stable standalone CLI target')
-    parser.add_argument('--mode', choices=['local', 'manual', 'stable', 'preview'], default='local')
+    parser.add_argument('--mode', choices=['local', 'manual', 'candidate', 'stable', 'preview'], default='local')
     parser.add_argument('--variant', choices=['release', 'preview', 'debug'], help='Local only (default release)')
     parser.add_argument('--compiler', type=Path, help='Local Windows Inno Setup compiler')
     parser.add_argument('--crt-dir', type=Path, help='Local Windows x64 CRT directory')
@@ -40,9 +59,20 @@ def main():
         from distribution.publish import preview_tag
         preview_tag()
         return
+    if args.phase == 'preflight':
+        from distribution.promotion import preflight
+        preflight()
+        return
     build = Build.select(args.mode, args.variant)
-    if args.phase == 'check-source':
-        require(build.tag, 'Published release source required')
+    if args.phase == 'warm':
+        require(build.mode == 'manual', 'Warm builds require manual mode')
+        warm(build)
+    elif args.phase in ('seal', 'promote'):
+        from distribution.promotion import transfer
+        require(args.artifacts_dir, 'Missing artifacts directory')
+        transfer(args.phase, args.artifacts_dir, build)
+    elif args.phase == 'check-source':
+        require(build.mode in ('stable', 'preview'), 'Published release source required')
     elif args.phase == 'check':
         from distribution.build import target_directory
         target_directory(build)
@@ -51,7 +81,7 @@ def main():
         cli.package(build, args.target)
     elif args.phase in ('sign', 'verify', 'publish'):
         from distribution.publish import distribution
-        require(build.tag and args.artifacts_dir, 'Release tag and artifacts required')
+        require(build.mode in ('stable', 'preview') and args.artifacts_dir, 'Release tag and artifacts required')
         distribution(args.phase, args.artifacts_dir, build)
     elif mac:
         from distribution import macos

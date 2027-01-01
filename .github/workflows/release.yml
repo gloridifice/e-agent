@@ -3,114 +3,79 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
-    branches: ['release/**']
   workflow_call:
     inputs:
       preview_tag:
         type: string
+        required: true
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: ${{ inputs.preview_tag && format('preview-build-{0}', github.run_id) || (github.ref_type == 'tag' && 'stable-release' || github.ref) }}
+  group: ${{ inputs.preview_tag && format('preview-build-{0}', github.run_id) || 'stable-release' }}
   cancel-in-progress: false
 
-jobs:
-  qualify-runtime:
-    uses: ./.github/workflows/runtime-qualification.yml
-    with:
-      overwrite_artifacts: ${{ inputs.preview_tag != '' }}
+env:
+  RELEASE_TAG: ${{ inputs.preview_tag || github.ref_name }}
+  MODE: ${{ inputs.preview_tag && 'preview' || 'stable' }}
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+  PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
+  MACOS_SIGNING_MODE: ${{ vars.MACOS_SIGNING_MODE || (vars.MACOS_RELEASE_ENABLED == 'true' && 'developer-id' || 'adhoc') }}
 
-  validate:
-    needs: qualify-runtime
+jobs:
+  preview:
+    if: inputs.preview_tag != ''
+    uses: ./.github/workflows/release-build.yml
+    with:
+      preview_tag: ${{ inputs.preview_tag }}
+
+  promote:
+    if: ${{ !inputs.preview_tag }}
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ inputs.preview_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
-      mode: ${{ inputs.preview_tag && 'preview' || (github.ref_type == 'tag' && 'stable' || 'manual') }}
+      macos: ${{ steps.source.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check tag, package versions and Cargo publication policy
-        if: inputs.preview_tag || github.ref_type == 'tag'
+      - name: Verify and promote the exact successful rehearsal
+        id: source
         env:
-          RELEASE_TAG: ${{ inputs.preview_tag || github.ref_name }}
-          MODE: ${{ inputs.preview_tag && 'preview' || 'stable' }}
-        run: python -I tools/package.py check --mode "$MODE"
-
-  build:
-    name: Build standalone Windows CLI
-    needs: validate
-    if: ${{ !inputs.preview_tag }}
-    runs-on: windows-latest
-    env:
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ env.TARGET }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-${{ env.TARGET }}
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Package CLI pair
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          MODE: ${{ needs.validate.outputs.mode }}
-        run: python -I tools/package.py cli --mode "$MODE" --target "$TARGET"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -I tools/package.py promote --mode stable --artifacts-dir dist
+          echo "macos=$MACOS_SIGNING_MODE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ env.TARGET }}
+          name: release-promoted
           path: dist/*
+          overwrite: true
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
-  desktop:
-    needs: validate
-    uses: ./.github/workflows/windows-desktop.yml
-    with:
-      release_tag: ${{ needs.validate.outputs.tag }}
-      mode: ${{ needs.validate.outputs.mode }}
-
-  macos:
-    needs: validate
+  certify-macos:
+    needs: promote
+    if: needs.promote.outputs.macos == 'developer-id'
     uses: ./.github/workflows/macos.yml
     with:
-      release_tag: ${{ needs.validate.outputs.tag }}
-      mode: ${{ needs.validate.outputs.mode }}
-
-  linux:
-    needs: validate
-    uses: ./.github/workflows/linux-desktop.yml
-    with:
-      release_tag: ${{ needs.validate.outputs.tag }}
-      mode: ${{ needs.validate.outputs.mode }}
+      release_tag: ${{ github.ref_name }}
+      mode: stable
 
   sign:
     name: Sign verified desktop manifests
-    needs: [validate, desktop, macos, linux]
-    if: needs.validate.outputs.mode == 'stable' || needs.validate.outputs.mode == 'preview'
-    environment: ${{ needs.validate.outputs.mode == 'preview' && 'preview-signing' || 'release-signing' }}
+    needs: [preview, promote, certify-macos]
+    if: >-
+      ${{ !cancelled() && ((inputs.preview_tag && needs.preview.result == 'success') ||
+          (!inputs.preview_tag && needs.promote.result == 'success' &&
+           (needs.promote.outputs.macos == 'adhoc' || needs.certify-macos.result == 'success'))) }}
+    environment: ${{ inputs.preview_tag && 'preview-signing' || 'release-signing' }}
     runs-on: ubuntu-24.04
-    env:
-      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-      MODE: ${{ needs.validate.outputs.mode }}
-      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-      PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -121,25 +86,23 @@ jobs:
       - run: python -m pip install -r tools/distribution/requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          name: release-desktop-windows-x64
+          pattern: ${{ inputs.preview_tag && 'release-desktop-*-x64' || 'release-promoted' }}
+          merge-multiple: true
           path: dist
       - uses: actions/download-artifact@v4
+        if: inputs.preview_tag || needs.promote.outputs.macos == 'developer-id'
         with:
           name: release-macos-arm64
           path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-desktop-linux-x64
-          path: dist
       - name: Verify packages and sign Preview manifests
-        if: needs.validate.outputs.mode == 'preview'
+        if: inputs.preview_tag != ''
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.PREVIEW_UPDATE_PRIVATE_KEY }}
         run: |
           : "${UPDATE_PRIVATE_KEY:?Missing PREVIEW_UPDATE_PRIVATE_KEY in preview-signing}"
           python -I tools/package.py sign --mode "$MODE" --artifacts-dir dist
       - name: Verify packages and sign Stable manifests
-        if: needs.validate.outputs.mode == 'stable'
+        if: ${{ !inputs.preview_tag }}
         env:
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
         run: |
@@ -148,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-signatures
-          overwrite: ${{ inputs.preview_tag != '' }}
+          overwrite: true
           path: |
             dist/*.json.sig
             dist/*-macos-arm64.json
@@ -158,19 +121,11 @@ jobs:
   publish:
     outputs:
       published_tag: ${{ steps.publish.outputs.published_tag }}
-    needs: [validate, build, sign]
-    if: >-
-      ${{ !cancelled() && needs.sign.result == 'success' &&
-          (needs.build.result == 'success' || (inputs.preview_tag && needs.build.result == 'skipped')) }}
+    needs: sign
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    env:
-      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-      MODE: ${{ needs.validate.outputs.mode }}
-      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-      PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
-      MACOS_SIGNING_MODE: ${{ vars.MACOS_SIGNING_MODE || (vars.MACOS_RELEASE_ENABLED == 'true' && 'developer-id' || 'adhoc') }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -273,7 +273,7 @@ Find `app/e-desktop.exe` and `dist/` under `target/packages/windows-x64/<variant
 
 `e-desktop --build-info` emits one JSON object (`version`, `variant`, `capabilities`, `channel`, `previewTag`, `updateTrust`, `updateKeySha256`, plus `localPackageTime` for stamped builds) on stdout and exits without loading application state. On Windows, capture stdout, for example with `.\app\e-desktop.exe --build-info | ConvertFrom-Json`. Debug assertions identify Debug; optimized builds are Release unless built with the opt-in `e-desktop/preview` feature. Preview enables `device-entry` and, on Windows x64, `local-update` (the local directory selector). Include new capabilities in the build identity and package validation. A direct capability opt-in is still reported and is not accepted as a public Release.
 
-The speech build caches the verified Sherpa archive and Cargo outputs in `%TEMP%/ev-desktop`; set `E_VOICE_TARGET_DIR` to choose another short path for MSBuild. Local packages have `channel: disabled`. Only publication jobs select `stable` or `preview`; `previewTag` is also populated in explicitly tagged rehearsal builds. Windows publication validates the selected signing public key fingerprint, even after component reuse, and checks the executable against its `builtVersion`, which can differ from the release version.
+The speech build caches the verified Sherpa archive and Cargo outputs in `%TEMP%/ev-desktop`; set `E_VOICE_TARGET_DIR` to choose another short path for MSBuild. Local packages have `channel: disabled`. Stable candidates use `stable` before publication. Preview builds use `preview`. The offline Windows update rehearsal also sets `previewTag`. Windows publication validates the selected signing public key fingerprint, even after component reuse, and checks the executable against its `builtVersion`, which can differ from the release version.
 
 ### Local Desktop package timestamp
 
@@ -357,15 +357,15 @@ Release binaries from a clean checkout. The release check requires all workspace
 
 ### GitHub binary releases
 
-Pushing a stable `vX.Y.Z` tag triggers [the release workflow](../../.github/workflows/release.yml). The tag must match every Rust workspace package version; prerelease tags are not accepted. The workflow checks release versions and builds `e` and `e-server` for Windows x64 (MSVC) and Linux x64 (GNU, built on Ubuntu 22.04). Creating the protected stable tag also independently triggers [Publish Preview](../../.github/workflows/preview.yml) on the same commit. Stable neither waits for Preview nor depends on its result.
+First push the exact candidate to `release/X.Y.Z` for [Rehearse Stable](../../.github/workflows/release-build.yml). The branch version must match every Rust workspace package version. The run checks runtime behavior and builds the Windows, Linux and macOS packages in parallel. Only after successful qualification, package checks and a local preflight should you push the protected `vX.Y.Z` tag. [Release](../../.github/workflows/release.yml) promotes that commit's verified packages, signs the manifests and publishes the draft. It never substitutes a fresh build for a missing or invalid rehearsal. Creating the protected stable tag also independently triggers [Publish Preview](../../.github/workflows/preview.yml) on the same commit. Stable neither waits for Preview nor depends on its result.
 
-[Warm release caches](../../.github/workflows/warm-release-cache.yml) runs the non-publishing release matrix on `master` after dependency or workflow changes. Run it manually on `master` before tagging if caches have expired or the toolchain has changed. Only `master` saves these caches; release tags, Preview and pull requests can restore compatible entries. A cache miss does not skip any build or qualification step.
+[Warm release caches](../../.github/workflows/warm-release-cache.yml) compiles dependencies, native clients, speech helpers and representative offline fixtures on `master` without running tests or invoking publication. Run it manually on `master` before rehearsal if caches have expired or the toolchain has changed. Rehearsals can save branch-scoped Rust caches for retries, even on test failure. Cached files never count as release evidence.
 
 Stable and Preview release notes start with direct links to Windows Setup and portable ZIP, the Apple Silicon DMG and [Linux x64 AppImage, DEB and RPM](#linux-x64-packages). Use `TUIONLY_` archives for terminal-only installations. `UPDATER_` archives are not manual installers.
 
 Each CLI archive contains both executables, the `e` README, the project license files, and the license notices for the embedded KaTeX fonts and gpu-lexer model. The builder extracts the finished archive and runs both executables with `--help`. The [Windows package workflow](../../.github/workflows/windows-desktop.yml) checks out the public pinned GPUI submodule and builds Desktop separately. Its installer and portable ZIP include both clients, the speech helpers, the service and app-local Visual C++ runtime. A client update ZIP includes the speech helpers but excludes the service and shared runtime; the full update ZIP includes all of them. The Windows x64 client checks its compiled channel against signed manifests by default (Stable via GitHub Latest, Preview via recent GitHub prereleases, both also via the official Gitee mirror). It can replace Desktop in place only when every companion and service file is unchanged and IPC matches. Otherwise install the full package manually after a clean shutdown. The updater does not modify Setup registration, PATH, licenses or user data. macOS does not use the Windows updater.
 
-Push the candidate to a `release/*` branch to run the release build matrix without production signing or publication. The Windows runner installs the previous signed Stable Setup, seeds a disposable history store, upgrades in place and checks history, configuration and PATH. It verifies the previous installer against the published manifest before running it. This rehearsal requires an existing signed Stable release. The Windows rehearsal artifact uses an ephemeral Ed25519 test key; do not trust it in production. For standalone same-version reinstallation, run **Actions → Windows desktop packages → Run workflow**.
+Rehearsals use the Stable update channel and public key, never its signing secrets. Windows verifies the previous signed Stable installer, seeds disposable history, upgrades in place, reinstalls and checks history, configuration and PATH. This requires an existing signed Stable release. When Developer ID is configured, rehearsal uses ad hoc macOS packages for smoke testing only. The protected tag signs helpers and builds clients against those signed helper digests before notarization. Never distribute rehearsal artifacts directly.
 
 #### Gitee mirror
 
@@ -405,12 +405,18 @@ The publish job alone uses repository write permission. It verifies the signatur
 
 On a stable release page, select **View full changelog** below the version heading to expand the changelog.
 
-To publish a stable binary release, commit synchronized package versions and `Cargo.lock`, then push the corresponding tag:
+Commit synchronized package versions and `Cargo.lock`. From that clean checkout, replace `X.Y.Z` below with the intended version. Use `gh` authenticated for the repository with Actions and repository variable read access.
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git push origin HEAD:refs/heads/release/X.Y.Z
+# Wait for Rehearse Stable to succeed, including the seal job.
+python -I tools/package.py preflight
+if ($LASTEXITCODE -ne 0) { throw 'Do not tag: rehearsal is not eligible' }
+git tag vX.Y.Z HEAD
+git push origin refs/tags/vX.Y.Z
 ```
+
+Preflight and promotion check the same repository, workflow, branch, commit, successful run attempt, current Stable baseline, public key, macOS signing mode and immutable artifact IDs and digests. Artifacts last seven days. If anything expires or changes, rerun the entire rehearsal at that commit and repeat preflight. The tag job verifies each downloaded archive before extraction. If a tag already exists, retry the failed release jobs without moving it.
 
 Use the actual workspace version and normally create a new tag. Deleting a version tag requires explicit user authorization naming that tag. Permission to publish or retry a release is not permission to delete a tag. Before deletion, verify the remote target and publication status. For an unpublished Stable build, rehearse the corrected commit first, then delete the authorized tag only if its target is unchanged and recreate it on the verified commit. Never force-update a tag or replace published binaries under the same version. Downloaded executables still require the appropriate native runtime and setup described above.
 

@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      baseline:
+        type: string
       release_tag:
         type: string
         required: true
@@ -40,16 +42,28 @@ jobs:
         with:
           shared-key: windows-desktop-x64
           workspaces: . -> target/packages/cargo
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
       - uses: actions/cache/restore@v4
         id: voice
         with:
           path: ${{ runner.temp }}/ev-desktop
           key: windows-2022-voice-1.99.1-${{ hashFiles('tools/voice/**', 'tools/distribution/voice.py') }}
       - run: python -m pip install -r tools/distribution/requirements.txt
-      - run: python -m unittest discover -s tools/distribution -t tools
-      - name: Package and exercise Setup and portable storage
+        if: env.MODE != 'warm'
+      - name: Compile clients and speech helpers
+        id: warm
+        if: env.MODE == 'warm'
         env:
+          E_VOICE_TARGET_DIR: ${{ runner.temp }}/ev-desktop
+        run: python -I tools/package.py warm --mode manual
+      - run: python -m unittest discover -s tools/distribution -t tools
+        if: env.MODE != 'warm'
+      - name: Package and exercise Setup and portable storage
+        id: package
+        if: env.MODE != 'warm'
+        env:
+          STABLE_BASELINE: ${{ inputs.baseline }}
           E_VOICE_TARGET_DIR: ${{ runner.temp }}/ev-desktop
           GH_TOKEN: ${{ github.token }}
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
@@ -57,14 +71,18 @@ jobs:
           BOOTSTRAP_TAG: ${{ vars.UPDATE_BOOTSTRAP_TAG }}
         run: python -I tools/package.py --mode "$MODE"
       - uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/master' && steps.voice.outputs.cache-hit != 'true'
+        if: >-
+          ${{ !cancelled() && steps.voice.outcome == 'success' && steps.voice.outputs.cache-hit != 'true' &&
+              (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/')) &&
+              (steps.warm.outcome != 'skipped' || steps.package.outcome != 'skipped') }}
         with:
           path: ${{ runner.temp }}/ev-desktop
           key: ${{ steps.voice.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
+        if: env.MODE != 'warm'
         with:
           name: ${{ inputs.release_tag && 'release-desktop-windows-x64' || 'test-desktop-windows-x64' }}
-          overwrite: ${{ inputs.mode == 'preview' }}
+          overwrite: true
           path: target/packages/windows-x64/ci-${{ env.MODE }}/dist/*
           if-no-files-found: error
           retention-days: 7

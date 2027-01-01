@@ -15,7 +15,7 @@ def archive_name(build, platform):
 
 
 def package(build, target):
-    require(build.mode in ('stable', 'manual') and target in TARGETS,
+    require(build.mode in ('candidate', 'stable', 'manual') and target in TARGETS,
             'Expected a release CLI target')
     windows = 'windows' in target
     run('cargo', 'build', '--release', '--locked', '--target', target, '-p', 'e-agent', '--bins')

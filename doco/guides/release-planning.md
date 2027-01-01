@@ -47,9 +47,9 @@ For example, if `feat/session-search` branched before a fix shipped in `v0.3.0` 
 ## Freeze and publish
 
 1. Review open issues. Resolve blockers and explicitly decide whether to defer any unfinished commitments. Move nonblocking work out of scope rather than holding the release for it.
-2. Freeze the candidate. Create `release/*` only for rehearsal, stabilization or maintenance. Once the candidate is isolated, `master` can accept the next release's features. Limit the release branch to fixes and release preparation.
+2. Freeze the candidate. Push the exact commit to `release/X.Y.Z` for rehearsal. Once the candidate is isolated, `master` can accept the next release's features. Limit the release branch to fixes and release preparation.
 3. Check the candidate against the milestone criteria and [release validation requirements](testing.md#release-assets-and-package-archives). GitHub's completion percentage is not a release check.
-4. Follow the [binary release procedure](development.md#github-binary-releases) to tag the verified commit. Close the milestone only after Stable publication succeeds. Retire the branch when support ends and keep the published tags.
+4. Follow the [binary release procedure](development.md#github-binary-releases). Require a successful rehearsal and preflight before tagging the verified commit. Close the milestone only after Stable publication succeeds. Retire the branch when support ends and keep the published tags.
 
 ## Carry fixes forward
 

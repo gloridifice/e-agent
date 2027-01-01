@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from . import linux, macos, publish, release, signing
+from . import linux, macos, promotion, publish, release, signing
 from .build import Build, key_fingerprint, preview_number, workspace_version
 
 
@@ -272,6 +273,12 @@ class ReleaseContract(unittest.TestCase):
             self.assertEqual(Build.select('stable').channel, 'stable')
             with self.assertRaises(ValueError):
                 Build.select('stable', 'preview')
+            with self.assertRaises(ValueError):
+                Build.select('candidate')
+            os.environ['GITHUB_REF'] = f'refs/heads/release/{version}'
+            self.assertEqual(Build.select('candidate').channel, 'stable')
+            with self.assertRaises(ValueError):
+                Build.select('stable')
         self.assertLess(preview_number('preview-20261218.9999'), preview_number(tag))
 
     def test_notes_lead_with_desktop_links_for_each_release_tag(self):
@@ -380,6 +387,65 @@ class ReleaseContract(unittest.TestCase):
             with self.subTest(channel=build.channel):
                 self.verify_distribution(build)
 
+    def promote_rehearsal(self, source, build):
+        sha = 'a' * 40
+        repo = {'full_name': os.environ['GITHUB_REPOSITORY']}
+        run = dict(id=37, run_attempt=1, run_number=5, path='.github/workflows/release-build.yml',
+                   event='push', head_branch='release/1.2.3', head_sha=sha, repository=repo,
+                   head_repository=repo, status='completed', conclusion='success')
+        artifacts, data = [], {}
+        latest = {'tag_name': 'v1.2.2'}
+
+        def upload(name, files):
+            stream = io.BytesIO()
+            with ZipFile(stream, 'w') as archive:
+                for path in files:
+                    archive.write(path, path.name)
+            number = len(artifacts) + 1
+            data[number] = stream.getvalue()
+            artifacts.append(dict(id=number, name=name, expired=False, workflow_run=dict(id=37, head_sha=sha),
+                                  digest='sha256:' + hashlib.sha256(data[number]).hexdigest()))
+
+        def api(path):
+            if path == 'releases/latest':
+                return latest
+            if path.startswith('actions/runs?'):
+                return {'workflow_runs': [run]}
+            if path.startswith('actions/runs/37/artifacts?'):
+                return {'artifacts': artifacts}
+            raise AssertionError(path)
+
+        def fetch(args, *, stdout, check):
+            stdout.write(data[int(args[-1].split('/')[-2])])
+
+        files = list(source.iterdir())
+        upload('release-x86_64-pc-windows-msvc', [p for p in files if p.name.startswith('TUIONLY_') and 'windows' in p.name])
+        upload('release-desktop-windows-x64', [p for p in files if p.name == 'latest.json' or
+                                                ('windows' in p.name and not p.name.startswith('TUIONLY_'))])
+        upload('release-desktop-linux-x64', [p for p in files if 'linux' in p.name])
+        upload('release-macos-arm64', [p for p in files if 'macos' in p.name])
+        sealed, promoted = source.parent / 'sealed', source.parent / 'promoted'
+        candidate = Build(build.version, 'release', 'candidate', build.tag)
+        with (patch.dict(os.environ, GITHUB_SHA=sha, GITHUB_RUN_ID='37', GITHUB_RUN_ATTEMPT='1',
+                         MACOS_SIGNING_MODE='adhoc', STABLE_BASELINE='v1.2.2', GITHUB_REF_PROTECTED='true'),
+              patch.object(publish, 'github', side_effect=api), patch.object(promotion, 'output', return_value=sha),
+              patch.object(promotion, 'subprocess') as gh, redirect_stdout(io.StringIO())):
+            gh.run.side_effect = fetch
+            promotion.transfer('seal', sealed, candidate)
+            upload('stable-receipt-1', [sealed / 'receipt.json'])
+            promotion.transfer('promote', promoted, build)
+            self.assertEqual({p.name: p.read_bytes() for p in promoted.iterdir()}, {p.name: p.read_bytes() for p in files})
+            for obj, changes in [(run, {'conclusion': 'failure'}), (run, {'head_sha': 'b' * 40}),
+                                 (run, {'head_branch': 'master'}), (run, {'run_attempt': 2}),
+                                 (artifacts[0], {'expired': True}), (artifacts[0], {'id': 99}),
+                                 (latest, {'tag_name': 'v1.2.1'}), (os.environ, {'UPDATE_PUBLIC_KEY': test_anchor()})]:
+                with self.subTest(changes=changes), patch.dict(obj, changes), self.assertRaises(ValueError):
+                    promotion.resolve(build)
+            data[1] += b'changed in transit'
+            with self.assertRaisesRegex(ValueError, 'artifact digest mismatch'):
+                promotion.transfer('promote', source.parent / 'corrupt', build)
+        return promoted
+
     def verify_distribution(self, build):
         key = Ed25519PrivateKey.generate()
         secret = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
@@ -424,6 +490,9 @@ class ReleaseContract(unittest.TestCase):
             for name in linux.names(build).values():
                 (out / name).write_bytes(name.encode())
             linux.manifest(out, build, create=True)
+            if not build.preview_tag:
+                out = self.promote_rehearsal(out, build)
+                dmg = out / dmg.name
             with reported_size(out / linux.names(build)['cli'], 536870913):
                 with self.assertRaisesRegex(ValueError, 'TUIONLY_.*536870913 bytes'):
                     publish.distribution('sign', out, build)

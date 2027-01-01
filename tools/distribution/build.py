@@ -91,9 +91,10 @@ class Build:
         if mode == 'manual':
             return cls(version, 'release', mode)
         tag = os.environ['RELEASE_TAG']
-        if mode == 'stable':
+        if mode in ('candidate', 'stable'):
             event, ref = os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF']
-            require(event == 'push' and tag == 'v' + version and ref == 'refs/tags/' + tag, 'Expected stable workspace tag push')
+            expected = f'refs/heads/release/{version}' if mode == 'candidate' else 'refs/tags/' + tag
+            require(event == 'push' and tag == 'v' + version and ref == expected, f'Expected {mode} workspace ref push')
             return cls(version, 'release', mode, tag)
         require(mode == 'preview', 'Unknown publication mode')
         preview_linked(version)
@@ -102,6 +103,8 @@ class Build:
 
     @property
     def channel(self):
+        if self.mode == 'candidate':
+            return 'stable'
         return self.mode if self.tag and self.mode != 'rehearsal' else 'disabled'
 
     @property
@@ -129,7 +132,7 @@ class Build:
 
     def manifest(self, target):
         tag = self.tag or 'v' + self.version
-        channel = 'preview' if self.mode == 'rehearsal' else self.mode
+        channel = {'rehearsal': 'preview', 'candidate': 'stable'}.get(self.mode, self.mode)
         return {'schemaVersion': 1, 'version': self.version, 'target': target, 'channel': channel,
                 'tag': tag, 'notes': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/tag/{tag}'}
 

@@ -51,10 +51,17 @@ jobs:
           workspaces: |
             . -> target/packages/cargo
             tools/voice -> target
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
       - run: python -m pip install -r tools/distribution/requirements.txt
+        if: env.MODE != 'warm'
+      - name: Compile clients and speech helpers
+        if: env.MODE == 'warm'
+        run: python -I tools/package.py warm --mode manual
       - run: python -m unittest discover -s tools/distribution -t tools
+        if: env.MODE != 'warm'
       - name: Build once and verify AppImage, DEB, RPM and standalone CLI
+        if: env.MODE != 'warm'
         env:
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
           PREVIEW_UPDATE_PUBLIC_KEY: ${{ vars.PREVIEW_UPDATE_PUBLIC_KEY }}
@@ -65,11 +72,13 @@ jobs:
             python -I tools/package.py --mode "$MODE"
           fi
       - name: Install and remove system packages on clean Ubuntu and Fedora
+        if: env.MODE != 'warm'
         run: sh tools/linux/check-install.sh "$DIST"
       - uses: actions/upload-artifact@v4
+        if: env.MODE != 'warm'
         with:
           name: ${{ inputs.release_tag && 'release-desktop-linux-x64' || 'test-desktop-linux-x64' }}
-          overwrite: ${{ inputs.mode == 'preview' }}
+          overwrite: true
           path: ${{ env.DIST }}/*
           compression-level: 0
           if-no-files-found: error

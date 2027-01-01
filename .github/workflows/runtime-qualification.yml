@@ -3,6 +3,9 @@ name: Runtime qualification
 on:
   workflow_call:
     inputs:
+      warm_only:
+        type: boolean
+        default: false
       overwrite_artifacts:
         type: boolean
         default: false
@@ -15,6 +18,7 @@ permissions:
 
 jobs:
   architecture:
+    if: ${{ !inputs.warm_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -56,11 +60,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: runtime-offline-windows
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
+      - name: Compile representative offline fixtures without running tests
+        if: inputs.warm_only
+        run: cargo test --locked --no-run -p e-agent --test pi_shared -p e-server --test dsh_acp
       - name: Run deterministic qualification layers (not native or visual certification)
+        if: ${{ !inputs.warm_only }}
         run: node tools/runtime-qualify.mjs offline --out "${{ runner.temp }}/qualification"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && !inputs.warm_only
         with:
           name: runtime-offline
           overwrite: ${{ inputs.overwrite_artifacts || false }}
