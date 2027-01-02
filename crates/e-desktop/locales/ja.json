@@ -1261,6 +1261,7 @@
   "macOS app bundle": "macOS アプリバンドル",
   "macOS does not support the current speech language.": "macOS は現在の音声言語をサポートしていません。",
   "macOS speech recognition failed.": "macOS の音声認識に失敗しました。",
+  "macOS speech recognition failed. Check that Dictation is on in System Settings → Keyboard → Dictation.": "macOS の音声認識に失敗しました。「システム設定 → キーボード → 音声入力」で音声入力がオンになっているか確認してください。",
   "macOS speech recognition is currently unavailable.": "macOS 音声認識は現在利用できません。",
   "macOS speech recognition timed out.": "macOS の音声認識がタイムアウトしました。",
   "matches": "マッチ",
