@@ -38,7 +38,7 @@ pub enum Signal {
     Branch(String),
     More(ConversationPage),
     Recent(ConversationPage),
-    Session(mpsc::Sender<Op>),
+    Session(mpsc::Sender<Op>, Option<Route>),
     Chat(Box<Chat>, Batch),
     Preview(Source, String),
     Image(Source, Vec<u8>),
@@ -178,6 +178,7 @@ impl Open {
                 }
             }
         };
+        let opening_existing = saved.is_none() && existing.is_some();
         let (mut session, attachment) = match saved.as_ref() {
             Some(point) => ws.resume(point).await?,
             None => ws.attach(existing.clone(), route.clone()).await?,
@@ -189,6 +190,10 @@ impl Open {
         let mut point = session.resume_point();
         point.require_snapshot();
         *saved = Some(ws.checkpoint(point));
+        let initial_route = opening_existing.then(|| Route {
+            backend: attachment.backend,
+            model: attachment.route.clone(),
+        });
         let mut chat = transcript::Projection::new(attachment);
         // Do not expose intermediate decisions or an empty view during initial replay.
         while session.synchronized_stream().is_none() {
@@ -199,7 +204,7 @@ impl Open {
         ensure!(ws.live());
         *retries = 0;
         let mut reset = true;
-        self.emit(Signal::Session(tx)).await?;
+        self.emit(Signal::Session(tx, initial_route)).await?;
         let mut pending = None;
         let mut uploads = tokio::task::JoinSet::<std::io::Result<StagedFiles>>::new();
         let mut resources = tokio::task::JoinSet::<Result<Signal>>::new();

@@ -4,6 +4,7 @@ use crate::components::glyph;
 use std::ops::Range;
 
 mod clock;
+pub mod compact;
 mod sweep;
 pub use clock::AnimationClock;
 pub use sweep::Sweep;

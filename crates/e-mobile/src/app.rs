@@ -18,6 +18,7 @@ mod connect;
 mod devices;
 mod discovery;
 mod navigation;
+mod popover;
 mod reader;
 use navigation::{Navigation, Page};
 
@@ -49,7 +50,7 @@ pub struct Mobile {
     clock: Option<Task<()>>,
     message_clock: e_native_ui::content::activity::AnimationClock,
     connect: connect::Connect,
-    expanded: Option<ServerId>,
+    expanded: Option<(ServerId, Point<Pixels>)>,
     collapsed: std::collections::HashSet<ServerId>,
     sidebar: reader::Sidebar,
     notice: Option<&'static str>,
@@ -76,7 +77,7 @@ impl Mobile {
                                 this.collapsed.retain(|id| {
                                     view.outgoing.iter().any(|host| &host.server == id)
                                 });
-                                if this.expanded.as_ref().is_some_and(|id| {
+                                if this.expanded.as_ref().is_some_and(|(id, _)| {
                                     !view.outgoing.iter().any(|host| &host.server == id)
                                 }) {
                                     this.expanded = None;
@@ -238,5 +239,6 @@ impl Render for Mobile {
             .pr(inset.right)
             .when_some(self.notice, |page, text| page.child(self.banner(text, cx)))
             .child(body)
+            .children(self.host_menu(w, cx))
     }
 }

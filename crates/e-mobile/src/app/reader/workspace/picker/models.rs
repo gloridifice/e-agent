@@ -54,7 +54,7 @@ fn option(index: usize, label: &str, selected: bool, next: bool, cx: &App) -> St
         .when(next, |v| v.child(glyph(Glyph::ChevronRight, 16.)))
 }
 
-fn list(id: impl Into<ElementId>, context: String, cx: &App) -> Stateful<Div> {
+fn list(id: impl Into<ElementId>, context: Div) -> Stateful<Div> {
     column()
         .id(id)
         .flex_1()
@@ -62,7 +62,7 @@ fn list(id: impl Into<ElementId>, context: String, cx: &App) -> Stateful<Div> {
         .overflow_y_scroll()
         .p(px(16.))
         .gap(px(8.))
-        .child(caption(context, cx).flex_shrink_0())
+        .child(context.flex_shrink_0())
 }
 
 impl Mobile {
@@ -107,6 +107,33 @@ impl Mobile {
                 self.providers(models, agent, cx).into_any_element(),
             )
         };
+        let body = if picker.nested() {
+            let c = theme::colors(cx);
+            row()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(
+                    target("picker-back", "Back", cx)
+                        .justify_center()
+                        .w(px(69.))
+                        .rounded_none()
+                        .border_r_1()
+                        .border_color(rgb(c.surface))
+                        .active(move |s| s.text_color(rgb(c.accent)))
+                        .child(glyph(Glyph::ArrowLeft, 20.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(picker) = &mut this.reader.choosing {
+                                picker.back();
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(body)
+                .into_any_element()
+        } else {
+            body
+        };
         let depth = f32::from(picker.nested()) + f32::from(picker.model.is_some());
         let shift =
             depth - e_native_ui::components::motion::scalar("picker-step", depth, 190., w, cx);
@@ -142,7 +169,7 @@ impl Mobile {
             .border_color(rgb(c.surface));
         let mut agents = HashSet::new();
         let mut providers = HashSet::new();
-        let mut choices = list(agent.name(), agent.display_name().to_owned(), cx);
+        let mut choices = list(agent.name(), caption(agent.display_name().to_owned(), cx));
         let current = self.reader.route.as_ref().filter(|r| r.backend == agent);
         let mut default = None;
         for (i, choice) in models.choices.iter().enumerate() {
@@ -154,7 +181,7 @@ impl Mobile {
                         .justify_center()
                         .size(px(48.))
                         .aria_selected(active)
-                        .when(active, |v| v.bg(rgb(c.accent).opacity(0.15)))
+                        .active(move |s| s.text_color(rgb(c.accent)))
                         .child(agent_mark(backend, 24.).text_color(rgb(if active {
                             c.accent
                         } else {
@@ -212,8 +239,7 @@ impl Mobile {
     ) -> Stateful<Div> {
         let mut choices = list(
             "provider-models",
-            format!("{} · {provider}", agent.display_name()),
-            cx,
+            caption(format!("{} · {provider}", agent.display_name()), cx),
         );
         for (i, choice) in models.choices.iter().enumerate() {
             let Some(model) = &choice.route.model else {
@@ -222,24 +248,25 @@ impl Mobile {
             if choice.route.backend != agent || model.provider != provider {
                 continue;
             }
-            let selected = self.reader.route.as_ref().is_some_and(|r| {
-                r.backend == agent
-                    && r.model
-                        .as_ref()
-                        .is_some_and(|m| m.provider == provider && m.model == model.model)
-            });
+            let selected = self
+                .reader
+                .route
+                .as_ref()
+                .is_some_and(|r| same_model(r, &choice.route));
             let next = !choice.efforts.is_empty();
             let route = choice.route.clone();
-            choices = choices.child(option(i, &model.model, selected, next, cx).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if !next {
-                        this.select_route(route.clone(), cx);
-                    } else if let Some(picker) = &mut this.reader.choosing {
-                        picker.model = Some(i);
-                        cx.notify();
-                    }
-                }),
-            ));
+            choices = choices.child(
+                option(i, &model.model, selected, next, cx)
+                    .font_family(CONDENSED)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !next {
+                            this.select_route(route.clone(), cx);
+                        } else if let Some(picker) = &mut this.reader.choosing {
+                            picker.model = Some(i);
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         choices
     }
@@ -248,8 +275,7 @@ impl Mobile {
         let model = choice.route.model.as_ref().unwrap();
         let mut choices = list(
             "efforts",
-            format!("{} / {}", model.provider, model.model),
-            cx,
+            caption(format!("{} / {}", model.provider, model.model), cx).font_family(CONDENSED),
         );
         let mut seen = HashSet::new();
         let default = model.reasoning_effort.as_deref();

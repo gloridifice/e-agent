@@ -58,6 +58,7 @@ impl Mobile {
                         div()
                             .min_w_0()
                             .truncate()
+                            .when(route.model.is_some(), |v| v.font_family(CONDENSED))
                             .child(route.model.as_ref().map_or_else(
                                 || route.backend.display_name().to_owned(),
                                 |model| model.model.clone(),
@@ -106,24 +107,6 @@ impl Mobile {
                     .pr(px(6.))
                     .border_b_1()
                     .border_color(rgb(c.surface))
-                    .when(
-                        self.reader
-                            .choosing
-                            .as_ref()
-                            .is_some_and(ModelPicker::nested),
-                        |bar| {
-                            bar.pl(px(4.)).child(
-                                icon("picker-back", "Back", Glyph::ArrowLeft, cx).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(picker) = &mut this.reader.choosing {
-                                            picker.back();
-                                            cx.notify();
-                                        }
-                                    }),
-                                ),
-                            )
-                        },
-                    )
                     .child(heading(title).flex_1())
                     .child(
                         icon("close-sheet", "Close", Glyph::Close, cx)

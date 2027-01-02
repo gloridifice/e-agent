@@ -254,7 +254,7 @@ impl Mobile {
         let Some(chat) = r.chat.as_ref().filter(|c| c.controller && !answering(c)) else {
             return;
         };
-        if r.pending.is_some() {
+        if r.pending.is_some() || r.uncertain || actions::approving(chat) {
             return;
         }
         let delivery = chat.delivery(delivery);
@@ -275,6 +275,75 @@ impl Mobile {
         }
     }
 
+    pub(super) fn send_menu(&self, position: Point<Pixels>, w: &Window, cx: &Context<Self>) -> Div {
+        let r = &self.reader;
+        let c = theme::colors(cx);
+        let ready = !r.uncertain
+            && r.route.is_some()
+            && !r.composer.read(cx).text().to_string().trim().is_empty();
+        let mut body = column();
+        if r.chat
+            .as_ref()
+            .is_some_and(|chat| chat.mode == e_runtime::composer::ComposerMode::FollowUp)
+        {
+            body = body.child(
+                menu_action("after-turn", "AfterTurn", Glyph::Circle, cx)
+                    .when(!ready, |v| v.text_color(rgb(c.text_muted)))
+                    .when(ready, |v| {
+                        v.on_click(cx.listener(|this, _, w, cx| {
+                            this.reader.actions.send_menu = None;
+                            this.submit(PromptDelivery::AfterTurn, w, cx);
+                            cx.notify();
+                        }))
+                    }),
+            );
+        }
+        body = body.child(
+            menu_action("stop", "Stop", Glyph::Pause, cx)
+                .text_color(rgb(c.error))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    dismiss(w, cx);
+                    this.reader.actions.send_menu = None;
+                    this.reader.actions.mentions.close();
+                    this.reader.actions.stopping = true;
+                    cx.notify();
+                })),
+        );
+        self.popover(
+            position,
+            160.,
+            body,
+            |this| this.reader.actions.send_menu = None,
+            w,
+            cx,
+        )
+    }
+
+    fn send_hold(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, w, _| {
+                w.on_mouse_event(move |event: &LongPressEvent, phase, w, cx| {
+                    if phase.bubble()
+                        && event.phase == TouchPhase::Started
+                        && !w.default_prevented()
+                        && bounds.contains(&event.start_position)
+                    {
+                        // Claim the gesture before GPUI can synthesize a send tap on release.
+                        w.prevent_default();
+                        let _ = view.update(cx, |this, cx| {
+                            this.reader.actions.send_menu = Some(bounds.center());
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn composer(&self, chat: &Chat, cx: &mut Context<Self>) -> Div {
         let r = &self.reader;
         let c = theme::colors(cx);
@@ -282,9 +351,11 @@ impl Mobile {
         let working = has_work(chat);
         let mut bar = row()
             .flex_none()
-            .gap(px(if working { 2. } else { 6. }))
+            .gap(px(6.))
             .child(
                 target("attachments", format!("Attachments: {count}"), cx)
+                    .ml(px(-6.))
+                    .active(move |s| s.text_color(rgb(c.accent)))
                     .justify_center()
                     .gap(px(2.))
                     .child(glyph(Glyph::Plus, 20.))
@@ -299,44 +370,38 @@ impl Mobile {
                     })),
             )
             .child(div().min_w_0().flex_1().child(self.model_button(cx)));
-        if working {
-            bar = bar.child(
-                icon("stop", "Stop conversation", Glyph::Pause, cx)
-                    .text_color(rgb(c.text))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        dismiss(w, cx);
-                        this.reader.actions.mentions.close();
-                        this.reader.actions.stopping = true;
-                        cx.notify();
-                    })),
-            );
-        }
-        if r.route.is_some() && !answering(chat) {
-            let tint = if r.composer.read(cx).text().len() == 0 {
-                c.text_muted
-            } else {
+        if r.route.is_some() && !answering(chat) && !r.uncertain {
+            let tint = if working || r.composer.read(cx).text().len() > 0 {
                 c.accent
+            } else {
+                c.text_muted
             };
-            let (label, symbol, delivery) =
-                if chat.mode == e_runtime::composer::ComposerMode::FollowUp {
-                    bar = bar.child(
-                        icon("after-turn", "Send after this turn", Glyph::Circle, cx)
-                            .text_color(rgb(tint))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.submit(PromptDelivery::AfterTurn, w, cx)
-                            })),
-                    );
-                    ("Steering", Glyph::Zap, PromptDelivery::Asap)
-                } else {
-                    ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
-                };
+            let steering = chat.mode == e_runtime::composer::ComposerMode::FollowUp;
+            let (label, symbol, delivery) = if steering {
+                ("Steering", Glyph::Zap, PromptDelivery::Asap)
+            } else {
+                ("Send", Glyph::ArrowUp, PromptDelivery::AfterTurn)
+            };
             bar = bar.child(
                 icon("send", label, symbol, cx)
                     .rounded_full()
                     .bg(rgb(tint))
                     .text_color(rgb(c.background))
-                    .active(move |s| s.bg(rgb(c.link_hover)))
+                    .active(|s| s.opacity(0.85))
+                    .when(working && !r.sheet_open(), |button| {
+                        button.relative().child(Self::send_hold(cx))
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| this.submit(delivery, w, cx))),
+            );
+        } else if working {
+            bar = bar.child(
+                icon("stop", "Stop conversation", Glyph::Pause, cx).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        dismiss(w, cx);
+                        this.reader.actions.stopping = true;
+                        cx.notify();
+                    },
+                )),
             );
         }
         column()

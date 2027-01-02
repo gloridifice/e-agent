@@ -56,11 +56,16 @@ final class Actions: XCTestCase {
                         XCTAssertNil(try match(text), "Unexpected text on screen: \(text)")
                         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
                     } while Date() < end
-                case "point":
+                case "point", "hold":
                     let x = try XCTUnwrap(step.x)
                     let y = try XCTUnwrap(step.y)
                     XCTAssertTrue((0...1).contains(x) && (0...1).contains(y))
-                    app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+                    let target = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+                    if step.action == "hold" {
+                        target.press(forDuration: 0.75)
+                    } else {
+                        target.tap()
+                    }
                 case "capture":
                     let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                     attachment.name = try XCTUnwrap(step.text)

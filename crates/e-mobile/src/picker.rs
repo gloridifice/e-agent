@@ -11,19 +11,31 @@ pub struct File {
 type Outcome = Result<Option<File>, &'static str>;
 type Callback = unsafe extern "C" fn(*mut c_void, *const u8, usize, i32);
 unsafe extern "C" {
-    fn e_pick_file(context: *mut c_void, limit: usize, callback: Callback);
+    fn e_pick_file(context: *mut c_void, limit: usize, photo: bool, callback: Callback);
     fn e_paste_image(context: *mut c_void, callback: Callback);
 }
 
-pub fn pick(clipboard: bool) -> oneshot::Receiver<Outcome> {
+#[derive(Clone, Copy)]
+pub enum Source {
+    Photo,
+    Clipboard,
+    File,
+}
+
+pub fn pick(source: Source) -> oneshot::Receiver<Outcome> {
     let (tx, rx) = oneshot::channel();
     // UIKit owns this sender until selection, cancellation, or presentation failure.
     unsafe {
         let context = Box::into_raw(Box::new(tx)).cast();
-        if clipboard {
+        if matches!(source, Source::Clipboard) {
             e_paste_image(context, finish);
         } else {
-            e_pick_file(context, MAX_RESOURCE_BYTES as usize, finish);
+            e_pick_file(
+                context,
+                MAX_RESOURCE_BYTES as usize,
+                matches!(source, Source::Photo),
+                finish,
+            );
         }
     }
     rx

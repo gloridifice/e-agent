@@ -19,6 +19,11 @@ fn main() {
         .run(|cx| {
             yummy_gpui::kit::init(cx);
             typography::register_fonts(cx).expect("load bundled fonts");
+            cx.text_system()
+                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+                    "../assets/RobotoCondensed.ttf"
+                ))])
+                .expect("load Roboto Condensed");
             let mut fonts = cx.text_system().all_font_names();
             fonts.extend(["Inter".into(), "JetBrains Mono".into()]);
             typography::Typography::default().install(&fonts, cx);

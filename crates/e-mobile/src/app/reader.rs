@@ -25,7 +25,7 @@ struct Draft {
 
 mod actions;
 mod chat;
-mod controls;
+pub(super) mod controls;
 mod motion;
 mod sidebar;
 mod thumbnails;
@@ -48,6 +48,10 @@ fn merge_page(catalog: &mut ConversationPage, page: ConversationPage) {
             catalog.conversations.push(row);
         }
     }
+}
+
+fn at_bottom(scroll: &ScrollHandle) -> bool {
+    scroll.max_offset().y + scroll.offset().y < px(28.)
 }
 
 fn task_name(kind: &str, id: &str) -> String {
@@ -80,7 +84,10 @@ pub(super) struct Reader {
     catalog_changes: Option<tokio::sync::watch::Sender<()>>,
     ops: Option<mpsc::Sender<Op>>,
     catalog: Option<ConversationPage>,
-    row_menu: Option<String>,
+    row_menu: Option<(String, Point<Pixels>)>,
+    history: bool,
+    history_search: Entity<InputState>,
+    history_scroll: ScrollHandle,
     branch: Option<String>,
     models: Option<Models>,
     route: Option<Route>,
@@ -92,11 +99,12 @@ pub(super) struct Reader {
     catalog_scroll: ScrollHandle,
     index: Index,
     items: Vec<Item>,
-    expanded_work: std::collections::HashSet<(usize, bool)>,
+    expanded_work: std::collections::HashSet<usize>,
     chat_id: Option<String>,
     composer: Entity<TextareaState>,
     drafts: HashMap<(WorkspaceKey, String), Draft>,
-    visibility: HashMap<(WorkspaceKey, String), bool>,
+    // Absent inherits the host hint; None explicitly restores a row.
+    visibility: HashMap<(WorkspaceKey, String), Option<chrono::DateTime<chrono::Local>>>,
     todos: std::collections::HashSet<(WorkspaceKey, String)>,
     resource: Option<Source>,
     copying: Option<Source>,
@@ -112,7 +120,16 @@ pub(super) struct Reader {
 impl Reader {
     pub fn new(w: &mut Window, cx: &mut Context<Mobile>) -> Self {
         let search = cx.new(|cx| InputState::new(w, cx));
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let history_search = cx.new(|cx| InputState::new(w, cx));
+        for field in [&search, &history_search] {
+            cx.observe(field, |this, _, cx| {
+                this.reader
+                    .list_scroll(this.reader.history)
+                    .scroll_to_bottom();
+                cx.notify();
+            })
+            .detach();
+        }
         let composer = Self::new_composer(w, cx);
         Self {
             project: None,
@@ -127,6 +144,9 @@ impl Reader {
             ops: None,
             catalog: None,
             row_menu: None,
+            history: false,
+            history_scroll: ScrollHandle::new(),
+            history_search,
             branch: None,
             models: None,
             route: None,
@@ -171,9 +191,23 @@ impl Reader {
             Page::Preview
         } else if self.chat_page {
             Page::Chat
+        } else if self.history {
+            Page::History
         } else {
             Page::Catalog
         }
+    }
+
+    fn list_scroll(&self, history: bool) -> &ScrollHandle {
+        if history {
+            &self.history_scroll
+        } else {
+            &self.catalog_scroll
+        }
+    }
+
+    fn visible(&self, key: &(WorkspaceKey, String), hidden: bool) -> bool {
+        self.visibility.get(key).map_or(!hidden, Option::is_none)
     }
 
     pub fn stop_motion(&mut self) {
@@ -181,7 +215,10 @@ impl Reader {
     }
 
     pub fn sheet_open(&self) -> bool {
-        self.row_menu.is_some() || self.choosing.is_some() || self.actions.visible
+        self.row_menu.is_some()
+            || self.choosing.is_some()
+            || self.actions.visible
+            || self.actions.send_menu.is_some()
     }
 
     pub fn update_catalog(&mut self, projects: &[ProjectView]) {
@@ -204,7 +241,7 @@ impl Reader {
     }
 
     fn following(&self) -> bool {
-        self.scroll.max_offset().y + self.scroll.offset().y < px(28.)
+        at_bottom(&self.scroll)
     }
 
     fn remember_position(&mut self) {
@@ -254,6 +291,7 @@ impl Reader {
         self.ops = None;
         self.catalog = None;
         self.row_menu = None;
+        self.history = false;
         self.branch = None;
         self.pending = None;
         self.uncertain = false;
@@ -272,6 +310,30 @@ fn effort_label(backend: BackendId, effort: &str) -> &str {
     } else {
         effort
     }
+}
+
+fn same_model(a: &Route, b: &Route) -> bool {
+    a.backend == b.backend
+        && match (&a.model, &b.model) {
+            (Some(a), Some(b)) => a.provider == b.provider && a.model == b.model,
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn restored_route(models: &Models, route: Route) -> Option<Route> {
+    let choice = models
+        .choices
+        .iter()
+        .find(|choice| same_model(&choice.route, &route))?;
+    let mut selected = choice.route.clone();
+    if let Some(model) = &mut selected.model
+        && let Some(effort) = route.model.and_then(|m| m.reasoning_effort)
+        && choice.efforts.contains(&effort)
+    {
+        model.reasoning_effort = Some(effort);
+    }
+    Some(selected)
 }
 
 fn model_name(route: &Route) -> String {
@@ -450,6 +512,11 @@ impl Mobile {
         match signal {
             Signal::Catalog(page, models, tx) => {
                 self.sidebar.recent = None;
+                let scroll = r.list_scroll(r.history);
+                if r.catalog.is_none() || at_bottom(scroll) {
+                    scroll.scroll_to_bottom();
+                }
+                r.row_menu = None;
                 r.catalog = Some(page);
                 r.ops = Some(tx);
                 r.route = models.as_ref().and_then(|m| {
@@ -462,6 +529,10 @@ impl Mobile {
             }
             Signal::Recent(page) => {
                 if let Some(catalog) = r.catalog.as_mut().or(self.sidebar.recent.as_mut()) {
+                    let scroll = &r.catalog_scroll;
+                    if at_bottom(scroll) {
+                        scroll.scroll_to_bottom();
+                    }
                     merge_page(catalog, page);
                 } else {
                     self.sidebar.recent = Some(page);
@@ -474,7 +545,14 @@ impl Mobile {
                 }
             }
             Signal::Branch(branch) => r.branch = Some(branch),
-            Signal::Session(tx) => r.ops = Some(tx),
+            Signal::Session(tx, initial_route) => {
+                r.ops = Some(tx);
+                if let (Some(route), Some(models)) = (initial_route, &r.models)
+                    && let Some(selected) = restored_route(models, route)
+                {
+                    r.route = Some(selected);
+                }
+            }
             Signal::Chat(chat, batch) => {
                 let (top, offset) = r.scroll.logical_scroll_top();
                 let restoring = r.position.is_some();
@@ -523,7 +601,7 @@ impl Mobile {
                     }
                 }
                 r.expanded_work
-                    .retain(|(token, _)| r.index.resolve(*token).is_some());
+                    .retain(|token| r.index.resolve(*token).is_some());
                 r.thumbnails.retain(&r.index);
                 if r.resource.is_some_and(|src| r.index.current(src).is_none()) {
                     r.image = None;
@@ -700,6 +778,8 @@ impl Mobile {
             r.image = None;
         } else if r.actions.visible {
             r.actions.visible = false;
+        } else if r.history {
+            r.history = false;
         } else if r.chat_page
             && let Some(project) = r.project.clone()
         {
@@ -707,6 +787,7 @@ impl Mobile {
             self.open(project, Target::Browse, w, cx);
             if self.reader.listener.is_some() && self.mounted_project().is_some() {
                 self.reader.catalog = recent;
+                self.reader.catalog_scroll.scroll_to_bottom();
             }
         } else {
             r.close(w, cx);

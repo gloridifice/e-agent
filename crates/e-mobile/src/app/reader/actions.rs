@@ -14,6 +14,7 @@ pub(super) struct Panel {
     pub visible: bool,
     pub files: Vec<File>,
     pub stopping: bool,
+    pub send_menu: Option<Point<Pixels>>,
     pub withdrawal: Option<e_runtime::shared_session::WithdrawalReview>,
     discard: Option<String>,
     pub mentions: mentions::Mentions,
@@ -62,8 +63,13 @@ impl Panel {
         {
             self.discard = None;
         }
-        if !has_work(chat) {
+        if !has_work(chat) || approving(chat) {
             self.stopping = false;
+            self.send_menu = None;
+        }
+        if approving(chat) {
+            self.mentions.close();
+            self.visible = false;
         }
         if let Some(old) = previous
             && (old.review != chat.review || old.children != chat.children)
@@ -96,6 +102,15 @@ impl Panel {
             self.editing = None;
         }
     }
+}
+
+pub(super) fn approving(chat: &Chat) -> bool {
+    use e_runtime::shared_session::ChildReview;
+    matches!(chat.review, Some(ChildReview::Approval { .. }))
+        || chat
+            .children
+            .iter()
+            .any(|child| matches!(child.review, ChildReview::Approval { .. }))
 }
 
 fn group(cx: &App) -> Div {
@@ -139,8 +154,8 @@ impl Mobile {
         cx.notify();
     }
 
-    fn choose_file(&mut self, clipboard: bool, cx: &mut Context<Self>) {
-        let selected = picker::pick(clipboard);
+    fn choose_file(&mut self, source: picker::Source, cx: &mut Context<Self>) {
+        let selected = picker::pick(source);
         self.reader.actions.picking = Some(cx.spawn(async move |this, cx| {
             let Ok(result) = selected.await else {
                 return;
@@ -159,6 +174,36 @@ impl Mobile {
     pub(super) fn attachments(&self, cx: &Context<Self>) -> impl IntoElement {
         let files = &self.reader.actions.files;
         let c = theme::colors(cx);
+        use e_native_ui::components::surface::Surface;
+        use picker::Source;
+        let mut choices = row().items_start().mt(px(12.));
+        for (source, symbol, label) in [
+            (Source::Photo, Glyph::Image, "Image"),
+            (Source::Clipboard, Glyph::ClipboardPaste, "Clipboard image"),
+            (Source::File, Glyph::Paperclip, "File"),
+        ] {
+            choices = choices.child(
+                target(label, label, cx)
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .items_center()
+                    .text_center()
+                    .text_size(px(14.))
+                    .text_color(rgb(c.text))
+                    .active(move |s| s.text_color(rgb(c.accent)))
+                    .child(
+                        row()
+                            .size(px(72.))
+                            .rounded(px(20.))
+                            .justify_center()
+                            .raised(cx)
+                            .child(glyph(symbol, 30.).text_color(rgb(c.accent))),
+                    )
+                    .child(div().max_w_full().child(label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_file(source, cx))),
+            );
+        }
         let mut list = column()
             .id("attached-files")
             .overflow_y_scroll()
@@ -167,31 +212,8 @@ impl Mobile {
             .child(
                 group(cx)
                     .child(caption("Files upload only when you send the message.", cx))
-                    .child(
-                        option("file", Glyph::FolderOpen, "Choose file or image", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(false, cx))),
-                    )
-                    .child(
-                        option("paste-image", Glyph::Image, "Attach clipboard image", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(true, cx))),
-                    )
-                    .child(
-                        option("paste", Glyph::ClipboardPaste, "Attach clipboard text", cx)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(text) =
-                                    cx.read_from_clipboard().and_then(|item| item.text())
-                                    && !text.is_empty()
-                                {
-                                    this.add_file(
-                                        File {
-                                            kind: UploadKind::Text,
-                                            bytes: text.into_bytes().into(),
-                                        },
-                                        cx,
-                                    );
-                                }
-                            })),
-                    ),
+                    .border_b_0()
+                    .child(choices),
             );
         if !files.is_empty() {
             list = list.child(form::section("Attached to this draft", cx).mt(px(16.)));
@@ -249,7 +271,8 @@ impl Mobile {
         if let Some(edit) = &p.editing {
             return area.child(self.edit_queued(edit, cx));
         }
-        if p.mentions.open() {
+        let approval = approving(chat);
+        if !approval && p.mentions.open() {
             area = area.child(self.paths(limit, cx));
         } else if chat.review.is_some()
             || !chat.children.is_empty()
@@ -259,11 +282,16 @@ impl Mobile {
             let mut strip = column()
                 .flex_none()
                 .id(("conversation-requests", p.review_generation))
-                .max_h(limit)
+                .max_h(if approval {
+                    (available * 0.85).max(px(104.))
+                } else {
+                    limit
+                })
                 .overflow_y_scroll()
                 .px(px(16.))
-                .border_t_1()
-                .border_color(rgb(theme::colors(cx).surface));
+                .when(!approval, |v| {
+                    v.border_t_1().border_color(rgb(theme::colors(cx).surface))
+                });
             if let Some(review) = &chat.review {
                 strip = strip.child(self.review(0, None, review, cx));
             }
@@ -277,7 +305,7 @@ impl Mobile {
                     .children(self.task_rows(chat, cx)),
             );
         }
-        area.child(self.composer(chat, cx))
+        area.when(!approval, |v| v.child(self.composer(chat, cx)))
     }
 
     fn task_rows(&self, chat: &Chat, cx: &Context<Self>) -> Vec<Div> {
