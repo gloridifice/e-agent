@@ -46,12 +46,52 @@ async fn deepseek_wire_and_output_safety() -> anyhow::Result<()> {
     let mut provider = DeepSeek::new().unwrap();
     provider.endpoint = format!("http://{}/chat/completions", listener.local_addr()?);
     let good = r#"{"text":"Schedule Qikadoc today, but do not deploy."}"#;
-    let cases = [
+    let standard = (
+        "um schedule kick a doc today but do not deploy",
+        Some("Read-only draft reference: Qikadoc checklist."),
+    );
+    let correction = |utterance, draft, text, expected| {
+        let content = json!({"text": text}).to_string();
         (
+            (utterance, draft),
             "200 OK",
-            response("stop", json!(good), json!(null)),
+            response("stop", json!(content), json!(null)),
+            expected,
+        )
+    };
+    let cases = [
+        correction(
+            standard.0,
+            None,
+            "Schedule Qikadoc today, but do not deploy.",
             Ok("Schedule Qikadoc today, but do not deploy."),
         ),
+        correction(
+            "嗯",
+            Some("第一步：请先检查日志！"),
+            "请先检查日志。",
+            Err(Error::InvalidResponse),
+        ),
+        correction(
+            "然后重启服务",
+            Some("请先检查日志。"),
+            "请先检查日志，然后重启服务。",
+            Err(Error::InvalidResponse),
+        ),
+        correction(
+            "请先检查日志",
+            Some("请先检查日志。"),
+            "请先检查日志。",
+            Ok("请先检查日志。"),
+        ),
+        correction(
+            "restart toke yo",
+            Some("Tokio"),
+            "Restart Tokio.",
+            Ok("Restart Tokio."),
+        ),
+    ];
+    let invalid = [
         (
             "200 OK",
             response("length", json!(good), json!(null)),
@@ -98,10 +138,17 @@ async fn deepseek_wire_and_output_safety() -> anyhow::Result<()> {
             Err(Error::CredentialsRejected),
         ),
     ];
-    let expected: Vec<_> = cases.iter().map(|(_, _, expected)| *expected).collect();
+    let cases: Vec<_> = cases
+        .into_iter()
+        .chain(invalid.map(|(status, output, expected)| (standard, status, output, expected)))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(input, _, _, expected)| (*input, *expected))
+        .collect();
     let peer = std::thread::spawn(move || -> anyhow::Result<()> {
         listener.set_nonblocking(true)?;
-        for (index, (status, output, _)) in cases.into_iter().enumerate() {
+        for ((utterance, draft), status, output, _) in cases {
             let until = Instant::now() + DEADLINE;
             let stream = loop {
                 match listener.accept() {
@@ -155,23 +202,17 @@ async fn deepseek_wire_and_output_safety() -> anyhow::Result<()> {
             assert_eq!(body["messages"][1]["role"], "user");
             let data: serde_json::Value =
                 serde_json::from_str(body["messages"][1]["content"].as_str().unwrap())?;
-            assert_eq!(
-                data["utterance"],
-                "um schedule kick a doc today but do not deploy"
-            );
-            if index == 0 {
-                assert!(data.get("draft").is_none() && data.get("dialogue").is_none());
-            } else {
+            assert_eq!(data["utterance"], utterance);
+            if let Some(draft) = draft {
                 assert_eq!(
                     data["dialogue"][0]["text"],
                     "The synthetic project is named Qikadoc."
                 );
                 assert_eq!(data["dialogue"][1]["speaker"], "assistant");
                 assert_eq!(data["dialogue"].as_array().unwrap().len(), 2);
-                assert_eq!(
-                    data["draft"],
-                    "Read-only draft reference: Qikadoc checklist."
-                );
+                assert_eq!(data["draft"], draft);
+            } else {
+                assert!(data.get("draft").is_none() && data.get("dialogue").is_none());
             }
             assert_eq!(data["vocabulary"], "Qikadoc");
             assert_eq!(data["rules"], "Preserve the project name's capitalization.");
@@ -194,10 +235,13 @@ async fn deepseek_wire_and_output_safety() -> anyhow::Result<()> {
         text: "tool data must not leave".into(),
     });
     let mut results = Vec::new();
-    for index in 0..expected.len() {
-        let mut request = request();
-        let lines = if index == 0 {
-            request.draft = None;
+    for &((utterance, draft), _) in &expected {
+        let request = Request {
+            utterance: utterance.into(),
+            draft: draft.map(str::to_owned),
+            ..request()
+        };
+        let lines = if draft.is_none() {
             Vec::new()
         } else {
             lines
@@ -215,8 +259,8 @@ async fn deepseek_wire_and_output_safety() -> anyhow::Result<()> {
         );
     }
     peer.join().expect("loopback request verification")?;
-    for (actual, expected) in results.iter().zip(expected) {
-        assert_eq!(actual.as_deref().map_err(|e| *e), expected);
+    for (actual, ((utterance, _), expected)) in results.iter().zip(expected) {
+        assert_eq!(actual.as_deref().map_err(|e| *e), expected, "{utterance}");
     }
     Ok(())
 }

@@ -4,6 +4,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/discovery.m");
         println!("cargo:rustc-link-lib=framework=Network");
         println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+        println!("cargo:rustc-link-lib=framework=PhotosUI");
         cc::Build::new()
             .file("src/picker.m")
             .file("src/discovery.m")

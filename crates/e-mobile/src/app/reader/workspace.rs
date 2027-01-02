@@ -1,6 +1,8 @@
 use super::*;
 
+mod catalog;
 mod picker;
+pub(super) const CONDENSED: &str = "Roboto Condensed";
 pub(super) use picker::ModelPicker;
 use picker::agent_mark;
 
@@ -20,27 +22,14 @@ impl Mobile {
         } else {
             "Mark as to-do"
         };
-        target("toggle-todo", label, cx)
+        let button = if in_menu {
+            menu_action("toggle-todo", label, Glyph::Todo, cx)
+        } else {
+            icon("toggle-todo", label, Glyph::Todo, cx)
+        };
+        button
             .aria_selected(marked)
-            .px(px(10.))
-            .gap(px(6.))
-            .text_color(rgb(if marked {
-                c.warning
-            } else if in_menu {
-                c.text
-            } else {
-                c.text_secondary
-            }))
-            .child(glyph(
-                if marked {
-                    Glyph::CircleCheck
-                } else {
-                    Glyph::Circle
-                },
-                16.,
-            ))
-            .child(if in_menu { label } else { "To do" })
-            .when(!in_menu, |v| v.text_size(px(14.)))
+            .when(marked, |v| v.text_color(rgb(c.warning)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reader.row_menu = None;
                 if !this.reader.todos.remove(&key) {
@@ -50,7 +39,13 @@ impl Mobile {
             }))
     }
 
-    fn conversation_menu(&self, id: &str, cx: &Context<Self>) -> Option<Div> {
+    fn conversation_menu(
+        &self,
+        id: &str,
+        position: Point<Pixels>,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let r = &self.reader;
         let item = r
             .catalog
@@ -59,16 +54,13 @@ impl Mobile {
             .iter()
             .find(|item| item.id == id)?;
         let key = (r.project.as_ref()?.key.clone(), item.id.clone());
-        let visible = r.visibility.get(&key).copied().unwrap_or(!item.hidden);
+        let visible = r.visible(&key, item.hidden);
         let (label, symbol) = if visible {
             ("Hide conversation", Glyph::EyeOff)
         } else {
             ("Show conversation", Glyph::Eye)
         };
         let body = column()
-            .px(px(12.))
-            .pb(px(16.))
-            .gap(px(4.))
             .child(
                 caption(item.title.clone(), cx)
                     .truncate()
@@ -77,18 +69,24 @@ impl Mobile {
             )
             .child(self.todo_button(key.clone(), true, cx))
             .child(
-                target("row-visibility", label, cx)
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .child(glyph(symbol, 16.))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reader.visibility.insert(key.clone(), !visible);
+                menu_action("row-visibility", label, symbol, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.reader
+                            .visibility
+                            .insert(key.clone(), visible.then(chrono::Local::now));
                         this.reader.row_menu = None;
                         cx.notify();
-                    })),
+                    },
+                )),
             );
-        Some(self.sheet("Conversation", body, cx))
+        Some(self.popover(
+            position,
+            245.,
+            body,
+            |this| this.reader.row_menu = None,
+            w,
+            cx,
+        ))
     }
 
     fn zoom_image(&mut self, factor: f32, center: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -117,8 +115,11 @@ impl Mobile {
             .catalog
             .as_ref()
             .or(self.sidebar.recent.as_ref())
-            .filter(|_| screen == Page::Catalog);
-        let title = if preview {
+            .filter(|_| matches!(screen, Page::Catalog | Page::History));
+        let history = screen == Page::History;
+        let title = if history {
+            "Conversation history".into()
+        } else if preview {
             "Preview".into()
         } else if let Some(chat) = chat {
             self.chat_title(chat)
@@ -136,18 +137,11 @@ impl Mobile {
                 icon("back", "Back", Glyph::ArrowLeft, cx)
                     .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
             )
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .child(heading(title).truncate())
-                    .children(chat.filter(|_| main).and_then(|chat| {
-                        self.activity_label(&r.project.as_ref()?.key, &chat.id, cx)
-                    })),
-            );
+            .child(heading(title).flex_1().truncate());
         if main && let (Some(project), Some(chat)) = (&r.project, chat) {
-            header =
-                header.child(self.todo_button((project.key.clone(), chat.id.clone()), false, cx));
+            header = header
+                .children(self.activity_marker(&project.key, &chat.id, 16., chat.busy, cx))
+                .child(self.todo_button((project.key.clone(), chat.id.clone()), false, cx));
         }
         if preview && r.image.is_some() {
             header = header
@@ -242,7 +236,7 @@ impl Mobile {
                     .min_h_0()
                     .w_full()
                     .max_w(px(READING_WIDTH))
-                    .child(self.catalog(catalog, compact, cx)),
+                    .child(self.catalog(catalog, history, compact, cx)),
             )
         } else {
             let key = &r.project.as_ref().unwrap().key;
@@ -315,9 +309,12 @@ impl Mobile {
         })
         .children(
             r.row_menu
-                .as_deref()
-                .and_then(|id| self.conversation_menu(id, cx)),
+                .as_ref()
+                .and_then(|(id, position)| self.conversation_menu(id, *position, w, cx)),
         )
+        .when_some(r.actions.send_menu, |page, position| {
+            page.child(self.send_menu(position, w, cx))
+        })
         .when_some(r.choosing.as_ref(), |page, picker| {
             page.child(self.model_sheet(picker, w, cx))
         })
@@ -348,154 +345,21 @@ impl Mobile {
                         .text_color(rgb(theme::colors(cx).text_secondary)),
                 )
             })
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(
+                        self.reader
+                            .route
+                            .as_ref()
+                            .is_some_and(|r| r.model.is_some()),
+                        |v| v.font_family(CONDENSED),
+                    )
+                    .child(label),
+            )
             .child(picker::caret())
             .on_click(cx.listener(|this, _, w, cx| this.choose_model(w, cx)))
-    }
-
-    fn catalog(
-        &self,
-        catalog: &ConversationPage,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let r = &self.reader;
-        let c = theme::colors(cx);
-        let query = r.search.read(cx).value().trim().to_lowercase();
-        let mut page = column()
-            .flex_1()
-            .id("catalog")
-            .overflow_y_scroll()
-            .track_scroll(&r.catalog_scroll)
-            .p(px(16.))
-            .when_some(r.branch.clone(), |v, b| {
-                v.child(
-                    row()
-                        .flex_shrink_0()
-                        .mb(px(14.))
-                        .gap(px(6.))
-                        .text_color(rgb(c.text_secondary))
-                        .child(glyph(Glyph::GitBranch, 15.))
-                        .child(caption(b, cx).truncate()),
-                )
-            });
-        let mut found = false;
-        for (i, item) in catalog.conversations.iter().enumerate() {
-            let key = (r.project.as_ref().unwrap().key.clone(), item.id.clone());
-            let visible = r.visibility.get(&key).copied().unwrap_or(!item.hidden);
-            if (query.is_empty() && !visible) || !item.title.to_lowercase().contains(&query) {
-                continue;
-            }
-            found = true;
-            let id = item.id.clone();
-            let selected = key.clone();
-            page = page.child(
-                row()
-                    .flex_shrink_0()
-                    .gap(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(c.surface))
-                    .child(
-                        target(("conversation", i), item.title.clone(), cx)
-                            .flex_1()
-                            .py(px(14.))
-                            .text_color(rgb(c.text_secondary))
-                            .child(glyph(
-                                if visible {
-                                    Glyph::MessageSquare
-                                } else {
-                                    Glyph::EyeOff
-                                },
-                                17.,
-                            ))
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(rgb(if visible {
-                                        c.text
-                                    } else {
-                                        c.text_secondary
-                                    }))
-                                    .child(item.title.clone())
-                                    .children(self.activity_label(&key.0, &item.id, cx)),
-                            )
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if !visible {
-                                    this.reader.visibility.insert(selected.clone(), true);
-                                }
-                                this.enter(Some(id.clone()), w, cx);
-                            })),
-                    )
-                    .when(r.todos.contains(&key), |v| v.child(Self::todo_mark(cx)))
-                    .child(
-                        icon(
-                            ("conversation-menu", i),
-                            "Conversation actions",
-                            Glyph::Ellipsis,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            dismiss(w, cx);
-                            this.reader.row_menu = Some(key.1.clone());
-                            cx.notify();
-                        })),
-                    ),
-            );
-        }
-        if !found {
-            let message = if !query.is_empty() {
-                empty(
-                    Glyph::Search,
-                    "No matching titles",
-                    "Try another search in the loaded conversations.",
-                    cx,
-                )
-            } else if !catalog.conversations.is_empty() {
-                empty(
-                    Glyph::EyeOff,
-                    "Conversations hidden",
-                    "Search for a title to show it again.",
-                    cx,
-                )
-            } else {
-                empty(
-                    Glyph::MessageSquare,
-                    "No conversations yet",
-                    "Conversations in this project will appear here.",
-                    cx,
-                )
-            };
-            page = page.child(message.my_auto());
-        }
-        let list = page.when_some(catalog.next.clone(), |p, cursor| {
-            p.child(
-                action("more", "Load more", cx).on_click(cx.listener(move |this, _, _, cx| {
-                    if this.op(Op::More(cursor.clone()), cx) {
-                        this.reader.catalog.as_mut().unwrap().next = None;
-                    }
-                })),
-            )
-        });
-        let hint = if compact {
-            "Search titles"
-        } else {
-            "Search titles, including hidden"
-        };
-        let create = if let Some(route) = &r.route {
-            self.create_button(route, cx)
-        } else {
-            caption("No models available. You can still read conversations.", cx)
-        };
-        let bar = footer(cx)
-            .when(compact, |v| v.flex_row().items_center().py(px(4.)))
-            .child(search(&r.search, hint, cx).when(compact, |v| v.flex_1().min_w_0()))
-            .child(create.when(compact, |v| v.flex_1().min_w_0()));
-        column()
-            .flex_1()
-            .child(list)
-            .child(ScrollEdge::new(c.panel).tracked(&r.catalog_scroll))
-            .child(bar)
     }
 }
 

@@ -308,6 +308,8 @@ Open the local URL Vite prints. Changes to the React components and CSS appear w
 
 Open `/settings-demo.html` on the same server for the [standalone settings reference](../../website/settings-demo.html). It starts in General. Edit the `desktop-style` block in that HTML file to tune the shared layout and Ferra palette. Close Settings to see how the choices affect the sample workspace. The globe beside Projects opens the LAN preview. For a specific scene append `#connect`, `#share`, `#devices`, `#blocked` or `#request` to the URL. Reload to discard changes. Service actions, downloads, connections, sharing and updates are simulated in memory. Local font discovery requires an explicit request and browser permission. The native application does not embed this page.
 
+Open `/mobile.html` on the development server for the [iPhone prototype](../../website/mobile.html). It starts in chat. Use the desktop scene links or append `#connect`, `#devices`, `#catalog`, `#history`, `#working`, `#approval`, `#preview` or `#models` to inspect another screen. In `#working`, hold the send button for Stop or enter a draft and hold it for AfterTurn. The prototype explores visual changes independently of the native visitor. Narrow windows show the app without the phone frame. Pairing, messages and attachments are simulated in memory. Use dummy values only. This page is not part of the production build.
+
 To check the production build, stay in `website/` and run:
 
 ```sh

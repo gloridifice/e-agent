@@ -15,16 +15,34 @@ pub(super) fn target(
         .gap(px(8.))
 }
 
-pub(super) fn icon(
+pub(in crate::app) fn icon(
     id: impl Into<ElementId>,
     label: &'static str,
     symbol: Glyph,
     cx: &App,
 ) -> Stateful<Div> {
+    let accent = theme::colors(cx).accent;
     target(id, label, cx)
+        .active(move |s| s.text_color(rgb(accent)))
         .size(px(44.))
         .justify_center()
         .child(glyph(symbol, 20.))
+}
+
+pub(in crate::app) fn menu_action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    symbol: Glyph,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = label.into();
+    target(id, label.clone(), cx)
+        .flex_none()
+        .px(px(10.))
+        .gap(px(10.))
+        .text_color(rgb(theme::colors(cx).text))
+        .child(glyph(symbol, 17.))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 pub(super) fn action(
@@ -153,6 +171,7 @@ impl Mobile {
             "Copy"
         };
         let button = target(id, label, cx)
+            .active(move |s| s.text_color(rgb(c.accent)))
             .gap(px(6.))
             .text_color(rgb(if copied { c.success } else { c.text_secondary }))
             .text_size(px(14.))

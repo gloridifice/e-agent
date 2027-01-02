@@ -322,7 +322,7 @@ impl TextCorrector for DeepSeek {
             vocabulary: request.vocabulary.chars().take(REFERENCE_CHARS).collect(),
             rules: request.rules.chars().take(REFERENCE_CHARS).collect(),
         };
-        let data = serde_json::to_string(&data).map_err(|_| Error::InvalidUtterance)?;
+        let content = serde_json::to_string(&data).map_err(|_| Error::InvalidUtterance)?;
         let body = json!({
             "model": MODEL,
             "thinking": {"type": "disabled"},
@@ -332,7 +332,7 @@ impl TextCorrector for DeepSeek {
             "stream": false,
             "messages": [
                 {"role": "system", "content": INSTRUCTION},
-                {"role": "user", "content": data},
+                {"role": "user", "content": content},
             ],
         });
         let mut response = self
@@ -357,11 +357,38 @@ impl TextCorrector for DeepSeek {
             bytes.extend_from_slice(&chunk);
         }
         let text = decode(&bytes)?;
-        if text.contains(key.trim()) {
+        if text.contains(key.trim())
+            || data
+                .draft
+                .as_deref()
+                .is_some_and(|draft| echoes_draft(&data.utterance, draft, &text))
+        {
             return Err(Error::InvalidResponse);
         }
         Ok(text)
     }
+}
+
+fn echoes_draft(utterance: &str, draft: &str, correction: &str) -> bool {
+    fn normalize(text: &str) -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    let draft = normalize(draft);
+    let correction = normalize(correction);
+    let utterance = normalize(utterance);
+    if draft.contains(&correction) {
+        return !utterance.contains(&correction);
+    }
+    // A shared name at either end can be a spelling fix. A merged draft also adds length.
+    !draft.is_empty()
+        && (correction.starts_with(&draft) || correction.ends_with(&draft))
+        && !utterance.contains(&draft)
+        && correction.chars().count()
+            >= utterance.chars().count() + draft.chars().count().div_ceil(2)
 }
 
 fn network_error(error: reqwest::Error) -> Error {

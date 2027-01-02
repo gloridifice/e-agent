@@ -1758,7 +1758,6 @@ fn composer(
         .blend(mix(colors.accent, colors.error, 0.35).opacity(t));
     let tools = row()
         .mx(px(TOOL_INSET) - size.input_px())
-        .gap(px(4.))
         .text_color(rgb(colors.text_secondary))
         .child(
             controls.when_some(c.session.context.clone(), |group, label| {
@@ -1771,7 +1770,7 @@ fn composer(
                 )
             }),
         )
-        .child(div().flex_1())
+        .child(div().flex_1().mx(px(4.)))
         .when(!frame.actions.is_empty(), |tools| {
             let reserve = if route.model.is_some() { 540. } else { 370. };
             let reserve = reserve * (f32::from(w.rem_size()) / 16.).max(1.)
@@ -1824,6 +1823,7 @@ fn composer(
         )
         .child(
             send.relative()
+                .ml(px(4.))
                 .when_some(send_blocker.filter(|_| !busy), |button, reason| {
                     button
                         .aria_label(reason)
@@ -1886,6 +1886,7 @@ fn composer(
         .py(px(TOOL_INSET))
         .when_some(c.composer.feedback.as_ref(), |el, feedback| {
             let (icon, tone, _) = super::toasts::severity(feedback.notice.level, cx);
+            let line = type_size(18.);
             el.child(
                 row()
                     .items_start()
@@ -1893,8 +1894,9 @@ fn composer(
                     .mb(px(4.))
                     .gap(px(6.))
                     .text_size(type_size(12.))
+                    .line_height(line)
                     .text_color(rgb(tone))
-                    .child(div().flex_none().child(glyph(icon, 13.)))
+                    .child(row().h(line).flex_none().child(glyph(icon, 13.)))
                     .child(
                         div()
                             .min_w_0()

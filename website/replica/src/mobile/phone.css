@@ -1,0 +1,109 @@
+@font-face { font-family: Inter; src: url(../../../../crates/e-native-ui/assets/fonts/Inter-Regular.ttf) }
+@font-face { font-family: Inter; font-weight: 500; src: url(../../../../crates/e-native-ui/assets/fonts/Inter-Medium.ttf) }
+@font-face { font-family: Inter; font-weight: 600; src: url(../../../../crates/e-native-ui/assets/fonts/Inter-SemiBold.ttf) }
+@font-face { font-family: Inter; font-weight: 700; src: url(../../../../crates/e-native-ui/assets/fonts/Inter-Bold.ttf) }
+@font-face { font-family: Mono; src: url(../../../../crates/e-native-ui/assets/fonts/JetBrainsMono-Regular.ttf) }
+* { box-sizing: border-box; scrollbar-width: none; -webkit-tap-highlight-color: transparent }
+*::-webkit-scrollbar { display: none }
+[hidden] { display: none !important }
+body { margin: 0; background: #121114; color-scheme: dark; font: 16px/1.5 Inter, 'PingFang SC', sans-serif; -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased }
+main { height: 100dvh; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: clip; color: var(--text); --stroke: inset 0 0 0 2px color-mix(in srgb, var(--text) 4%, transparent) }
+.phone { position: relative; width: 393px; height: 852px; border-radius: 54px; padding: 59px 0 34px; overflow: hidden; background: var(--panel); box-shadow: 0 0 0 8px #080809, 0 0 0 10px #514e51, 0 22px 70px #0008; transform: scale(var(--scale)) }
+.status { position: absolute; top: 0; left: 0; right: 0; height: 59px; display: flex; align-items: center; padding: 0 34px 0 49px; color: white; font-weight: 600; gap: 6px; pointer-events: none }
+.status::before { content: ''; position: absolute; inset: 11px 134px; background: black; border-radius: 24px }
+.signal { margin-left: auto; color: #ffffff38; font: 12px/1 Inter; letter-spacing: -1px; padding-top: 7px }
+.battery { position: relative; width: 25px; height: 13px; border: 1px solid #fff6; border-radius: 4px; padding: 1px; background: white content-box }
+.battery::after { content: ''; position: absolute; right: -3px; top: 3px; width: 2px; height: 5px; background: #fff6; border-radius: 0 4px 4px 0 }
+.phone::after { content: ''; position: absolute; width: 140px; height: 5px; border-radius: 5px; bottom: 8px; left: 50%; transform: translateX(-50%); background: #ffffff38; pointer-events: none }
+nav { position: absolute; right: calc(50% + 245px); width: 142px; display: grid; gap: 3px; font-size: 13px; color: var(--text_secondary) }
+nav strong { margin: 0 12px 12px; font-size: 15px; color: var(--text) }
+nav a { padding: 8px 12px; text-decoration: none; color: inherit; border-radius: 8px }
+nav a:hover { background: var(--panel) }
+nav a[aria-current=page] { color: var(--accent); background: #ffbc9612 }
+nav small { margin: 12px; font-size: 12px }
+@media (max-width: 810px) { nav { display: none } }
+@media (max-width: 540px), (max-height: 540px) and (pointer: coarse) {
+  .phone { width: 100%; height: 100%; transform: none; border-radius: 0; box-shadow: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+  .status, .phone::after, nav { display: none }
+}
+.row, button, header, .rule { display: flex; align-items: center }
+.stack, .scroll { display: flex; flex-direction: column; min-height: 0 }
+.grow, .scroll { flex: 1; min-width: 0 }
+.scroll { overflow-y: auto; overscroll-behavior: contain }
+.scroll > * { flex-shrink: 0 }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+svg, img, .agent-mark { flex-shrink: 0 }
+svg { stroke-width: 1.8 }
+svg[width='24'] { width: 20px; height: 20px }
+button, input, textarea { font: inherit; color: inherit; border: 0; background: none; padding: 0; min-width: 0; appearance: none }
+button { cursor: pointer; min-height: 44px; min-width: 44px; flex-shrink: 0; border-radius: 8px; color: var(--text_secondary); justify-content: center; padding: 0 10px; gap: 6px; font-size: 15px; line-height: 1.22; text-align: left }
+button:disabled { cursor: default }
+button:enabled:active { background: var(--active) }
+.icon-action { padding: 0 }
+.icon-action:enabled:is(:active, [aria-expanded=true]) { background: none; color: var(--accent) }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+input, textarea { outline: none; flex: 1; caret-color: var(--accent); color: var(--text) }
+::placeholder { color: var(--text_secondary); opacity: 1 }
+.primary, .raised, .field, .bubble, .composer { box-shadow: var(--stroke) }
+.primary { background: var(--accent); color: var(--panel) }
+.primary:enabled:active { background: color-mix(in srgb, var(--accent) 88%, var(--panel)) }
+.raised { background: color-mix(in srgb, var(--panel), var(--text) 12%); color: var(--text) }
+.field { background: var(--surface); color: var(--text_secondary); border-radius: 8px; padding: 0 8px; gap: 8px; min-height: 44px; font-size: 13px }
+.field:focus-within { color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent) }
+h2 { font-size: 17px; font-weight: 600; margin: 0; flex: 1 }
+strong { font-weight: 500 }
+p { margin: 0 }
+small, .connect p { font-size: 14px; line-height: 20px; color: var(--text_secondary) }
+.accent { color: var(--accent) }
+.error { color: var(--error) }
+.warning { color: var(--warning) }
+.page-title { gap: 10px; font-weight: 600; font-size: 19px }
+.connect, .devices, .workspace { height: 100% }
+.pair-bar { min-height: 56px; justify-content: space-between; padding: 0 20px }
+.connect .scroll { padding: 10px 20px 20px }
+.connect form { margin: auto 0; gap: 18px }
+.rule { min-height: 24px; font-size: 13px; gap: 12px; color: var(--text_secondary) }
+.rule::after { content: ''; flex: 1; height: 1px; background: var(--border); opacity: .65 }
+.connect form .rule { margin-bottom: -2px }
+.connect label { font-size: 15px; line-height: 24px }
+.connect .field { background: color-mix(in srgb, var(--panel), var(--text) 8%) }
+.connect form p { line-height: 23px }
+.connect label .field { margin-top: 8px }
+.connect [role=switch] { color: inherit; font-size: 16px; justify-content: space-between; width: 100%; padding: 0 }
+[role=switch] span { width: 34px; height: 20px; padding: 3px; border-radius: 10px; background: var(--border) }
+[role=switch] span::before { display: block; content: ''; background: var(--text_secondary); border-radius: 50%; width: 14px; height: 14px; transition: transform 150ms }
+[aria-checked=true] span { background: var(--accent) }
+[aria-checked=true] span::before { transform: translateX(14px); background: var(--panel) }
+.pair-action { gap: 10px }
+.pair-action button { min-height: 48px }
+.help { gap: 22px }
+.help .row { gap: 12px; align-items: start }
+.help svg { color: var(--text_secondary) }
+.help p { margin-top: 5px; font-size: 15px; line-height: 1.5 }
+.devices { padding: 0 16px }
+.devices .scroll { padding: 8px 0 10px; gap: 10px }
+.device-footer { min-height: 52px; justify-content: space-between }
+.host:first-child { margin-top: auto }
+.host-row, .project { background: var(--surface); border-radius: var(--lg); padding: 2px 0 }
+.host button { padding: 0; gap: 12px }
+.host .host-name, .host .project .grow:is(button) { padding-left: 12px }
+.host-name > svg:first-child { transition: transform .15s }
+.host-name[aria-expanded=true] > svg:first-child { transform: rotate(90deg) }
+.host .icon-action:last-child { margin-right: -4px }
+.host-name strong, .project span { color: var(--text) }
+.host-name span { font-size: 13px }
+.online { color: var(--success) }
+.host-name span::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin: 0 6px 2px 0; background: currentColor }
+.project { margin: 8px 0 0 40px; position: relative }
+.project::before { content: ''; position: absolute; left: -21px; top: -8px; bottom: 50%; width: 15px; border: solid color-mix(in srgb, var(--text) 16%, transparent); border-width: 0 0 2px 2px; border-bottom-left-radius: 9px }
+.project button:only-child { padding-right: 14px }
+.popover-layer { position: absolute; inset: 0; z-index: 1 }
+.popover { position: absolute; max-width: calc(100% - 28px); background: var(--surface); border: 1px solid var(--border); border-radius: 15px; padding: 5px; box-shadow: 0 6px 24px #0005; overflow-y: auto; animation: pop .15s ease-out }
+.popover button { width: 100%; padding: 0 11px; gap: 12px; color: var(--text); justify-content: start }
+.popover button.error { color: var(--error) }
+.popover button:disabled { color: var(--text_muted) }
+.popover button:enabled:hover { background: var(--hover) }
+.host-details > div { padding: 8px 11px 12px; border-bottom: 1px solid var(--border); margin-bottom: 4px; gap: 2px; overflow-wrap: anywhere }
+.host-details small { font-size: 13px }
+.host-details button:not(.error) svg { color: var(--text_secondary) }
+@keyframes pop { from { opacity: 0; transform: scale(.94) } }

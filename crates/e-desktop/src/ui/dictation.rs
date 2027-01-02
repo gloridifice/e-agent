@@ -528,14 +528,14 @@ impl Desktop {
             Some(Event::Level(level)) if session.preview.recording() => {
                 session.preview.level(level)
             }
-            Some(Event::Partial(text)) if !text.trim().is_empty() => {
+            Some(Event::Partial(text)) if text.chars().any(char::is_alphanumeric) => {
                 if session.preview.recording() {
                     session.preview.partial(text.clone());
                 }
                 session.text = text;
             }
             Some(Event::Transcribing) => session.stop(),
-            Some(Event::Final(text)) if !text.trim().is_empty() => {
+            Some(Event::Final(text)) if text.chars().any(char::is_alphanumeric) => {
                 session.text = text;
                 self.correct_voice(k, w, cx);
                 return false;

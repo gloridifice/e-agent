@@ -1261,6 +1261,7 @@
   "macOS app bundle": "macOS 앱 번들",
   "macOS does not support the current speech language.": "macOS는 현재 음성 언어를 지원하지 않습니다.",
   "macOS speech recognition failed.": "macOS 음성 인식에 실패했습니다.",
+  "macOS speech recognition failed. Check that Dictation is on in System Settings → Keyboard → Dictation.": "macOS 음성 인식에 실패했습니다. 시스템 설정 → 키보드 → 받아쓰기에서 받아쓰기가 켜져 있는지 확인하세요.",
   "macOS speech recognition is currently unavailable.": "macOS 음성 인식은 현재 사용할 수 없습니다.",
   "macOS speech recognition timed out.": "macOS 음성 인식 시간이 초과되었습니다.",
   "matches": "성냥",

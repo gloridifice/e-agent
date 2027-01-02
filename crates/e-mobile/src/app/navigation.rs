@@ -8,6 +8,7 @@ pub(super) enum Page {
     Connect,
     PairingDetail,
     Catalog,
+    History,
     Chat,
     Preview,
 }
@@ -19,7 +20,7 @@ impl Page {
             Self::Connect => has_hosts.then_some(Self::Devices),
             Self::PairingDetail => Some(Self::Connect),
             Self::Catalog => Some(Self::Devices),
-            Self::Chat => Some(Self::Catalog),
+            Self::Chat | Self::History => Some(Self::Catalog),
             Self::Preview => Some(Self::Chat),
         }
     }
@@ -120,7 +121,8 @@ impl Mobile {
             nav.slide = (parent.is_some() && nav.page == parent).then(|| Slide::settle(1., false));
             nav.page = Some(page);
         }
-        let can_back = parent.is_some()
+        let can_back = self.expanded.is_none()
+            && parent.is_some()
             && !self.reader.sheet_open()
             && !matches!(self.devices.pairing, Some((_, Pairing::Waiting)) if page == Page::Connect);
         if !can_back || !w.is_window_active() {

@@ -1,4 +1,5 @@
 use super::*;
+use e_native_ui::components::surface::Surface;
 use e_runtime::{
     ApprovalAction, ApprovalDecision, ApprovalScope,
     shared_session::{ChildResponse, ChildReview},
@@ -23,7 +24,13 @@ impl Mobile {
                 reason,
                 review,
             } => {
-                card = card.child(caption(format!("Approval · {owner}"), cx));
+                card = column()
+                    .flex_none()
+                    .composer(cx)
+                    .p(px(14.))
+                    .my(px(6.))
+                    .gap(px(8.))
+                    .child(caption(format!("Approval · {owner}"), cx));
                 if review.scope != ApprovalScope::Once || !review.is_reviewable(label) {
                     return card.child("Review on the host.");
                 }
@@ -59,20 +66,22 @@ impl Mobile {
                     } else {
                         primary((name, idx), name, cx)
                     };
-                    buttons = buttons.child(choice.on_click(cx.listener(move |this, _, w, cx| {
-                        dismiss(w, cx);
-                        let key = key.clone();
-                        this.act(
-                            match task.clone() {
-                                Some(task) => Action::RespondToChild {
-                                    task,
-                                    response: ChildResponse::Approval { key, decision },
+                    buttons = buttons.child(choice.flex_1().on_click(cx.listener(
+                        move |this, _, w, cx| {
+                            dismiss(w, cx);
+                            let key = key.clone();
+                            this.act(
+                                match task.clone() {
+                                    Some(task) => Action::RespondToChild {
+                                        task,
+                                        response: ChildResponse::Approval { key, decision },
+                                    },
+                                    None => Action::DecideApproval { key, decision },
                                 },
-                                None => Action::DecideApproval { key, decision },
-                            },
-                            cx,
-                        );
-                    })));
+                                cx,
+                            );
+                        },
+                    )));
                 }
                 card.child(buttons)
             }

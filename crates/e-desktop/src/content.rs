@@ -936,7 +936,6 @@ pub fn transcript(
                 );
                 stack = stack.child(
                     h_flex()
-                        .gap(px(4.))
                         .mt(px(4.))
                         .child(controls::copy(
                             || crate::i18n::tr("复制回复", "Copy reply"),
@@ -965,6 +964,7 @@ pub fn transcript(
                         .when_some(answer.completed.clone(), |row, time| {
                             row.child(
                                 div()
+                                    .ml(px(4.))
                                     .font(mono_font(cx))
                                     .text_size(mono(cx, 12.))
                                     .text_color(rgb(colors.activity_detail))

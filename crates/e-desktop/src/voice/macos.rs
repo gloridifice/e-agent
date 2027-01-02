@@ -204,6 +204,15 @@ impl Speech {
                         e.code() == 1110 && &*e.domain() == ns_string!("kAFAssistantErrorDomain")
                     }) {
                         Ok((String::new(), true)) // No speech in this segment.
+                    } else if error.as_ref().is_some_and(|e| {
+                        (e.code() == 201 && &*e.domain() == ns_string!("kLSRErrorDomain"))
+                            || (e.code() == 1101
+                                && &*e.domain() == ns_string!("kAFAssistantErrorDomain"))
+                    }) {
+                        Err(anyhow::anyhow!(tr(
+                            "macOS 语音识别失败。请在「系统设置 → 键盘 → 听写」中确认已开启听写。",
+                            "macOS speech recognition failed. Check that Dictation is on in System Settings → Keyboard → Dictation."
+                        )))
                     } else {
                         Err(anyhow::anyhow!(tr(
                             "macOS 语音识别失败。",

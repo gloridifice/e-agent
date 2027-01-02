@@ -10,42 +10,71 @@ pub(in crate::app) struct Sidebar {
 }
 
 impl Mobile {
-    pub(super) fn todo_mark(cx: &App) -> Div {
-        let color = rgb(theme::colors(cx).warning);
-        div()
-            .flex_none()
-            .rounded(px(6.))
-            .px(px(7.))
-            .py(px(3.))
-            .bg(color.opacity(0.12))
-            .text_color(color)
-            .text_size(px(12.))
-            .child("To do")
-    }
-
-    pub(super) fn activity_label(&self, key: &WorkspaceKey, id: &str, cx: &App) -> Option<Div> {
+    pub(super) fn activity_marker(
+        &self,
+        key: &WorkspaceKey,
+        id: &str,
+        size: f32,
+        busy: bool,
+        cx: &App,
+    ) -> Option<Div> {
         use e_runtime::session_activity::Activity;
-        let reading = self.activity.get(Some(key), id)?;
-        let c = theme::colors(cx);
-        let (state, color) = match reading.state() {
-            Activity::Idle => return None,
-            Activity::Working => ("Working", c.accent),
-            Activity::Background => ("Background", c.text_secondary),
-            Activity::Blocked => ("Waiting", c.warning),
-            Activity::Failed => ("Failed", c.error),
-        };
-        let label = match reading.working_seconds().filter(|s| *s > 0) {
-            Some(s) => format!(
-                "{state} · {}",
-                e_runtime::format_duration_ms(s.saturating_mul(1000))
-            ),
-            None => state.to_owned(),
+        let state = self.activity.get(Some(key), id).map(|a| a.state());
+        let label = match state {
+            Some(Activity::Failed) => {
+                return Some(div().child(
+                    glyph(Glyph::TriangleAlert, size).text_color(rgb(theme::colors(cx).error)),
+                ));
+            }
+            Some(Activity::Blocked) => "Waiting for input",
+            Some(Activity::Background) => "Background",
+            Some(Activity::Working) => "Working",
+            _ if busy => "Working",
+            _ => return None,
         };
         Some(
-            caption(label, cx)
-                .text_size(px(12.))
-                .text_color(rgb(color))
-                .truncate(),
+            div().child(
+                self.message_clock
+                    .spinner(size, cx)
+                    .id("activity-status")
+                    .aria_label(label),
+            ),
+        )
+    }
+
+    pub(super) fn conversation_marker(
+        &self,
+        key: &(WorkspaceKey, String),
+        fallback: Glyph,
+        busy: bool,
+        cx: &App,
+    ) -> Div {
+        let c = theme::colors(cx);
+        let todo = self.reader.todos.contains(key);
+        let activity = self.activity_marker(&key.0, &key.1, if todo { 9. } else { 16. }, busy, cx);
+        let slot = row().flex_none().size(px(17.)).justify_center();
+        if todo {
+            slot.child(e_native_ui::content::activity::compact::marker(
+                glyph(Glyph::Todo, 17.).text_color(rgb(c.warning)),
+                activity.map(|indicator| (indicator, rgb(c.panel))),
+            ))
+        } else if let Some(indicator) = activity {
+            slot.child(indicator)
+        } else {
+            slot.child(glyph(fallback, 17.).text_color(rgb(c.text_secondary)))
+        }
+    }
+
+    pub(super) fn work_time(&self, key: &(WorkspaceKey, String), cx: &App) -> Option<Div> {
+        let seconds = self.activity.get(Some(&key.0), &key.1)?.working_seconds()?;
+        Some(
+            e_native_ui::content::activity::elapsed(
+                e_runtime::format_duration_ms(seconds.saturating_mul(1000)),
+                cx,
+            )
+            .font(typography::mono_font(cx))
+            .text_size(px(12.))
+            .ml_0(),
         )
     }
 
@@ -137,11 +166,7 @@ impl Mobile {
                         current = None;
                         continue;
                     }
-                    let visible = r
-                        .visibility
-                        .get(&(project.key.clone(), item.id.clone()))
-                        .copied()
-                        .unwrap_or(!item.hidden);
+                    let visible = r.visible(&(project.key.clone(), item.id.clone()), item.hidden);
                     if visible || !query.is_empty() {
                         entries.push((item.id.clone(), item.title.clone(), false));
                     }
@@ -157,9 +182,7 @@ impl Mobile {
                 }
                 found = true;
                 let key = (project.key.clone(), id.clone());
-                let activity = self.activity_label(&project.key, &id, cx);
-                let busy =
-                    activity.is_none() && selected && active_chat.is_some_and(|chat| chat.busy);
+                let busy = selected && active_chat.is_some_and(|chat| chat.busy);
                 let draft = r.drafts.contains_key(&key);
                 let entry = target(("recent", j), title.clone(), cx)
                     .flex_1()
@@ -181,32 +204,28 @@ impl Mobile {
                                 .bg(rgb(c.accent)),
                         )
                     })
-                    .child(row().w(px(16.)).justify_center().child(if busy {
-                        glyph(Glyph::LoaderCircle, 14.)
-                            .text_color(rgb(c.warning))
-                            .into_any_element()
-                    } else if draft {
-                        glyph(Glyph::Pencil, 13.)
-                            .text_color(rgb(c.text_secondary))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .size(px(5.))
-                            .rounded_full()
-                            .bg(rgb(c.text_muted))
-                            .into_any_element()
-                    }))
+                    .child(self.conversation_marker(
+                        &key,
+                        if draft {
+                            Glyph::Pencil
+                        } else {
+                            Glyph::MessageSquare
+                        },
+                        busy,
+                        cx,
+                    ))
                     .child(
-                        column()
-                            .min_w_0()
+                        div()
                             .flex_1()
-                            .child(div().truncate().child(title))
-                            .children(activity),
+                            .min_w_0()
+                            .font_family(workspace::CONDENSED)
+                            .truncate()
+                            .child(title),
                     )
-                    .when(r.todos.contains(&key), |v| v.child(Self::todo_mark(cx)))
+                    .children(self.work_time(&key, cx))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if !selected {
-                            this.reader.visibility.insert(key.clone(), true);
+                            this.reader.visibility.insert(key.clone(), None);
                             this.enter(Some(id.clone()), w, cx);
                         }
                     }));

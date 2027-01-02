@@ -9,6 +9,7 @@ import { botFiles } from './replica/bot-files'
 
 const desktop = resolve(import.meta.dirname, '../crates/e-desktop')
 const assets = resolve(import.meta.dirname, '../crates/e-native-ui/assets')
+const mobileMark = resolve(import.meta.dirname, '../crates/e-mobile/assets/mark.svg')
 const gallery = resolve(desktop, 'assets/gallery')
 const attachments = resolve(desktop, 'assets/attachments')
 const logo = resolve(import.meta.dirname, '../readme/logo.png')
@@ -48,7 +49,7 @@ const themes = ['ferra', 'dark', 'light', 'daylight']
 export default defineConfig({
   base: './',
   build: { rollupOptions: { input: ['index.html', 'settings-demo.html'] } },
-  server: { fs: { allow: [import.meta.dirname, assets, gallery, attachments, ...fixtures, logo] } },
+  server: { fs: { allow: [import.meta.dirname, assets, mobileMark, gallery, attachments, ...fixtures, logo] } },
   plugins: [
     react(),
     botFiles,
