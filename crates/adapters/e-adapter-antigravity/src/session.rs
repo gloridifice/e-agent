@@ -18,7 +18,8 @@ use e_runtime::{
     tool_observation::{ToolCall, ToolInvocation, ToolResult},
     AgentEvent, ApprovalAction, ApprovalDecision, ApprovalField, ApprovalKey, ApprovalReview,
     ApprovalScope, BackendId, Capabilities, LaunchRequest, NativeContinuation, OperationId,
-    PromptInput, PromptPart, RuntimeError, RuntimeErrorKind, RuntimeEventKind, Support,
+    ParentContinuity, PromptInput, PromptPart, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
+    Support,
 };
 use serde_json::{json, Value};
 use tokio::time::{timeout_at, Instant};
@@ -32,6 +33,11 @@ use super::{
 };
 
 pub(super) mod dispatch;
+
+pub(super) enum Continuity {
+    Standalone,
+    Shared(Option<ParentContinuity>),
+}
 
 const CONTROL_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
 const BACKEND: BackendId = BackendId::Antigravity;
@@ -63,15 +69,67 @@ struct Replay {
     messages: Vec<(bool, String)>,
     used: usize,
     split: bool,
+    incomplete: bool,
+    permission_requested: bool,
+    pending: HashSet<String>,
+}
+
+fn advance(head: [u8; 32], text: &str) -> [u8; 32] {
+    ParentContinuity::digest(&[head.as_slice(), text.as_bytes()].concat())
 }
 
 impl Replay {
+    fn verify(&self, mut head: [u8; 32], expected: [u8; 32]) -> Result<(), RuntimeError> {
+        if self.permission_requested {
+            return Err(error(
+                RuntimeErrorKind::Uncertain,
+                "Antigravity issued a permission request during restore; no new input was sent",
+            ));
+        }
+        let mut user = true;
+        let mut text = String::new();
+        for (role, chunk) in &self.messages {
+            if *role != user {
+                if text.is_empty() {
+                    return Err(replay_error());
+                }
+                head = advance(head, &text);
+                text.clear();
+                user = *role;
+            }
+            text.push_str(chunk);
+        }
+        if self.incomplete
+            || !self.pending.is_empty()
+            || user
+            || text.is_empty()
+            || advance(head, &text) != expected
+        {
+            return Err(replay_error());
+        }
+        Ok(())
+    }
+
     fn push(&mut self, update: &Value) {
         let user = match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("user_message_chunk") => true,
             Some("agent_message_chunk") => false,
-            Some("tool_call") => {
-                self.split = true;
+            Some(kind @ ("tool_call" | "tool_call_update")) => {
+                self.split |= kind == "tool_call";
+                if let Some(id) = update["toolCallId"].as_str() {
+                    match update["status"].as_str() {
+                        Some("completed" | "failed" | "cancelled") => {
+                            self.pending.remove(id);
+                        }
+                        Some("pending" | "in_progress")
+                            if self.pending.len() < MAX_OPEN_TOOLS && id.len() <= 512 =>
+                        {
+                            self.pending.insert(id.to_owned());
+                        }
+                        Some("pending" | "in_progress") => self.incomplete = true,
+                        _ => {}
+                    }
+                }
                 return;
             }
             _ => return,
@@ -80,8 +138,10 @@ impl Replay {
             return;
         };
         if self.used >= MAX_TEXT || self.messages.len() >= 512 {
+            self.incomplete = true;
             return;
         }
+        self.incomplete |= text.len() > MAX_TEXT - self.used;
         let retained = bounded_chunk(text, MAX_TEXT - self.used);
         self.used += retained.len();
         let split = std::mem::take(&mut self.split);
@@ -97,7 +157,12 @@ impl Replay {
     }
 }
 
+fn replay_error() -> RuntimeError {
+    error(RuntimeErrorKind::Uncertain, "Antigravity replay does not confirm the saved conversation or contains pending work; nothing was sent")
+}
+
 struct Session {
+    head: Option<[u8; 32]>,
     permissions_source: Option<e_runtime::LivePermissions>,
     standalone_full_access: bool,
     native_auto: bool,
@@ -110,7 +175,7 @@ struct Session {
     capture_tools: bool,
     system_guidance: Vec<String>,
     guidance_delivered: bool,
-    // ACP has no whole-session idle fence for observed detached work or loaded sessions.
+    // Standalone loads have no previously settled e boundary.
     uncertain: bool,
     prompt: Option<Prompt>,
     next_turn: u32,
@@ -135,6 +200,8 @@ struct Prompt {
     step: u64,
     operation: OperationId,
     user_text: Option<String>,
+    head: Option<[u8; 32]>,
+    reply: String,
     carries_guidance: bool,
     unanswered_decline: bool,
     text_question: Option<QuestionHandoff>,
@@ -351,11 +418,21 @@ async fn setup(
         Option<Value>,
         Option<e_agent_adapter::mcp::Guidance>,
     ),
+    continuity: Continuity,
     events: &e_runtime::RuntimeEventSender,
-) -> Result<Session, RuntimeError> {
-    let initialized = wire::Initialize::parse(
-        exchange(transport, "initialize", wire::initialize(), None).await?,
-    )?;
+) -> Result<Option<Session>, RuntimeError> {
+    let shared = matches!(continuity, Continuity::Shared(Some(_)));
+    let candidate = match &continuity {
+        Continuity::Shared(Some(scope)) => scope.resume.as_ref(),
+        _ => None,
+    };
+    let target = candidate.map(|(target, _)| target.resume_ref.as_str());
+    let initialized = wire::Initialize::parse(if let Some(id) = target {
+        probe_exchange(transport, "initialize", wire::initialize(), id).await?
+    } else {
+        exchange(transport, "initialize", wire::initialize(), None).await?
+    })?;
+    let native = initialized.agent_capabilities.unwrap_or_default();
     let personal_oauth = authenticate
         && initialized
             .auth_methods
@@ -370,7 +447,15 @@ async fn setup(
         )
         .await?;
     }
-    let native = initialized.agent_capabilities.unwrap_or_default();
+    if let Some((reference, _)) = candidate {
+        if !native.list()
+            || !native.load_session
+            || !lookup_workspace(transport, &launch.cwd, &reference.resume_ref, true).await?
+        {
+            return Ok(None);
+        }
+        launch.continuation = Some(reference.clone());
+    }
     let capture_tools = managed_mcp_stdio.is_some();
     let managed_mcp = capture_tools && personal_oauth;
     if let Some(prompts) = prompts {
@@ -408,7 +493,7 @@ async fn setup(
     }
     let mut replay = Replay::default();
     let method = if let Some(continuation) = &launch.continuation {
-        let method = if native.resume() {
+        let method = if native.resume() && !shared {
             "session/resume"
         } else if native.load_session {
             "session/load"
@@ -424,7 +509,9 @@ async fn setup(
                 "Antigravity continuation requires session/list workspace verification",
             ));
         }
-        verify_workspace(transport, &launch.cwd, &continuation.resume_ref).await?;
+        if !shared {
+            verify_workspace(transport, &launch.cwd, &continuation.resume_ref).await?;
+        }
         params["sessionId"] = json!(continuation.resume_ref);
         method
     } else {
@@ -476,7 +563,15 @@ async fn setup(
                 "Antigravity returned a different native continuation ID",
             ));
         }
-        verify_workspace(transport, &launch.cwd, &continuation.resume_ref).await?;
+        if shared {
+            if !lookup_workspace(transport, &launch.cwd, &continuation.resume_ref, true).await?
+                || busy(&setup)
+            {
+                return Err(replay_error());
+            }
+        } else {
+            verify_workspace(transport, &launch.cwd, &continuation.resume_ref).await?;
+        }
         continuation.resume_ref
     } else {
         returned_id
@@ -489,7 +584,28 @@ async fn setup(
             })?
             .into()
     };
+    let mut head = (shared && native.list() && native.load_session).then(|| {
+        ParentContinuity::digest(
+            json!([
+                "agy-text-v1",
+                &id,
+                personal_oauth,
+                managed_mcp,
+                append_guidance,
+                &launch.system_guidance
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+    });
+    if let Some((_, expected)) = candidate {
+        // ACP does not advertise whole-session idle. Try the exact load after e
+        // settlement and verify its private replay, without assuming exclusion.
+        replay.verify(head.ok_or_else(replay_error)?, *expected)?;
+        head = Some(*expected);
+    }
     let mut session = Session {
+        head,
         permissions_source: match &launch.policy {
             e_runtime::LaunchPolicy::Managed(source) => Some(source.clone()),
             _ => None,
@@ -504,8 +620,8 @@ async fn setup(
         managed_mcp,
         capture_tools,
         system_guidance: launch.system_guidance,
-        guidance_delivered: append_guidance,
-        uncertain: method != "session/new",
+        guidance_delivered: append_guidance || target.is_some(),
+        uncertain: method != "session/new" && !shared,
         prompt: None,
         next_turn: 0,
         tools: HashMap::new(),
@@ -545,7 +661,7 @@ async fn setup(
         },
     )))
     .await?;
-    if method == "session/load" {
+    if method == "session/load" && !shared {
         let records = replay
             .messages
             .into_iter()
@@ -576,7 +692,10 @@ async fn setup(
     if session.uncertain {
         publish(uncertainty_event()).await?;
     }
-    if session.native.list() && (session.native.resume() || session.native.load_session) {
+    if !matches!(continuity, Continuity::Shared(None))
+        && session.native.list()
+        && (session.native.resume() || session.native.load_session)
+    {
         events
             .send(
                 None,
@@ -589,10 +708,15 @@ async fn setup(
             .await?;
     }
     events
-        .send(None, RuntimeEventKind::Ready(session.capabilities()))
+        .send(
+            None,
+            RuntimeEventKind::Ready(
+                session.capabilities(matches!(continuity, Continuity::Standalone)),
+            ),
+        )
         .await?;
 
-    Ok(session)
+    Ok(Some(session))
 }
 
 fn same_workspace(requested: &std::path::Path, reported: &str) -> bool {
@@ -604,15 +728,43 @@ async fn verify_workspace(
     cwd: &std::path::Path,
     id: &str,
 ) -> Result<(), RuntimeError> {
+    if lookup_workspace(transport, cwd, id, false).await? {
+        Ok(())
+    } else {
+        Err(error(
+            RuntimeErrorKind::Rejected,
+            "Antigravity could not verify the continuation workspace",
+        ))
+    }
+}
+
+fn busy(value: &Value) -> bool {
+    value["busy"] == true
+        || matches!(
+            value["status"].as_str(),
+            Some("running" | "busy" | "in_progress" | "pending")
+        )
+}
+
+async fn lookup_workspace(
+    transport: &mut Transport,
+    cwd: &std::path::Path,
+    id: &str,
+    checking_parent: bool,
+) -> Result<bool, RuntimeError> {
     let mut cursor = None;
-    let mut matched = false;
+    let mut matched = None;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..4 {
         let mut params = json!({"cwd":cwd});
         if let Some(next) = cursor {
             params["cursor"] = Value::String(next);
         }
-        let page = exchange(transport, "session/list", params, None).await?;
+        let page = if checking_parent {
+            probe_exchange(transport, "session/list", params, id).await?
+        } else {
+            exchange(transport, "session/list", params, None).await?
+        };
         let sessions = page["sessions"]
             .as_array()
             .filter(|page| page.len() <= 256)
@@ -622,22 +774,37 @@ async fn verify_workspace(
                     "Malformed or oversized ACP session list",
                 )
             })?;
-        for session in sessions.iter().filter(|session| session["sessionId"] == id) {
-            if matched
-                || !session["cwd"]
-                    .as_str()
-                    .is_some_and(|reported| same_workspace(cwd, reported))
-            {
+        for session in sessions {
+            let listed = session["sessionId"]
+                .as_str()
+                .filter(|id| wire::valid_id(id))
+                .ok_or_else(|| {
+                    error(RuntimeErrorKind::Transport, "Malformed ACP session list ID")
+                })?;
+            if listed != id {
+                continue;
+            }
+            if checking_parent && busy(session) {
+                return Err(replay_error());
+            }
+            let reported = session["cwd"]
+                .as_str()
+                .filter(|cwd| !cwd.chars().any(char::is_control) && path::is_absolute(cwd))
+                .ok_or_else(|| {
+                    error(
+                        RuntimeErrorKind::Transport,
+                        "Malformed ACP session workspace",
+                    )
+                })?;
+            if matched.replace(same_workspace(cwd, reported)).is_some() {
                 return Err(error(
-                    RuntimeErrorKind::Rejected,
-                    "Antigravity continuation has ambiguous or different workspace scope",
+                    RuntimeErrorKind::Uncertain,
+                    "Antigravity continuation has ambiguous workspace scope",
                 ));
             }
-            matched = true;
         }
         match page.get("nextCursor") {
-            None | Some(Value::Null) if matched => return Ok(()),
-            None | Some(Value::Null) => break,
+            None | Some(Value::Null) => return Ok(matched.unwrap_or(false)),
             Some(Value::String(next)) if wire::valid_id(next) && seen.insert(next.clone()) => {
                 cursor = Some(next.clone())
             }
@@ -650,9 +817,40 @@ async fn verify_workspace(
         }
     }
     Err(error(
-        RuntimeErrorKind::Rejected,
-        "Antigravity could not verify the continuation workspace",
+        RuntimeErrorKind::Uncertain,
+        "Antigravity session lookup exceeded its page limit",
     ))
+}
+
+async fn probe_exchange(
+    transport: &mut Transport,
+    method: &str,
+    params: Value,
+    target: &str,
+) -> Result<Value, RuntimeError> {
+    let hold = || {
+        error(
+            RuntimeErrorKind::Uncertain,
+            "Antigravity continuation probe was interrupted by unowned traffic; nothing was sent",
+        )
+    };
+    tokio::time::timeout(CONTROL_LIMIT, async {
+        let expected = transport.request(method, params).await?;
+        loop {
+            match transport.recv().await? {
+                Frame::Reply { id, result } if id == expected => {
+                    return result.map_err(|err| wire::report_rpc_error(err, method));
+                }
+                Frame::Notification { method, params }
+                    if method == acp::UPDATE
+                        && params["sessionId"].as_str().is_some_and(|id| id != target) => {}
+                Frame::Notification { method, .. } if method == "extension/ready" => {}
+                _ => return Err(hold()),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(hold()))
 }
 
 async fn exchange(
@@ -661,7 +859,8 @@ async fn exchange(
     params: Value,
     mut replay: Option<(&str, &mut Replay)>,
 ) -> Result<Value, RuntimeError> {
-    transport
+    let mut permission_requested = false;
+    let result = transport
         .exchange(
             method,
             params,
@@ -678,10 +877,17 @@ async fn exchange(
                 }
                 Ok(())
             },
-            |id, method, _| refusal(id, method),
+            |id, method, _| {
+                permission_requested |= method == "session/request_permission";
+                refusal(id, method)
+            },
         )
         .await?
-        .map_err(|err| wire::report_rpc_error(err, method))
+        .map_err(|err| wire::report_rpc_error(err, method))?;
+    if let Some((_, buffer)) = replay {
+        buffer.permission_requested |= permission_requested;
+    }
+    Ok(result)
 }
 
 fn refusal(id: Value, method: &str) -> Value {
@@ -697,9 +903,11 @@ fn refusal(id: Value, method: &str) -> Value {
 }
 
 impl Session {
-    fn capabilities(&self) -> Capabilities {
+    fn capabilities(&self, allow_held_load: bool) -> Capabilities {
         Capabilities {
-            resume: if self.native.list() && (self.native.resume() || self.native.load_session) {
+            resume: if !allow_held_load {
+                Support::Unavailable("Antigravity shared continuation requires an independent native idle fence".into())
+            } else if self.native.list() && (self.native.resume() || self.native.load_session) {
                 Support::Available { constraints: vec!["Exact session, workspace verified through session/list; loaded sessions remain held without an idle fence".into()] }
             } else {
                 Support::Unavailable("Antigravity continuation requires session/load or session/resume and session/list".into())

@@ -226,6 +226,9 @@ impl Actor {
             "Local compaction no longer authorized"
         );
         crate::history::context::compact(lease, source, self.backend, &catalog).await?;
+        if let Some(log) = &mut self.log {
+            log.disable_native_proof();
+        }
         self.compacted_binding = Some(binding);
         self.broadcast(Update::Notice(
             e_runtime::shared_session::LOCAL_COMPACT_NOTICE.into(),
@@ -241,14 +244,17 @@ impl Actor {
         }
         Ok(())
     }
-    pub(super) fn settle_control(&mut self) -> anyhow::Result<()> {
+    pub(super) async fn settle_control(&mut self) -> anyhow::Result<()> {
         if self.operations.control().is_some_and(|c| c.confirmed)
             && (self.backend != BackendId::Pi || self.bindings.idle_confirmed())
             && self.status == AgentStatus::Idle
             && !self.live.compacting()
+            && (self.native_compaction.is_none()
+                || self.log.as_ref().is_some_and(LiveTranscript::switch_ready))
         {
             self.operations.take_control();
             self.private = None;
+            self.advance_native_checkpoint().await;
             self.broadcast(Update::Agent(AgentEvent::Session(
                 SessionEvent::ControlPending(false),
             )))?;

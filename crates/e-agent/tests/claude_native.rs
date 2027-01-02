@@ -61,9 +61,13 @@ fn main() {
             {
                 scenario("dispatch", dispatch::run(&args)).await;
             } else if let [flag, path] = args.as_slice() {
-                let remote = cfg!(windows) && flag == "--real-claude-lan";
-                assert!(remote || flag == "--real-claude");
-                scenario(flag, real::run(Path::new(path), remote)).await;
+                if flag == "--real-claude-cold" {
+                    scenario(flag, real::cold_resume(Path::new(path))).await;
+                } else {
+                    let remote = cfg!(windows) && flag == "--real-claude-lan";
+                    assert!(remote || flag == "--real-claude");
+                    scenario(flag, real::run(Path::new(path), remote)).await;
+                }
             } else {
                 assert!(args.is_empty(), "invalid Claude scenario arguments");
                 scenario("read-only", read_only()).await;
@@ -1220,7 +1224,7 @@ async fn check_live_fault(client: &mut Client, case: &str) {
                 if matches!(case, "wrong-echo" | "foreign-tool-result")
                     && message.contains("automatically declined") =>
             {
-                return Some(())
+                return Some(());
             }
             Update::Agent(AgentEvent::Session(SessionEvent::ExtensionStatus { key, text }))
                 if key == ObservationStatus::KEY =>

@@ -22,9 +22,10 @@ use super::{
     omp_notice,
 };
 
+mod continuation;
 mod dispatch;
 
-pub use dispatch::open_dispatch;
+pub use dispatch::{open_dispatch, open_shared_dispatch};
 
 const BACKEND: BackendId = BackendId::Omp;
 const CONFIG_LIMIT: Duration = e_agent_kernel::timing::CONTROL_TIMEOUT;
@@ -67,6 +68,7 @@ pub(super) fn command(
 fn launch_transport(
     cwd: &std::path::Path,
     executable: Option<PathBuf>,
+    scope: Option<&continuation::Scope>,
 ) -> Result<(Transport, tempfile::TempPath), RuntimeError> {
     let hint = executable.as_ref().map(|path| format!(
         "OMP executable {} is not usable; configure an absolute launcher path in EAGENT_OMP_ACP_EXECUTABLE.",
@@ -80,10 +82,18 @@ fn launch_transport(
         .tempfile()
         .map_err(|_| err("Cannot create isolated OMP configuration"))?
         .into_temp_path();
-    std::fs::write(&config, "mcp:\n  namespaceThreshold: 0\n")
-        .map_err(|_| err("Cannot write isolated OMP configuration"))?;
+    // Bash backgrounds nested MCP commands as soon as a permission callback opens,
+    // even if the broker immediately approves it. Keep these calls on ACP directly.
+    std::fs::write(
+        &config,
+        "mcp:\n  namespaceThreshold: 0\n  evalNamespaces: false\ntools:\n  commands: false\n",
+    )
+    .map_err(|_| err("Cannot write isolated OMP configuration"))?;
     let mut cmd = command(&executable, cwd);
     cmd.arg("--config").arg(&config);
+    if let Some(scope) = scope {
+        scope.configure(&mut cmd);
+    }
 
     Transport::spawn(cmd, "OMP", 8 * 1024 * 1024)
         .map(|io| (io, config))
@@ -206,15 +216,20 @@ pub(super) async fn new_session(
     Ok((session, catalog))
 }
 
-type Prepared = (String, Option<Catalog>, Vec<String>);
+type Prepared = (
+    String,
+    Option<Catalog>,
+    Option<std::sync::Arc<continuation::Live>>,
+);
 async fn prepare(
     io: &mut Transport,
     cwd: &std::path::Path,
     initial_route: Option<ModelSelection>,
     host_mcp: Option<HostMcpServer>,
-    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    scope: Option<std::sync::Arc<continuation::Scope>>,
+    resume: Option<(e_runtime::NativeContinuation, continuation::Journal)>,
     events: &e_runtime::RuntimeEventSender,
-) -> Result<Prepared, RuntimeError> {
+) -> Result<Option<Prepared>, RuntimeError> {
     let budget = startup_budget(BACKEND, Instant::now().into_std());
     let initialized = initialize(io, startup_limit(budget, StartupStage::Initialize)).await?;
     let mcp = match &host_mcp {
@@ -224,16 +239,63 @@ async fn prepare(
         Some(_) => return Err(err("OMP ACP did not advertise HTTP MCP support")),
         None => Vec::new(),
     };
-    let params = json!({"cwd":cwd,"mcpServers":mcp});
-    let (session, mut catalog) =
-        new_session(io, params, startup_limit(budget, StartupStage::Session)).await?;
-    let instructions = guidance
-        .map(|compose| compose(host_mcp.is_some()))
-        .transpose()
-        .map_err(err)?
-        .unwrap_or_default();
+    let scope = scope.filter(|_| continuation::capable(&initialized));
+    let session_limit = startup_limit(budget, StartupStage::Session);
+    let resumed = resume.is_some();
+    let (session, mut catalog, previous) = if let Some((candidate, journal)) = resume {
+        if scope.is_none() {
+            return Ok(None);
+        }
+        let session = candidate.source_id;
+        let response = continuation::load(
+            io,
+            json!({"sessionId":session,"cwd":cwd,"mcpServers":mcp}),
+            &session,
+            &journal,
+            session_limit,
+        )
+        .await?;
+        let catalog = Catalog::parse(&response).ok_or_else(continuation::unverified)?;
+        (session, catalog, Some(journal))
+    } else {
+        let (session, catalog) =
+            new_session(io, json!({"cwd":cwd,"mcpServers":mcp}), session_limit).await?;
+        (session, catalog, None)
+    };
     if let Some(target) = initial_route {
         select_route(io, &session, &mut catalog, &target, budget).await?;
+    }
+    let live = if let Some(scope) = scope {
+        let matching_route = catalog
+            .as_ref()
+            .is_some_and(|c| continuation::qualified_route(&c.current));
+        if let Some(prior) = previous {
+            if !matching_route {
+                return Err(continuation::unverified());
+            }
+            let journal = scope
+                .activated(session.clone(), prior)
+                .await
+                .map_err(|_| continuation::unverified())?;
+            Some((
+                scope.native(&session),
+                continuation::Live::new(scope, journal),
+            ))
+        } else if matching_route {
+            scope.baseline(session.clone()).await.map(|journal| {
+                (
+                    scope.native(&session),
+                    continuation::Live::new(scope, journal),
+                )
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if resumed && live.is_none() {
+        return Err(continuation::unverified());
     }
     let current = catalog.as_ref().map(|c| &c.current);
     events
@@ -262,6 +324,14 @@ async fn prepare(
             )
             .await?;
     }
+    let live = if let Some((reference, live)) = live {
+        events
+            .send(None, RuntimeEventKind::Continuation(reference))
+            .await?;
+        Some(live)
+    } else {
+        None
+    };
     let available = || Support::Available {
         constraints: Vec::new(),
     };
@@ -276,7 +346,7 @@ async fn prepare(
             }),
         )
         .await?;
-    Ok((session, catalog, instructions))
+    Ok(Some((session, catalog, live)))
 }
 
 fn route_uncertain(message: &str) -> RuntimeError {
@@ -449,7 +519,7 @@ fn project_update<'a>(
             }
             if initial {
                 facts.extend(p.flush_segment());
-                let label = identifier(&update["title"]);
+                let label = identifier(&update["title"]).or_else(|| identifier(&update["name"]));
                 if p.tools.len() >= MAX_TOOLS {
                     return Err(err("Excess OMP ACP tool calls"));
                 }
@@ -612,12 +682,17 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
             .and_then(Value::as_str)
             .map(str::to_owned),
     };
-    let operation = Acp.operation(AcpCall {
-        kind,
-        mcp: Acp::mcp(call),
-        command: raw.as_ref().and_then(e_agent_acp::tool::command_line),
-        exact: false,
-    });
+    // OMP reports namespace calls and some native tools as "other". The
+    // correlated one-time callback is sufficient for Full, never the command allowlist.
+    let mcp = side_request || e_agent_acp::tool::is_mcp(call, Some(&tool.invocation.call));
+    let operation = Acp
+        .operation(AcpCall {
+            kind,
+            mcp,
+            command: raw.as_ref().and_then(e_agent_acp::tool::command_line),
+            exact: false,
+        })
+        .unwrap_or(e_runtime::ToolOperation::Native);
     if review.fields.is_empty() {
         for (label, key) in [("Locations", "locations"), ("Content", "content")] {
             if call[key]
@@ -631,7 +706,13 @@ fn review(binding: Binding, p: &mut Prompt, id: Value, params: &Value) -> Option
             }
         }
     }
-    review.automation = Acp::correlate(operation, conflict).ok()?;
+    if review.fields.is_empty() && mcp && raw.is_some() {
+        review.fields.push(ApprovalField {
+            label: "Native arguments".into(),
+            value: "{}".into(),
+        });
+    }
+    review.automation = Acp::correlate(Some(operation), conflict).ok()?;
     if !review.is_reviewable(&label) {
         label = "OMP native tool".into();
         review = e_agent_adapter::permission::full_only(key.clone(), ApprovalAction::Permission);

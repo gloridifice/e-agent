@@ -7,7 +7,7 @@ use e_runtime::{
 };
 use sha2::{Digest, Sha256};
 
-use super::continuation::{unsafe_suffix, workspace_identity, StaleContinuation};
+use super::continuation::{workspace_identity, StaleContinuation};
 use crate::{
     backends::codex::{
         CodexFactory, CodexPermissions, ContinuationCheck, MAX_CONTINUATION_CONTEXT_BYTES,
@@ -230,37 +230,20 @@ impl Plan {
             lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
             "Source history or delivery changed during startup; nothing was sent"
         );
-        let after = self
-            .reuse
-            .as_ref()
-            .map_or(Watermark::default(), |candidate| candidate.covered);
-        let context = match history::context::prepare_for(
+        let context = history::context::activation(
             lease,
             BackendId::Codex,
-            after,
+            self.reuse.is_some(),
             self.watermark,
             input,
-            true,
         )
-        .await
-        {
-            Ok(context) => context,
-            Err(error) if self.reuse.is_some() && unsafe_suffix(&error) => {
-                return Err(anyhow::Error::new(error).context(StaleContinuation));
-            }
-            Err(error) => return Err(error.into()),
-        };
+        .await?;
         if let (Some(check), Some(candidate)) = (&self.commit_check, &self.reuse) {
             let Some(resident) = check.recheck().await? else {
                 return Err(StaleContinuation.into());
             };
             input
-                .check_resident(
-                    BackendId::Codex,
-                    context.as_ref(),
-                    resident,
-                    MAX_CONTINUATION_CONTEXT_BYTES,
-                )
+                .check_resident(resident, MAX_CONTINUATION_CONTEXT_BYTES)
                 .context(StaleContinuation)?;
             if workspace_identity(self.cwd.clone()).await != self.workspace_identity {
                 return Err(StaleContinuation.into());

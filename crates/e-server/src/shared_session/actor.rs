@@ -46,6 +46,7 @@ pub(super) use bot::{BotControl, BotManage};
 mod branches;
 mod btw;
 mod checkpoint;
+mod chunks;
 mod controls;
 mod eligibility;
 mod history_access;
@@ -146,6 +147,7 @@ struct Actor {
     subscriptions: SubscriptionSet,
     previews: Option<tool_preview::Writer>,
     live: LiveState,
+    chunks: chunks::Buffer,
     tasks: Tasks,
     work: work::Work,
     bot: Option<bot::Coordinator>,
@@ -164,6 +166,7 @@ enum AcpCancellation {
 }
 
 enum Event {
+    FlushChunks,
     Permissions,
     Worktrees,
     Deadline,
@@ -340,6 +343,7 @@ async fn serve(
             _ = actor.subscriptions.reservation_end() => Event::ReservationEnd,
             event = actor.operations.deadline() => event,
             _ = until(actor.text.deadline()) => Event::TextDeadline,
+            _ = until(actor.chunks.deadline()) => Event::FlushChunks,
             _ = until(actor.private.as_ref().and_then(private::Pending::deadline)) => Event::PrivateDeadline,
             Some(result) = actor.btw.next() => Event::Btw(result),
             _ = until(handoff_deadline) => Event::HandoffDeadline,
@@ -369,8 +373,19 @@ async fn serve(
         if !activity.begin() {
             break;
         }
+        if matches!(
+            event,
+            Event::Command(_) | Event::ReservationEnd | Event::FlushChunks
+        ) || actor
+            .chunks
+            .deadline()
+            .is_some_and(|due| Instant::now() >= due)
+        {
+            actor.flush_chunks();
+        }
         actor.update_subscriptions(SubscriptionSet::expire);
         match event {
+            Event::FlushChunks => (),
             Event::PreviewFailed(binding) => {
                 if actor.binding() == Some(binding) {
                     actor.preview_omission();
@@ -671,7 +686,7 @@ async fn serve(
             continue;
         }
         if let Err(_error) = async {
-            actor.settle_control()?;
+            actor.settle_control().await?;
             actor.advance_native_checkpoint().await;
             actor.maybe_summarize();
             actor.advance_mcp().await?;
@@ -984,6 +999,7 @@ impl Actor {
                 initial_before,
             ),
             live: LiveState::default(),
+            chunks: Default::default(),
             tasks: Tasks::default(),
             work: work::Work::default(),
             bot,
@@ -1008,6 +1024,12 @@ impl Actor {
         let view = self.assignment_view();
         let controller = self.bot_controller();
         let result = apply(&mut self.subscriptions);
+        let overflow = self.subscriptions.take_overflow();
+        if overflow > 0 {
+            if let Some(registry) = self.registry.upgrade() {
+                registry.log_subscription_overflow(self.backend, overflow);
+            }
+        }
         if self.subscriptions.owner() != owner {
             self.mark_intervention();
             self.assignment_input = None;
@@ -1205,6 +1227,32 @@ impl Actor {
     }
 
     fn broadcast(&mut self, update: Update) -> anyhow::Result<()> {
+        if let Update::Agent(AgentEvent::Timeline(TimelineEvent::Append(record))) = update {
+            if self.chunks.append(&record) {
+                if self.chunks.full() {
+                    self.flush_chunks();
+                }
+                return Ok(());
+            }
+            self.flush_chunks();
+            if chunks::eligible(&record) {
+                self.chunks.start(record);
+                return Ok(());
+            }
+            return self.publish_update(chunks::update(record));
+        }
+        self.flush_chunks();
+        self.publish_update(update)
+    }
+
+    fn flush_chunks(&mut self) {
+        if let Some(record) = self.chunks.take() {
+            // Timeline updates use the optional display failure path in publish_update.
+            let _ = self.publish_update(chunks::update(record));
+        }
+    }
+
+    fn publish_update(&mut self, update: Update) -> anyhow::Result<()> {
         #[cfg(feature = "acceptance")]
         match &update {
             Update::Failure(_) => crate::acceptance::voxel("failure", ()),
@@ -1247,6 +1295,7 @@ impl Actor {
     }
 
     fn direct(&mut self, client: u64, message: Wire) {
+        self.flush_chunks();
         #[cfg(feature = "acceptance")]
         match message.as_ref() {
             ServerMessage::WorkspaceTrustRequired { .. } => {
@@ -1898,7 +1947,7 @@ impl Actor {
                 {
                     return Ok(None);
                 }
-                if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
+                if self.backend == BackendId::Dsh {
                     ensure!(
                         self.operations.cancellation().is_none(),
                         "ACP cancellation is already pending"
@@ -2551,6 +2600,7 @@ impl Actor {
             self.native_children_unverified |= codex::observed_collaboration(&kind);
         }
         match kind {
+            RuntimeEventKind::NativeCompaction(_) if self.compacted_binding == Some(binding) => {}
             RuntimeEventKind::NativeCompaction(evidence) => {
                 if self
                     .invalidate_native_head(self.backend != BackendId::Pi)
@@ -2576,7 +2626,7 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|log| log.matches(operation, &request_id, &session_id))
                 {
-                    if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
+                    if self.backend == BackendId::Dsh {
                         self.operations.match_cancellation()?;
                     } else if self
                         .log
@@ -2761,7 +2811,7 @@ impl Actor {
                 }
                 let mut cancelled_without_admission = false;
                 let mut acp_settled = false;
-                if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
+                if self.backend == BackendId::Dsh {
                     match &event {
                         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
                             request_id,
@@ -3173,7 +3223,7 @@ impl Actor {
         let _ = self.withdraw_question("retired");
         let _ = self.resolve_follow_up("retired");
         self.pi_decision_ids.clear();
-        if matches!(self.backend, BackendId::Dsh | BackendId::Omp) {
+        if self.backend == BackendId::Dsh {
             self.operations.retire_cancellation();
         }
         let owned_dsh = self.backend == BackendId::Dsh

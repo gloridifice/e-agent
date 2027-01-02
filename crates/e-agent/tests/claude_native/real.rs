@@ -345,6 +345,172 @@ async fn custom_routes(
     );
 }
 
+pub(super) async fn cold_resume(executable: &Path) {
+    const OLD_INPUT: &str = "probe-old-input";
+    const OLD_OUTPUT: &str = "probe-old-output";
+    const NEW_INPUT: &str = "probe-new-input";
+    const NEW_OUTPUT: &str = "probe-new-output";
+    const LAST_INPUT: &str = "probe-last-input";
+    const LAST_OUTPUT: &str = "probe-last-output";
+
+    assert!(executable.is_absolute() && executable.is_file());
+    let url = env::var("ANTHROPIC_BASE_URL").expect("run via probe-claude-continuation.py");
+    let address: std::net::SocketAddrV4 = url.strip_prefix("http://").unwrap().parse().unwrap();
+    assert!(address.ip().is_loopback() && address.port() != 0);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cwd = root.join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    let endpoint = Endpoint::new(root.join("state")).unwrap();
+    let start = || {
+        let mut command = server(root, &endpoint);
+        command
+            .env("EAGENT_CLAUDE_EXECUTABLE", executable)
+            .env("ANTHROPIC_BASE_URL", &url)
+            .env("ANTHROPIC_API_KEY", "loopback-only-placeholder")
+            .env("ANTHROPIC_MODEL", gateway::MODEL)
+            .env("HTTP_PROXY", &url)
+            .env("HTTPS_PROXY", &url)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        if let Some(git_bash) = env::var_os("CLAUDE_CODE_GIT_BASH_PATH") {
+            command.env("CLAUDE_CODE_GIT_BASH_PATH", git_bash);
+        }
+        command.spawn().unwrap()
+    };
+    async fn turn(client: &mut Client, input: &str, output: &str) -> String {
+        let request = client
+            .action(Action::Submit {
+                text: input.into(),
+                route: Route {
+                    backend: BackendId::Claude,
+                    model: (input == LAST_INPUT).then(|| ModelSelection {
+                        provider: "claude".into(),
+                        model: gateway::MODEL.into(),
+                        reasoning_effort: None,
+                    }),
+                },
+                delivery: PromptDelivery::AfterTurn,
+            })
+            .await;
+        assert_eq!(client.reply(request).await, None);
+        client.bind().await;
+        let id = find(&mut client.connection, |m| match agent(m) {
+            Some(AgentEvent::Session(SessionEvent::Attached(session))) => Some(session.id),
+            _ => None,
+        })
+        .await;
+        assert!(!id.is_empty());
+        client.turn(Some(output), false).await;
+        id
+    }
+
+    let mut process = start();
+    let connection = connect(&endpoint, &mut process).await;
+    let mut client = Client::attach(connection, target(&cwd, executable.into(), None)).await;
+    let first = turn(&mut client, OLD_INPUT, OLD_OUTPUT).await;
+    let conversation = client.conversation.clone();
+    drop(client);
+    assert!(timeout(WAIT, process.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+
+    let mut expected = vec![("user", OLD_INPUT), ("assistant", OLD_OUTPUT)];
+    for (input, output) in [(NEW_INPUT, NEW_OUTPUT), (LAST_INPUT, LAST_OUTPUT)] {
+        let mut process = start();
+        let connection = connect(&endpoint, &mut process).await;
+        let mut client = Client::attach(
+            connection,
+            AttachTarget::Existing {
+                conversation: conversation.clone(),
+                cursor: None,
+            },
+        )
+        .await;
+        assert!(client.binding.is_none());
+        let ServerMessage::History { entries, .. } = next(&mut client.connection).await else {
+            panic!("expected a saved transcript on cold reopen");
+        };
+        let messages: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.fact {
+                HistoryFact::User(text) => Some(("user", text.as_str())),
+                HistoryFact::Assistant { text, .. } => Some(("assistant", text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, expected);
+        assert_eq!(
+            turn(&mut client, input, output).await,
+            first,
+            "cold Claude input did not reuse the exact native UUID"
+        );
+        expected.extend([("user", input), ("assistant", output)]);
+        drop(client);
+        assert!(timeout(WAIT, process.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success());
+    }
+    let conversation = ConversationId::parse(&conversation).unwrap();
+    let saved = Inspection::new(Some(endpoint.state_dir().into()))
+        .history(conversation.clone())
+        .await
+        .unwrap()
+        .page(Default::default())
+        .await
+        .unwrap();
+    let messages: Vec<_> = saved
+        .records
+        .iter()
+        .filter_map(|(_, record)| match &record.content {
+            RecordContent::User { text } => Some(("user", text.as_str())),
+            RecordContent::Assistant { text, .. } => Some(("assistant", text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, expected);
+    let path = fs::read_dir(root.join("claude/projects"))
+        .unwrap()
+        .map(|project| project.unwrap().path().join(format!("{first}.jsonl")))
+        .find(|path| path.is_file())
+        .expect("Claude did not persist the ordinary parent transcript");
+    let native_transcript = fs::read_to_string(&path).unwrap();
+    let input: Vec<_> = native_transcript
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|row| row["type"] == "user")
+        .map(|row| (row["uuid"].clone(), row["message"]["content"].clone()))
+        .collect();
+    assert_eq!(
+        input
+            .iter()
+            .map(|(_, text)| text.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [OLD_INPUT, NEW_INPUT, LAST_INPUT]
+    );
+    let request_ids: std::collections::HashSet<_> =
+        input.iter().map(|(id, _)| id.as_str().unwrap()).collect();
+    assert_eq!(
+        request_ids.len(),
+        3,
+        "native request identity reused after restart"
+    );
+    e_server::storage::WorkspaceMaintenance::new(Some(endpoint.state_dir().into()))
+        .delete_session(cwd, conversation)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        native_transcript,
+        "e deletion changed Claude's native transcript"
+    );
+    println!("Claude Code + e-server: exact UUID {first} across two restarts; new native request UUIDs {} and {}; e deletion left the native transcript intact", input[1].0, input[2].0);
+}
+
 pub(super) async fn run(executable: &Path, remote: bool) {
     #[cfg(not(windows))]
     assert!(!remote);
@@ -458,7 +624,9 @@ pub(super) async fn run(executable: &Path, remote: bool) {
         client.turn(Some("loopback output 5"), false).await;
         application_tools(&mut client).await;
         orchestration(&mut client, &cwd, &endpoint).await;
-        println!("Claude Code: e-tool consent, tool help, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed");
+        println!(
+            "Claude Code: e-tool consent, tool help, paged history, isolated side and DSH peer delegation, status, cancellation and callbacks passed"
+        );
         drop(client);
         assert!(timeout(WAIT, server_process.wait())
             .await

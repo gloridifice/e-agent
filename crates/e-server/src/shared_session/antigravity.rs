@@ -1,120 +1,38 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::ensure;
-use e_runtime::{
-    agent::{AgentStatus, AttachedSession, ModelSelection},
-    BackendId, Binding, HostMcpServer, NativeContinuation, RuntimeHandle,
-};
+use e_runtime::{BackendId, Binding, HostMcpServer, RuntimeHandle};
 
-use crate::{
-    delegation::NativeLaunch,
-    history,
-    live_transcript::{ContextReference, LiveTranscript},
-    storage::{Conversation, Watermark},
-};
+use super::continuation::Parent;
+use crate::{delegation::NativeLaunch, storage::Conversation};
 
 pub(super) struct Plan {
-    cwd: PathBuf,
-    route: Option<ModelSelection>,
-    watermark: Watermark,
-    pub(super) history_tools: bool,
+    pub parent: Parent,
+    pub history_tools: bool,
 }
 
 impl Plan {
-    #[allow(clippy::too_many_arguments)]
-    pub async fn open(
+    pub fn open(
+        parent: Parent,
         lease: &Conversation,
-        cwd: &Path,
         executable: Option<PathBuf>,
-        route: Option<ModelSelection>,
         binding: Binding,
         host_mcp: HostMcpServer,
         prompts: crate::prompts::Inputs,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
-        let cwd = cwd.canonicalize()?;
-        let watermark = lease.watermark().await?;
-        let mut launch = NativeLaunch::defaults(BackendId::Antigravity, cwd.clone());
-        if executable.is_some() {
-            launch = launch.with_executable(executable);
-        }
-        launch.guidance = Some(prompts.for_backend(BackendId::Antigravity));
-        let worker = launch.open(
-            binding,
-            None,
-            route.clone(),
-            crate::permissions::registry::launch(BackendId::Antigravity, lease.id().as_str()),
-            Some(host_mcp),
-            Vec::new(),
+        let factory = NativeLaunch::antigravity_factory(
+            executable,
+            Some(prompts.for_backend(BackendId::Antigravity)),
+            Some(&host_mcp),
         )?;
+        let mut request = parent.request(lease, binding);
+        request.host_mcp = Some(host_mcp);
+        let worker = factory.open_shared_dispatch(request, parent.continuity())?;
         Ok((
             Self {
-                cwd,
-                route,
-                watermark,
+                parent,
                 history_tools: false,
             },
             worker,
         ))
-    }
-
-    pub async fn commit(
-        self,
-        lease: &Conversation,
-        attached: &AttachedSession,
-        current: Option<&ModelSelection>,
-        continuation: Option<NativeContinuation>,
-        shared_route: Option<String>,
-        input: history::context::Input<'_>,
-    ) -> anyhow::Result<(LiveTranscript, Option<String>)> {
-        ensure!(
-            attached.status == AgentStatus::Idle
-                && attached.protocol_version == Some(1)
-                && attached
-                    .workspace
-                    .as_deref()
-                    .is_some_and(|cwd| crate::worktrees::same_path(Path::new(cwd), &self.cwd)),
-            "Antigravity did not confirm a fresh ACP v1 session in the requested workspace"
-        );
-        ensure!(
-            self.route
-                .as_ref()
-                .is_none_or(|expected| current.is_some_and(|actual| actual.provider
-                    == expected.provider
-                    && actual.model == expected.model
-                    && (expected.reasoning_effort.is_none()
-                        || expected.reasoning_effort == actual.reasoning_effort))),
-            "Antigravity did not confirm the requested model and effort"
-        );
-        ensure!(
-            continuation.is_none_or(|candidate| candidate.backend == BackendId::Antigravity
-                && candidate.resume_ref == attached.id
-                && candidate.source_id == attached.id),
-            "Antigravity continuation candidate does not match the fresh session"
-        );
-        ensure!(
-            lease.watermark().await? == self.watermark && lease.unsettled(None).await?.is_empty(),
-            "Source history or delivery changed during startup; nothing was sent"
-        );
-        let context = history::context::prepare_for(
-            lease,
-            BackendId::Antigravity,
-            Watermark::default(),
-            self.watermark,
-            input,
-            self.history_tools,
-        )
-        .await?
-        .map(ContextReference::new);
-        LiveTranscript::attach_with_route(
-            lease.clone(),
-            BackendId::Antigravity,
-            attached,
-            None,
-            "antigravity-shared-fresh-v1".into(),
-            None,
-            context,
-            shared_route,
-        )
-        .await
     }
 }

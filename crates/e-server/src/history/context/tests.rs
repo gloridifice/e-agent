@@ -38,7 +38,6 @@ async fn handoff_excludes_private_tool_facts_and_preview_after_reopen() -> anyho
     .await?;
     chat.activate(None, binding.clone(), RecordId::random()?)
         .await?;
-    let mark = chat.watermark().await?;
     for _ in 0..2 {
         chat.append(Record {
             id: RecordId::random()?,
@@ -76,12 +75,12 @@ async fn handoff_excludes_private_tool_facts_and_preview_after_reopen() -> anyho
         [i64::try_from(last.sequence())?],
     )?;
     let chat = Store::open(Some(state)).await?.acquire(id).await?;
-    let handoff = prepare(
+    let handoff = prepare_for(
         &chat,
         BackendId::Pi,
-        mark,
         last,
         Input::new("continue", None),
+        true,
     )
     .await?
     .unwrap();
@@ -215,37 +214,30 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
             .collect()
     };
     let input = Input::new(user, None);
-    let context = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
+    let context = prepare_for(&chat, BackendId::Codex, mark, input, true)
         .await?
         .unwrap();
     assert_eq!(
         payload(&context.prompt(BackendId::Codex, user)?, user),
         expected
     );
-    let delta = prepare(&chat, BackendId::Pi, covered, mark, input)
-        .await?
-        .unwrap();
-    assert_eq!(
-        payload(&delta.prompt(BackendId::Pi, user)?, user),
-        expected[262..]
-    );
     let large_input = "x".repeat(MAX_TEXT_BYTES);
     let limited = Input {
         text: user,
         token_budget: Some(2048),
     };
-    let compact = prepare(&chat, BackendId::Pi, Watermark::default(), mark, limited)
+    let compact = prepare_for(&chat, BackendId::Pi, mark, limited, true)
         .await?
         .unwrap();
     assert!(compact.selected.is_empty());
-    let combined = compact.prompt(BackendId::Codex, user)?.len() + 128;
-    limited.check_resident(BackendId::Codex, Some(&compact), 128, combined)?;
+    let combined = user.len() + 128;
+    limited.check_resident(128, combined)?;
     assert!(matches!(
-        limited.check_resident(BackendId::Codex, Some(&compact), 128, combined - 1),
+        limited.check_resident(128, combined - 1),
         Err(Error::ContextModelBudget)
     ));
     assert!(matches!(
-        limited.check_resident(BackendId::Dsh, None, 2047, usize::MAX),
+        limited.check_resident(2047, usize::MAX),
         Err(Error::ContextModelBudget)
     ));
     assert!(compact
@@ -256,14 +248,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         Err(Error::ContextModelBudget)
     ));
     assert!(matches!(
-        prepare(
-            &chat,
-            BackendId::Cursor,
-            Watermark::default(),
-            mark,
-            limited
-        )
-        .await,
+        prepare_for(&chat, BackendId::Cursor, mark, limited, false).await,
         Err(Error::ContextModelBudget)
     ));
     let large = Input::new(&large_input, None);
@@ -271,20 +256,13 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         let near_limit = "x".repeat(text_limit(backend) - MAX_TEXT_BYTES);
         let input = Input::new(&near_limit, None);
         assert!(matches!(
-            prepare(&chat, backend, Watermark::default(), mark, input).await,
+            prepare_for(&chat, backend, mark, input, false).await,
             Err(Error::ContextTransportCapacity)
         ));
     }
-    let indexed = prepare_for(
-        &chat,
-        BackendId::Antigravity,
-        Watermark::default(),
-        mark,
-        large,
-        true,
-    )
-    .await?
-    .unwrap();
+    let indexed = prepare_for(&chat, BackendId::Antigravity, mark, large, true)
+        .await?
+        .unwrap();
     assert!(indexed.selected.is_empty());
     assert_eq!(
         indexed.recovery(&chat).await,
@@ -303,7 +281,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
         serde_json::json!({"after":0,"through":mark.sequence()})
     );
     assert!(!indexed.reference.contains("Question 132"));
-    let claude = prepare(&chat, BackendId::Claude, Watermark::default(), mark, large)
+    let claude = prepare_for(&chat, BackendId::Claude, mark, large, false)
         .await?
         .unwrap();
     assert_eq!(
@@ -353,7 +331,7 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
     drop(store);
     let store = Store::open(Some(tmp.path().join("state"))).await?;
     let chat = store.acquire(id.clone()).await?;
-    let fallback = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
+    let fallback = prepare_for(&chat, BackendId::Codex, mark, input, true)
         .await?
         .unwrap();
     let retained = payload(&fallback.prompt(BackendId::Codex, user)?, user);
@@ -389,32 +367,16 @@ async fn full_history_or_bounded_index_survives_reopen_without_replay() -> anyho
     let store = Store::open(Some(tmp.path().join("state"))).await?;
     let chat = store.acquire(id).await?;
     let mark = chat.watermark().await?;
-    let fresh = prepare(&chat, BackendId::Codex, Watermark::default(), mark, input)
+    let fresh = prepare_for(&chat, BackendId::Codex, mark, input, true)
         .await?
         .unwrap();
     let text = payload(&fresh.prompt(BackendId::Codex, user)?, user);
     assert_eq!(text[0], "Decisions from earlier turns");
     assert_eq!(fresh.recovery(&chat).await, Some(ContextRecovery::Summary));
     assert_eq!(&text[1..], &expected[262..]);
-    let reuse = prepare(&chat, BackendId::Pi, covered, mark, input)
+    assert!(activation(&chat, BackendId::Pi, true, mark, input)
         .await?
-        .unwrap();
-    assert_eq!(reuse.recovery(&chat).await, None);
-    assert_eq!(
-        payload(&reuse.prompt(BackendId::Pi, user)?, user),
-        expected[262..]
-    );
-    assert!(matches!(
-        prepare(
-            &chat,
-            BackendId::Pi,
-            Watermark::from_sequence(1).unwrap(),
-            mark,
-            input
-        )
-        .await,
-        Err(Error::Conflict(_))
-    ));
+        .is_none());
     assert!(chat
         .records(mark, Watermark::default())
         .await?

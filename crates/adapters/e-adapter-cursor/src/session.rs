@@ -11,7 +11,8 @@ use e_runtime::{
     delegation_guidance::acp_prompt_with_instructions,
     tool_observation::{ToolCall, ToolInvocation},
     AgentEvent, ApprovalDecision, ApprovalKey, BackendId, Capabilities, LaunchRequest, OperationId,
-    RuntimeError, RuntimeErrorKind as Kind, RuntimeEventKind, RuntimeEventSender, Support,
+    ParentContinuity, RuntimeError, RuntimeErrorKind as Kind, RuntimeEventKind, RuntimeEventSender,
+    Support,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -23,7 +24,7 @@ use e_agent_acp::{session as acp, Frame, RpcError, Transport, MAX_OUTBOUND_FRAME
 
 use super::{
     catalog::Catalog,
-    close, error, identity, setup, spawn, tools, trust,
+    close, continuation as reuse, error, identity, setup, spawn, tools, trust,
     wire::{self, refuse, setup_error, CONTROL},
     Profile, Retry, AUTH, PROVIDER,
 };
@@ -41,6 +42,7 @@ pub(super) async fn run<T>(
     endpoint: e_runtime::DispatchEndpoint,
     table: std::sync::Arc<e_agent_adapter::dispatch::Features<live::Cursor>>,
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
+    continuity: Option<(ParentContinuity, PathBuf)>,
 ) -> Result<(), RuntimeError> {
     let (events, mut shutdown) = (endpoint.events.clone(), endpoint.shutdown.clone());
     let mut budget = startup_budget(BACKEND, Instant::now().into_std());
@@ -54,12 +56,85 @@ pub(super) async fn run<T>(
         _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
         profile = Profile::prepare() => profile?,
     };
-    let mut transport = spawn(launcher.command(&launch.cwd, false, &profile))?;
     // Ask about the same canonical directory that a trust refusal must name.
     let wire_workspace = target.as_ref().map_or_else(
         || trust::native_path(launch.cwd.to_str().expect("validated workspace")),
         trust::Target::workspace,
     );
+    let store = continuity
+        .as_ref()
+        .zip(target.as_ref())
+        .map(|((_, root), target)| {
+            reuse::Store::new(
+                root.clone(),
+                launcher.clone(),
+                launch.cwd.clone(),
+                wire_workspace.clone(),
+                target.continuation_scope(),
+            )
+        });
+    if let Some(selected) = continuity.as_ref().and_then(|(c, _)| c.resume.as_ref()) {
+        let prepared = async {
+            let Some(store) = store.as_ref() else {
+                return Ok(None);
+            };
+            store.install(&profile, selected).await
+        };
+        let Some((id, digest)) = (tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+            installed = timeout_at(budget.deadline().into(), prepared) => installed
+                .map_err(|_| error(Kind::Uncertain, "Cursor retained session preparation timed out; no input was sent"))??,
+        }) else {
+            return events.send(None, RuntimeEventKind::StaleContinuation).await;
+        };
+        let store = store.expect("installed Cursor store");
+        let mut transport = spawn(launcher.command(&launch.cwd, false, &profile))?;
+        let result = tokio::select! {
+            biased;
+            _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
+            result = timeout_at(budget.deadline().into(), async {
+                let init = reuse::initialize(&mut transport, startup_limit(budget, StartupStage::Initialize)).await?;
+                if !reuse::advertised(&init) || (parent.is_some() && !http_mcp(&init)) { return Ok(None) }
+                let bridge = candidate(parent.as_ref(), &init).await?;
+                let Some((mut result, replay)) = store.load(&mut transport, &id, digest, servers(&bridge)).await? else {
+                    return Ok(None)
+                };
+                if bridge.as_ref().is_some_and(|bridge| !bridge.listed()) {
+                    return Ok(None);
+                }
+                result["sessionId"] = json!(id);
+                let managed = bridge.is_some();
+                if let Some(parent) = parent {
+                    launch.system_guidance.clear();
+                    parent.confirm(bridge)?;
+                }
+                connected(&mut transport, &launch, &events, result, managed, true, true, budget)
+                    .await.map(|session| Some((session, replay)))
+            }) => result.unwrap_or_else(|_| Err(error(Kind::Uncertain, "Cursor load deadline exceeded; no input was sent"))),
+        };
+        return match result {
+            Ok(Some((session, replay))) => {
+                live::drive(
+                    session,
+                    transport,
+                    profile,
+                    launch,
+                    endpoint,
+                    table,
+                    None,
+                    Some((store, replay)),
+                )
+                .await
+            }
+            result => {
+                close(transport).await?;
+                result?;
+                events.send(None, RuntimeEventKind::StaleContinuation).await
+            }
+        };
+    }
+    let mut transport = spawn(launcher.command(&launch.cwd, false, &profile))?;
     let result = tokio::select! {
         biased;
         _ = async { let _ = shutdown.wait_for(|stop| *stop).await; } => { close(transport).await?; return Ok(()); }
@@ -104,7 +179,7 @@ pub(super) async fn run<T>(
         (result, _) => result,
     };
     let result = match result.and_then(|result| result.map_err(setup_error)) {
-        Ok((result, bridge)) => tokio::select! {
+        Ok((result, bridge, advertised)) => tokio::select! {
             biased;
             _ = shutdown.wait_for(|stop| *stop) => Ok(None),
             result = async {
@@ -113,14 +188,22 @@ pub(super) async fn run<T>(
                     launch.system_guidance = parent.guidance(managed)?;
                     parent.confirm(bridge)?;
                 }
-                connected(&mut transport, &launch, &events, result, managed, budget).await.map(Some)
+                connected(&mut transport, &launch, &events, result, managed, continuity.is_some(), false, budget)
+                    .await.map(|session| Some((session, advertised)))
             } => result,
         },
         Err(error) => Err(error),
     };
     match result {
-        Ok(Some(session)) => {
-            live::drive(session, transport, profile, launch, endpoint, table, proof).await
+        Ok(Some((session, advertised))) => {
+            let recording = (advertised && proof.is_none())
+                .then_some(store)
+                .flatten()
+                .map(|store| (store, reuse::Replay::default()));
+            live::drive(
+                session, transport, profile, launch, endpoint, table, proof, recording,
+            )
+            .await
         }
         result => {
             close(transport).await?;
@@ -129,7 +212,7 @@ pub(super) async fn run<T>(
     }
 }
 
-type Created<T> = Result<(Value, Option<e_agent_adapter::mcp::McpCandidate<T>>), RpcError>;
+type Created<T> = Result<(Value, Option<e_agent_adapter::mcp::McpCandidate<T>>, bool), RpcError>;
 
 async fn bounded_create_session<T>(
     transport: &mut Transport,
@@ -162,18 +245,9 @@ async fn create_session<T>(
 ) -> Result<Created<T>, RuntimeError> {
     let result =
         wire::initialize(transport, startup_limit(budget, StartupStage::Initialize)).await?;
-    let bridge = match parent {
-        Some(parent) if result["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
-            Some(parent.candidate().await?)
-        }
-        _ => None,
-    };
-    let servers: Vec<_> = bridge
-        .iter()
-        .map(|b| e_agent_acp::http_mcp(&b.host_mcp()))
-        .collect();
+    let bridge = candidate(parent, &result).await?;
     #[allow(unused_mut)]
-    let mut params = json!({"cwd":wire_workspace,"mcpServers":servers});
+    let mut params = json!({"cwd":wire_workspace,"mcpServers":servers(&bridge)});
     #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
     if let Some(server) = (result["agentCapabilities"]["mcpCapabilities"]["http"] == true)
         .then(|| e_agent_adapter::acceptance::playwright_acp(std::path::Path::new(wire_workspace)))
@@ -194,26 +268,51 @@ async fn create_session<T>(
         )
         .await?;
     // An accepted ACP session alone is not proof Cursor used the server.
-    Ok(created.map(|result| (result, bridge.filter(|b| b.listed()))))
+    Ok(created.map(|created| {
+        (
+            created,
+            bridge.filter(|b| b.listed()),
+            reuse::advertised(&result),
+        )
+    }))
 }
 
+fn http_mcp(init: &Value) -> bool {
+    init["agentCapabilities"]["mcpCapabilities"]["http"] == true
+}
+
+async fn candidate<T>(
+    parent: Option<&e_agent_adapter::mcp::ParentMcp<T>>,
+    init: &Value,
+) -> Result<Option<e_agent_adapter::mcp::McpCandidate<T>>, RuntimeError> {
+    match parent.filter(|_| http_mcp(init)) {
+        Some(parent) => parent.candidate().await.map(Some),
+        None => Ok(None),
+    }
+}
+
+fn servers<T>(bridge: &Option<e_agent_adapter::mcp::McpCandidate<T>>) -> Vec<Value> {
+    bridge
+        .iter()
+        .map(|b| e_agent_acp::http_mcp(&b.host_mcp()))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn connected(
     transport: &mut Transport,
     launch: &LaunchRequest,
     events: &RuntimeEventSender,
     result: Value,
     managed: bool,
+    continuity: bool,
+    restored: bool,
     budget: Budget,
 ) -> Result<Session, RuntimeError> {
     let id = result["sessionId"]
         .as_str()
         .filter(|s| identity(s))
-        .ok_or_else(|| {
-            error(
-                Kind::Transport,
-                "Cursor returned an invalid fresh ACP session ID",
-            )
-        })?
+        .ok_or_else(|| error(Kind::Transport, "Cursor returned an invalid ACP session ID"))?
         .to_owned();
     let mut session = Session {
         id,
@@ -224,27 +323,38 @@ async fn connected(
             )
         })?,
         metadata: None,
+        restored,
     };
     if let Some(route) = &launch.initial_route {
         session.route(transport, route, Some(budget)).await?;
     }
-    session.metadata = match wire::read_metadata(
-        transport,
-        startup_limit(budget, StartupStage::Control),
-        |method, params| {
-            if method == acp::UPDATE {
-                if let Some(update) =
-                    acp::owned_update::<acp::TolerantUpdates>(&params, &session.id)?
-                        .filter(|update| update["sessionUpdate"] == "config_option_update")
-                {
-                    session.config_update(update)?;
-                }
+    let metadata_limit = startup_limit(budget, StartupStage::Control);
+    let id = session.id.clone();
+    let mut metadata_update = |method: &str, params: Value| {
+        if method == acp::UPDATE {
+            if let Some(update) = acp::owned_update::<acp::TolerantUpdates>(&params, &session.id)?
+                .filter(|update| update["sessionUpdate"] == "config_option_update")
+            {
+                session.config_update(update)?;
             }
-            Ok(())
-        },
-    )
-    .await
-    {
+        }
+        Ok(())
+    };
+    let metadata = if restored {
+        reuse::control_call(
+            transport,
+            &id,
+            "cursor/list_available_models",
+            json!({}),
+            metadata_limit,
+            |params| metadata_update(acp::UPDATE, params.clone()),
+        )
+        .await
+        .and_then(wire::model_metadata)
+    } else {
+        wire::read_metadata(transport, metadata_limit, metadata_update).await
+    };
+    session.metadata = match metadata {
         Ok(metadata) => Some(metadata),
         Err(err) if err.kind == Kind::Unsupported => None,
         Err(err) => return Err(err),
@@ -267,6 +377,14 @@ async fn connected(
     )
     .await?;
     session.models(events, None).await?;
+    if continuity {
+        events
+            .send(
+                None,
+                RuntimeEventKind::Continuation(reuse::reference(&session.id)),
+            )
+            .await?;
+    }
     events
         .send(
             None,
@@ -295,6 +413,7 @@ struct Session {
     id: String,
     catalog: Catalog,
     metadata: Option<ModelProvider>,
+    restored: bool,
 }
 
 struct Prompt {
@@ -361,15 +480,16 @@ impl Session {
         value: &str,
         budget: Option<Budget>,
     ) -> Result<Option<Catalog>, RuntimeError> {
-        let result = wire::exchange(
-            transport,
-            "session/set_config_option",
-            json!({"sessionId": self.id, "configId":option, "value":value}),
-            budget.map_or(CONTROL, |budget| {
-                startup_limit(budget, StartupStage::Control)
-            }),
-        )
-        .await
+        let method = "session/set_config_option";
+        let params = json!({"sessionId": self.id, "configId":option, "value":value});
+        let limit = budget.map_or(CONTROL, |budget| {
+            startup_limit(budget, StartupStage::Control)
+        });
+        let result = if self.restored {
+            reuse::control_call(transport, &self.id, method, params, limit, |_| Ok(())).await
+        } else {
+            wire::exchange(transport, method, params, limit).await
+        }
         .map_err(|_| {
             error(
                 Kind::Uncertain,

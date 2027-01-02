@@ -13,14 +13,14 @@ use e_runtime::{
         ModelProvider, ModelSelection, SessionEvent, TimelineEvent, TimelineFact, TimelineRecord,
     },
     wait_for_deadline, AgentEvent, ApprovalDecision, ApprovalKey, BackendId, Capabilities,
-    LaunchRequest, OperationId, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
+    LaunchRequest, OperationId, ParentContinuity, RuntimeError, RuntimeErrorKind, RuntimeEventKind,
     RuntimeEventSender, Support,
 };
 use serde_json::{json, Value};
 use tokio::time::{timeout, timeout_at, Instant};
 
 use super::{
-    allowed_tools, error, has_sdk_catalog, invalid,
+    allowed_tools, continuation, error, has_sdk_catalog, invalid,
     models::Catalog,
     request_id, route_error, tools,
     transport::{self, control, text, Transport},
@@ -41,7 +41,7 @@ pub async fn discover_models(cwd: &std::path::Path) -> Result<Vec<ModelProvider>
         .await?
         .ok_or_else(invalid)?;
     let session = request_id()?;
-    let mut pipe = Transport::open(&exe, cwd, &session, None, "")?;
+    let mut pipe = Transport::open(&exe, cwd, transport::Target::Ephemeral(&session), None, "")?;
     let result = timeout(e_runtime::agent::MODEL_DISCOVERY_TIMEOUT, async {
         let catalog = initialize(&mut pipe, &session, "", version).await?;
         if has_sdk_catalog(version) {
@@ -65,7 +65,8 @@ pub async fn usage(cwd: &std::path::Path) -> Option<Vec<e_agent_adapter::usage::
     let (_stop, mut shutdown) = tokio::sync::watch::channel(false);
     transport::check_version(&exe, &mut shutdown).await.ok()??;
     let session = request_id().ok()?;
-    let mut pipe = Transport::open(&exe, cwd, &session, None, "").ok()?;
+    let mut pipe =
+        Transport::open(&exe, cwd, transport::Target::Ephemeral(&session), None, "").ok()?;
     let result = async {
         control(&mut pipe, &session, json!({"subtype":"initialize"})).await?;
         control(
@@ -127,6 +128,7 @@ pub(super) async fn run<T>(
     launch: LaunchRequest,
     explicit: Option<PathBuf>,
     parent: Option<super::Parent<T>>,
+    continuity: Option<ParentContinuity>,
 ) -> Result<()> {
     let budget = startup_budget(BackendId::Claude, Instant::now().into_std());
     let exe = transport::locate(explicit)?;
@@ -140,7 +142,43 @@ pub(super) async fn run<T>(
     if *shutdown.borrow() {
         return Ok(());
     }
-    let session = request_id()?;
+    let candidate = continuity.as_ref().and_then(|c| c.resume.as_ref());
+    let session = match candidate {
+        Some((id, _)) if version == continuation::VERSION && continuation::valid_reference(id) => {
+            id.source_id.clone()
+        }
+        Some(_) => return events.send(None, RuntimeEventKind::StaleContinuation).await,
+        None => request_id()?,
+    };
+    let layout = (continuity.is_some() && version == continuation::VERSION)
+        .then(|| continuation::Layout::resolve(&launch.cwd, &session))
+        .flatten();
+    let resume = if let Some((_, seal)) = candidate {
+        let Some(layout) = &layout else {
+            return events.send(None, RuntimeEventKind::StaleContinuation).await;
+        };
+        let preflight = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+            result = timeout_at(budget.deadline().into(), layout.before_resume()) => result,
+        };
+        match preflight {
+            Ok(Ok(head)) => Some((head, *seal)),
+            Ok(Err(continuation::Refusal::Stale)) => {
+                return events.send(None, RuntimeEventKind::StaleContinuation).await;
+            }
+            _ => return Err(unverified_resume()),
+        }
+    } else {
+        None
+    };
+    use transport::Target;
+    let target = match (&continuity, &resume) {
+        (_, Some(_)) => Target::Resume(&session),
+        (Some(_), _) => Target::Saved(&session),
+        _ => Target::Ephemeral(&session),
+    };
+    let saved = continuity.map(|_| Saved { layout, resume });
     // On the SDK catalog release, --model removes the user's custom default from initialize.
     let explicit_model = !has_sdk_catalog(version);
     #[cfg(all(windows, debug_assertions, feature = "acceptance"))]
@@ -150,7 +188,7 @@ pub(super) async fn run<T>(
     let mut pipe = Transport::open(
         &exe,
         &launch.cwd,
-        &session,
+        target,
         launch
             .initial_route
             .as_ref()
@@ -162,18 +200,35 @@ pub(super) async fn run<T>(
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
         outcome = async {
-            timeout_at(budget.deadline().into(), ready(&mut pipe, &events, launch, session, version, parent))
+            timeout_at(budget.deadline().into(), ready(&mut pipe, &events, launch, session, version, parent, saved))
                 .await.map_err(|_| error(RuntimeErrorKind::Uncertain, "Claude Code readiness deadline exceeded; no input was sent"))?
                 .map(Some)
         } => outcome,
     };
     match outcome {
-        Ok(Some(state)) => live::drive(pipe, endpoint, state, table).await,
+        Ok(Some(Some(state))) => live::drive(pipe, endpoint, state, table).await,
         outcome => {
             pipe.close().await?;
+            if matches!(outcome, Ok(Some(None))) {
+                events
+                    .send(None, RuntimeEventKind::StaleContinuation)
+                    .await?;
+            }
             outcome.map(drop)
         }
     }
+}
+
+struct Saved {
+    layout: Option<continuation::Layout>,
+    resume: Option<(continuation::Head, [u8; 32])>,
+}
+
+fn unverified_resume() -> RuntimeError {
+    error(
+        RuntimeErrorKind::Uncertain,
+        "Claude Code native context or writer could not be verified; no input was sent",
+    )
 }
 
 async fn initialize(
@@ -182,13 +237,17 @@ async fn initialize(
     guidance: &str,
     version: &str,
 ) -> Result<Catalog> {
-    let init = control(
+    let init = initialize_packet(pipe, session, guidance).await?;
+    Catalog::read(&init, version)
+}
+
+async fn initialize_packet(pipe: &mut Transport, session: &str, guidance: &str) -> Result<Value> {
+    control(
         pipe,
         session,
         json!({"subtype":"initialize", "appendSystemPrompt":guidance}),
     )
-    .await?;
-    Catalog::read(&init, version)
+    .await
 }
 
 async fn require_empty_mcp(pipe: &mut Transport, session: &str) -> Result<()> {
@@ -299,7 +358,8 @@ async fn ready<T>(
     session: String,
     version: &'static str,
     parent: Option<super::Parent<T>>,
-) -> Result<Session> {
+    saved: Option<Saved>,
+) -> Result<Option<Session>> {
     let managed = parent.is_some()
         && launch.execution == e_runtime::ExecutionBoundary::Native
         && std::env::var_os("CLAUDE_CODE_DISABLE_MCP").is_none();
@@ -307,11 +367,58 @@ async fn ready<T>(
         Some((parent, _)) => parent.guidance(managed)?,
         None => launch.system_guidance,
     };
-    let catalog = initialize(pipe, &session, &guidance.join("\n\n"), version).await?;
+    let guidance = guidance.join("\n\n");
+    let init = initialize_packet(pipe, &session, &guidance).await?;
+    let catalog = Catalog::read(&init, version)?;
+    let resume = saved.as_ref().and_then(|saved| saved.resume);
+    let identity = saved.as_ref().and_then(|saved| {
+        let layout = saved.layout.clone()?;
+        let pid = u32::try_from(init["pid"].as_u64()?)
+            .ok()
+            .filter(|pid| *pid != 0)?;
+        Some((layout, pid, continuation::account(&init)?))
+    });
+    if resume.is_some()
+        && (identity.is_none() || text(&init, "session_state").is_some_and(|state| state != "idle"))
+    {
+        return Err(unverified_resume());
+    }
     if launch.execution != e_runtime::ExecutionBoundary::Native && has_sdk_catalog(version) {
         require_empty_mcp(pipe, &session).await?;
     }
-    let route = if let Some(target) = launch
+    let mut lineage = None;
+    let route = if let Some((layout, pid, account)) = identity {
+        // On a loaded 2.1.185 branch get_context_usage can contact the provider.
+        let settings = control(pipe, &session, json!({"subtype":"get_settings"})).await?;
+        let route = match catalog.read_settings(&settings, launch.initial_route.as_ref()) {
+            Err(_) if resume.is_some() => return Ok(None),
+            result => result?,
+        };
+        let profile = json!({
+            "applied": settings["applied"],
+            "agents": init["agents"],
+            "commands": init["commands"],
+            "output_style": init["output_style"],
+        });
+        let scope = continuation::Scope::new(layout.clone(), pid, &profile, &account, &guidance);
+        let head = resume.map(|(head, _)| head);
+        match layout.await_registration(pid, head).await {
+            Ok(()) if pipe.clean_startup() => {
+                if resume.is_some_and(|(head, expected)| scope.seal(head) != expected) {
+                    return Ok(None);
+                }
+                lineage = Some(Lineage {
+                    scope,
+                    head,
+                    model: route.model.clone(),
+                });
+            }
+            Err(continuation::Refusal::Stale) if resume.is_some() => return Ok(None),
+            _ if resume.is_some() => return Err(unverified_resume()),
+            _ => (),
+        }
+        route
+    } else if let Some(target) = launch
         .initial_route
         .as_ref()
         .filter(|_| has_sdk_catalog(version))
@@ -336,7 +443,19 @@ async fn ready<T>(
         };
         parent.confirm(bridge)?;
     }
+    if let Some((head, _)) = resume {
+        if !pipe.clean_startup() {
+            return Err(unverified_resume());
+        }
+        let scope = &lineage.as_ref().ok_or_else(unverified_resume)?.scope;
+        match scope.check(head).await {
+            Ok(()) => (),
+            Err(continuation::Refusal::Stale) => return Ok(None),
+            Err(continuation::Refusal::Unverified) => return Err(unverified_resume()),
+        }
+    }
     let state = Session {
+        namespace: request_id()?[..24].to_owned(),
         events: events.clone(),
         route,
         catalog,
@@ -348,6 +467,8 @@ async fn ready<T>(
             version,
             turn: 0,
             active: None,
+            read_settings: lineage.is_some() || has_sdk_catalog(version),
+            lineage,
             approvals: HashSet::new(),
         },
     };
@@ -368,6 +489,15 @@ async fn ready<T>(
         )
         .await?;
     state.catalog(None).await?;
+    if saved.is_some() {
+        state
+            .events
+            .send(
+                None,
+                RuntimeEventKind::Continuation(continuation::reference(&state.session)),
+            )
+            .await?;
+    }
     let available = || Support::Available {
         constraints: Vec::new(),
     };
@@ -394,10 +524,18 @@ async fn ready<T>(
             }),
         )
         .await?;
-    Ok(state)
+    Ok(Some(state))
+}
+
+#[derive(Clone)]
+struct Lineage {
+    scope: continuation::Scope,
+    head: Option<continuation::Head>,
+    model: String,
 }
 
 struct Session {
+    namespace: String,
     stream: Stream,
     events: RuntimeEventSender,
     route: ModelSelection,
@@ -412,6 +550,8 @@ struct Stream {
     version: &'static str,
     turn: u64,
     active: Option<Active>,
+    read_settings: bool,
+    lineage: Option<Lineage>,
     // Native approval IDs cannot be reused anywhere in this binding.
     approvals: HashSet<String>,
 }
@@ -440,6 +580,8 @@ struct Active {
     lifecycle: Option<LifecycleEnd>,
     interrupted: Option<Interrupt>,
     terminal: Option<End>,
+    proof: TurnProof,
+    lineage: Option<Lineage>,
     native_error: bool,
     auth_error: bool,
     rate_limited: bool,
@@ -449,6 +591,16 @@ struct Active {
     received_bytes: usize,
     tools: HashMap<String, Tool>,
     reviews: std::collections::VecDeque<Pending>,
+}
+
+#[derive(Default)]
+struct TurnProof {
+    answer: Option<continuation::Answer>,
+    assistant_frames: u32,
+    witness: Option<continuation::Turn>,
+    running: bool,
+    idle: bool,
+    pending: bool,
 }
 
 struct Message {
@@ -502,7 +654,7 @@ impl LifecycleEnd {
 }
 
 impl Active {
-    fn new(turn: u64, input_id: String, input: String) -> Self {
+    fn new(turn: u64, input_id: String, input: String, lineage: Option<Lineage>) -> Self {
         let now = Instant::now();
         Self {
             turn,
@@ -516,6 +668,8 @@ impl Active {
             lifecycle: None,
             interrupted: None,
             terminal: None,
+            proof: TurnProof::default(),
+            lineage,
             native_error: false,
             auth_error: false,
             rate_limited: false,
@@ -646,7 +800,7 @@ impl Stream {
             match kind {
                 "stream_event" | "tool_progress" => return Ok(()),
                 "user" if !frame["message"]["content"].is_array() || frame["isReplay"] == true => {
-                    return Ok(())
+                    return Ok(());
                 }
                 "assistant" | "user" => (),
                 _ => return Err(invalid()),
@@ -683,14 +837,21 @@ impl Stream {
             }
             "user" => self.tool_results(frame, effects),
             "stream_event" => stream(effects, active, &frame["event"]),
-            "assistant" => assistant(
-                effects,
-                active,
-                frame,
-                self.allowed,
-                &self.application,
-                &self.cwd,
-            ),
+            "assistant" if frame["isReplay"] == true => Ok(()),
+            "assistant" => {
+                if active.lineage.is_some() {
+                    active.proof.assistant_frames = active.proof.assistant_frames.saturating_add(1);
+                    active.proof.answer = continuation::Answer::read(frame);
+                }
+                assistant(
+                    effects,
+                    active,
+                    frame,
+                    self.allowed,
+                    &self.application,
+                    &self.cwd,
+                )
+            }
             "result" => {
                 if frame
                     .get("user_message_uuid")
@@ -731,6 +892,20 @@ impl Stream {
                 active.auth_error |= matches!(frame["api_error_status"].as_u64(), Some(401 | 403));
                 active.rate_limited |= frame["api_error_status"].as_u64() == Some(429);
                 active.terminal = Some(end);
+                if matches!(end, End::Complete)
+                    && active.proof.running
+                    && active.admitted
+                    && active.proof.assistant_frames == 1
+                    && active.tools.is_empty()
+                    && active.reviews.is_empty()
+                    && active.interrupted.is_none()
+                    && !active.native_error
+                {
+                    active.proof.witness =
+                        active.proof.answer.as_ref().and_then(|answer| {
+                            answer.finish(&active.input_id, &active.input, frame)
+                        });
+                }
                 if has_sdk_catalog(self.version) {
                     active.lifecycle_due = active
                         .lifecycle
@@ -750,6 +925,17 @@ impl Stream {
         model: &str,
     ) -> Result<()> {
         match text(frame, "subtype") {
+            Some("session_state_changed") => {
+                if let Some(active) = self.active.as_mut().filter(|a| a.lineage.is_some()) {
+                    match text(frame, "state") {
+                        Some("running") if active.terminal.is_none() => active.proof.running = true,
+                        Some("idle") if active.proof.running && active.terminal.is_some() => {
+                            active.proof.idle = true
+                        }
+                        _ => (),
+                    }
+                }
+            }
             Some("init") => {
                 let active = self.active.as_mut().ok_or_else(invalid)?;
                 let tools = frame["tools"].as_array().ok_or_else(invalid)?;
@@ -833,7 +1019,10 @@ impl Stream {
                 let unavailable = match (self.version, frame.get("tool_result_meta")) {
                     ("2.1.330", None) => {
                         let name = &tool.name;
-                        block["content"] == format!("<tool_use_error>Error: No such tool available: {name}. {name} is disabled for this session, in subagents as well as here.</tool_use_error>")
+                        block["content"]
+                            == format!(
+                                "<tool_use_error>Error: No such tool available: {name}. {name} is disabled for this session, in subagents as well as here.</tool_use_error>"
+                            )
                     }
                     (_, Some(Value::Array(entries))) => {
                         let mut metadata =
@@ -1174,7 +1363,9 @@ fn late_replay_and_tool_receipt_stay_scoped_to_the_owned_claude_input() {
         session: "owned".into(),
         version: "2.1.354",
         turn: 1,
-        active: Some(Active::new(1, "input".into(), "hello".into())),
+        active: Some(Active::new(1, "input".into(), "hello".into(), None)),
+        read_settings: false,
+        lineage: None,
         approvals: HashSet::new(),
     };
     let mut events = vec![];

@@ -12,17 +12,19 @@ pub(super) async fn initialize(
     transport: &mut Transport,
     limit: Duration,
 ) -> Result<Value, RuntimeError> {
-    let result = exchange(
-        transport,
-        "initialize",
-        json!({
-            "protocolVersion":1,
-            "clientCapabilities":{"_meta":{"parameterizedModelPicker":true}},
-            "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
-        }),
-        limit,
-    )
-    .await?;
+    let result = exchange(transport, "initialize", initialize_params(), limit).await?;
+    validate_initialize(result)
+}
+
+pub(super) fn initialize_params() -> Value {
+    json!({
+        "protocolVersion":1,
+        "clientCapabilities":{"_meta":{"parameterizedModelPicker":true}},
+        "clientInfo":{"name":"e-agent", "version":env!("CARGO_PKG_VERSION")},
+    })
+}
+
+pub(super) fn validate_initialize(result: Value) -> Result<Value, RuntimeError> {
     if result["protocolVersion"].as_u64() != Some(1) {
         return Err(error(
             Kind::Unsupported,
@@ -60,7 +62,16 @@ pub(super) async fn read_metadata(
                 setup_error(rpc)
             }
         })?;
-    catalog::metadata(&result).ok_or_else(|| error(Kind::Unsupported, UNSUPPORTED))
+    model_metadata(result)
+}
+
+pub(super) fn model_metadata(result: Value) -> Result<ModelProvider, RuntimeError> {
+    catalog::metadata(&result).ok_or_else(|| {
+        error(
+            Kind::Unsupported,
+            "Cursor Agent did not provide a qualified ACP model directory",
+        )
+    })
 }
 
 pub(super) async fn exchange(

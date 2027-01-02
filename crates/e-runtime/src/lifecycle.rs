@@ -41,15 +41,6 @@ pub enum CompactionKind {
 }
 
 impl BackendId {
-    pub const OMP_OPT_IN: &'static str =
-        "Experimental OMP requires an absolute EAGENT_OMP_ACP_EXECUTABLE";
-
-    pub fn available_for_selection(self) -> bool {
-        self != Self::Omp
-            || std::env::var_os("EAGENT_OMP_ACP_EXECUTABLE")
-                .is_some_and(|path| std::path::Path::new(&path).is_absolute())
-    }
-
     pub const fn compaction(self) -> CompactionKind {
         match self {
             Self::Pi => CompactionKind::NativeWithOptions,
@@ -142,6 +133,20 @@ pub struct NativeContinuation {
     pub backend: BackendId,
     pub resume_ref: String,
     pub source_id: String,
+}
+
+/// Only supplied to ordinary persistent parents. A fresh parent can establish
+/// evidence for a later restore, but must not search for a session to resume.
+#[derive(Clone)]
+pub struct ParentContinuity {
+    pub resume: Option<(NativeContinuation, [u8; 32])>,
+}
+
+impl ParentContinuity {
+    pub fn digest(bytes: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
+    }
 }
 
 impl fmt::Debug for NativeContinuation {

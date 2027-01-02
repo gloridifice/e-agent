@@ -434,7 +434,7 @@ pub(super) fn steer(_: Context, lease: Lease<Steer>, Steer(prompt): Steer) -> sd
                 "input": [{"type":"text","text":text,"textElements":[]}],
             }))?;
             if let Some(proof) = runs.current.as_mut().and_then(|run| run.proof.as_mut()) {
-                proof.disqualified = true;
+                proof.start_steer(key);
             }
             runs.steer = Some(Steering {
                 key, native, text: text.to_owned(), replied: false, evidence: SteerEvidence::AwaitingEcho,
@@ -680,7 +680,7 @@ impl Foreground {
         session: &Session,
         links: Vec<sdk::Step>,
         proofs: Option<&proof::Queue>,
-        proof_eligible: bool,
+        proof: ProofEligibility<'_>,
         out: &mut sdk::Effects,
     ) -> Result<()> {
         let Some(status) = self.result.filter(|_| self.ack) else {
@@ -733,7 +733,7 @@ impl Foreground {
             Effect::Terminal(key, super::status(AgentStatus::Idle)),
         ]);
         if let Some(proofs) = proofs {
-            proofs.settle(session, self, proof_eligible);
+            proofs.settle(session, self, proof.eligible, proof.steer);
         }
         Ok(())
     }
@@ -751,8 +751,25 @@ fn linked(view: &View<'_>, runs: &Runs) -> Vec<sdk::Step> {
     .collect()
 }
 
-fn may_learn_head(view: &View<'_>, runs: &Runs, links: &[sdk::Step]) -> bool {
-    !view.stopping() && runs.stop.is_none() && runs.steer.is_none() && links.is_empty()
+struct ProofEligibility<'a> {
+    eligible: bool,
+    steer: Option<&'a Steering>,
+}
+
+fn proof_eligibility<'a>(
+    view: &View<'_>,
+    stop: Option<&Stop>,
+    steer: Option<&'a Steering>,
+    links: &[sdk::Step],
+) -> ProofEligibility<'a> {
+    // A final snapshot cannot substitute for consumption of a still-active steer.
+    ProofEligibility {
+        eligible: !view.stopping()
+            && stop.is_none()
+            && links.is_empty()
+            && view.active(Slot::Steer).next().is_none(),
+        steer,
+    }
 }
 
 fn prompt_reply(
@@ -765,7 +782,7 @@ fn prompt_reply(
     };
     let step = step(view)?;
     let links = linked(view, runs);
-    let proof_eligible = may_learn_head(view, runs, &links);
+    let proof = proof_eligibility(view, runs.stop.as_ref(), runs.steer.as_ref(), &links);
     let run = runs
         .current
         .as_mut()
@@ -874,7 +891,7 @@ fn prompt_reply(
         session,
         links,
         runs.continuity.as_ref(),
-        proof_eligible,
+        proof,
         &mut effects,
     )?;
     if let Some(end) = early {
@@ -931,7 +948,7 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
         }
     }
     let links = linked(view, runs);
-    let proof_eligible = may_learn_head(view, runs, &links);
+    let proof = proof_eligibility(view, runs.stop.as_ref(), runs.steer.as_ref(), &links);
     let Some(run) = runs.current.as_mut().filter(|run| view.committed(run.key)) else {
         runs.invalidate_continuity();
         return Ok(vec![]);
@@ -973,7 +990,7 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> Result<
                     session,
                     links,
                     runs.continuity.as_ref(),
-                    proof_eligible,
+                    proof,
                     &mut effects,
                 )?;
                 runs.remember(native.into());

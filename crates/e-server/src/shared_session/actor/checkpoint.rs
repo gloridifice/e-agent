@@ -100,6 +100,11 @@ impl Actor {
             self.omission(Omission::History);
             return;
         }
+        if let Err(error) = self.native_checkpoint(evidence).await {
+            let _ = self.broadcast(Update::Failure(format!(
+                "Native compaction finished, but no conversation checkpoint was saved: {error}. Original history remains available."
+            )));
+        }
         // Manual compaction can settle without a prompt or RunFinished.
         if self
             .log
@@ -108,11 +113,6 @@ impl Actor {
             && !self.tasks.coordinator.awaiting_receipt()
         {
             self.save_pi_head(None).await;
-        }
-        if let Err(error) = self.native_checkpoint(evidence).await {
-            let _ = self.broadcast(Update::Failure(format!(
-                "Native compaction finished, but no conversation checkpoint was saved: {error}. Original history remains available."
-            )));
         }
     }
 

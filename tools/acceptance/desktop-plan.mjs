@@ -83,7 +83,6 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     cases = [],
     blocked = [];
   for (const id of adapters) {
-    if (!hosted && id === 'omp' && !process.env.EAGENT_OMP_ACP_EXECUTABLE && !only?.includes('omp')) continue;
     const c = choices[id];
     const reason = hosted
       ? checkRoute(id, c, inventory.agents[id])
@@ -115,6 +114,13 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     }
     if (!enabled && !hits.length) {
       excluded.push({ id, reason: 'outside smoke suite' });
+      return;
+    }
+    if (hosted && id === 'history-omp') {
+      (hits.length ? blocked : excluded).push({
+        id,
+        reason: 'Live OMP history requires manual approval. Use offline history-omp for Full access.',
+      });
       return;
     }
     const launch =
@@ -180,7 +186,7 @@ export function plan({ mode, inventory, selection, suite = 'smoke', only = '', b
     add('tools', a, null, hosted || pi || ['dsh', 'omp'].includes(id), full || pi || ['dsh', 'omp'].includes(id));
     if (!hosted && ['dsh', 'omp'].includes(id)) add('approval', a);
     add('alias', a, null, pi, full);
-    add('history', a, null, managed && (hosted || pi || id === 'dsh'), full);
+    add('history', a, null, id === 'omp' || (managed && (hosted || pi || id === 'dsh')), full);
     add('interrupt', a, null, true, full);
     add('queue', a, null, true, full);
     for (const kind of Object.keys(commands)) {

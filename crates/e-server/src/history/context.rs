@@ -52,17 +52,8 @@ pub(crate) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub(crate) fn check_resident(
-        self,
-        backend: BackendId,
-        suffix: Option<&Context>,
-        resident_bytes: usize,
-        max_bytes: usize,
-    ) -> Result<()> {
-        let combined = suffix
-            .map(|ctx| ctx.prompt(backend, self.text))
-            .transpose()?;
-        let prompt = combined.as_deref().unwrap_or(self.text);
+    pub(crate) fn check_resident(self, resident_bytes: usize, max_bytes: usize) -> Result<()> {
+        let prompt = self.text;
         // Adapters retain a byte count, not the native prompt. Charge one token per
         // resident byte so even an all-non-ASCII prefix fits our handoff estimate.
         if resident_bytes.saturating_add(prompt.len()) > max_bytes
@@ -170,7 +161,6 @@ pub(crate) async fn compact(
     let view = View {
         chat,
         backend,
-        after: Watermark::default(),
         through,
         input: Input::new("", Some(catalog)),
         checkpoint: snapshot.checkpoint.as_ref(),
@@ -182,28 +172,23 @@ pub(crate) async fn compact(
     Ok(())
 }
 
-pub(crate) async fn prepare(
+pub(crate) async fn activation(
     chat: &Conversation,
     backend: BackendId,
-    after: Watermark,
+    resumed: bool,
     through: Watermark,
     input: Input<'_>,
 ) -> Result<Option<Context>> {
-    prepare_for(
-        chat,
-        backend,
-        after,
-        through,
-        input,
-        matches!(backend, BackendId::Pi | BackendId::Codex),
-    )
-    .await
+    if resumed {
+        validate_transport(backend, input.text)?;
+        return Ok(None);
+    }
+    prepare_for(chat, backend, through, input, true).await
 }
 
 pub(crate) async fn prepare_for(
     chat: &Conversation,
     backend: BackendId,
-    after: Watermark,
     through: Watermark,
     input: Input<'_>,
     retrieval: bool,
@@ -211,7 +196,7 @@ pub(crate) async fn prepare_for(
     validate_transport(backend, input.text)?;
     Snapshot::capture(chat, through)
         .await?
-        .prepare(chat, backend, after, input, retrieval)
+        .prepare(chat, backend, input, retrieval)
         .await
 }
 
@@ -234,7 +219,6 @@ impl Snapshot {
         self,
         chat: &Conversation,
         backend: BackendId,
-        after: Watermark,
         input: Input<'_>,
         retrieval: bool,
     ) -> Result<Option<Context>> {
@@ -247,7 +231,6 @@ impl Snapshot {
         let view = View {
             chat,
             backend,
-            after,
             through,
             input: Input {
                 text: &rendered,
@@ -260,7 +243,7 @@ impl Snapshot {
             Err(error @ (Error::ContextTransportCapacity | Error::ContextModelBudget)) => error,
             result => return result,
         };
-        let start = after.max(omitted).max(
+        let start = omitted.max(
             checkpoint
                 .as_ref()
                 .map_or(Watermark::default(), |cp| cp.covered),
@@ -299,7 +282,6 @@ impl Snapshot {
 struct View<'a> {
     chat: &'a Conversation,
     backend: BackendId,
-    after: Watermark,
     through: Watermark,
     input: Input<'a>,
     checkpoint: Option<&'a Checkpoint>,
@@ -308,8 +290,8 @@ struct View<'a> {
 
 impl View<'_> {
     async fn render(&self, omitted: Watermark, excerpts: bool) -> Result<Option<Context>> {
-        let mut after = self.after;
-        if after > self.through || omitted > self.through {
+        let mut after = Watermark::default();
+        if omitted > self.through {
             return Err(Error::Conflict(
                 "context boundary is ahead of conversation history",
             ));
@@ -322,9 +304,9 @@ impl View<'_> {
         reference.push('\n');
         let summary = self.checkpoint.filter(|cp| cp.covered > after);
         if let Some(cp) = summary {
-            if after != Watermark::default() || cp.covered > self.through {
+            if cp.covered > self.through {
                 return Err(Error::Conflict(
-                    "Native coverage cannot be combined with the conversation checkpoint",
+                    "checkpoint is ahead of conversation history",
                 ));
             }
             reference.push_str(&escaped(&serde_json::json!({
@@ -456,7 +438,6 @@ pub(crate) async fn matches_native_prefix(
             let view = View {
                 chat,
                 backend: BackendId::Pi,
-                after: Watermark::default(),
                 through,
                 input: Input::new(&record.body, None),
                 checkpoint: previous,

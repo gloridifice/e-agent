@@ -30,6 +30,8 @@ checks.add_argument('--check-close-mcp-descendant', action='store_true',
                     help='check whether close joins a subprocess owned by a session-scoped stdio MCP server')
 checks.add_argument('--serve-fixture', action='store_true',
                     help='serve the isolated model and MCP fixtures until stdin closes')
+checks.add_argument('--serve-continuation-fixture', action='store_true',
+                    help='serve the isolated service continuation fixture with provider observations')
 checks.add_argument('--check-resume', action='store_true',
                     help='verify exact cross-process ACP resume with renewed HTTP MCP and loopback context')
 checks.add_argument('--check-approval-context', action='store_true',
@@ -41,9 +43,13 @@ binary = args.launcher.resolve(strict=True)
 node = shutil.which('node.exe') or shutil.which('node')
 if not node:
     parser.error('Node.js is required')
-zstd = shutil.which('zstd') if args.check_resume else None
-if args.check_resume and not zstd:
-    parser.error('--check-resume needs the zstd CLI to inspect concatenated frames')
+try:
+    from compression import zstd
+except ImportError:
+    zstd = None
+zstd_cli = shutil.which('zstd')
+if (args.check_resume or args.serve_continuation_fixture) and zstd is None and not zstd_cli:
+    parser.error('continuation checks need Python 3.14 or the zstd CLI')
 slow_inference = threading.Event()
 release_slow = threading.Event()
 retiring_inference = threading.Event()
@@ -59,6 +65,23 @@ fixture_failed = threading.Event()
 model_progress = deque(maxlen=16)
 resume_inputs = []
 resume_mcp = set()
+
+
+def read_log(path):
+    return (zstd.decompress(path.read_bytes()) if zstd is not None else
+            subprocess.check_output([zstd_cli, '-dcq', str(path)], timeout=5))
+
+
+def append_unknown_event(path):
+    last = json.loads(read_log(path).splitlines()[-1])
+    row = (json.dumps({'seq': last['seq'] + 1, 'time': last['time'],
+                       'type': 'fixture/unknown-event', 'data': {}}) + '\n').encode()
+    encoded = (zstd.compress(row, options={zstd.CompressionParameter.checksum_flag: 1})
+               if zstd is not None else subprocess.run([zstd_cli, '--check', '-cq'], input=row,
+                                                       capture_output=True, check=True, timeout=5).stdout)
+    with path.open('ab') as log:
+        log.write(encoded)
+    assert read_log(path).splitlines()[-1] == row.rstrip(b'\n')
 
 
 class Messages(http.server.BaseHTTPRequestHandler):
@@ -137,10 +160,15 @@ class Messages(http.server.BaseHTTPRequestHandler):
                 assert task['result'] == 'reply probe-managed-child'
                 marker = 'managed-recovered-' + task['task_id']
         history = json.dumps(req['messages'])
-        if args.check_resume and req.get('tools') and marker in ('probe-first', 'probe-second', 'probe-recovery'):
-            resume_inputs.append((marker, [history.count(s) for s in ('probe-first', 'reply probe-first', 'probe-second', 'reply probe-second', 'probe-recovery')],
-                                  [tool['name'] for tool in req['tools'] if 'continuity_' in tool['name']],
-                                  req.get('thinking'), req['model']))
+        if (args.check_resume or args.serve_continuation_fixture) and req.get('tools') and marker in ('probe-first', 'probe-second', 'probe-cancel', 'probe-recovery'):
+            assert self.headers['x-api-key'] == 'sk-local-acp-probe'
+            resume_inputs.append({'marker': marker, 'counts': [history.count(s) for s in
+                                  ('probe-first', 'reply probe-first', 'probe-second', 'reply probe-second', 'probe-recovery')],
+                                  'tools': [tool['name'] for tool in req['tools'] if 'continuity_' in tool['name']],
+                                  'thinking': req.get('thinking'), 'model': req['model'],
+                                  'readIdCount': history.count('toolu_capture_read'),
+                                  'readResultCount': history.count('synthetic replay sample'),
+                                  'lastUser': '\n'.join(prompt_blocks)})
         has_job = 'toolu_probe_job' in history
         # The root's follow-up can also quote the child's prompt. Hold only the
         # child's own tool-enabled model call, not a title request or the root.
@@ -311,7 +339,7 @@ def open_live_process(pid):
 
 with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirectory(prefix='e-dsh-acp-') as directory:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    if args.serve_fixture:
+    if args.serve_fixture or args.serve_continuation_fixture:
         fixture = Path(directory) / 'mcp-fixture.py'
         fixture.write_text(MCP_FIXTURE, encoding='utf-8')
         print(json.dumps({'cwd': directory, 'node': node, 'launcher': str(binary),
@@ -321,6 +349,21 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             for line in sys.stdin:
                 if line.strip() == 'progress':
                     print(json.dumps(list(model_progress)), flush=True)
+                elif line.strip() == 'continuation-inputs':
+                    print(json.dumps(resume_inputs), flush=True)
+                elif line.strip() == 'append-unknown-event':
+                    artifact, = Path(directory, 'home', 'sessions').rglob('session.v4.jsonl.zstd')
+                    append_unknown_event(artifact)
+                    print('true', flush=True)
+                elif line.startswith('persisted-inputs '):
+                    sid = line.split()[1]
+                    assert re.fullmatch(r'[0-9a-f-]{36}', sid)
+                    artifact, = Path(directory, 'home', 'sessions').glob(f'*/{sid}/session.v4.jsonl.zstd')
+                    rows = [json.loads(row) for row in read_log(artifact).splitlines()]
+                    assert rows[0]['id'] == sid
+                    inputs = [row['data']['content'][0]['text'] for row in rows if row['type'] == 'user/message'
+                              and row['data']['source'] == {'kind': 'user'}]
+                    print(json.dumps(inputs), flush=True)
                 elif line.strip() == 'wait-slow':
                     print(json.dumps(slow_inference.wait(8)), flush=True)
                 elif line.strip() == 'wait-retiring':
@@ -354,9 +397,12 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
                    HTTPS_PROXY=env['DEEPSEEK_BASE_URL'], ALL_PROXY=env['DEEPSEEK_BASE_URL'])
         Path(directory, 'sample.txt').write_text('synthetic replay sample', encoding='utf-8')
 
+    children = []
+
     def start():
         child = subprocess.Popen([node, str(binary), '--profile', 'acp'], cwd=directory, env=env,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        children.append(child)
         frames = queue.Queue()
         def receive():
             for line in child.stdout:
@@ -406,7 +452,7 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
                 pending[frame['id']] = frame
         return pending.pop(id)
     def result(id):
-        response = await_reply(id)
+        response = await_reply(id, timeout=45 if args.check_resume and id in (1, 6, 15) else 14)
         assert 'result' in response, response.get('error')
         return response['result']
     initialize_params = {'protocolVersion': 1, 'clientInfo': {'name': 'e-probe', 'version': '2.0.0'},
@@ -508,12 +554,17 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             assert not caps.get('loadSession') and caps['mcpCapabilities']['http']
             artifact, = Path(env['DSH_HOME']).rglob(f'{sid}/session.v4.jsonl.zstd')
             def rows():
-                raw = subprocess.check_output([zstd, '-dcq', str(artifact)], timeout=5)
+                raw = read_log(artifact)
                 assert raw.endswith(b'\n')
                 return [json.loads(row) for row in raw.splitlines()]
 
             check_prompt(3, 'probe-first')
-            settled = rows()
+            end = time.monotonic() + 2
+            while True:
+                settled = rows()
+                if settled[-1]['type'] == 'turn/end' or time.monotonic() >= end:
+                    break
+                time.sleep(0.025)
             assert settled[0]['id'] == sid and settled[0]['cwd'] == workspace and settled[0]['version'] == 4
             assert [r['seq'] for r in settled[1:]] == list(range(len(settled) - 1))
             assert settled[-1]['type'] == 'turn/end' and settled[-1]['data']['reason'] == {'kind': 'completed'}
@@ -563,18 +614,45 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
             assert len(resume_inputs) == 3, resume_inputs
             first, read_followup, continued = resume_inputs
             for previous in (first, read_followup):
-                assert previous[:2] == ('probe-first', [1, 0, 0, 0, 0]), previous
-                assert len(previous[2]) == 1 and previous[2][0].endswith('continuity_before'), previous
-            assert continued[:2] == ('probe-second', [2, 1, 1, 0, 0]), continued
-            assert len(continued[2]) == 1 and continued[2][0].endswith('continuity_after'), continued
-            assert first[3]['type'] == 'enabled' and continued[3]['type'] == 'disabled'
-            assert first[4] == 'deepseek-v4-flash' and continued[4] == 'deepseek-v4-pro'
+                assert previous['marker'] == 'probe-first' and previous['counts'] == [1, 0, 0, 0, 0]
+                tool, = previous['tools']
+                assert tool.endswith('continuity_before')
+            assert continued['marker'] == 'probe-second' and continued['counts'] == [2, 1, 1, 0, 0]
+            tool, = continued['tools']
+            assert tool.endswith('continuity_after')
+            assert first['thinking']['type'] == 'enabled' and continued['thinking']['type'] == 'disabled'
+            assert first['model'] == 'deepseek-v4-flash' and continued['model'] == 'deepseek-v4-pro'
+            assert continued['readIdCount'] == 2 and continued['readResultCount'] == 1
+            assert 'probe-second' in continued['lastUser'] and 'probe-first' not in continued['lastUser']
+            assert '<historical-reference>' not in continued['lastUser']
             send('session/list', {'cwd': workspace}, 13)
             assert sid not in {entry['sessionId'] for entry in result(13)['sessions']}
-            send('session/close', {'sessionId': sid}, 14)
-            result(14)
+
+            owner = proc, events
+            proc, events = start()
+            send('initialize', initialize_params, 15)
+            result(15)
+            send('session/list', {'cwd': workspace}, 16)
+            assert [entry for entry in result(16)['sessions'] if entry['sessionId'] == sid] == [{'sessionId': sid, 'cwd': workspace}]
+            send('session/resume', {'sessionId': sid, 'cwd': workspace, 'mcpServers': []}, 17)
+            assert 'error' in await_reply(17), 'a competing process acquired the live write lease'
+            proc.stdin.close()
+            assert proc.wait(timeout=8) == 0
+            proc, events = owner
+
+            prompt(18, 'probe-cancel')
+            assert slow_inference.wait(8)
+            send('session/cancel', {'sessionId': sid})
+            assert result(18)['stopReason'] == 'cancelled'
+            send('session/close', {'sessionId': sid}, 19)
+            result(19)
+            stops = [row['data']['reason']['kind'] for row in rows() if row['type'] == 'turn/end']
+            assert stops == ['completed', 'completed', 'aborted'], stops
+            assert len(resume_inputs) == 4 and resume_inputs[-1]['marker'] == 'probe-cancel'
+            assert not fixture_failed.is_set()
             print(json.dumps({'resumeReply': sorted(response), 'effort': choice,
-                              'lifecycle': seed['type'], 'nativeInputs': len(resume_inputs), 'mcpRenewed': True}))
+                              'lifecycle': seed['type'], 'completedNativeInputs': 3, 'mcpRenewed': True,
+                              'crossProcessListIsNotIdleProof': True, 'persistedTurnStops': stops}))
             sys.exit(0)
         first = check_prompt(3, 'probe-first')
         second = check_prompt(4, 'probe-second')
@@ -681,12 +759,13 @@ with ProbeServer(('127.0.0.1', 0), Messages) as server, tempfile.TemporaryDirect
         release_child.set()
         if args.check_close_mcp_descendant:
             (Path(directory) / 'mcp-helper-release').touch()
-        proc.stdin.close()
-        try:
-            proc.wait(timeout=6)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        for child in reversed(children):
+            child.stdin.close()
+            try:
+                child.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
         if job_handle:
             kernel.WaitForSingleObject(job_handle, 24000)
             kernel.CloseHandle(job_handle)

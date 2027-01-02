@@ -138,8 +138,8 @@ pub struct ContextRecord {
     pub body: String,
 }
 
-const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
-    SELECT r.seq, r.id, b.agent_instance AS agent, json_extract(r.body, '$.kind') AS kind,
+pub(super) const SOURCE: &str = "WITH history AS NOT MATERIALIZED (
+    SELECT r.seq, r.id, r.binding, b.agent_instance AS agent, json_extract(r.body, '$.kind') AS kind,
            json_extract(r.body, '$.tool') AS tool,
            CASE WHEN json_valid(r.tool_facts) THEN json_extract(r.tool_facts, '$.status')
                 WHEN r.tool_facts IS NULL THEN CASE

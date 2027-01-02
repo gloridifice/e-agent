@@ -62,7 +62,7 @@ impl Log {
             serde_json::to_writer(&mut data, row).unwrap();
             data.push(b'\n');
         }
-        read_head(&data, self.cwd.path(), SESSION)
+        read_head(&data, [1, 2], self.cwd.path(), SESSION)
     }
 }
 

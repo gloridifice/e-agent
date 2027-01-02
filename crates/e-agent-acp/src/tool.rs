@@ -290,7 +290,7 @@ fn kind_only(kind: Option<&str>) -> ToolCall {
     }
 }
 
-fn is_mcp(update: &Value, previous: Option<&ToolCall>) -> bool {
+pub fn is_mcp(update: &Value, previous: Option<&ToolCall>) -> bool {
     update.pointer("/_meta/is_mcp_tool_call") == Some(&Value::Bool(true))
         || update["name"]
             .as_str()

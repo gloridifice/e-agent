@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 mod dispatch;
 #[path = "antigravity_native/managed.rs"]
 mod managed;
+#[path = "antigravity_native/parent_continuation.rs"]
+mod parent_continuation;
 #[path = "support/parity_codex.rs"]
 mod parity_codex;
 #[path = "antigravity_native/routes.rs"]
@@ -52,6 +54,10 @@ async fn main() {
     } else if std::env::args().nth(1).as_deref() == Some("streamed-text") {
         let case = std::env::args().nth(2).unwrap().parse::<usize>().unwrap();
         check_streamed_text(shared::STREAM_CASES[case]).await;
+    } else if std::env::args().nth(1).as_deref() == Some("continuation") {
+        continuation_and_absence().await;
+    } else if std::env::args().nth(1).as_deref() == Some("parent-continuation") {
+        parent_continuation::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("dispatch") {
         dispatch::check().await;
     } else if std::env::args().nth(1).as_deref() == Some("standalone-full") {
@@ -73,6 +79,7 @@ async fn main() {
         continuation_and_absence().await;
         parent_guidance().await;
         check_shared().await;
+        parent_continuation::check().await;
         check_follow_up_questions().await;
         let [stop, deadline, tool] = shared::STREAM_CASES;
         tokio::join!(
@@ -480,14 +487,28 @@ async fn continuation_and_absence() {
                 matches!(e.kind, RuntimeEventKind::Ready(_))
             })
             .await;
-            input(&runtime, 1, "must not reach loaded session").await;
+            send(&runtime, 1, AgentRequest::ListSessions).await;
+            until(&mut runtime, |e| match &e.kind {
+                RuntimeEventKind::Agent(AgentEvent::Session(SessionEvent::List { .. })) => {
+                    assert_eq!(e.operation, Some(OperationId(1)));
+                    true
+                }
+                RuntimeEventKind::CapturedTool { .. }
+                | RuntimeEventKind::Agent(AgentEvent::Timeline(TimelineEvent::Append(_)))
+                | RuntimeEventKind::Agent(AgentEvent::Interaction(InteractionEvent::Approval {
+                    ..
+                })) => panic!("late replay became live evidence: {e:?}"),
+                _ => false,
+            })
+            .await;
+            input(&runtime, 2, "must not reach loaded session").await;
             runtime
-                .expect_hold(1, operation::HoldReason::Recovery)
+                .expect_hold(2, operation::HoldReason::Recovery)
                 .await;
             runtime.shutdown().await.unwrap();
             assert_eq!(
                 std::fs::read_to_string(&wire).unwrap(),
-                "initialize\nsession/list\nsession/load\nsession/list\n"
+                "initialize\nsession/list\nsession/load\nsession/list\nsession/list\nreplay review refused\n"
             );
         } else {
             until(&mut runtime, |e| matches!(&e.kind, RuntimeEventKind::Error(error) if error.kind == RuntimeErrorKind::Rejected)).await;
@@ -603,6 +624,9 @@ fn server() {
     if scenario == Some("shared-acp") {
         return shared::fixture(&cwd);
     }
+    if scenario == Some(parent_continuation::WORKSPACE) {
+        return parent_continuation::peer(&cwd);
+    }
     if scenario == Some(routes::WORKSPACE) {
         return routes::fixture();
     }
@@ -617,8 +641,9 @@ fn server() {
     let mut negotiated = false;
     let mut full = false;
     let mut cancel = false;
-    let mut workspace_verified = false;
-    for line in io::stdin().lock().lines() {
+    let mut workspace_checks = 0;
+    let mut lines = io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert_eq!(msg["jsonrpc"], "2.0");
         if let Some(wire) = &mut continuation_wire {
@@ -673,7 +698,7 @@ fn server() {
                 }
                 let session = p["sessionId"].as_str().unwrap_or("fixture-session");
                 if msg["method"] == "session/load" {
-                    assert!(workspace_verified);
+                    assert_eq!(workspace_checks, 1);
                     assert_eq!(session, "saved");
                     for (owner, kind, text) in [
                         (session, "user_message_chunk", "old fixture input"),
@@ -719,7 +744,28 @@ fn server() {
                 );
             }
             Some("session/list") => {
-                workspace_verified = true;
+                workspace_checks += 1;
+                if scenario == Some("continuation-acp") && workspace_checks == 3 {
+                    notify(
+                        "session/update",
+                        json!({"sessionId":"saved","update":{
+                            "sessionUpdate":"tool_call","toolCallId":"replayed-daemon","kind":"execute",
+                            "name":"run_command","status":"in_progress","rawInput":{"IsDaemon":true}
+                        }}),
+                    );
+                    emit(
+                        json!({"jsonrpc":"2.0","id":"replay-review","method":"session/request_permission",
+                            "params":{"sessionId":"saved","toolCall":{"toolCallId":"replayed-daemon",
+                            "kind":"execute","rawInput":{"CommandLine":"echo fixture","Cwd":cwd}},
+                            "options":[{"optionId":"one","kind":"allow_once","name":"Run once"}]}
+                        }),
+                    );
+                    let answer: Value =
+                        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                    assert_eq!(answer["id"], "replay-review");
+                    assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+                    writeln!(continuation_wire.as_mut().unwrap(), "replay review refused").unwrap();
+                }
                 reply(
                     id,
                     json!({"sessions":[{"sessionId":"saved","cwd":cwd},{"sessionId":"wrong-workspace","cwd":format!("{cwd}/wrong")}]}),

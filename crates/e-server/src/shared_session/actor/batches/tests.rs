@@ -154,6 +154,7 @@ async fn native_seal_requires_a_completed_run_and_can_follow_its_receipt() -> an
         Duplicate,
         Deferred,
         Superseded,
+        Compacting,
     }
     for case in [
         Case::Inline,
@@ -161,6 +162,7 @@ async fn native_seal_requires_a_completed_run_and_can_follow_its_receipt() -> an
         Case::Duplicate,
         Case::Deferred,
         Case::Superseded,
+        Case::Compacting,
     ] {
         let root = tempfile::tempdir()?;
         let mut actor = Actor::open(
@@ -206,7 +208,7 @@ async fn native_seal_requires_a_completed_run_and_can_follow_its_receipt() -> an
                 confirmed: true,
             }),
         )));
-        let deferred = matches!(case, Case::Deferred | Case::Superseded);
+        let deferred = matches!(case, Case::Deferred | Case::Superseded | Case::Compacting);
         if !deferred {
             facts.push(Fact::evidence(RuntimeEventKind::NativeContextSeal(seal)));
         }
@@ -226,6 +228,25 @@ async fn native_seal_requires_a_completed_run_and_can_follow_its_receipt() -> an
                     peer.ports.ordinary.try_recv()?.envelope.operation,
                     operation
                 );
+            } else if case == Case::Compacting {
+                let (tx, _rx) = mpsc::channel(16);
+                actor.subscriptions.register(7, None, None, tx, None);
+                actor.subscriptions.take_control(7)?;
+                actor
+                    .native_control(
+                        (7, actor.subscriptions.generation()),
+                        2,
+                        e_runtime::shared_session::NativeControl::Compact {
+                            instructions: String::new(),
+                        },
+                    )
+                    .await?;
+                assert!(matches!(
+                    peer.ports.ordinary.try_recv()?.envelope.command,
+                    RuntimeCommand::NativeControl(
+                        e_runtime::shared_session::NativeControl::Compact { .. }
+                    )
+                ));
             }
             for op in [OperationId(operation.0 + 100), operation] {
                 assert!(lease.native_context_seal(binding.clone()).await?.is_none());

@@ -262,7 +262,6 @@ impl LiveTranscript {
                 .await?;
         }
         self.settled_native_head = (self.attached_native.is_some()
-            && matches!(self.backend, BackendId::Codex | BackendId::Dsh)
             && input.completed_run
             && !input.record
             && !self.history_gap

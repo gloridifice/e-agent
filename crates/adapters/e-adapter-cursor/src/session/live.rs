@@ -25,6 +25,8 @@ pub(crate) struct RouteState {
 pub(crate) struct TurnState {
     cwd: PathBuf,
     trust: Option<crate::TrustProof>,
+    witness: Option<reuse::Witness>,
+    restoring: bool,
     guidance: Vec<String>,
     prompt: Option<(Attempt, Prompt)>,
     writing_prompt: Cell<Option<Attempt>>,
@@ -60,6 +62,11 @@ pub(crate) enum Select {
 }
 
 pub(crate) struct Cursor;
+
+pub(crate) struct Observed {
+    frame: Frame,
+    seal: Option<[u8; 32]>,
+}
 
 pub(crate) enum Domain<'a> {
     Turn(&'a mut TurnState, &'a mut Wire),
@@ -122,7 +129,7 @@ impl d::Protocol for Cursor {
     }
     type Selector = Select;
     type Rpc = (String, u64);
-    type Message = Frame;
+    type Message = Observed;
     type Baseline = ModelSelection;
     const MAX_FRAME: usize = MAX_OUTBOUND_FRAME;
     const MAX_RECEIPT: usize = 32 * 1024 * 1024;
@@ -331,6 +338,7 @@ fn transfer(h: &mut d::Hooks<Cursor>) {
     h.on_timeout(|_, _, _| Ok(vec![]));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn drive(
     session: Session,
     transport: Transport,
@@ -339,6 +347,7 @@ pub(super) async fn drive(
     endpoint: e_runtime::DispatchEndpoint,
     table: Arc<d::Features<Cursor>>,
     proof: Option<crate::TrustProof>,
+    recording: Option<(reuse::Store, reuse::Replay)>,
 ) -> d::Result<()> {
     let e_agent_acp::LiveTransport {
         stdin,
@@ -348,6 +357,10 @@ pub(super) async fn drive(
         cleanup,
     } = transport.into_live();
     let id = session.id.clone();
+    let witness = reuse::Witness::default();
+    let mut recorder = recording.and_then(|(store, replay)| {
+        reuse::Recorder::new(store, &profile, replay, witness.clone(), &id)
+    });
     let state = State {
         wire: Wire {
             id: session.id,
@@ -362,6 +375,8 @@ pub(super) async fn drive(
         turn: TurnState {
             cwd: launch.cwd,
             trust: proof,
+            witness: recorder.is_some().then_some(witness),
+            restoring: session.restored,
             guidance: launch.system_guidance,
             prompt: None,
             writing_prompt: Cell::new(None),
@@ -380,12 +395,17 @@ pub(super) async fn drive(
             move |tx| async move {
                 while let Some(frame) = stdout.recv_for(&id).await {
                     let frame = frame?;
-                    let incoming = match &frame {
+                    let seal = match recorder.as_mut() {
+                        Some(recorder) => recorder.observe(&id, &frame).await,
+                        None => None,
+                    };
+                    let observed = Observed { frame, seal };
+                    let incoming = match &observed.frame {
                         Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id: n, .. } => {
-                            d::Incoming::Response((id.clone(), *n), frame)
+                            d::Incoming::Response((id.clone(), *n), observed)
                         }
-                        Frame::Call { .. } => d::Incoming::Reverse(vec![Select::Reverse], frame),
+                        Frame::Call { .. } => d::Incoming::Reverse(vec![Select::Reverse], observed),
                         Frame::Notification { method, params } if method == acp::UPDATE => {
                             let selector =
                                 if params["update"]["sessionUpdate"] == "config_option_update" {
@@ -393,10 +413,10 @@ pub(super) async fn drive(
                                 } else {
                                     Select::Update
                                 };
-                            d::Incoming::Notification(vec![selector], frame)
+                            d::Incoming::Notification(vec![selector], observed)
                         }
                         Frame::Notification { method, .. } if method == "$/cancelRequest" => {
-                            d::Incoming::Notification(vec![Select::Withdraw], frame)
+                            d::Incoming::Notification(vec![Select::Withdraw], observed)
                         }
                         Frame::Notification { .. } => continue,
                     };
@@ -484,6 +504,7 @@ impl TurnState {
         };
         self.guidance.clear();
         self.trust = None;
+        self.restoring = false;
         out.extend([
             d::Effect::Admit(key),
             projection(
@@ -568,8 +589,11 @@ fn prompt(
                 let id = wire.next_id;
                 let frame = wire.request(
                     "session/prompt",
-                    json!({"sessionId":wire.id,"prompt":[acp::text_block(text_block)]}),
+                    json!({"sessionId":wire.id,"prompt":[acp::text_block(&text_block)]}),
                 )?;
+                if let Some(witness) = &s.witness {
+                    witness.start(id, text_block);
+                }
                 s.prompt = Some((key, Prompt::new(id, text.into())));
                 s.writing_prompt.set(None);
                 s.closed_on_stop = None;
@@ -763,9 +787,11 @@ fn model_set(
 fn route_reply(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
-    let (d::Cause::Response(step), Some(Frame::Reply { result, .. })) = (view.cause, frame) else {
+    let (d::Cause::Response(step), Some(Frame::Reply { result, .. })) =
+        (view.cause, frame.map(|f| &f.frame))
+    else {
         return Err(unexpected());
     };
     let (state, wire) = domain.route()?;
@@ -813,9 +839,16 @@ fn route_reply(
 fn prompt_reply(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
-    let (d::Cause::Response(step), Some(Frame::Reply { id, result })) = (view.cause, frame) else {
+    let (
+        d::Cause::Response(step),
+        Some(Observed {
+            frame: Frame::Reply { id, result },
+            seal,
+        }),
+    ) = (view.cause, frame)
+    else {
         return Err(unexpected());
     };
     let (state, wire) = domain.turn()?;
@@ -874,7 +907,7 @@ fn prompt_reply(
         state.prompt.as_mut().unwrap().1.pending_end = Some(reason.into());
         return Ok(vec![]);
     }
-    finish_prompt(state, wire, view, step, reason)
+    finish_prompt(state, wire, view, step, reason, *seal)
 }
 
 fn finish_prompt(
@@ -883,6 +916,7 @@ fn finish_prompt(
     view: &d::View<'_, Cursor>,
     step: d::Step,
     reason: &str,
+    seal: Option<[u8; 32]>,
 ) -> d::Result<d::Effects> {
     let key = step.key;
     let cancelled = reason == "cancelled";
@@ -922,6 +956,14 @@ fn finish_prompt(
             .into_iter()
             .map(|f| projection(key, timeline_event(f))),
     );
+    if let Some(seal) = seal
+        .filter(|_| reason == "end_turn" && !p.stopping && failure.is_none() && p.tools.is_empty())
+    {
+        out.push(d::Effect::Project(
+            key,
+            Fact::evidence(RuntimeEventKind::NativeContextSeal(seal)),
+        ));
+    }
     out.push(projection(
         key,
         AgentEvent::Interaction(InteractionEvent::PromptSettlement {
@@ -937,13 +979,13 @@ fn finish_prompt(
     Ok(out)
 }
 
-fn stop_reply(_: &State, view: &d::View<'_, Cursor>, frame: &Frame) -> d::Result<d::Effects> {
+fn stop_reply(_: &State, view: &d::View<'_, Cursor>, frame: &Observed) -> d::Result<d::Effects> {
     let (
         d::Cause::Response(step),
         Frame::Reply {
             result: Ok(value), ..
         },
-    ) = (view.cause, frame)
+    ) = (view.cause, &frame.frame)
     else {
         return Ok(vec![]);
     };
@@ -969,10 +1011,10 @@ fn stop_reply(_: &State, view: &d::View<'_, Cursor>, frame: &Frame) -> d::Result
 fn configuration(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
     let (route, wire) = domain.route()?;
-    let Some(Frame::Notification { params, .. }) = frame else {
+    let Some(Frame::Notification { params, .. }) = frame.map(|f| &f.frame) else {
         return Err(unexpected());
     };
     let Some(update) = acp::owned_update::<acp::TolerantUpdates>(params, &wire.id)? else {
@@ -998,16 +1040,21 @@ fn configuration(
 fn update(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
     let (state, wire) = domain.turn()?;
-    let Some(Frame::Notification { params, .. }) = frame else {
+    let Some(Frame::Notification { params, .. }) = frame.map(|f| &f.frame) else {
         return Err(unexpected());
     };
     let Some(update) = acp::owned_update::<acp::TolerantUpdates>(params, &wire.id)? else {
         return Ok(vec![]);
     };
     let kind = update["sessionUpdate"].as_str().unwrap_or("");
+    if state.restoring && state.active(view).is_none() && !reuse::control(kind) {
+        return Err(uncertain(
+            "Cursor emitted unexpected activity before resumed input",
+        ));
+    }
     if !matches!(
         kind,
         "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
@@ -1105,6 +1152,7 @@ fn update(
                 view,
                 view.step(key).ok_or_else(unexpected)?,
                 &reason,
+                None,
             )?);
         }
     }
@@ -1165,10 +1213,10 @@ fn restrict_review(
 fn reverse(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
     let (state, wire) = domain.turn()?;
-    let Some(Frame::Call { id, method, params }) = frame else {
+    let Some(Frame::Call { id, method, params }) = frame.map(|f| &f.frame) else {
         return Err(unexpected());
     };
     if state.decisions.iter().any(|d| &d.native_id == id)
@@ -1303,9 +1351,9 @@ fn withdraw_matching(
 fn native_withdraw(
     domain: Domain<'_>,
     view: &d::View<'_, Cursor>,
-    frame: Option<&Frame>,
+    frame: Option<&Observed>,
 ) -> d::Result<d::Effects> {
-    let Some(Frame::Notification { params, .. }) = frame else {
+    let Some(Frame::Notification { params, .. }) = frame.map(|f| &f.frame) else {
         return Err(unexpected());
     };
     let (state, _) = domain.turn()?;

@@ -7,7 +7,7 @@ use e_agent_adapter::dispatch as sdk;
 use e_agent_kernel::turn::Settlement;
 use e_runtime::{
     operation::{Attempt, DecisionKey, DecisionKind, Fact, HoldReason, Refusal, Scope, Target},
-    DispatchEndpoint,
+    DispatchEndpoint, ParentContinuity,
 };
 use sdk::{
     Cause, Effect, Effects,
@@ -30,11 +30,13 @@ struct Rpc(Arc<str>, u64);
 
 struct State {
     session: Arc<str>,
+    cwd: PathBuf,
     next_id: u64,
     catalog: Option<Catalog>,
     setter: Option<Setter>,
     instructions: Vec<String>,
     instructed: bool,
+    continuity: Option<Arc<continuation::Live>>,
     foreground: Option<Foreground>,
     reverse: Reverse,
 }
@@ -45,7 +47,7 @@ struct Foreground {
     dispatched: bool,
     guidance: bool,
     stop: Option<Attempt>,
-    cancelled: bool,
+    stop_refusals: Vec<u64>,
     pending_end: Option<String>,
 }
 
@@ -99,7 +101,10 @@ enum Selector {
 }
 
 enum Message {
-    Reply(Result<Value, e_agent_acp::RpcError>),
+    Reply(
+        Result<Value, e_agent_acp::RpcError>,
+        Option<continuation::Verified>,
+    ),
     Update(Value),
     Withdraw(Value),
     Reverse(Value, String, Value),
@@ -115,7 +120,6 @@ impl Protocol for Omp {
     type Baseline = ();
     const MAX_FRAME: usize = e_agent_acp::MAX_OUTBOUND_FRAME;
     const MAX_RECEIPT: usize = 8 * 1024 * 1024;
-    const REQUIRE_VERIFIED_CANCELLATION: bool = true;
     const REQUIRE_SETTLED_GROUP: bool = true;
 
     fn domain(s: &mut State, slot: Slot) -> Domain<'_> {
@@ -150,10 +154,7 @@ impl Protocol for Omp {
 
     fn permitted(s: &State, key: Attempt, slot: Slot, _: u64) -> bool {
         match slot {
-            Slot::Prompt => s
-                .foreground
-                .as_ref()
-                .is_some_and(|p| p.key == key && !p.cancelled),
+            Slot::Prompt => s.foreground.as_ref().is_some_and(|p| p.key == key),
             Slot::Interrupt => s.foreground.as_ref().is_some_and(|p| p.stop == Some(key)),
             Slot::ModelSet => s.setter.as_ref().is_some_and(|r| r.owner == key),
             Slot::ToolDecision => s.reverse.prepared.iter().any(|(decision, a)| {
@@ -164,15 +165,7 @@ impl Protocol for Omp {
     }
 
     fn take_refusal(s: &mut State, token: u64) -> sdk::Result<Option<Vec<u8>>> {
-        let Some(refusal) = s.reverse.refusals.remove(&token) else {
-            return Ok(None);
-        };
-        if let Some(request) = &refusal.decision {
-            s.reverse
-                .prepared
-                .retain(|decision, _| decision.request != *request);
-        }
-        refusal.encode().map(Some)
+        s.reverse.remove(token).map(Negative::encode).transpose()
     }
 
     fn prompt_written(domain: Domain<'_>, key: Attempt) -> sdk::Result<Vec<AgentEvent>> {
@@ -271,12 +264,12 @@ fn features() -> sdk::Result<Arc<sdk::Features<Omp>>> {
                     h.handle(Selector::Reverse, reverse_call);
                     h.transferable(prompt_transfer);
                     h.on_timeout(|_, _, _| Err(unconfirmed()));
-                    h.on_cleanup(finalize_prompt);
+                    h.on_cleanup(|_, _, _| Err(unconfirmed()));
                 }),
                 interrupt: make(interrupt, |h| {
                     h.transferable(stop_transfer);
                     h.on_timeout(|_, _, _| Err(unconfirmed()));
-                    h.on_cleanup(finalize_stop);
+                    h.on_cleanup(|_, _, _| Err(unconfirmed()));
                     h.observe(prove_stop);
                 }),
                 steering: Unsupported,
@@ -326,41 +319,118 @@ pub fn open_dispatch(
     host_mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
 ) -> sdk::Result<RuntimeHandle> {
+    open_shared_dispatch(
+        binding,
+        cwd,
+        executable,
+        initial_route,
+        host_mcp,
+        guidance,
+        None,
+    )
+}
+
+/// Managed ordinary parent; other OMP invocations cannot acquire a saved context.
+pub fn open_shared_dispatch(
+    binding: Binding,
+    cwd: PathBuf,
+    executable: Option<PathBuf>,
+    initial_route: Option<ModelSelection>,
+    host_mcp: Option<HostMcpServer>,
+    guidance: Option<e_agent_adapter::mcp::Guidance>,
+    continuity: Option<ParentContinuity>,
+) -> sdk::Result<RuntimeHandle> {
     let table = features()?;
+    let launch = Launch {
+        cwd,
+        executable,
+        route: initial_route,
+        mcp: host_mcp,
+        guidance,
+        continuity,
+    };
     Ok(e_runtime::spawn_dispatch_runtime(binding, move |ep| {
-        run(
-            table,
-            cwd,
-            executable,
-            initial_route,
-            host_mcp,
-            guidance,
-            ep,
-        )
+        run(table, launch, ep)
     }))
 }
 
-async fn run(
-    features: Arc<sdk::Features<Omp>>,
+struct Launch {
     cwd: PathBuf,
     executable: Option<PathBuf>,
     route: Option<ModelSelection>,
     mcp: Option<HostMcpServer>,
     guidance: Option<e_agent_adapter::mcp::Guidance>,
+    continuity: Option<ParentContinuity>,
+}
+
+async fn run(
+    features: Arc<sdk::Features<Omp>>,
+    launch: Launch,
     ep: DispatchEndpoint,
 ) -> sdk::Result<()> {
+    let Launch {
+        cwd,
+        executable,
+        route,
+        mcp,
+        guidance,
+        continuity,
+    } = launch;
     let mut shutdown = ep.shutdown.clone();
     if *shutdown.borrow() {
         return Ok(());
     }
-    let (mut io, _config) = launch_transport(&cwd, executable)?;
+    let instructions = guidance
+        .map(|compose| compose(mcp.is_some()))
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
+    let mut scope = None;
+    let mut resume = None;
+    if let Some(ParentContinuity { resume: candidate }) = continuity {
+        let stale = || ep.events.send(None, RuntimeEventKind::StaleContinuation);
+        if mcp.is_none()
+            || route
+                .as_ref()
+                .is_some_and(|r| !continuation::qualified_route(r))
+        {
+            if candidate.is_some() {
+                return stale().await;
+            }
+        } else {
+            let resolved = locate_executable(executable.clone())
+                .ok_or_else(|| install_hint(omp_notice::MISSING))?;
+            scope = match continuation::Scope::open(
+                cwd.clone(),
+                resolved,
+                instructions.clone(),
+                candidate.clone(),
+            )
+            .await
+            {
+                Ok(scope) => scope,
+                Err(continuation::Refusal::Stale) if candidate.is_some() => return stale().await,
+                Err(_) => return Err(continuation::unverified()),
+            };
+            if let Some((reference, seal)) = candidate {
+                let owner = scope.as_ref().ok_or_else(continuation::unverified)?;
+                match owner.preflight(reference.source_id.clone(), seal).await {
+                    Ok(prior) => resume = Some((reference, prior)),
+                    Err(continuation::Refusal::Stale) => return stale().await,
+                    Err(_) => return Err(continuation::unverified()),
+                }
+            }
+        }
+    }
+    let resumed = resume.is_some();
+    let (mut io, _config) = launch_transport(&cwd, executable, scope.as_deref())?;
     let setup = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
-        r = prepare(&mut io, &cwd, route, mcp, guidance, &ep.events) => r.map(Some),
+        r = prepare(&mut io, &cwd, route, mcp, scope.clone(), resume, &ep.events) => r.map(Some),
     };
-    let (session, catalog, instructions) = match setup {
-        Ok(Some(value)) => value,
+    let (session, catalog, live) = match setup {
+        Ok(Some(Some(value))) => value,
         other => {
             io.close().await.map_err(|_| {
                 error(
@@ -368,6 +438,12 @@ async fn run(
                     "OMP startup cleanup unverified",
                 )
             })?;
+            if matches!(other, Ok(Some(None))) {
+                return ep
+                    .events
+                    .send(None, RuntimeEventKind::StaleContinuation)
+                    .await;
+            }
             return other.map(|_| ());
         }
     };
@@ -381,24 +457,39 @@ async fn run(
     let session: Arc<str> = session.into();
     let state = State {
         session: session.clone(),
+        cwd,
         next_id,
         catalog,
         setter: None,
         instructions,
-        instructed: false,
+        instructed: resumed,
+        continuity: live.clone(),
         foreground: None,
         reverse: Reverse::default(),
     };
-    sdk::Driver::new(BACKEND, ep, features, state)
+    let cleanup_proof = live.clone();
+    let cleanup_session = session.clone();
+    let result = sdk::Driver::new(BACKEND, ep, features, state)
         .with_exit(exit)
         .run(
             stdin,
             move |tx| async move {
                 while let Some(frame) = stdout.recv_for(&session).await {
-                    let item = match frame? {
+                    let frame = frame?;
+                    if let Some(live) = &live {
+                        live.observe(&frame);
+                    }
+                    let item = match frame {
                         Frame::Gap => e_agent_adapter::jsonl::gap(),
                         Frame::Reply { id, result } => {
-                            Incoming::Response(Rpc(session.clone(), id), Message::Reply(result))
+                            let proof = match (&live, &result) {
+                                (Some(live), Ok(reply)) => live.settle(&session, id, reply).await,
+                                _ => None,
+                            };
+                            Incoming::Response(
+                                Rpc(session.clone(), id),
+                                Message::Reply(result, proof),
+                            )
                         }
                         Frame::Notification { method, params } if method == acp::UPDATE => {
                             let Some(update) =
@@ -408,7 +499,7 @@ async fn run(
                             };
                             Incoming::Notification(
                                 vec![Selector::Session],
-                                Message::Update(normalize_paths(update, &cwd)),
+                                Message::Update(update.clone()),
                             )
                         }
                         Frame::Notification { method, params } if method == "$/cancelRequest" => {
@@ -420,7 +511,7 @@ async fn run(
                         Frame::Notification { .. } => continue,
                         Frame::Call { id, method, params } => Incoming::Reverse(
                             vec![Selector::Reverse],
-                            Message::Reverse(id, method, normalize_review(params, &cwd)),
+                            Message::Reverse(id, method, params),
                         ),
                     };
                     if tx.send(item).await.is_err() {
@@ -432,7 +523,14 @@ async fn run(
             cleanup,
             |_| CONFIG_LIMIT,
         )
-        .await
+        .await;
+    if result.is_ok() {
+        if let Some(live) = cleanup_proof {
+            live.closed(cleanup_session.to_string()).await;
+        }
+    }
+    drop(scope);
+    result
 }
 
 fn encode(value: Value) -> sdk::Result<Vec<u8>> {
@@ -532,16 +630,19 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     &s.session,
                     &mut s.next_id,
                     "session/prompt",
-                    json!({"sessionId":&*s.session,"prompt":[acp::text_block(native)]}),
+                    json!({"sessionId":&*s.session,"prompt":[acp::text_block(&native)]}),
                     WRITE_LIMIT,
                 )?;
+                if let Some(live) = &s.continuity {
+                    live.begin(id, native, s.catalog.as_ref().map(|c| &c.current));
+                }
                 s.reverse.prepared.clear();
                 s.foreground = Some(Foreground {
                     key,
                     dispatched: false,
                     guidance,
                     stop: None,
-                    cancelled: false,
+                    stop_refusals: vec![],
                     pending_end: None,
                     prompt: Prompt {
                         id,
@@ -584,6 +685,7 @@ fn interrupt(_: Context, mut lease: Lease<sdk::Interrupt>, _: sdk::Interrupt) ->
                 for pending in &p.prompt.approvals {
                     refusals.push(s.reverse.queue(pending.id.clone(), Some(pending.key.request_id.clone()), false)?);
                 }
+                p.stop_refusals.clone_from(&refusals);
             }
             Ok((bytes, deadline, refusals))
         }).and_then(|r| r);
@@ -705,8 +807,8 @@ fn prompt_reply(
     else {
         return Err(unconfirmed());
     };
-    let result = match message {
-        Message::Reply(result) => result.as_ref(),
+    let (result, proof) = match message {
+        Message::Reply(result, proof) => (result.as_ref(), proof),
         _ => return Err(unconfirmed()),
     };
     let p = s
@@ -741,35 +843,36 @@ fn prompt_reply(
         return Err(unconfirmed());
     }
     let reason = reply["stopReason"].as_str().unwrap_or_default();
-    let mut out = vec![];
     if reason == "cancelled" {
-        if view.stopping() && !p.stop.is_some_and(|stop| view.committed(stop)) {
-            return Err(unconfirmed());
-        }
-        p.cancelled = true;
-        dispatched(&s.session, p, &mut out);
-        out.extend(withdraw(&mut s.reverse, p, |_| true, Retire::Stop)?);
-        out.push(Effect::Prove(step));
-        out.push(Effect::RequireVerifiedTeardown(p.key));
-        return Ok(out);
+        return finish_cancelled(s, view, step);
     }
+    // A normal end may overtake a queued Stop. The ledger retires the unwritten
+    // interrupt with the prompt. A committed cancel still needs its own proof.
     if view.stopping()
-        || !matches!(
-            reason,
-            "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
-        )
-        || !p.prompt.approvals.is_empty()
+        && (!p.prompt.tools.is_empty() || view.active(Slot::Interrupt).any(|k| view.committed(k)))
+    {
+        return Err(unconfirmed());
+    }
+    if !matches!(
+        reason,
+        "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
+    ) || !p.prompt.approvals.is_empty()
     {
         return Err(unconfirmed());
     }
     if !p.prompt.tools.is_empty() {
         p.pending_end = Some(reason.into());
-        return Ok(out);
+        return Ok(vec![]);
     }
-    finish_prompt(s, step, reason)
+    finish_prompt(s, step, reason, proof.as_ref())
 }
 
-fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Effects> {
+fn finish_prompt(
+    s: &mut State,
+    step: sdk::Step,
+    reason: &str,
+    proof: Option<&continuation::Verified>,
+) -> sdk::Result<Effects> {
     let p = s
         .foreground
         .as_mut()
@@ -785,6 +888,9 @@ fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Ef
     out.push(Effect::Prove(step));
     out.push(turn_end(p.key, reason));
     out.push(timeline(p.key, TimelineFact::RunFinished));
+    if let Some(seal) = proof.and_then(|journal| s.continuity.as_ref()?.confirm(journal)) {
+        out.push(effect(p.key, RuntimeEventKind::NativeContextSeal(seal)));
+    }
     out.push(Effect::Project(p.key, settlement(&s.session, p)));
     out.push(Effect::Terminal(
         p.key,
@@ -794,72 +900,74 @@ fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Ef
     Ok(out)
 }
 
-fn prove_stop(s: &State, view: &View<'_>, msg: &Message) -> sdk::Result<Effects> {
-    if !matches!((view.cause, msg), (Cause::Response(step), Message::Reply(Ok(v))) if s.foreground.as_ref().is_some_and(|p| p.key == step.key && p.cancelled && v["stopReason"] == "cancelled"))
-    {
-        return Ok(vec![]);
-    }
-    let Some(stop) = s.foreground.as_ref().and_then(|p| p.stop) else {
-        return Ok(vec![]);
-    };
-    let step = view
-        .step(stop)
-        .filter(|_| view.committed(stop))
-        .ok_or_else(unconfirmed)?;
-    Ok(vec![
-        Effect::Prove(step),
-        Effect::RequireVerifiedTeardown(stop),
-    ])
-}
-
-fn finalize_prompt(
-    domain: Domain<'_>,
-    view: &View<'_>,
-    _: Option<&Message>,
-) -> sdk::Result<Effects> {
-    let (Domain::Session(s), Cause::Cleanup(key, true)) = (domain, view.cause) else {
-        return Err(unconfirmed());
-    };
-    let p = s
-        .foreground
-        .take()
-        .filter(|p| p.key == key && p.cancelled)
-        .ok_or_else(unconfirmed)?;
+fn finish_cancelled(s: &mut State, view: &View<'_>, step: sdk::Step) -> sdk::Result<Effects> {
+    let p = s.foreground.as_mut().ok_or_else(unconfirmed)?;
+    let key = step.key;
     let admitted = p.prompt.text.is_none();
-    let mut effects = vec![
-        Effect::Candidate(
-            key,
-            if admitted {
-                Settlement::Run
-            } else {
-                Settlement::CancelledBeforeAdmission
-            },
-            vec![],
-        ),
-        effect(
+    let stop = p
+        .stop
+        .and_then(|k| view.step(k))
+        .filter(|&step| view.step_committed(step));
+    if (view.stopping() || !admitted) && stop.is_none() {
+        return Err(unconfirmed());
+    }
+    let mut effects = vec![];
+    dispatched(&s.session, p, &mut effects);
+    effects.extend(withdraw(&mut s.reverse, p, |_| true, Retire::Stop)?);
+    // A cancellation reply can retire the interrupt before its denial writes.
+    s.reverse.retire_stop(&p.stop_refusals);
+    effects.push(Effect::Candidate(
+        key,
+        if admitted {
+            Settlement::Run
+        } else {
+            Settlement::CancelledBeforeAdmission
+        },
+        stop.into_iter().collect(),
+    ));
+    effects.push(Effect::Prove(step));
+    if !admitted {
+        effects.push(effect(
             key,
             RuntimeEventKind::PromptCancelled {
                 request_id: p.prompt.id.to_string(),
                 session_id: s.session.to_string(),
             },
-        ),
-        turn_end(key, "cancelled"),
-    ];
+        ));
+    }
+    effects.push(turn_end(key, "cancelled"));
     if admitted {
         effects.push(timeline(key, TimelineFact::RunFinished));
     }
-    effects.push(Effect::Terminal(key, settlement(&s.session, &p)));
+    effects.push(Effect::Project(key, settlement(&s.session, p)));
+    effects.push(Effect::Terminal(
+        key,
+        evidence(status_event(AgentStatus::Idle)),
+    ));
+    s.foreground = None;
     Ok(effects)
 }
 
-fn finalize_stop(_: Domain<'_>, view: &View<'_>, _: Option<&Message>) -> sdk::Result<Effects> {
-    let Cause::Cleanup(key, true) = view.cause else {
-        return Err(unconfirmed());
+fn prove_stop(_: &State, view: &View<'_>, msg: &Message) -> sdk::Result<Effects> {
+    if !matches!((view.cause, msg), (Cause::Response(step), Message::Reply(Ok(v), _))
+        if Some(step.key) == view.foreground() && v["stopReason"] == "cancelled")
+    {
+        return Ok(vec![]);
+    }
+    let Some(stop) = view.active(Slot::Interrupt).next() else {
+        return Ok(vec![]);
     };
-    Ok(vec![Effect::Terminal(
-        key,
-        Fact::evidence(RuntimeEventKind::NativeControlFinished),
-    )])
+    let step = view
+        .step(stop)
+        .filter(|&step| view.step_committed(step))
+        .ok_or_else(unconfirmed)?;
+    Ok(vec![
+        Effect::Prove(step),
+        Effect::Terminal(
+            stop,
+            Fact::evidence(RuntimeEventKind::NativeControlFinished),
+        ),
+    ])
 }
 
 fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Result<Effects> {
@@ -916,7 +1024,8 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
                     return Ok(out);
                 }
                 let mut facts = vec![];
-                if let Some(id) = project_update(&mut p.prompt, update, &mut facts)? {
+                let update = normalize_paths(update, &s.cwd, &p.prompt);
+                if let Some(id) = project_update(&mut p.prompt, &update, &mut facts)? {
                     out.extend(withdraw(
                         &mut s.reverse,
                         p,
@@ -931,7 +1040,7 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
                 if p.prompt.tools.is_empty() && p.prompt.approvals.is_empty() {
                     if let Some(reason) = p.pending_end.clone() {
                         let step = view.step(p.key).ok_or_else(unconfirmed)?;
-                        out.extend(finish_prompt(s, step, &reason)?);
+                        out.extend(finish_prompt(s, step, &reason, None)?);
                     }
                 }
             }
@@ -980,6 +1089,21 @@ impl Negative {
     }
 }
 impl Reverse {
+    fn retire_stop(&mut self, tokens: &[u64]) {
+        for &token in tokens {
+            self.remove(token);
+        }
+    }
+
+    fn remove(&mut self, token: u64) -> Option<Negative> {
+        let refusal = self.refusals.remove(&token)?;
+        if let Some(request) = &refusal.decision {
+            self.prepared
+                .retain(|decision, _| decision.request != *request);
+        }
+        Some(refusal)
+    }
+
     fn queue(
         &mut self,
         id: Value,
@@ -1124,7 +1248,10 @@ fn reverse_call(
             out.push(s.reverse.refuse(id.clone(), None, false)?);
         }
     } else if let Some(pending) = (p.prompt.approvals.len() < 32)
-        .then(|| review(p.key.binding, &mut p.prompt, id.clone(), params))
+        .then(|| {
+            let params = normalize_paths(params, &s.cwd, &p.prompt);
+            review(p.key.binding, &mut p.prompt, id.clone(), &params)
+        })
         .flatten()
     {
         admit(&s.session, &mut s.instructed, p, &mut out);
@@ -1311,8 +1438,11 @@ fn route_reply(
     view: &View<'_>,
     message: Option<&Message>,
 ) -> sdk::Result<Effects> {
-    let (Domain::Route(_, _, catalog, setter), Cause::Response(step), Some(Message::Reply(result))) =
-        (domain, view.cause, message)
+    let (
+        Domain::Route(_, _, catalog, setter),
+        Cause::Response(step),
+        Some(Message::Reply(result, _)),
+    ) = (domain, view.cause, message)
     else {
         return Err(unconfirmed());
     };
@@ -1346,31 +1476,39 @@ fn route_reply(
     ])
 }
 
-fn normalize_paths(update: &Value, cwd: &std::path::Path) -> Value {
-    let mut update = update.clone();
-    if matches!(
-        update["sessionUpdate"].as_str(),
-        Some("tool_call" | "tool_call_update")
-    ) {
-        resolve_input(&mut update, cwd);
+fn normalize_paths<'a>(
+    frame: &'a Value,
+    cwd: &std::path::Path,
+    prompt: &Prompt,
+) -> std::borrow::Cow<'a, Value> {
+    use std::borrow::Cow;
+    let tool = frame.get("toolCall").unwrap_or(frame);
+    let Some(id) = identifier(&tool["toolCallId"]) else {
+        return Cow::Borrowed(frame);
+    };
+    // OMP often omits both the name and MCP metadata on the permission callback.
+    let previous = prompt.tools.get(id).map(|tool| &tool.invocation.call);
+    if id.starts_with("omp-side:") || e_agent_acp::tool::is_mcp(tool, previous) {
+        return Cow::Borrowed(frame);
     }
-    update
-}
-fn normalize_review(mut params: Value, cwd: &std::path::Path) -> Value {
-    if let Some(tool) = params.get_mut("toolCall") {
+    if tool["rawInput"].is_null()
+        && tool["locations"].is_null()
+        && !tool["content"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "diff"))
+    {
+        return Cow::Borrowed(frame);
+    }
+    let mut resolved = frame.clone();
+    if let Some(tool) = resolved.get_mut("toolCall") {
         resolve_input(tool, cwd);
+    } else {
+        resolve_input(&mut resolved, cwd);
     }
-    params
+    Cow::Owned(resolved)
 }
 fn resolve_input(tool: &mut Value, cwd: &std::path::Path) {
     use e_agent_acp::tool::{CWD, DESTINATION, TARGET};
-    if tool["_meta"]["is_mcp_tool_call"] == true
-        || tool["toolCallId"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("omp-side:"))
-    {
-        return;
-    }
     let resolve = |value: &mut Value| {
         if let Some(path) = value.as_str().filter(|p| {
             !p.is_empty() && !p.contains("://") && std::path::Path::new(p).is_relative()
@@ -1425,12 +1563,118 @@ mod tests {
             epoch: 2,
         };
         let params = json!({"toolCall":{"toolCallId":"omp-side:123","kind":"other","title":"e_agent/e_history_read","status":"pending","rawInput":{"id":"record"}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]});
-        assert!(review(binding, &mut p, json!(7), &params).is_some());
+        let pending = review(binding, &mut p, json!(7), &params).unwrap();
+        assert!(matches!(
+            pending.event,
+            InteractionEvent::Approval {
+                review: Some(ApprovalReview {
+                    automation: Some(e_runtime::ToolOperation::Native),
+                    ..
+                }),
+                ..
+            }
+        ));
         assert!(p.tools.is_empty());
         assert!(review(binding, &mut p, json!(8), &params).is_none());
         let mut facts = vec![];
         project_update(&mut p,&json!({"sessionUpdate":"tool_call_update","toolCallId":"omp-side:123","status":"completed"}),&mut facts).unwrap();
         assert!(facts.is_empty());
+    }
+
+    #[test]
+    fn opaque_native_tools_still_require_a_live_call_and_one_time_choice() {
+        let binding = Binding {
+            instance: 1,
+            epoch: 1,
+        };
+        let mut p = prompt();
+        let call = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "eval-1", "title": "eval",
+            "status": "pending", "kind": "other", "rawInput": {"code": "1+1"}
+        });
+        let mut params =
+            json!({"toolCall": call, "options": [{"kind":"allow_once","optionId":"once"}]});
+        assert!(review(binding, &mut p, json!(1), &params).is_none());
+        project_update(&mut p, &call, &mut vec![]).unwrap();
+        let pending = review(binding, &mut p, json!(2), &params).unwrap();
+        assert!(matches!(
+            pending.event,
+            InteractionEvent::Approval {
+                review: Some(ApprovalReview {
+                    automation: Some(e_runtime::ToolOperation::Native),
+                    ..
+                }),
+                ..
+            }
+        ));
+        params["options"][0]["kind"] = json!("allow_always");
+        assert!(review(binding, &mut p, json!(3), &params).is_none());
+        params["options"][0]["kind"] = json!("allow_once");
+        params["toolCall"]["rawInput"]["question"] = json!("Choose a value");
+        assert!(review(binding, &mut p, json!(4), &params).is_none());
+    }
+
+    #[test]
+    fn stop_receipt_retires_only_its_unwritten_refusals() {
+        let mut reverse = Reverse::default();
+        let unrelated = reverse.queue(json!(1), None, true).unwrap();
+        for i in 0..100 {
+            let token = reverse
+                .queue(json!(i + 2), Some("held".into()), false)
+                .unwrap();
+            if i % 2 == 0 {
+                assert!(reverse.remove(token).is_some());
+            }
+            reverse.retire_stop(&[token]);
+            assert!(reverse.remove(token).is_none());
+        }
+        assert!(reverse.remove(unrelated).is_some());
+        assert!(reverse.refusals.is_empty());
+    }
+
+    #[test]
+    fn sparse_mcp_review_preserves_relative_arguments_and_explicit_empty_objects() {
+        let cwd = std::env::current_dir().unwrap();
+        for input in [json!({"cwd":".","path":"subdir"}), json!({})] {
+            let mut p = prompt();
+            let update = json!({
+                "sessionUpdate":"tool_call", "toolCallId":"one", "name":"mcp__e_agent_example",
+                "kind":"other", "status":"pending", "rawInput":input
+            });
+            let update = normalize_paths(&update, &cwd, &p);
+            assert_eq!(update["rawInput"], input);
+            project_update(&mut p, &update, &mut vec![]).unwrap();
+            let params = json!({
+                "toolCall":{"toolCallId":"one","status":"pending","rawInput":input},
+                "options":[{"kind":"allow_once","optionId":"yes"}]
+            });
+            let params = normalize_paths(&params, &cwd, &p);
+            assert_eq!(params["toolCall"]["rawInput"], input);
+            let pending = review(
+                Binding {
+                    instance: 1,
+                    epoch: 1,
+                },
+                &mut p,
+                json!(1),
+                &params,
+            )
+            .unwrap();
+            let InteractionEvent::Approval {
+                label,
+                review: Some(details),
+                ..
+            } = pending.event
+            else {
+                panic!("missing native review");
+            };
+            assert_eq!(label, "mcp__e_agent_example");
+            assert!(details.is_reviewable(&label));
+            assert!(matches!(
+                details.automation,
+                Some(e_runtime::ToolOperation::Native)
+            ));
+        }
     }
 
     #[test]

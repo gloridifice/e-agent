@@ -26,6 +26,265 @@ pub(super) async fn check() {
     }
 }
 
+pub(super) async fn compact_return() {
+    tokio::time::timeout(Duration::from_secs(45), compact_and_return())
+        .await
+        .expect("Pi compact and return timed out");
+}
+
+async fn compact_and_return() {
+    use e_runtime::shared_session::NativeControl;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("cut-workspace");
+    fs::create_dir(&cwd).unwrap();
+    for marker in ["checkpoint-fixture", "compact-return-fixture"] {
+        fs::write(cwd.join(marker), []).unwrap();
+    }
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(
+        tmp.path().join("config/config.toml"),
+        "[context]\nfallback_turns = 2\n",
+    )
+    .unwrap();
+    let endpoint = Endpoint::new(tmp.path().join("state")).unwrap();
+    let mut target = AttachTarget::NewPi {
+        cwd: Some(cwd.clone()),
+        executable: None,
+        route: None,
+        project_approval: None,
+    };
+    let compact = || Action::NativeControl {
+        control: NativeControl::Compact {
+            instructions: String::new(),
+        },
+    };
+    let first = format!("Discarded prefix {} OLD-END", "x".repeat(16384));
+    for phase in 0..4 {
+        let mut server = start_server(&endpoint, &tmp);
+        let mut client = connect(&endpoint, &mut server).await;
+        let launches = || fs::read_to_string(cwd.join("resume-wire")).unwrap_or_default();
+        let before = launches();
+        client
+            .send(&ClientMessage::Attach { target })
+            .await
+            .unwrap();
+        let ServerMessage::Attached {
+            conversation,
+            control,
+            binding: None,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!("opening saved history must not attach a native worker");
+        };
+        target = AttachTarget::Existing {
+            conversation: conversation.clone(),
+            cursor: None,
+        };
+        assert_eq!(launches(), before);
+        let generation = control.generation;
+        let mut binding = None;
+        let prompts: &[(BackendId, &str)] = match phase {
+            0 => &[(BackendId::Pi, &first), (BackendId::Pi, "Retained seed")],
+            1 => &[
+                (BackendId::Pi, "Cold after native compaction"),
+                (BackendId::Antigravity, "First other exchange"),
+                (BackendId::Pi, "Return with missing exchange"),
+            ],
+            2 => &[
+                (BackendId::Pi, "Cold after return"),
+                (BackendId::Antigravity, "Retained other exchange"),
+            ],
+            _ => &[(BackendId::Pi, "Cold return after local cut")],
+        };
+        for (n, (backend, text)) in prompts.iter().enumerate() {
+            client
+                .send(&ClientMessage::Act {
+                    generation,
+                    id: n as u64 + 1,
+                    binding,
+                    action: Action::Submit {
+                        text: (*text).into(),
+                        route: Route {
+                            backend: *backend,
+                            model: None,
+                        },
+                        delivery: PromptDelivery::AfterTurn,
+                    },
+                })
+                .await
+                .unwrap();
+            loop {
+                match next(&mut client).await {
+                    ServerMessage::Reply { error, .. } => assert_eq!(error, None),
+                    ServerMessage::Update {
+                        update: Update::Binding(active),
+                        ..
+                    } => binding = active,
+                    ServerMessage::Update {
+                        update: Update::Submissions(items),
+                        ..
+                    } => {
+                        if let Some(error) = items
+                            .first()
+                            .and_then(|item| item.display.as_ref()?.failure.as_ref())
+                        {
+                            panic!(
+                                "{text}: {error}; {}",
+                                fs::read_to_string(cwd.join("pi-fixture-error"))
+                                    .unwrap_or_default()
+                            );
+                        }
+                    }
+                    ServerMessage::Update {
+                        update:
+                            Update::Agent(AgentEvent::Interaction(InteractionEvent::PromptSettlement {
+                                confirmed: true,
+                                ..
+                            })),
+                        ..
+                    } => break,
+                    _ => (),
+                }
+            }
+        }
+        if matches!(phase, 0 | 2) {
+            assert_eq!(
+                act(&mut client, generation, 8, binding.unwrap(), compact()).await,
+                None
+            );
+            controls::settled(&mut client).await;
+        }
+        server.kill().await.unwrap();
+        if matches!(phase, 0 | 3) {
+            let store = Store::open(Some(endpoint.state_dir().to_owned()))
+                .await
+                .unwrap();
+            let chat = store
+                .acquire(ConversationId::parse(&conversation).unwrap())
+                .await
+                .unwrap();
+            let saved = chat
+                .context_checkpoint()
+                .await
+                .unwrap()
+                .expect("native checkpoint must be durable when control settles");
+            assert_eq!(saved.summary, SUMMARY);
+            if phase == 3 {
+                let history = chat
+                    .context_records(Default::default(), chat.watermark().await.unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    history
+                        .iter()
+                        .filter(|row| row.entry.kind == "user")
+                        .map(|row| row.body.as_str())
+                        .collect::<Vec<_>>(),
+                    [
+                        first.as_str(),
+                        "Retained seed",
+                        "Cold after native compaction",
+                        "First other exchange",
+                        "Return with missing exchange",
+                        "Cold after return",
+                        "Retained other exchange",
+                        "Cold return after local cut",
+                    ]
+                );
+            }
+        }
+    }
+
+    let calls: Vec<Value> = fs::read_to_string(cwd.join("pi-model-inputs"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [first_call, seed, cold, returned, cold_return, cut] = calls.as_slice() else {
+        panic!("expected six ordinary Pi calls, with no verification inference");
+    };
+    assert_eq!(first_call[0], seed[0]);
+    assert_eq!(seed[0], cold[0]);
+    assert_ne!(cold[0], returned[0]);
+    assert_eq!(returned[2], json!([]));
+    assert_eq!(returned[0], cold_return[0]);
+    assert_ne!(cold_return[0], cut[0]);
+    assert!(Path::new(cold_return[0].as_str().unwrap()).is_file());
+    assert_eq!(
+        fs::read_to_string(cwd.join("resume-wire")).unwrap(),
+        "fresh\nresume\nfresh\nresume\nfresh\n"
+    );
+    assert_eq!(cold[1], "Cold after native compaction");
+    let resident = cold[2].to_string();
+    for marker in [SUMMARY, "Retained seed", REPLY] {
+        assert_eq!(
+            resident.matches(marker).count(),
+            1,
+            "cold resident input: {marker}"
+        );
+    }
+    assert!(!resident.contains("OLD-END"));
+    let missing = returned[1].as_str().unwrap();
+    assert_eq!(missing.matches("First other exchange").count(), 1);
+    assert_eq!(missing.matches("ACP receipt").count(), 1);
+    for marker in [
+        "Retained seed",
+        SUMMARY,
+        "Cold after native compaction",
+        "<historical-reference>",
+    ] {
+        assert_eq!(
+            missing.matches(marker).count(),
+            1,
+            "fresh history: {marker}"
+        );
+    }
+    assert!(!missing.contains("OLD-END"));
+    assert_eq!(cold_return[1], "Cold after return");
+    assert_eq!(
+        cold_return[2]
+            .to_string()
+            .matches("First other exchange")
+            .count(),
+        1
+    );
+    let fresh = cut[1].as_str().unwrap();
+    assert_eq!(cut[2], json!([]));
+    assert_eq!(fresh.matches(SUMMARY).count(), 1);
+    assert_eq!(fresh.matches("history_omitted").count(), 1);
+    let retained: Vec<_> = fresh
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["kind"] == "user")
+        .map(|row| row["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(retained, ["Cold after return", "Retained other exchange"]);
+    assert!(!fresh.contains("OLD-END"));
+    let other_calls: Vec<String> = fs::read_to_string(cwd.join("acy-wire"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [first_other, retained_other] = other_calls.as_slice() else {
+        panic!("expected exactly two ordinary Antigravity inputs");
+    };
+    assert_eq!(
+        first_other
+            .matches("First other exchange\n\n<historical-reference>")
+            .count(),
+        1
+    );
+    assert_eq!(
+        retained_other
+            .matches("Retained other exchange\n\n<historical-reference>")
+            .count(),
+        1
+    );
+    println!("Pi manual compaction persisted before settlement; cold return honored the local cut");
+}
+
 pub(super) async fn resume() {
     tokio::time::timeout(Duration::from_secs(35), resume_old_history())
         .await
@@ -820,6 +1079,7 @@ fn start_server(endpoint: &Endpoint, tmp: &tempfile::TempDir) -> tokio::process:
         .env("EAGENT_ANTIGRAVITY_EXECUTABLE", &exe)
         .env("EAGENT_CODEX_EXECUTABLE", &exe)
         .env("EAGENT_PI_EXECUTABLE", &exe)
+        .env("PI_CODING_AGENT_DIR", tmp.path().join("pi-home"))
         .kill_on_drop(true)
         .spawn()
         .unwrap()
@@ -883,6 +1143,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     let cwd = std::env::current_dir().unwrap();
     let returning = cwd.join("return-pi").exists();
     let resume_test = cwd.join("resume-fixture").exists();
+    let compact_return = cwd.join("compact-return-fixture").exists();
     let trace = |line: &str| {
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -891,12 +1152,12 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             .unwrap();
         writeln!(file, "{line}").unwrap();
     };
-    if resume_test {
+    if resume_test || compact_return {
         trace(if resumed { "resume" } else { "fresh" });
         fs::write("native-path", session.to_str().unwrap()).unwrap();
     }
     assert!(
-        resume_test || !resumed,
+        resume_test || compact_return || !resumed,
         "an incompatible compacted Pi file must not resume"
     );
     if !resumed {
@@ -913,12 +1174,7 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
     let window = if small { 8192 } else { 262144 };
     let model =
         json!({"id":"fixture-model","name":"Fixture","provider":"fixture","contextWindow":window});
-    let entries: Vec<Value> = fs::read_to_string(session)
-        .unwrap()
-        .lines()
-        .skip(1)
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let entries = read_pi_entries(session);
     let mut serial = entries
         .iter()
         .filter(|e| e["message"]["role"] == "user")
@@ -949,28 +1205,14 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                 reply(json!({"messages":[]}))
             }
             "get_messages" => {
-                let mut messages = Vec::new();
-                let mut kept = entries.as_slice();
-                if let Some(cut) = entries.iter().rfind(|e| e["type"] == "compaction") {
-                    let summary = if fs::remove_file("wrong-native-summary").is_ok() {
-                        "wrong"
-                    } else {
-                        SUMMARY
-                    };
-                    messages.push(json!({"role":"compactionSummary", "summary":summary}));
-                    let start = entries
-                        .iter()
-                        .position(|e| e["id"] == cut["firstKeptEntryId"])
-                        .unwrap();
-                    kept = &entries[start..];
+                let mut messages = resident_pi_messages(&entries);
+                if messages
+                    .first()
+                    .is_some_and(|m| m["role"] == "compactionSummary")
+                    && fs::remove_file("wrong-native-summary").is_ok()
+                {
+                    messages[0]["summary"] = json!("wrong");
                 }
-                messages.extend(kept.iter().filter_map(|e| {
-                    if e["type"] == "custom_message" {
-                        Some(json!({"role":"custom","customType":e["customType"],"details":e["details"],"content":e["content"],"display":e["display"]}))
-                    } else {
-                        e.get("message").cloned()
-                    }
-                }));
                 if resumed && fs::remove_file("wrong-native-reply").is_ok() {
                     assert_eq!(messages.len(), 2);
                     messages[1]["content"][0]["text"] = json!("x".repeat(REPLY.len()));
@@ -982,14 +1224,16 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             ),
             "get_session_stats" => reply(json!({"sessionId":"checkpoints-pi","cost":0})),
             "compact" => {
-                assert_eq!(req["customInstructions"], "no-boundary");
-                assert!(!fs::read_to_string(session)
-                    .unwrap()
-                    .contains("PRIVATE_TAIL_QUESTION"));
-                assert!(!fs::read_to_string(session)
-                    .unwrap()
-                    .contains("PRIVATE_TAIL_ANSWER"));
-                let (id, retained, summary) = ("c2", "u1", "Do not publish this summary");
+                let (id, retained, summary) = if compact_return {
+                    assert!(req["customInstructions"].is_null());
+                    ("c1", "u2", SUMMARY)
+                } else {
+                    assert_eq!(req["customInstructions"], "no-boundary");
+                    let saved = fs::read_to_string(session).unwrap();
+                    assert!(!saved.contains("PRIVATE_TAIL_QUESTION"));
+                    assert!(!saved.contains("PRIVATE_TAIL_ANSWER"));
+                    ("c2", "u1", "Do not publish this summary")
+                };
                 emit(json!({"type":"compaction_start", "reason":"manual"}));
                 let result =
                     json!({"firstKeptEntryId":retained, "summary":summary, "tokensBefore":100});
@@ -1054,6 +1298,21 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
                         } else {
                             assert!(!text.contains("<historical-reference>"));
                         }
+                    } else if compact_return {
+                        writeln!(
+                            fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open("pi-model-inputs")
+                                .unwrap(),
+                            "{}",
+                            json!([
+                                session,
+                                text,
+                                resident_pi_messages(&read_pi_entries(session))
+                            ])
+                        )
+                        .unwrap();
                     } else if returning {
                         fs::write("pi-inherited", text).unwrap();
                         fs::write("return-session", session.to_str().unwrap()).unwrap();
@@ -1144,6 +1403,36 @@ pub(super) fn native_pi(session: &Path, resumed: bool) {
             _ => panic!("unexpected Pi request: {command}"),
         }
     }
+}
+
+fn read_pi_entries(session: &Path) -> Vec<Value> {
+    fs::read_to_string(session)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn resident_pi_messages(entries: &[Value]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    let mut kept = entries;
+    if let Some(cut) = entries.iter().rfind(|e| e["type"] == "compaction") {
+        messages.push(json!({"role":"compactionSummary", "summary":cut["summary"]}));
+        let start = entries
+            .iter()
+            .position(|e| e["id"] == cut["firstKeptEntryId"])
+            .unwrap();
+        kept = &entries[start..];
+    }
+    messages.extend(kept.iter().filter_map(|e| {
+        if e["type"] == "custom_message" {
+            Some(json!({"role":"custom","customType":e["customType"],"details":e["details"],"content":e["content"],"display":e["display"]}))
+        } else {
+            e.get("message").cloned()
+        }
+    }));
+    messages
 }
 
 fn lookup_omitted(session: &Path, prompt: &str, lines: &mut io::Lines<impl BufRead>) {

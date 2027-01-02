@@ -181,6 +181,7 @@ impl Protocol for Antigravity {
                     session_id,
                 } => request_id.capacity() + session_id.capacity(),
                 RuntimeEventKind::NativeControlFinished => 0,
+                RuntimeEventKind::NativeContextSeal(_) => 32,
                 _ => usize::MAX,
             },
             Fact::RouteConfirmed(r) => {
@@ -266,6 +267,7 @@ fn features() -> sdk::Result<Arc<sdk::Features<Antigravity>>> {
 pub(crate) fn spawn(
     factory: &crate::AntigravityFactory,
     launch: LaunchRequest,
+    continuity: Continuity,
 ) -> sdk::Result<e_runtime::RuntimeHandle> {
     let features = features()?;
     let executable = factory.executable.clone();
@@ -277,7 +279,17 @@ pub(crate) fn spawn(
     );
     Ok(e_runtime::spawn_dispatch_runtime(
         launch.binding,
-        move |ep| run(features, executable, launch, permission_review, managed, ep),
+        move |ep| {
+            run(
+                features,
+                executable,
+                launch,
+                permission_review,
+                managed,
+                continuity,
+                ep,
+            )
+        },
     ))
 }
 
@@ -287,6 +299,7 @@ async fn run(
     launch: LaunchRequest,
     permission_review: bool,
     managed: (bool, Option<Value>, Option<e_agent_adapter::mcp::Guidance>),
+    continuity: Continuity,
     ep: DispatchEndpoint,
 ) -> sdk::Result<()> {
     let mut shutdown = ep.shutdown.clone();
@@ -300,18 +313,24 @@ async fn run(
         )
     })?;
     let mut io = transport::spawn(&executable, &launch.cwd)?;
+    let held_restore = launch.continuation.is_some();
     let due: Instant = startup_budget(BACKEND, Instant::now().into_std())
         .deadline()
         .into();
     let prepared = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => Ok(None),
-        r = timeout_at(due, setup(&mut io, launch, permission_review, managed, &ep.events)) => r.unwrap_or_else(|_| Err(uncertain())).map(Some),
+        r = timeout_at(due, setup(&mut io, launch, permission_review, managed, continuity, &ep.events)) => r.unwrap_or_else(|_| Err(uncertain())).map(Some),
     };
     let session = match prepared {
-        Ok(Some(session)) => session,
+        Ok(Some(Some(session))) => session,
         other => {
             io.close().await.map_err(transport::cleanup_error)?;
+            if matches!(&other, Ok(Some(None))) {
+                ep.events
+                    .send(None, RuntimeEventKind::StaleContinuation)
+                    .await?;
+            }
             return other.map(|_| ());
         }
     };
@@ -343,7 +362,10 @@ async fn run(
                         Frame::Reply { id, result } => {
                             Incoming::Response(Rpc(identity.clone(), id), Message::Reply(result))
                         }
-                        Frame::Notification { method, params } if method == acp::UPDATE => {
+                        // After a held restore, updates still have no live provenance.
+                        Frame::Notification { method, params }
+                            if method == acp::UPDATE && !held_restore =>
+                        {
                             let Some(update) =
                                 acp::owned_update::<AntigravityUpdates>(&params, &identity)?
                             else {
@@ -484,6 +506,10 @@ fn prompt(
                         carries_guidance = true;
                     }
                 }
+                let head = session.head.and_then(|head| match blocks.as_slice() {
+                    [block] => acp::text(block).map(|text| advance(head, text)),
+                    _ => None,
+                });
                 let (frame, id) = request(
                     &s.identity,
                     &mut s.next_id,
@@ -502,6 +528,8 @@ fn prompt(
                     step: 0,
                     operation: key.operation,
                     user_text: Some(display),
+                    head,
+                    reply: String::new(),
                     carries_guidance,
                     unanswered_decline: false,
                     text_question: None,
@@ -746,6 +774,27 @@ fn prompt_reply(d: Domain<'_>, view: &View<'_>, message: Option<&Message>) -> sd
     }
     if let Some(fact) = prompt.finish_segment() {
         out.push(timeline(key, fact));
+    }
+    session.head = prompt
+        .head
+        .filter(|_| {
+            reason == "end_turn"
+                && !early
+                && !view.stopping()
+                && !session.uncertain
+                && session.tools.is_empty()
+                && session.background.is_empty()
+                && !prompt.unanswered_decline
+                && question.is_none()
+                && prompt.text_question.is_none()
+                && !prompt.reply.is_empty()
+        })
+        .map(|head| advance(head, &prompt.reply));
+    if let Some(seal) = session.head {
+        out.push(Effect::Project(
+            key,
+            Fact::evidence(RuntimeEventKind::NativeContextSeal(seal)),
+        ));
     }
     if let Some(question) = question {
         out.push(interaction(
@@ -1039,6 +1088,13 @@ fn project_text(
     } else {
         if text.len() > 4 * MAX_TEXT {
             return Err(uncertain());
+        }
+        if p.head.is_some() {
+            if p.reply.len() + text.len() <= MAX_TEXT {
+                p.reply.push_str(text);
+            } else {
+                p.head = None;
+            }
         }
         if !text.trim().is_empty() {
             p.unanswered_decline = false;

@@ -74,6 +74,7 @@ async fn main() {
         Some("idle-command") => callbacks::idle_command().await,
         Some("callback-batches") => callbacks::check().await,
         Some("checkpoints") => checkpoints::check().await,
+        Some("compact-return") => checkpoints::compact_return().await,
         Some("resume") => checkpoints::resume().await,
         Some("steering") => check_steering().await,
         Some("queue") => queue_after_turn().await,
@@ -99,6 +100,7 @@ async fn main() {
             controls::check().await;
             convergence::check().await;
             checkpoints::check().await;
+            checkpoints::compact_return().await;
             checkpoints::resume().await;
             println!("Pi native worker, shared handoff, managed delegation, and queues passed");
         }
@@ -3011,7 +3013,16 @@ fn native_fixture(args: &[String]) {
         .unwrap_or_default();
     let cwd = std::env::current_dir().unwrap();
     if !restricted && cwd.join("checkpoint-fixture").is_file() {
-        checkpoints::native_pi(&session, args.iter().any(|arg| arg == "--session"));
+        let resume = args.windows(2).find(|pair| pair[0] == "--session");
+        let session = if cwd.join("compact-return-fixture").is_file() {
+            match resume {
+                Some(pair) => std::path::PathBuf::from(&pair[1]),
+                None => session.with_file_name(format!("fixture-{}.jsonl", std::process::id())),
+            }
+        } else {
+            session
+        };
+        checkpoints::native_pi(&session, resume.is_some());
         return;
     }
     if cwd.join("controls-fixture").is_file() {

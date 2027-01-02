@@ -1,6 +1,7 @@
 //! Cursor Agent ACP; native credentials, trust and tool policy remain external.
 
 mod catalog;
+mod continuation;
 mod discovery;
 mod profile;
 mod session;
@@ -15,8 +16,8 @@ use std::{
 };
 
 use e_runtime::{
-    spawn_dispatch_runtime, LaunchPolicy, LaunchRequest, RuntimeError, RuntimeErrorKind,
-    RuntimeHandle,
+    spawn_dispatch_runtime, LaunchPolicy, LaunchRequest, ParentContinuity, RuntimeError,
+    RuntimeErrorKind, RuntimeHandle,
 };
 use tokio::{process::Command, sync::oneshot};
 
@@ -42,6 +43,15 @@ pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
     launch: LaunchRequest,
     parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
 ) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
+    open_shared_dispatch(executable, launch, parent, None)
+}
+
+pub fn open_shared_dispatch<T: Send + Sync + 'static>(
+    executable: Option<PathBuf>,
+    launch: LaunchRequest,
+    parent: Option<e_agent_adapter::mcp::ParentMcp<T>>,
+    continuity: Option<(ParentContinuity, PathBuf)>,
+) -> Result<(RuntimeHandle, oneshot::Receiver<Retry>), RuntimeError> {
     if !launch.cwd.is_absolute() || launch.cwd.to_str().is_none() {
         return Err(error(
             RuntimeErrorKind::Rejected,
@@ -59,7 +69,7 @@ pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
     {
         return Err(error(
             RuntimeErrorKind::Unsupported,
-            "Cursor supports only fresh bindings with native policy and no application host tools",
+            "Cursor requires native policy, with continuation and application tools managed by the parent binding",
         ));
     }
     if launch.initial_route.as_ref().is_some_and(|route| {
@@ -79,7 +89,9 @@ pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
     let (review, retry) = oneshot::channel();
     let manifest = session::live::manifest()?;
     let worker = spawn_dispatch_runtime(launch.binding, |endpoint| {
-        session::run(executable, launch, review, endpoint, manifest, parent)
+        session::run(
+            executable, launch, review, endpoint, manifest, parent, continuity,
+        )
     });
     Ok((worker, retry))
 }

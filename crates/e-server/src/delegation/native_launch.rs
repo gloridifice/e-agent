@@ -100,6 +100,24 @@ impl NativeLaunch {
         }
     }
 
+    pub(crate) fn antigravity_factory(
+        executable: Option<PathBuf>,
+        guidance: Option<crate::backends::Guidance>,
+        mcp: Option<&e_runtime::HostMcpServer>,
+    ) -> anyhow::Result<AntigravityFactory> {
+        let factory = match executable {
+            Some(path) => AntigravityFactory::with_executable(path)?,
+            None => AntigravityFactory::new(),
+        }
+        .with_permission_review()
+        .with_guidance(guidance);
+        Ok(if let Some(mcp) = mcp {
+            factory.with_managed_mcp_stdio(&mcp.name, super::mcp_stdio::helper(mcp)?)
+        } else {
+            factory.with_managed_authentication()
+        })
+    }
+
     pub fn open(
         self,
         binding: Binding,
@@ -199,19 +217,8 @@ impl NativeLaunch {
                 }
             }
             (BackendId::Antigravity, executable) => {
-                let mut factory = match executable {
-                    Some(path) => AntigravityFactory::with_executable(path)?,
-                    None => AntigravityFactory::new(),
-                }
-                .with_permission_review()
-                .with_guidance(self.guidance);
-                if let Some(mcp) = &launch.host_mcp {
-                    factory =
-                        factory.with_managed_mcp_stdio(&mcp.name, super::mcp_stdio::helper(mcp)?);
-                } else {
-                    factory = factory.with_managed_authentication();
-                }
-                factory.open_dispatch(launch)?
+                Self::antigravity_factory(executable, self.guidance, launch.host_mcp.as_ref())?
+                    .open_dispatch(launch)?
             }
             _ => bail!("use the backend's native application runner"),
         })

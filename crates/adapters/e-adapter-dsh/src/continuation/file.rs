@@ -61,15 +61,25 @@ pub(super) fn small_text(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(super) fn read(directory: &Path, before_resume: bool) -> Result<Vec<u8>, Refusal> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Artifact {
+    pub bytes: Vec<u8>,
+    pub identity: [u64; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writer {
+    Inactive,
+    Active,
+}
+
+pub(super) fn read(directory: &Path, writer: Writer) -> Result<Artifact, Refusal> {
     let fail = |_| Refusal::Unverified;
     let _dir = match open_directory(directory) {
         Ok(dir) => dir,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        Err(err) if err.kind() == io::ErrorKind::NotFound && writer == Writer::Inactive => {
             #[cfg(windows)]
-            if before_resume {
-                idle_guard(directory, false).map_err(fail)?;
-            }
+            writer_guard(directory, false, writer).map_err(fail)?;
             return Err(Refusal::Stale);
         }
         Err(_) => return Err(Refusal::Unverified),
@@ -96,31 +106,26 @@ pub(super) fn read(directory: &Path, before_resume: bool) -> Result<Vec<u8>, Ref
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(_) => return Err(Refusal::Unverified),
     };
-    let _idle = before_resume
-        .then(|| idle_guard(directory, opened.is_some()))
-        .transpose()
-        .map_err(fail)?;
+    let _guard = writer_guard(directory, opened.is_some(), writer).map_err(fail)?;
     let Some(opened) = opened else {
-        if !clean().map_err(fail)? || !absent(&directory.join(LOG)) {
+        if writer == Writer::Active || !clean().map_err(fail)? || !absent(&directory.join(LOG)) {
             return Err(Refusal::Unverified);
         }
-        #[cfg(windows)]
-        if before_resume {
-            idle_guard(directory, false).map_err(fail)?;
-        }
+        writer_guard(directory, false, writer).map_err(fail)?;
         return Err(Refusal::Stale);
     };
     let (bytes, before) = read_stable(&opened.file, COMPRESSED).map_err(fail)?;
+    let identity = identity(&opened.file).map_err(fail)?;
     let decoded = decode(&bytes);
     unchanged(&opened, &before, directory, LOG).map_err(fail)?;
     if !clean().map_err(fail)? {
         return Err(Refusal::Unverified);
     }
-    #[cfg(windows)]
-    if before_resume {
-        idle_guard(directory, true).map_err(fail)?;
-    }
-    decoded
+    writer_guard(directory, true, writer).map_err(fail)?;
+    Ok(Artifact {
+        bytes: decoded?,
+        identity,
+    })
 }
 
 fn decode(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
@@ -267,6 +272,13 @@ fn open(directory: &Path, name: &str) -> io::Result<Opened> {
 }
 
 #[cfg(unix)]
+fn identity(file: &File) -> io::Result<[u64; 2]> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok([meta.dev(), meta.ino()])
+}
+
+#[cfg(unix)]
 fn same_file(a: &File, b: &File) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let (a, b) = (a.metadata()?, b.metadata()?);
@@ -275,16 +287,29 @@ fn same_file(a: &File, b: &File) -> io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn idle_guard(directory: &Path, log_exists: bool) -> io::Result<Option<Opened>> {
+fn writer_guard(directory: &Path, log_exists: bool, writer: Writer) -> io::Result<Option<Opened>> {
     use std::os::fd::AsRawFd;
     let lock = match open(directory, "session.lock") {
         Ok(lock) => lock,
-        Err(err) if !log_exists && err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err)
+            if !log_exists
+                && writer == Writer::Inactive
+                && err.kind() == io::ErrorKind::NotFound =>
+        {
+            return Ok(None)
+        }
         Err(err) => return Err(err),
     };
     // SAFETY: the read-only descriptor supports a shared flock and drops it on close.
-    if unsafe { libc::flock(lock.file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error());
+    let shared = unsafe { libc::flock(lock.file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
+    if !shared {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::WouldBlock {
+            return Err(err);
+        }
+    }
+    if shared != (writer == Writer::Inactive) {
+        return Err(invalid());
     }
     let current = open(directory, "session.lock")?;
     if !same_file(&lock.file, &current.file)? {
@@ -393,6 +418,16 @@ fn open(directory: &Path, name: &str) -> io::Result<Opened> {
 }
 
 #[cfg(windows)]
+fn identity(file: &File) -> io::Result<[u64; 2]> {
+    let data = info(file)?;
+    let index = (u64::from(data.nFileIndexHigh) << 32) | u64::from(data.nFileIndexLow);
+    if index == 0 {
+        return Err(invalid());
+    }
+    Ok([u64::from(data.dwVolumeSerialNumber), index])
+}
+
+#[cfg(windows)]
 fn same_file(a: &File, b: &File) -> io::Result<bool> {
     let (a, b) = (info(a)?, info(b)?);
     Ok(a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
@@ -406,7 +441,7 @@ fn same_file(a: &File, b: &File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn idle_guard(directory: &Path, _: bool) -> io::Result<()> {
+fn writer_guard(directory: &Path, _: bool, writer: Writer) -> io::Result<Option<Opened>> {
     use std::fmt::Write;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND},
@@ -426,13 +461,20 @@ fn idle_guard(directory: &Path, _: bool) -> io::Result<()> {
     if !handle.is_null() {
         // SAFETY: this call closes the owned semaphore handle.
         unsafe { CloseHandle(handle) };
-        return Err(invalid());
+        return if writer == Writer::Active {
+            Ok(None)
+        } else {
+            Err(invalid())
+        };
     }
     let err = io::Error::last_os_error();
-    if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
-        Ok(())
+    if err.raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32) {
+        return Err(err);
+    }
+    if writer == Writer::Inactive {
+        Ok(None)
     } else {
-        Err(err)
+        Err(invalid())
     }
 }
 
@@ -456,17 +498,19 @@ mod tests {
         let lock = File::create(directory.join("session.lock")).unwrap();
         let mut frames = frame(b"header\n");
         frames.extend(frame(b"turn/end\n"));
+        let read_inactive = || read(&directory, Writer::Inactive);
         fs::write(&log, &frames).unwrap();
-        assert_eq!(read(&directory, true).unwrap(), b"header\nturn/end\n");
+        assert_eq!(read_inactive().unwrap().bytes, b"header\nturn/end\n");
+        assert_eq!(read(&directory, Writer::Active), Err(Refusal::Unverified));
 
         let checksum = frames.pop().unwrap();
         fs::write(&log, &frames).unwrap();
-        assert_eq!(read(&directory, true), Err(Refusal::Stale));
+        assert_eq!(read_inactive(), Err(Refusal::Stale));
         frames.push(checksum ^ 1);
         fs::write(&log, &frames).unwrap();
-        assert_eq!(read(&directory, true), Err(Refusal::Stale));
+        assert_eq!(read_inactive(), Err(Refusal::Stale));
         fs::write(&log, frame(b"header\ntruncated JSONL row")).unwrap();
-        assert_eq!(read(&directory, true), Err(Refusal::Stale));
+        assert_eq!(read_inactive(), Err(Refusal::Stale));
 
         #[cfg(unix)]
         {
@@ -476,7 +520,7 @@ mod tests {
                 unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
                 0
             );
-            assert_eq!(read(&directory, true), Err(Refusal::Unverified));
+            assert_eq!(read_inactive(), Err(Refusal::Unverified));
             drop(lock);
         }
     }
@@ -485,12 +529,12 @@ mod tests {
     fn missing_v4_does_not_hide_a_conflicting_generation() {
         let scratch = tempfile::tempdir().unwrap();
         let directory = root(scratch.path()).unwrap();
-        assert_eq!(read(&directory, true), Err(Refusal::Stale));
+        assert_eq!(read(&directory, Writer::Inactive), Err(Refusal::Stale));
         fs::write(
             directory.join("session.v5.jsonl.zstd"),
             b"foreign generation",
         )
         .unwrap();
-        assert_eq!(read(&directory, true), Err(Refusal::Unverified));
+        assert_eq!(read(&directory, Writer::Inactive), Err(Refusal::Unverified));
     }
 }

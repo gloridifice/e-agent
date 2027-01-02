@@ -225,22 +225,23 @@ function verify() {
   for (const process of processes) {
     const owned = turns.filter(turn => turn.process === process);
     const step = owned[0].step;
-    const method = step === 1 || mode !== 'reuse' ? start : resume;
+    const method = mode === 'reuse' && (step === 3 || step === 6) ? resume : start;
+    const expectedId = step === 6 ? turns.find(turn => turn.step === 5).frame.params[id] : original;
     const bindings = bindRequests(process);
     assert.equal(bindings.length, 1, `turn ${step}: more than one native binding on the selected process`);
     const [binding] = bindings;
     assert.equal(binding.method, method, `turn ${step}: ${method === resume ? 'fresh reconstruction instead of verified native reuse' : 'expected fresh native context'}`);
     const bound = readback(process, binding);
     if (method === resume) {
-      assert.equal(binding.params[id], original, 'resume targeted the wrong saved identity');
+      assert.equal(binding.params[id], expectedId, 'resume targeted the wrong saved identity');
       if (isCodex) {
-        assert.equal(bound.thread.id, original);
+        assert.equal(bound.thread.id, expectedId);
         assert.equal(bound.thread.historyMode, 'paginated');
         assert.equal(binding.params.excludeTurns, true);
         const resumeAt = process.entries.findIndex(([, frame]) => frame === binding);
         const firstSend = process.entries.findIndex(([, frame]) => frame === owned[0].frame);
         const summaries = entries => entries.filter(([dir, frame]) => dir === 'send' &&
-          frame.method === 'thread/turns/list' && frame.params.threadId === original && frame.params.itemsView === 'summary')
+          frame.method === 'thread/turns/list' && frame.params.threadId === expectedId && frame.params.itemsView === 'summary')
           .map(([, request]) => readback(process, request));
         const before = summaries(process.entries.slice(0, resumeAt)).at(-1);
         const after = summaries(process.entries.slice(resumeAt + 1, firstSend)).at(-1);
@@ -251,11 +252,11 @@ function verify() {
         assert(Array.isArray(bound.configOptions) && !bound.sessionId, 'expected the real config-only DSH resume reply');
         const list = process.entries.slice(0, process.entries.findIndex(([, frame]) => frame === binding))
           .filter(([dir, frame]) => dir === 'send' && frame.method === 'session/list');
-        assert(list.some(([, request]) => readback(process, request).sessions?.some(row => row.sessionId === original && samePath(row.cwd))),
+        assert(list.some(([, request]) => readback(process, request).sessions?.some(row => row.sessionId === expectedId && samePath(row.cwd))),
           'DSH did not independently list the exact inactive session and workspace before resuming');
       }
     }
-    const nativeId = isCodex ? bound.thread.id : method === start ? bound.sessionId : original;
+    const nativeId = isCodex ? bound.thread.id : method === start ? bound.sessionId : expectedId;
     assert(typeof nativeId === 'string' && nativeId.length);
     assert(owned.every(turn => turn.frame.params[id] === nativeId), 'native input did not target the selected session');
     if (method === start) assert(!nativeIds.has(nativeId), 'fresh native identity was already used');
@@ -293,9 +294,7 @@ function verify() {
   const history = step => Array.from({ length: step - 1 }, (_, index) => exchange(index + 1)).flat();
   const suffix = step => {
     if (step === 1 || (!negative && step === 2)) return [];
-    if (mode !== 'reuse' || step === 4) return history(step);
-    if (step === 7) return [...exchange(5), ...exchange(6)];
-    return step === 5 ? exchange(4) : [];
+    return mode === 'reuse' && [3, 6, 8].includes(step) ? [] : history(step);
   };
   for (const { step, input } of turns) {
     assert.deepEqual(markers(input), [user(step), ...suffix(step)], `turn ${step}: duplicate, omitted or reordered wire input`);
@@ -304,7 +303,7 @@ function verify() {
   const resident = new Map();
   for (const request of observed) {
     const { step, kind } = request;
-    const retain = (step === 2 && !negative) || mode === 'reuse';
+    const retain = (step === 2 && !negative) || (mode === 'reuse' && [3, 6, 8].includes(step));
     const current = { role: 'user', markers: [user(step), ...suffix(step)] };
     assert.deepEqual(request.messages, [...(retain ? resident.get(kind) ?? [] : []), current], `turn ${step}: actual model-visible records differ from native retained context plus the exact missing handoff`);
     resident.set(kind, [...request.messages, { role: 'assistant', markers: [reply(step)] }]);

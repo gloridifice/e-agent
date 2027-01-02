@@ -62,6 +62,10 @@ impl Profile {
         Ok(Self(dir))
     }
 
+    pub fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+
     pub fn configure(&self, cmd: &mut Command) {
         cmd.env("CURSOR_CONFIG_DIR", self.0.path());
     }

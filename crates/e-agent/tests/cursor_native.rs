@@ -27,6 +27,9 @@ use e_server::storage::{Inspection, WorkspaceMaintenance};
 use serde_json::{json, Value};
 use tokio::process::{Child, Command};
 
+#[path = "cursor_native/continuation.rs"]
+mod continuation;
+
 const SESSION: &str = "fixture-cursor";
 const MODEL: &str = "fixture-fast";
 const ATTEMPT: &str = "E_TEST_CURSOR_MODEL_ATTEMPT";
@@ -61,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("--list-models") => panic!("the human-readable listing is not an ACP model catalog"),
         Some("acp") if std::env::var_os(ATTEMPT).is_some() => fixture_discovery()?,
+        Some("acp") if Path::new("cursor-native-reuse").is_file() => continuation::fixture(),
         Some("acp") => fixture(false),
         Some("--trust") => {
             assert_eq!(args.collect::<Vec<_>>(), ["acp"]);
@@ -69,7 +73,13 @@ async fn main() -> anyhow::Result<()> {
         Some("--workspace-trust") => {
             workspace_trust_suite().await?;
         }
+        Some("--cold-reopen") => {
+            complete_conversation().await?;
+            failure(std::env::current_exe()?, Failure::Auth, true).await?;
+            println!("ok: cold Cursor handoff, trust refusal and signed-out peer");
+        }
         Some("--full-access") => full_access_reviews().await?,
+        Some("--native-reuse") => continuation::service().await?,
         Some("app-server") => codex_fixture(),
         Some("descendant") => loop {
             std::thread::park()
@@ -86,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
             complete_conversation().await?;
             println!("ok: owned multi-turn, stream, tools, approval, route, cancel, cleanup, history reopen, two-way handoff");
             workspace_trust_suite().await?;
+            continuation::service().await?;
             full_access_reviews().await?;
             let fixture = std::env::current_exe()?;
             failure(fixture.clone(), Failure::Auth, true).await?;
@@ -876,7 +887,18 @@ async fn complete_conversation() -> anyhow::Result<()> {
         fs::read_to_string(cwd.join("launches"))?,
         "ordinary\nordinary\n"
     );
-    assert!(cwd.join("history-reference").exists());
+    assert_eq!(
+        fs::read_to_string(cwd.join("prompts"))?,
+        "remember synthetic orange\nrecall synthetic color\nstop synthetic turn\nafter stop\nfresh binding with application history\n"
+    );
+    let profiles = fs::read_to_string(cwd.join("preference-snapshots"))?;
+    let [old, new]: [&str; 2] = profiles.lines().collect::<Vec<_>>().try_into().unwrap();
+    assert_ne!(old, new);
+    assert!(
+        !Path::new(old).exists(),
+        "retired preference snapshot leaked"
+    );
+    assert_eq!(fs::read_to_string(&native_config)?, NATIVE_CONFIG);
 
     let reset = reopened
         .act(Action::SetSessionPermission { level: None })
@@ -1614,9 +1636,12 @@ fn fixture(trust: bool) {
             Some("session/new") => {
                 assert!(!created, "session creation was repeated on one process");
                 if cwd.join("ignore-http-mcp").exists() {
-                    let preferences = PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap())
-                        .join("cli-config.json");
-                    assert_eq!(fs::read_to_string(preferences).unwrap(), NATIVE_CONFIG);
+                    let profile = PathBuf::from(std::env::var_os("CURSOR_CONFIG_DIR").unwrap());
+                    assert_eq!(
+                        fs::read_to_string(profile.join("cli-config.json")).unwrap(),
+                        NATIVE_CONFIG
+                    );
+                    append(&cwd.join("preference-snapshots"), profile.to_str().unwrap());
                 }
                 if http {
                     assert!(ignored.is_none(), "refused MCP was retried");
@@ -1908,8 +1933,10 @@ fn fixture(trust: bool) {
                         assert!(!memory, "fresh binding restored fixture-native context");
                         for marker in [
                             "<historical-reference>",
+                            "remember synthetic orange",
                             "remembered: synthetic orange",
                             "🦀After cancellation",
+                            "fresh binding with application history",
                         ] {
                             assert_eq!(
                                 text.matches(marker).count(),
@@ -1917,7 +1944,6 @@ fn fixture(trust: bool) {
                                 "missing or duplicated handoff marker: {marker}"
                             );
                         }
-                        fs::write(cwd.join("history-reference"), []).unwrap();
                         chunk("Fresh session");
                         end(id, "end_turn");
                     }

@@ -13,6 +13,9 @@ use tokio::sync::watch;
 const BACKEND: BackendId = BackendId::Claude;
 const WRITE: Duration = Duration::from_secs(5);
 type DisplayTick = Option<(Attempt, std::time::Instant)>;
+type ProofWork = Option<(Attempt, continuation::Advance)>;
+type ProofResult = Option<(continuation::Head, [u8; 32])>;
+type ProofFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ProofResult> + Send>>;
 
 pub(crate) struct Claude;
 pub(crate) struct State {
@@ -41,6 +44,7 @@ pub(crate) struct Turn {
     refusals: HashMap<u64, Negative>,
     refusal_sequence: u64,
     refresh: watch::Sender<DisplayTick>,
+    proof: watch::Sender<ProofWork>,
 }
 
 struct Negative {
@@ -66,6 +70,7 @@ enum RoutePhase {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Select {
     Run,
+    Seal,
     Tick,
     Reverse,
     Withdraw,
@@ -76,6 +81,7 @@ pub(crate) enum Select {
 pub(crate) enum Message {
     Wire(Value, Option<PathBuf>),
     Refresh(Attempt, std::time::Instant),
+    Seal(Attempt, ProofResult),
 }
 
 pub(crate) enum Domain<'a> {
@@ -90,6 +96,7 @@ pub(crate) struct RouteDomain<'a> {
     wire: &'a mut Wire,
     id: &'a str,
     version: &'static str,
+    read_settings: bool,
 }
 
 pub(crate) struct AnswerDomain<'a> {
@@ -135,6 +142,7 @@ impl d::Protocol for Claude {
                 wire: &mut state.wire,
                 id: &state.turn.session.session,
                 version: state.turn.session.version,
+                read_settings: state.turn.session.read_settings,
             }),
             d::Slot::ToolDecision => Domain::Answer(AnswerDomain {
                 owner: state.turn.run,
@@ -309,6 +317,7 @@ pub(crate) fn manifest() -> Result<Arc<d::Features<Claude>>> {
                     ))
                 });
                 h.handle(Select::Run, native);
+                h.handle(Select::Seal, sealed);
                 h.handle(Select::Tick, display_tick);
                 h.handle(Select::Reverse, reverse);
                 h.handle(Select::Withdraw, native_withdraw);
@@ -385,9 +394,11 @@ pub(super) async fn drive(
     session: Session,
     table: Arc<d::Features<Claude>>,
 ) -> Result<()> {
-    let namespace = session.session[..24].to_owned();
+    // A resumed session keeps its UUID but all request/approval identities are new.
     let session_id = session.session.clone();
+    let namespace = session.namespace;
     let (refresh, mut ticks) = watch::channel(None::<(Attempt, std::time::Instant)>);
+    let (proof, mut proofs) = watch::channel(None::<(Attempt, continuation::Advance)>);
     let transport::LiveTransport {
         input,
         mut output,
@@ -417,11 +428,13 @@ pub(super) async fn drive(
             refusals: HashMap::new(),
             refusal_sequence: 0,
             refresh,
+            proof,
         },
     };
     d::Driver::new(BACKEND, endpoint, table, state).with_exit(exit).run(input, move |tx| async move {
         if startup_gap && tx.send(jsonl::gap()).await.is_err() { return Ok(()); }
         let mut sent = None;
+        let mut pending: Option<(Attempt, ProofFuture)> = None;
         loop {
             let due = *ticks.borrow_and_update();
             let incoming = tokio::select! {
@@ -461,6 +474,22 @@ pub(super) async fn drive(
                     d::Incoming::Notification(vec![Select::Tick], Message::Refresh(key, due))
                 }
                 changed = ticks.changed() => { if changed.is_err() { return Ok(()); } continue; }
+                changed = proofs.changed() => {
+                    if changed.is_err() { return Ok(()); }
+                    if let Some((key, advance)) = proofs.borrow_and_update().clone() {
+                        pending = Some((key, Box::pin(advance.persisted())));
+                    }
+                    continue;
+                }
+                result = async {
+                    match pending.as_mut() {
+                        Some((key, work)) => (*key, work.as_mut().await),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    pending = None;
+                    d::Incoming::Notification(vec![Select::Seal], Message::Seal(result.0, result.1))
+                }
             };
             if tx.send(incoming).await.is_err() { return Ok(()); }
         }
@@ -599,7 +628,7 @@ impl Turn {
 }
 
 fn prompt(
-    _: d::Context<Claude>,
+    ctx: d::Context<Claude>,
     lease: d::OpLease<Claude, d::Prompt>,
     prompt: d::Prompt,
 ) -> d::Workflow {
@@ -610,10 +639,24 @@ fn prompt(
                 "Claude Code only accepts ordinary text, not native slash commands",
             ));
         };
+        let lineage = match ctx.read(|s| s.turn.session.lineage.clone()) {
+            Ok(lineage) => lineage,
+            Err(e) => return lease.fail(e),
+        };
+        if let Some(Lineage {
+            scope,
+            head: Some(head),
+            ..
+        }) = lineage
+        {
+            if !matches!(timeout(CONTROL_LIMIT, scope.check(head)).await, Ok(Ok(()))) {
+                return lease.fail(unverified_resume());
+            }
+        }
         let key = lease.key();
         let prepared = lease
             .transition(|domain| {
-                let (s, wire, _) = domain.turn()?;
+                let (s, wire, model) = domain.turn()?;
                 let id = wire.next_id(3)?;
                 let session = s.session.session.clone();
                 let frame = d::Frame {
@@ -623,7 +666,15 @@ fn prompt(
                     deadline: Instant::now() + WRITE,
                 };
                 s.session.turn = s.session.turn.checked_add(1).ok_or_else(invalid)?;
-                let turn = Active::new(s.session.turn, id.clone(), text.into());
+                let turn = Active::new(
+                    s.session.turn,
+                    id.clone(),
+                    text.into(),
+                    s.session
+                        .lineage
+                        .take()
+                        .filter(|lineage| lineage.model == model),
+                );
                 let admission = turn.admission;
                 s.session.active = Some(turn);
                 s.run = Some(key);
@@ -675,7 +726,6 @@ fn model_set(
         let target = target.0;
         let prepared = ctx
             .read(|s| {
-                let version = s.turn.session.version;
                 let base = s.settings.applied.clone();
                 if !valid_route(&target) || !s.settings.catalog.accepts(&target) {
                     return Err(route_error());
@@ -700,7 +750,7 @@ fn model_set(
                         json!({"subtype":"apply_flag_settings", "settings":{"effortLevel":effort}}),
                     ));
                 }
-                let method = if has_sdk_catalog(version) {
+                let method = if s.turn.session.read_settings {
                     "get_settings"
                 } else {
                     "get_context_usage"
@@ -813,6 +863,7 @@ fn route_reply(
         id,
         version,
         settings: state,
+        read_settings,
         ..
     } = domain.route()?;
     if frame.get("session_id").is_some_and(|actual| actual != id) {
@@ -837,13 +888,19 @@ fn route_reply(
                 Err(route_error())
             }
             RoutePhase::Model | RoutePhase::Effort => Ok(()),
-            RoutePhase::Readback => state
-                .catalog
-                .read_selection(version, settings, Some(&route.target))
-                .map(|confirmed| {
+            RoutePhase::Readback => {
+                let selection = if read_settings {
+                    state.catalog.read_settings(settings, Some(&route.target))
+                } else {
+                    state
+                        .catalog
+                        .read_selection(version, settings, Some(&route.target))
+                };
+                selection.map(|confirmed| {
                     state.applied = confirmed;
                     effects.push(d::Effect::Restored(step.key));
-                }),
+                })
+            }
         }
     });
     Ok(effects)
@@ -915,9 +972,57 @@ fn native(
     }
     state.progress(key, view.stopping(), &mut out);
     if settled(state, view)?.is_some() {
-        retire_reviews(state, key, &mut out);
-        out.extend(settlement(state, step)?);
+        let active = state.session.active.as_mut().ok_or_else(invalid)?;
+        if active.proof.pending {
+            return Ok(out);
+        }
+        if let (Some(turn), Some(lineage)) = (active.proof.witness.take(), &active.lineage) {
+            active.proof.pending = true;
+            state.proof.send_replace(Some((
+                key,
+                continuation::Advance {
+                    scope: lineage.scope.clone(),
+                    base: lineage.head,
+                    turn,
+                },
+            )));
+        } else {
+            retire_reviews(state, key, &mut out);
+            out.extend(settlement(state, step)?);
+        }
     }
+    Ok(out)
+}
+
+fn sealed(
+    domain: Domain<'_>,
+    view: &d::View<'_, Claude>,
+    msg: Option<&Message>,
+) -> Result<d::Effects> {
+    let (state, _, _) = domain.turn()?;
+    let Some(Message::Seal(key, proof)) = msg else {
+        return Err(invalid());
+    };
+    if settled(state, view)? != Some(*key) {
+        return Ok(vec![]);
+    }
+    let active = state.session.active.as_mut().ok_or_else(invalid)?;
+    if !std::mem::take(&mut active.proof.pending) {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    if let (Some((head, seal)), true, Some(mut lineage)) =
+        (proof, active.proof.idle, active.lineage.take())
+    {
+        lineage.head = Some(*head);
+        state.session.lineage = Some(lineage);
+        out.push(d::Effect::Project(
+            *key,
+            Fact::evidence(RuntimeEventKind::NativeContextSeal(*seal)),
+        ));
+    }
+    retire_reviews(state, *key, &mut out);
+    out.extend(settlement(state, view.step(*key).ok_or_else(invalid)?)?);
     Ok(out)
 }
 

@@ -230,9 +230,11 @@ async fn prepare(
             return Ok(None);
         };
         let listed = list_target(io, cwd, candidate, budget).await?;
-        if !resume_head(scope, candidate).await? {
-            return Ok(None);
-        }
+        let prefix = match scope.preflight(candidate).await {
+            Ok(prefix) => prefix,
+            Err(continuation::Refusal::Stale) => return Ok(None),
+            Err(continuation::Refusal::Unverified) => return Err(unverified_restore()),
+        };
         if !listed {
             // A still-present artifact may be absent from the list because it is active.
             return Err(unverified_restore());
@@ -248,6 +250,10 @@ async fn prepare(
         let catalog = Catalog::parse(&response)
             .flatten()
             .ok_or_else(unverified_restore)?;
+        scope
+            .resumed(candidate, prefix)
+            .await
+            .ok_or_else(unverified_restore)?;
         (candidate.session.clone(), Some(catalog))
     } else {
         new_session(io, params, startup_limit(budget, StartupStage::Session)).await?
@@ -258,7 +264,7 @@ async fn prepare(
         .map_err(err)?
         .unwrap_or_default();
     if let Some(target) = initial_route {
-        select_route(io, &session, &mut catalog, &target, Some(budget)).await?;
+        select_route(io, &session, &mut catalog, &target, budget, reuse.is_some()).await?;
     }
     let current = catalog.as_ref().map(|c| &c.current);
     let profile = continuity
@@ -324,17 +330,6 @@ async fn prepare(
 
 fn unverified_restore() -> RuntimeError {
     route_uncertain("DSH could not verify exclusive native continuation; no input was sent")
-}
-
-async fn resume_head(
-    scope: &continuation::Scope,
-    candidate: &continuation::Candidate,
-) -> Result<bool, RuntimeError> {
-    match scope.preflight(candidate).await {
-        Ok(_) => Ok(true),
-        Err(continuation::Refusal::Stale) => Ok(false),
-        Err(continuation::Refusal::Unverified) => Err(unverified_restore()),
-    }
 }
 
 async fn list_target(
@@ -421,7 +416,8 @@ async fn select_route(
     session: &str,
     catalog: &mut Option<Catalog>,
     target: &ModelSelection,
-    budget: Option<Budget>,
+    budget: Budget,
+    resumed: bool,
 ) -> Result<(), RuntimeError> {
     let unavailable = || {
         error(
@@ -434,7 +430,7 @@ async fn select_route(
     let changes_model =
         current.current.provider != target.provider || current.current.model != target.model;
     if changes_model {
-        *current = set_option(io, session, MODEL, &value, budget).await?;
+        *current = set_option(io, session, MODEL, &value, budget, resumed).await?;
         if current.current.provider != target.provider || current.current.model != target.model {
             return Err(route_uncertain("DSH did not confirm the requested model"));
         }
@@ -450,20 +446,20 @@ async fn select_route(
             });
         }
         if current.current.reasoning_effort.as_ref() != Some(effort) {
-            *current = set_option(io, session, EFFORT, effort, budget).await?;
+            *current = set_option(io, session, EFFORT, effort, budget, resumed).await?;
             if current.current != *target {
                 return Err(route_uncertain(
                     "DSH did not confirm the requested model and reasoning effort",
                 ));
             }
         }
-    } else if budget.is_none() && !changes_model && current.current.reasoning_effort.is_some() {
+    } else if resumed && !changes_model && current.current.reasoning_effort.is_some() {
         let has_provider_default = current.supports_effort("");
         *current = if has_provider_default {
-            set_option(io, session, EFFORT, "", None).await?
+            set_option(io, session, EFFORT, "", budget, resumed).await?
         } else {
-            // DSH's model setter drops the former explicit effort and resolves the new default.
-            set_option(io, session, MODEL, &value, None).await?
+            // Resume retains the last explicit effort; selecting the model resolves its default.
+            set_option(io, session, MODEL, &value, budget, resumed).await?
         };
         if current.current.provider != target.provider
             || current.current.model != target.model
@@ -482,22 +478,27 @@ async fn set_option(
     session: &str,
     config: &str,
     value: &str,
-    budget: Option<Budget>,
+    budget: Budget,
+    resumed: bool,
 ) -> Result<Catalog, RuntimeError> {
     let failed = || {
         route_uncertain(
             "DSH ACP did not confirm the requested configuration change; no input was sent",
         )
     };
-    let response = setup(
-        io,
-        "session/set_config_option",
-        json!({"sessionId":session,"configId":config,"value":value}),
-        budget.map_or(CONFIG_LIMIT, |budget| {
-            startup_limit(budget, StartupStage::Control)
-        }),
-    )
-    .await
+    let method = "session/set_config_option";
+    let params = json!({"sessionId":session,"configId":config,"value":value});
+    let response = if resumed {
+        continuation_request(io, method, params, budget).await
+    } else {
+        setup(
+            io,
+            method,
+            params,
+            startup_limit(budget, StartupStage::Control),
+        )
+        .await
+    }
     .map_err(|_| failed())?;
     Catalog::parse(&response).flatten().ok_or_else(failed)
 }

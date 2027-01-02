@@ -22,7 +22,7 @@ use crate::{
     storage::{Conversation, NativeCandidate, NativeSession, Watermark},
 };
 
-use super::continuation::{unsafe_suffix, StaleContinuation};
+use super::continuation::StaleContinuation;
 
 fn permission(lease: &Conversation) -> e_runtime::PermissionLevel {
     crate::permissions::current(lease.id().as_str()).effective()
@@ -246,20 +246,15 @@ impl Plan {
         } else {
             ensure!(continuation.is_none(), "Unexpected Pi continuation event");
         }
-        let after = self
-            .reuse
-            .as_ref()
-            .map_or_else(Watermark::default, |head| head.covered);
-        let context = history::context::prepare(lease, BackendId::Pi, after, self.watermark, input)
-            .await
-            .map_err(|error| {
-                if self.reuse.is_some() && unsafe_suffix(&error) {
-                    anyhow::Error::new(error).context(StaleContinuation)
-                } else {
-                    error.into()
-                }
-            })?
-            .map(ContextReference::new);
+        let context = history::context::activation(
+            lease,
+            BackendId::Pi,
+            self.reuse.is_some(),
+            self.watermark,
+            input,
+        )
+        .await?
+        .map(ContextReference::new);
         let (mut log, notice) = LiveTranscript::attach_with_route(
             lease.clone(),
             BackendId::Pi,

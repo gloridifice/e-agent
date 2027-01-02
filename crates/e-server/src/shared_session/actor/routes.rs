@@ -82,7 +82,6 @@ impl Actor {
                 ContinuationReason::VerifiedResume
                     | ContinuationReason::NoVerifiedCandidate
                     | ContinuationReason::ForcedFresh
-                    | ContinuationReason::Unsupported
             ) {
                 self.log.as_ref().map_or(0, LiveTranscript::handoff_bytes)
             } else {
@@ -131,6 +130,7 @@ impl Actor {
                 (self.cwd.canonicalize().as_ref().ok() == Some(owner)).then_some(*approve)
             }),
             launch,
+            !self.temporary && self.bot.is_none() && self.assignment.is_none(),
         ))
         .await;
         let (plan, worker) = match prepared {
@@ -492,13 +492,8 @@ impl Actor {
             ContinuationReason::VerifiedResume
         } else if ready.fence.launch != Launch::Continue {
             ContinuationReason::ForcedFresh
-        } else if matches!(
-            self.backend,
-            BackendId::Pi | BackendId::Codex | BackendId::Dsh
-        ) {
-            ContinuationReason::NoVerifiedCandidate
         } else {
-            ContinuationReason::Unsupported
+            ContinuationReason::NoVerifiedCandidate
         };
         self.log_continuation(self.backend, switching, reason, ready.fence.started);
         let settings_changed = self.applied_prompts != self.preparing_prompts;

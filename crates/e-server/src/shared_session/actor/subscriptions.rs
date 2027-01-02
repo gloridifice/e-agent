@@ -86,6 +86,7 @@ pub(super) struct SubscriptionSet {
     controller: Option<u64>,
     previous_local: Option<u64>,
     controller_loss: Option<&'static str>,
+    overflow: usize,
     reservation: Option<Reservation>,
     generation: u64,
     peers: HashMap<u64, Peer>,
@@ -107,6 +108,7 @@ impl SubscriptionSet {
             controller: None,
             previous_local: None,
             controller_loss: None,
+            overflow: 0,
             reservation: None,
             generation: 0,
             peers: HashMap::new(),
@@ -185,6 +187,10 @@ impl SubscriptionSet {
 
     pub(super) fn take_controller_loss(&mut self) -> Option<&'static str> {
         self.controller_loss.take()
+    }
+
+    pub(super) fn take_overflow(&mut self) -> usize {
+        std::mem::take(&mut self.overflow)
     }
 
     pub(super) fn owner(&self) -> Option<(u64, u64)> {
@@ -533,6 +539,7 @@ impl SubscriptionSet {
         self.generation = generation;
         self.controller = controller;
         self.remember(sequence, Replay::Control, 128);
+        let mut overflow = 0;
         self.retain(|id, peer| {
             peer.out
                 .try_send(Arc::new(ServerMessage::Update {
@@ -542,8 +549,14 @@ impl SubscriptionSet {
                         controller: Some(id) == controller,
                     }),
                 }))
+                .inspect_err(|error| {
+                    if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                        overflow += 1;
+                    }
+                })
                 .is_ok()
         });
+        self.overflow += overflow;
         Ok(())
     }
 
@@ -630,9 +643,13 @@ impl SubscriptionSet {
         }
         let controller = self.controller;
         let mut loss = None;
+        let mut overflow = 0;
         let mut deliver = |id, peer: &Peer| match peer.out.try_send(message.clone()) {
             Ok(()) => true,
             Err(error) => {
+                if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                    overflow += 1;
+                }
                 if Some(id) == controller {
                     loss = Some(match error {
                         mpsc::error::TrySendError::Full(_) => "controller_queue_full",
@@ -654,6 +671,7 @@ impl SubscriptionSet {
             self.retain(deliver);
             self.clear_abandoned_control();
         }
+        self.overflow += overflow;
         if loss.is_some() {
             self.controller_loss = loss;
         }

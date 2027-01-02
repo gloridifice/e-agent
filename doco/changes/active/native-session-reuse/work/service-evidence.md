@@ -1,5 +1,7 @@
 # Installed CLI continuation checks
 
+Under [scenario B](specs/continuation.md#b-selection-versus-actual-switch), each actual switch starts fresh with e history; the next uninterrupted restart must restore that new identity, not the pre-switch one.
+
 Run from the repository root. Use the installed native Codex executable, DSH package's `lib/bin.js` and Pi launcher. Do not use an account, a personal home, a production gateway or a shared session. The driver starts a disposable local service, uses temporary application and CLI state, and only serves synthetic model requests on loopback. Never point these variables at a shell command or credential file.
 
 ```powershell
@@ -13,7 +15,7 @@ cargo test --locked -j 2 -p e-server --test dsh_acp -- --native-reuse missing
 cargo test --locked -j 2 -p e-server --test dsh_acp -- --native-reuse truncated
 ```
 
-The [driver](../../../../../crates/e-agent/tests/support/native_reuse.rs) checks the binding and the displayed and stored conversation separately from the [wire and provider checks](../../../../../crates/e-agent/tests/support/native-reuse.mjs). A live takeover uses a second controller before the first detaches. Then the service exits, reopens, sends another turn, switches to Pi, switches back, exits and reopens again. Verify the same native ID across the three cold or return launches, rotated bridge authority, the intervening Pi exchange as the only new handoff, and no repeated reference after the final restart. The extended scenario returns to Pi for turn seven, then reopens it for turn eight. Verify one Pi session file with exactly the three authored inputs and the missing fifth and sixth exchanges only on turn seven. Passive opens must not launch a worker. A second input or unexpected provider request is a failure, not a retry allowance.
+The [driver](../../../../../crates/e-agent/tests/support/native_reuse.rs) checks the binding and the displayed and stored conversation separately from the [wire and provider checks](../../../../../crates/e-agent/tests/support/native-reuse.mjs). A live takeover uses a second controller before the first detaches. Then the service exits, reopens, sends another turn, switches to Pi, switches back, exits and reopens again. Turn three must resume the original ID. Turn four starts Pi with e history. Turn five must create a new destination ID with all four earlier exchanges as one reference; turn six resumes that ID without repeating the reference. Turn seven starts a second Pi file with the six earlier exchanges once. Turn eight resumes that file. Check fresh bridge authority on each launch and no replay of old references. Passive opens must not launch a worker. A second input or unexpected provider request is a failure, not a retry allowance.
 
 The positive driver checks durable head publication separately from idle. A turn that settles but never publishes does not pass. The Codex dispatch test separately exercises shutdown during verification, late RPC replies and a second admitted turn that overtakes the first read. A lost proof permits no optimistic continuation.
 

@@ -126,6 +126,16 @@ impl Target {
         native_path(self.workspace.path.to_str().expect("validated workspace"))
     }
 
+    pub(super) fn continuation_scope(&self) -> [u8; 32] {
+        // Pin the exact workspace and launcher across processes, not just names.
+        let stamps = std::iter::once(&self.workspace)
+            .chain(self.package_directory.iter())
+            .chain(&self.files)
+            .map(|stamp| (&stamp.path, &stamp.identity))
+            .collect::<Vec<_>>();
+        e_runtime::ParentContinuity::digest(format!("{stamps:?}").as_bytes())
+    }
+
     fn pin(
         &self,
         cwd: &Path,
@@ -219,7 +229,7 @@ impl Stamp {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Identity {
     volume: u64,
     index: u64,

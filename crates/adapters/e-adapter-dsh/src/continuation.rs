@@ -59,11 +59,79 @@ pub(crate) struct Advance {
     pub input: Seal,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ResumePrefix {
+    bytes: usize,
+    digest: Seal,
+    ends_in_seed: bool,
+}
+
+impl ResumePrefix {
+    fn matches(self, artifact: &[u8], ends_in_seed: bool) -> bool {
+        let Some(prior) = artifact.get(..self.bytes) else {
+            return false;
+        };
+        let suffix = &artifact[self.bytes..];
+        let digest: Seal = Sha256::digest(prior).into();
+        digest == self.digest
+            && ends_in_seed
+            && if self.ends_in_seed {
+                suffix.is_empty()
+            } else {
+                suffix.iter().filter(|&&b| b == b'\n').count() == 1
+            }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Settled {
     pub head: Head,
-    pub tools: HashSet<String>,
+    pub tools: HashMap<String, ReadTool>,
     pub output: Seal,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReadTool {
+    pub input: Seal,
+    pub result: Seal,
+}
+
+pub(crate) fn read_input(args: &Value) -> Option<Seal> {
+    let path = args["file_path"].as_str()?;
+    if path.is_empty() || path.len() > 64 * 1024 {
+        return None;
+    }
+    let number = |key| {
+        args.get(key).map_or(Some(None), |value| {
+            value.as_u64().filter(|&n| n > 0).map(Some)
+        })
+    };
+    if !args
+        .as_object()?
+        .keys()
+        .all(|key| matches!(key.as_str(), "file_path" | "offset" | "limit"))
+    {
+        return None;
+    }
+    Some(
+        Sha256::digest(serde_json::to_vec(&(path, number("offset")?, number("limit")?)).ok()?)
+            .into(),
+    )
+}
+
+pub(crate) fn read_output<'a>(blocks: impl Iterator<Item = Option<&'a str>>) -> Option<Seal> {
+    let mut size = 0usize;
+    let mut digest = Sha256::new();
+    for block in blocks {
+        let text = block?.as_bytes();
+        size = size.checked_add(text.len())?;
+        if text.is_empty() || size > MAX_RESIDENT_BYTES {
+            return None;
+        }
+        digest.update((text.len() as u64).to_le_bytes());
+        digest.update(text);
+    }
+    (size > 0).then(|| digest.finalize().into())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,26 +204,45 @@ impl Scope {
         self.restore(candidate).await.map(|head| head.resident)
     }
 
-    pub(crate) async fn preflight(&self, candidate: &Candidate) -> Result<Head, Refusal> {
-        self.verify(candidate, true).await
-    }
-
-    pub(crate) async fn restore(&self, candidate: &Candidate) -> Result<Head, Refusal> {
-        self.verify(candidate, false).await
-    }
-
-    async fn verify(&self, candidate: &Candidate, before_resume: bool) -> Result<Head, Refusal> {
+    pub(crate) async fn preflight(&self, candidate: &Candidate) -> Result<ResumePrefix, Refusal> {
         let profile = self.0.clone();
         let candidate = candidate.clone();
         bounded(move || {
-            let read = profile.read(&candidate.session, before_resume)?;
-            if read.head.turns == 0 || read.head.digest != candidate.seal {
-                return Err(Refusal::Stale);
-            }
-            Ok(read.head)
+            let artifact = profile.artifact(&candidate.session, file::Writer::Inactive)?;
+            let read = profile.project(&candidate.session, &artifact)?;
+            read.confirm(&candidate)?;
+            Ok(ResumePrefix {
+                bytes: artifact.bytes.len(),
+                digest: Sha256::digest(&artifact.bytes).into(),
+                ends_in_seed: read.ends_in_seed,
+            })
         })
         .await
         .unwrap_or(Err(Refusal::Unverified))
+    }
+
+    pub(crate) async fn resumed(&self, candidate: &Candidate, prefix: ResumePrefix) -> Option<()> {
+        let profile = self.0.clone();
+        let candidate = candidate.clone();
+        bounded(move || {
+            let artifact = profile
+                .artifact(&candidate.session, file::Writer::Active)
+                .ok()?;
+            let head = profile.project(&candidate.session, &artifact).ok()?;
+            head.confirm(&candidate).ok()?;
+            prefix
+                .matches(&artifact.bytes, head.ends_in_seed)
+                .then_some(())
+        })
+        .await
+        .flatten()
+    }
+
+    pub(crate) async fn restore(&self, candidate: &Candidate) -> Result<Head, Refusal> {
+        self.read_owned(&candidate.session)
+            .await
+            .ok_or(Refusal::Unverified)??
+            .confirm(candidate)
     }
 
     pub(crate) async fn empty(&self, session: &str) -> Option<Head> {
@@ -177,7 +264,11 @@ impl Scope {
     async fn read_owned(&self, session: &str) -> Option<Result<ReadHead, Refusal>> {
         let profile = self.0.clone();
         let session = session.to_owned();
-        bounded(move || profile.read(&session, false)).await
+        bounded(move || {
+            let artifact = profile.artifact(&session, file::Writer::Active)?;
+            profile.project(&session, &artifact)
+        })
+        .await
     }
 
     pub(crate) async fn settle(&self, session: &str, advance: Advance) -> Option<Settled> {
@@ -289,7 +380,7 @@ impl Profile {
             home,
             executable,
             endpoint,
-            compatibility: format!("dsh-acp-rc5-v4-1:{digest:02x?}"),
+            compatibility: format!("dsh-acp-rc5-v4-2:{digest:02x?}"),
         };
         profile.stock().then_some(profile)
     }
@@ -360,14 +451,17 @@ impl Profile {
                 })
     }
 
-    fn read(&self, id: &str, before_resume: bool) -> Result<ReadHead, Refusal> {
+    fn artifact(&self, id: &str, writer: file::Writer) -> Result<file::Artifact, Refusal> {
         if !uuid(id) || !self.stock() {
             return Err(Refusal::Unverified);
         }
         let project = project_key(self.cwd.to_str().ok_or(Refusal::Unverified)?);
         let dir = self.home.join("sessions").join(project).join(id);
-        let data = file::read(&dir, before_resume)?;
-        read_head(&data, &self.cwd, id).ok_or(Refusal::Unverified)
+        file::read(&dir, writer)
+    }
+
+    fn project(&self, id: &str, artifact: &file::Artifact) -> Result<ReadHead, Refusal> {
+        read_head(&artifact.bytes, artifact.identity, &self.cwd, id).ok_or(Refusal::Unverified)
     }
 }
 
@@ -422,8 +516,18 @@ struct ReadHead {
     head: Head,
     previous: Option<Seal>,
     input: Option<Seal>,
-    tools: HashSet<String>,
+    tools: HashMap<String, ReadTool>,
     output: Option<Seal>,
+    ends_in_seed: bool,
+}
+
+impl ReadHead {
+    fn confirm(&self, candidate: &Candidate) -> Result<Head, Refusal> {
+        if self.head.turns == 0 || self.head.digest != candidate.seal {
+            return Err(Refusal::Stale);
+        }
+        Ok(self.head)
+    }
 }
 
 #[derive(Default)]
@@ -435,11 +539,16 @@ struct Turn {
     input: Option<Seal>,
     final_text: bool,
     output: Sha256,
-    calls: HashMap<String, (String, bool)>,
-    tools: HashSet<String>,
+    calls: HashMap<String, ReadCall>,
+    tools: HashMap<String, ReadTool>,
 }
 
-fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
+struct ReadCall {
+    args: String,
+    seq: Option<usize>,
+}
+
+fn read_head(bytes: &[u8], identity: [u64; 2], cwd: &Path, session: &str) -> Option<ReadHead> {
     let bytes = bytes.strip_suffix(b"\n")?;
     let mut rows = bytes.split(|&b| b == b'\n');
     let header = rows.next()?;
@@ -460,7 +569,10 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
         return None;
     }
     let mut hash = Sha256::new();
-    hash.update(b"dsh-v4-envelope-v1\0");
+    hash.update(b"dsh-v4-envelope-v2\0");
+    for part in identity {
+        hash.update(part.to_le_bytes());
+    }
     hash.update(header);
     hash.update(b"\n");
     let mut head = Head {
@@ -470,7 +582,7 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
     };
     let mut previous = None;
     let mut input = None;
-    let mut tools = HashSet::new();
+    let mut tools = HashMap::new();
     let mut output = None;
     let mut qualified_window = false;
     let mut queued: Option<Value> = None;
@@ -485,10 +597,10 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
         let row: Value = serde_json::from_slice(raw).ok()?;
         if row["seq"].as_u64()? != i as u64
             || row["time"].as_u64()? == 0
-            || !row
-                .as_object()?
-                .keys()
-                .all(|k| matches!(k.as_str(), "type" | "seq" | "time" | "data" | "surfaceOp"))
+            || !row.as_object()?.keys().all(|k| {
+                matches!(k.as_str(), "type" | "seq" | "time" | "data" | "surfaceOp")
+                    || (k == "sourceEventSeqs" && row["type"] == "tool/result")
+            })
         {
             return None;
         }
@@ -703,10 +815,13 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
                                         || t.calls
                                             .insert(
                                                 id.into(),
-                                                (block["arguments"].as_str()?.into(), false),
+                                                ReadCall {
+                                                    args: block["arguments"].as_str()?.into(),
+                                                    seq: None,
+                                                },
                                             )
                                             .is_some()
-                                        || !t.tools.insert(id.into())
+                                        || t.tools.contains_key(id)
                                     {
                                         return None;
                                     }
@@ -720,29 +835,32 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
                         }
                     }
                     "tool/call" if position(t, data) && data["name"] == "read" => {
-                        let (args, started) = t.calls.get_mut(data["callId"].as_str()?)?;
-                        if *started || args.as_str() != data["arguments"].as_str()? {
+                        let call = t.calls.get_mut(data["callId"].as_str()?)?;
+                        if call.seq.is_some() || call.args != data["arguments"].as_str()? {
                             return None;
                         }
-                        *started = true;
+                        call.seq = Some(i);
                     }
                     "tool/result" if position(t, data) => {
                         let msg = &data["message"];
                         let id = msg["toolCallId"].as_str()?;
+                        let call = t.calls.remove(id)?;
                         if msg["role"] != "tool"
                             || msg["source"]["kind"] != "tool"
                             || msg["source"]["callId"] != id
-                            || !t.calls.remove(id)?.1
+                            || row["sourceEventSeqs"] != json!([call.seq?])
+                            || msg["isError"] != false
                             || !uuid(msg["id"].as_str()?)
                         {
                             return None;
                         }
-                        for block in msg["content"].as_array()? {
-                            if block["type"] != "text" {
-                                return None;
-                            }
-                            block["text"].as_str()?;
-                        }
+                        let input = read_input(&serde_json::from_str(&call.args).ok()?)?;
+                        let result = read_output(msg["content"].as_array()?.iter().map(|block| {
+                            (block["type"] == "text")
+                                .then(|| block["text"].as_str())
+                                .flatten()
+                        }))?;
+                        t.tools.insert(id.into(), ReadTool { input, result });
                         resident = resident.checked_add(serde_json::to_vec(msg).ok()?.len())?;
                     }
                     _ => return None,
@@ -762,6 +880,7 @@ fn read_head(bytes: &[u8], cwd: &Path, session: &str) -> Option<ReadHead> {
         input,
         tools,
         output,
+        ends_in_seed: last_was_seed,
     })
 }
 

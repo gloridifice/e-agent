@@ -80,6 +80,7 @@ fn compose_path(recovered: impl IntoIterator<Item = PathBuf>) -> OsString {
         ("APPDATA", "npm"),
         ("PNPM_HOME", "bin"),
         ("PNPM_HOME", ""),
+        ("LOCALAPPDATA", "omp"),
         ("LOCALAPPDATA", "pnpm/bin"),
         ("LOCALAPPDATA", "pnpm"),
         ("LOCALAPPDATA", "Volta/bin"),

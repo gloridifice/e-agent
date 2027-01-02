@@ -271,7 +271,20 @@ export async function loopback(ctx, env) {
       }
       if (req.url === '/v1/chat/completions' && model === offline.omp.model) {
         if (req.headers.authorization !== 'Bearer offline') throw Error('OMP token mismatch');
+        // OMP can send a title request with a copy of the user's tool instructions.
+        const title = messages.at(-1)?.role === 'user' && textOf(messages.at(-1)).startsWith('<title-request>') ||
+          (!tools?.length && messages[0]?.role === 'system' &&
+           textOf(messages[0]).startsWith('You are a title function for a coding agent.'));
+        if (title) {
+          if (!res.destroyed) piReply(res, model, '<title>Desktop agent check</title>');
+          return;
+        }
         const reply = await replyFor(ctx, messages, false, true);
+        if (typeof reply !== 'string' && ctx.kind === 'history') {
+          reply.name = 'mcp__e_agent_' + reply.name;
+          if (!tools?.some((t) => t.function.name === reply.name))
+            throw Error('OMP did not advertise ' + reply.name);
+        }
         if (!res.destroyed) piReply(res, model, reply);
         return;
       }
@@ -315,7 +328,9 @@ export async function loopback(ctx, env) {
       mkdirSync(agent, { recursive: true });
       const { model, provider } = offline.omp;
       const route = provider + '/' + model;
-      writeFileSync(join(agent, 'config.yml'), JSON.stringify({ modelRoles: { default: route }, enabledModels: [route] }));
+      writeFileSync(join(agent, 'config.yml'), JSON.stringify({
+        modelRoles: { default: route }, enabledModels: [route], tools: { commands: true },
+      }));
       writeFileSync(join(agent, 'models.yml'), JSON.stringify({ providers: {
         [provider]: { baseUrl: base + '/v1', api: 'openai-completions', apiKey: 'offline',
           models: [{ id: model, name: model, contextWindow: 32000, maxTokens: 2048 }] },

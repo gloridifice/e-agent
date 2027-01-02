@@ -109,7 +109,7 @@ async fn progress(client: &mut Connection) -> u64 {
     }
 }
 
-async fn start_service(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
+pub(super) async fn start_service(root: &Path) -> (Endpoint, tokio::process::Child, Connection) {
     let endpoint = Endpoint::new(root.join("state")).unwrap();
     let executable = std::env::current_exe().unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_e-server"))
@@ -587,9 +587,19 @@ pub(super) async fn sharing() {
         .unwrap();
     let bindings = lease.bindings().await.unwrap();
     assert_eq!(bindings.len(), 1);
+    let native = bindings[0]
+        .native
+        .as_ref()
+        .expect("advertised ACP identity");
+    assert_eq!(native.source_id, NATIVE);
+    assert_eq!(native.resume_ref, NATIVE);
     assert!(
-        bindings[0].native.is_none(),
-        "ACP advertisement is not a verified continuation"
+        lease
+            .native_context_seal(bindings[0].id.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "an advertised identity must not authorize continuation"
     );
     let pending = lease.unsettled(None).await.unwrap();
     assert!(

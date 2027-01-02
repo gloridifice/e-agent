@@ -263,26 +263,28 @@ pub async fn drive(backend: BackendId, service: &Path) {
             .collect();
         assert_eq!(
             files.len(),
-            1,
-            "Pi started another native session on return or restart"
+            2,
+            "Pi must start fresh on return, not on restart"
         );
-        let data = fs::read_to_string(&files[0]).unwrap();
-        let messages: Vec<Value> = data
-            .lines()
-            .map(|row| serde_json::from_str(row).unwrap())
-            .collect();
-        assert_eq!(messages[0]["type"], "session");
-        let prompts: Vec<_> = messages
+        let mut sessions: Vec<Vec<String>> = files
             .iter()
-            .filter(|e| e["message"]["role"] == "user")
-            .map(|entry| &entry["message"]["content"])
+            .map(|path| {
+                let data = fs::read_to_string(path).unwrap();
+                let mut messages = data
+                    .lines()
+                    .map(|row| serde_json::from_str::<Value>(row).unwrap());
+                assert_eq!(messages.next().unwrap()["type"], "session");
+                messages
+                    .filter(|e| e["message"]["role"] == "user")
+                    .map(|entry| entry["message"]["content"].to_string())
+                    .collect()
+            })
             .collect();
-        assert_eq!(prompts.len(), 3);
-        for (text, step) in prompts.into_iter().zip([4, 7, 8]) {
-            assert!(
-                text.to_string().contains(&prompt(step)),
-                "Pi native user entry {step}"
-            );
+        sessions.sort_by_key(Vec::len);
+        assert_eq!(sessions[0].len(), 1);
+        assert_eq!(sessions[1].len(), 2);
+        for (text, step) in sessions.iter().flatten().zip([4, 7, 8]) {
+            assert!(text.contains(&prompt(step)), "Pi native user entry {step}");
         }
     }
 }

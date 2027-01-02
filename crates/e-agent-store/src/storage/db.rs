@@ -1411,7 +1411,7 @@ impl Database {
     }
 
     fn remove_files(&self, id: &ConversationId) -> Result<()> {
-        for name in ["command-logs", "remote-resources"] {
+        for name in ["command-logs", "remote-resources", "native-cursor"] {
             let parent = self.root.join(name);
             let dir = parent.join(id.as_str());
             if root::check_if_exists(&parent, true)? && root::check_if_exists(&dir, true)? {

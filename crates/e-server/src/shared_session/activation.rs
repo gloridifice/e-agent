@@ -10,7 +10,7 @@ use crate::{
     storage::Conversation,
 };
 
-use super::{antigravity, claude, codex, cursor, dsh, pi};
+use super::{antigravity, claude, codex, continuation::Parent, cursor, dsh, pi};
 
 pub(super) struct New {
     pub project_approval: Option<bool>,
@@ -27,7 +27,7 @@ pub(super) enum Plan {
     Claude(claude::Plan),
     Cursor(cursor::Plan),
     Dsh(dsh::Plan, Bridge),
-    Omp(PathBuf, crate::storage::Watermark, Bridge),
+    Omp(Parent, Bridge),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,8 +49,9 @@ impl Plan {
         prompts: crate::prompts::Inputs,
         pi_approval: Option<bool>,
         launch: Launch,
+        ordinary: bool,
     ) -> anyhow::Result<(Self, RuntimeHandle)> {
-        match backend {
+        let configured = match backend {
             BackendId::Codex => {
                 let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
                 let (plan, worker) = codex::Plan::open(
@@ -64,7 +65,7 @@ impl Plan {
                     launch != Launch::Continue,
                 )
                 .await?;
-                Ok((Self::Codex(plan, bridge), worker))
+                return Ok((Self::Codex(plan, bridge), worker));
             }
             BackendId::Pi => {
                 let bridge = Bridge::shared_pi(prompts.bot, prompts.memory).await?;
@@ -78,52 +79,12 @@ impl Plan {
                     bridge.pi_launch(),
                     aliases.path(),
                     pi_approval,
-                    !matches!(launch, Launch::Continue),
+                    launch != Launch::Continue,
                     prompts.memory,
                     prompts.compose(backend, true).map_err(anyhow::Error::msg)?,
                 )
                 .await?;
-                Ok((Self::Pi(plan, bridge, aliases), worker))
-            }
-            BackendId::Antigravity => {
-                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
-                let (plan, worker) = antigravity::Plan::open(
-                    lease,
-                    cwd,
-                    executable,
-                    route,
-                    binding,
-                    bridge.host_mcp(),
-                    prompts,
-                )
-                .await?;
-                Ok((Self::Antigravity(plan, bridge), worker))
-            }
-            BackendId::Cursor => {
-                let (plan, worker) =
-                    cursor::Plan::open(lease, cwd, executable, route, binding, prompts).await?;
-                Ok((Self::Cursor(plan), worker))
-            }
-            BackendId::Claude => {
-                let (plan, worker) =
-                    claude::Plan::open(lease, cwd, executable, route, binding, prompts).await?;
-                Ok((Self::Claude(plan), worker))
-            }
-            BackendId::Omp => {
-                anyhow::ensure!(backend.available_for_selection(), BackendId::OMP_OPT_IN);
-                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
-                let cwd = tokio::fs::canonicalize(cwd).await?;
-                let cwd = e_agent_adapter::path::native(&cwd).into_owned();
-                anyhow::ensure!(cwd.to_str().is_some(), "OMP requires a UTF-8 workspace");
-                let worker = crate::backends::omp::open_dispatch(
-                    binding,
-                    cwd.clone(),
-                    executable.or_else(crate::backends::omp::configured_executable),
-                    route,
-                    Some(bridge.host_mcp()),
-                    Some(prompts.for_backend(backend)),
-                )?;
-                Ok((Self::Omp(cwd, lease.watermark().await?, bridge), worker))
+                return Ok((Self::Pi(plan, bridge, aliases), worker));
             }
             BackendId::Dsh => {
                 let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
@@ -138,8 +99,68 @@ impl Plan {
                     launch != Launch::Continue,
                 )
                 .await?;
-                Ok((Self::Dsh(plan, bridge), worker))
+                return Ok((Self::Dsh(plan, bridge), worker));
             }
+            BackendId::Omp => crate::backends::omp::configured_executable(),
+            BackendId::Antigravity => {
+                std::env::var_os("EAGENT_ANTIGRAVITY_EXECUTABLE").map(PathBuf::from)
+            }
+            BackendId::Claude => std::env::var_os("EAGENT_CLAUDE_EXECUTABLE").map(PathBuf::from),
+            BackendId::Cursor => std::env::var_os("EAGENT_CURSOR_EXECUTABLE").map(PathBuf::from),
+        };
+        let executable = executable.or(configured);
+        let parent = Parent::prepare(
+            lease,
+            backend,
+            cwd,
+            executable.as_deref(),
+            route,
+            &prompts,
+            ordinary,
+            launch == Launch::Continue,
+        )
+        .await?;
+        match backend {
+            BackendId::Antigravity => {
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
+                let (plan, worker) = antigravity::Plan::open(
+                    parent,
+                    lease,
+                    executable,
+                    binding,
+                    bridge.host_mcp(),
+                    prompts,
+                )?;
+                Ok((Self::Antigravity(plan, bridge), worker))
+            }
+            BackendId::Cursor => {
+                let (plan, worker) =
+                    cursor::Plan::open(parent, lease, executable, binding, prompts).await?;
+                Ok((Self::Cursor(plan), worker))
+            }
+            BackendId::Claude => {
+                let (plan, worker) =
+                    claude::Plan::open(parent, lease, executable, binding, prompts)?;
+                Ok((Self::Claude(plan), worker))
+            }
+            BackendId::Omp => {
+                let bridge = Bridge::shared_mcp(backend, prompts.bot, prompts.memory).await?;
+                anyhow::ensure!(
+                    parent.cwd.to_str().is_some(),
+                    "OMP requires a UTF-8 workspace"
+                );
+                let worker = crate::backends::omp::open_shared_dispatch(
+                    binding,
+                    parent.cwd.clone(),
+                    executable,
+                    parent.route.clone(),
+                    Some(bridge.host_mcp()),
+                    Some(prompts.for_backend(backend)),
+                    parent.continuity(),
+                )?;
+                Ok((Self::Omp(parent, bridge), worker))
+            }
+            BackendId::Codex | BackendId::Pi | BackendId::Dsh => unreachable!(),
         }
     }
 
@@ -154,6 +175,16 @@ impl Plan {
         matches!(self, Self::Pi(..) | Self::Codex(..))
     }
 
+    pub fn accepts_stale(&self) -> bool {
+        match self {
+            Self::Pi(..) | Self::Codex(..) | Self::Dsh(..) => true,
+            Self::Antigravity(plan, _) => plan.parent.restoring(),
+            Self::Claude(plan) => plan.parent.restoring(),
+            Self::Cursor(plan) => plan.parent.restoring(),
+            Self::Omp(parent, _) => parent.restoring(),
+        }
+    }
+
     pub fn validate_snapshot(
         &self,
         records: &[TimelineRecord],
@@ -162,13 +193,7 @@ impl Plan {
         match self {
             Self::Codex(plan, _) => plan.validate_snapshot(records, truncated),
             Self::Pi(plan, _, _) => plan.validate_snapshot(records, truncated),
-            Self::Antigravity(..)
-            | Self::Claude(_)
-            | Self::Cursor(_)
-            | Self::Omp(..)
-            | Self::Dsh(..) => {
-                anyhow::bail!("Fresh binding unexpectedly replayed native history")
-            }
+            _ => anyhow::bail!("Unexpected public native history during startup"),
         }
     }
 
@@ -186,109 +211,45 @@ impl Plan {
         Option<Bridge>,
         Option<Snapshot>,
     )> {
-        match self {
+        let (parent, bridge) = match self {
             Self::Codex(plan, bridge) => {
                 let (log, notice) = plan
                     .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
-                Ok((log, notice, Some(bridge), None))
+                return Ok((log, notice, Some(bridge), None));
             }
             Self::Pi(plan, bridge, aliases) => {
                 let (log, notice) = plan
                     .commit(lease, attached, current, continuation, shared_route, input)
                     .await?;
-                Ok((log, notice, Some(bridge), Some(aliases)))
-            }
-            Self::Antigravity(plan, bridge) => {
-                let bridge = plan.history_tools.then_some(bridge);
-                let (log, notice) = plan
-                    .commit(lease, attached, current, continuation, shared_route, input)
-                    .await?;
-                Ok((log, notice, bridge, None))
-            }
-            Self::Cursor(mut plan) => {
-                anyhow::ensure!(
-                    continuation.is_none(),
-                    "Unexpected Cursor continuation event"
-                );
-                let bridge = plan.bridge.try_recv()?;
-                let (log, notice) = plan
-                    .commit(
-                        lease,
-                        attached,
-                        current,
-                        shared_route,
-                        input,
-                        bridge.is_some(),
-                    )
-                    .await?;
-                Ok((log, notice, bridge, None))
-            }
-            Self::Claude(mut plan) => {
-                anyhow::ensure!(
-                    continuation.is_none(),
-                    "Unexpected Claude continuation event"
-                );
-                let bridge = plan.bridge.try_recv()?;
-                let (log, notice) = plan
-                    .commit(
-                        lease,
-                        attached,
-                        current,
-                        shared_route,
-                        input,
-                        bridge.is_some(),
-                    )
-                    .await?;
-                Ok((log, notice, bridge, None))
-            }
-            Self::Omp(cwd, watermark, bridge) => {
-                anyhow::ensure!(
-                    continuation.is_none()
-                        && !attached.id.is_empty()
-                        && attached.status == e_runtime::agent::AgentStatus::Idle
-                        && attached.protocol_version == Some(1)
-                        && attached
-                            .workspace
-                            .as_deref()
-                            .is_some_and(|path| crate::worktrees::same_path(Path::new(path), &cwd)),
-                    "OMP did not confirm a fresh idle session"
-                );
-                anyhow::ensure!(
-                    lease.watermark().await? == watermark
-                        && lease.unsettled(None).await?.is_empty(),
-                    "History changed during OMP startup"
-                );
-                anyhow::ensure!(bridge.listed(), "OMP did not list the application tools");
-                let context = crate::history::context::prepare_for(
-                    lease,
-                    BackendId::Omp,
-                    Default::default(),
-                    watermark,
-                    input,
-                    true,
-                )
-                .await?;
-                let (log, notice) = LiveTranscript::attach_with_route(
-                    lease.clone(),
-                    BackendId::Omp,
-                    attached,
-                    None,
-                    "omp-acp-v1".into(),
-                    None,
-                    context.map(crate::live_transcript::ContextReference::new),
-                    shared_route,
-                )
-                .await?;
-                Ok((log, notice, Some(bridge), None))
+                return Ok((log, notice, Some(bridge), Some(aliases)));
             }
             Self::Dsh(plan, bridge) => {
                 anyhow::ensure!(continuation.is_none(), "Unexpected DSH continuation event");
                 let (log, notice) = plan
                     .commit(lease, attached, shared_route, input, &bridge)
                     .await?;
-                Ok((log, notice, Some(bridge), None))
+                return Ok((log, notice, Some(bridge), None));
             }
-        }
+            Self::Antigravity(plan, bridge) => (plan.parent, plan.history_tools.then_some(bridge)),
+            Self::Cursor(mut plan) => (plan.parent, plan.bridge.try_recv()?),
+            Self::Claude(mut plan) => (plan.parent, plan.bridge.try_recv()?),
+            Self::Omp(parent, bridge) => {
+                anyhow::ensure!(bridge.listed(), "OMP did not list the application tools");
+                (parent, Some(bridge))
+            }
+        };
+        let (log, notice) = parent
+            .commit(
+                lease,
+                attached,
+                current,
+                continuation,
+                shared_route,
+                input,
+                bridge.is_some(),
+            )
+            .await?;
+        Ok((log, notice, bridge, None))
     }
 }

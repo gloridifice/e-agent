@@ -2,12 +2,13 @@ use std::{path::PathBuf, time::Duration};
 
 use e_runtime::{
     agent::ModelSelection, spawn_dispatch_runtime, BackendId, LaunchPolicy, LaunchRequest,
-    RuntimeError, RuntimeErrorKind, RuntimeHandle,
+    ParentContinuity, RuntimeError, RuntimeErrorKind, RuntimeHandle,
 };
 
 mod permission;
 pub const PERMISSION_HANDLER: &dyn e_agent_adapter::permission::Handler = &permission::Handler;
 
+mod continuation;
 mod models;
 mod session;
 mod tools;
@@ -47,15 +48,25 @@ impl ClaudeFactory {
 
     pub fn open_dispatch_with_parent<T: Send + Sync + 'static>(
         &self,
+        launch: LaunchRequest,
+        parent: Option<Parent<T>>,
+    ) -> Result<RuntimeHandle, RuntimeError> {
+        self.open_shared_dispatch(launch, parent, None)
+    }
+
+    pub fn open_shared_dispatch<T: Send + Sync + 'static>(
+        &self,
         mut launch: LaunchRequest,
         parent: Option<Parent<T>>,
+        continuity: Option<ParentContinuity>,
     ) -> Result<RuntimeHandle, RuntimeError> {
         if launch.execution.enforcement(BackendId::Claude).is_none()
             || (launch.execution == e_runtime::ExecutionBoundary::Native
                 && !matches!(launch.policy, LaunchPolicy::NativeDefault))
             || launch.continuation.is_some()
             || launch.host_mcp.is_some()
-            || (parent.is_some() && launch.execution != e_runtime::ExecutionBoundary::Native)
+            || ((parent.is_some() || continuity.is_some())
+                && launch.execution != e_runtime::ExecutionBoundary::Native)
             || !launch.host_tools.is_empty()
         {
             return Err(error(
@@ -79,7 +90,7 @@ impl ClaudeFactory {
         let explicit = executable(self.executable.clone())?;
         let table = session::live::manifest()?;
         Ok(spawn_dispatch_runtime(launch.binding, |endpoint| {
-            session::run(endpoint, table, launch, explicit, parent)
+            session::run(endpoint, table, launch, explicit, parent, continuity)
         }))
     }
 }

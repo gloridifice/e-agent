@@ -1114,6 +1114,7 @@ fn server_production_modules_are_acyclic_and_isolated() {
         "adapters/e-adapter-codex",
         "adapters/e-adapter-cursor",
         "adapters/e-adapter-dsh",
+        "adapters/e-adapter-omp",
         "adapters/e-adapter-pi",
     ] {
         assert_no_cycles(
@@ -1195,6 +1196,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-adapter-codex",
             "e-adapter-cursor",
             "e-adapter-dsh",
+            "e-adapter-omp",
             "e-adapter-pi",
             "e-agent",
             "e-agent-acp",
@@ -1269,6 +1271,7 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
                 "e-adapter-codex",
                 "e-adapter-cursor",
                 "e-adapter-dsh",
+                "e-adapter-omp",
                 "e-adapter-pi",
                 "e-agent-adapter",
                 "e-agent-kernel",
@@ -1280,12 +1283,14 @@ fn workspace_has_two_cli_bins_a_native_desktop_and_downward_production_dependenc
             "e-adapter-claude" | "e-adapter-codex" | "e-adapter-pi" => {
                 BTreeSet::from(["e-agent-adapter", "e-agent-kernel", "e-runtime"])
             }
-            "e-adapter-antigravity" | "e-adapter-cursor" | "e-adapter-dsh" => BTreeSet::from([
-                "e-agent-acp",
-                "e-agent-adapter",
-                "e-agent-kernel",
-                "e-runtime",
-            ]),
+            "e-adapter-antigravity" | "e-adapter-cursor" | "e-adapter-dsh" | "e-adapter-omp" => {
+                BTreeSet::from([
+                    "e-agent-acp",
+                    "e-agent-adapter",
+                    "e-agent-kernel",
+                    "e-runtime",
+                ])
+            }
             "e-agent-kernel" => {
                 assert_eq!(normal, BTreeSet::from(["e-runtime"]));
                 assert_eq!(package["publish"], serde_json::json!([]));

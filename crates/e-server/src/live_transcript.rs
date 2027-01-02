@@ -348,11 +348,7 @@ impl LiveTranscript {
     }
 
     pub(crate) fn record_native_seal(&mut self, operation: OperationId, seal: [u8; 32]) {
-        if self.native_proof_disabled
-            || self.history_gap
-            || self.attached_native.is_none()
-            || !matches!(self.backend, BackendId::Codex | BackendId::Dsh)
-        {
+        if self.native_proof_disabled || self.history_gap || self.attached_native.is_none() {
             return;
         }
         if let Some(input) = self.native_input.as_mut().filter(|input| {

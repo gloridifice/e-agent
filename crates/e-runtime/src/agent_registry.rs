@@ -21,7 +21,7 @@ pub trait AgentLifecycle {
 
 impl AgentRegistry {
     pub fn contains(&self, backend: BackendId) -> bool {
-        backend.available_for_selection() && !self.disabled.iter().any(|id| id == backend.name())
+        !self.disabled.iter().any(|id| id == backend.name())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = BackendId> + '_ {
@@ -51,4 +51,16 @@ impl AgentRegistry {
             }
         }
     }
+}
+
+#[test]
+fn omp_uses_the_shared_registration() {
+    let mut agents = AgentRegistry::default();
+    assert!(agents.iter().any(|agent| agent == BackendId::Omp));
+    agents.set(BackendId::Omp, false);
+    let config = serde_json::to_string(&agents).unwrap();
+    let mut agents: AgentRegistry = serde_json::from_str(&config).unwrap();
+    assert!(!agents.contains(BackendId::Omp));
+    agents.set(BackendId::Omp, true);
+    assert!(agents.contains(BackendId::Omp));
 }

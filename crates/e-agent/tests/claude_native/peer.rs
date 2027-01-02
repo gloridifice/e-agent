@@ -28,7 +28,6 @@ pub(super) fn run_with_tools(
         println!("{version} (Claude Code)");
         return;
     }
-    assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
     assert!(!args.iter().any(|arg| matches!(
         arg.split('=').next(),
         Some("--resume" | "--continue" | "-r" | "-c")
@@ -36,6 +35,11 @@ pub(super) fn run_with_tools(
     let session = args.windows(2).find(|p| p[0] == "--session-id").unwrap()[1].clone();
     let cwd = env::current_dir().unwrap();
     let scenario = cwd.file_name().unwrap().to_str().unwrap();
+    let ephemeral = args.iter().any(|arg| arg == "--no-session-persistence");
+    assert_eq!(
+        ephemeral,
+        scenario.starts_with("dispatch-sdk") || args.iter().any(|arg| arg == "--tools")
+    );
     if scenario.starts_with("dispatch-sdk") {
         return staged_peer.expect("staged Claude fixture was not installed")(&session, &cwd);
     }

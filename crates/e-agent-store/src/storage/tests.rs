@@ -418,7 +418,8 @@ async fn project_delete_cannot_cascade_across_a_worktree_switch() -> Result<()> 
 #[tokio::test]
 async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::open(Some(dir.path().join("state"))).await?;
+    let state = dir.path().join("state");
+    let store = Store::open_with_settings(Some(state.clone()), None).await?;
     let id = ConversationId::random()?;
     let chat = store
         .create(id.clone(), dir.path().into(), "Test".into())
@@ -442,7 +443,7 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
         chat.native_candidate("codex".into(), "test".into(), chat.watermark().await?)
             .await
     };
-    let turn = async |binding: &BindingId| {
+    let dispatch = async |chat: &Conversation, binding: &BindingId| {
         let run = RunId::random()?;
         let operation = OperationId::random()?;
         chat.prepare_delivery(Delivery {
@@ -458,7 +459,11 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
             DeliveryState::Uncertain,
         )
         .await?;
-        assert!(candidate(&chat).await?.is_none());
+        assert!(candidate(chat).await?.is_none());
+        Ok::<_, Error>((operation, run))
+    };
+    let admit = async |chat: &Conversation, binding: &BindingId| {
+        let (operation, run) = dispatch(chat, binding).await?;
         let mark = chat
             .accept_input(
                 operation.clone(),
@@ -474,6 +479,10 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
                 },
             )
             .await?;
+        Ok::<_, Error>((operation, mark))
+    };
+    let turn = async |chat: &Conversation, binding: &BindingId| {
+        let (operation, mark) = admit(chat, binding).await?;
         chat.settle_context_turn(
             binding.clone(),
             operation,
@@ -485,13 +494,43 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
         Ok::<_, Error>(mark)
     };
     chat.activate(None, a.clone(), RecordId::random()?).await?;
-    let first = turn(&a).await?;
+    let first = turn(&chat, &a).await?;
+    drop(chat);
+    drop(store);
+    // Reopen with durable coverage but no proof, as after exit between the two writes.
+    let store = Store::open_with_settings(Some(state), None).await?;
+    let chat = store.acquire(id.clone()).await?;
+    assert_eq!(chat.covered(a.clone()).await?, first);
     assert!(candidate(&chat).await?.is_none());
     chat.publish_native_head(a.clone(), first, native(&a), Some([1; 32]))
         .await?;
     chat.activate(Some(a.clone()), b.clone(), RecordId::random()?)
         .await?;
-    let second = turn(&b).await?;
+    // Activation alone (including its notice) is not an admitted input.
+    assert_eq!(candidate(&chat).await?.unwrap().binding, a);
+    let (rejected, _) = dispatch(&chat, &b).await?;
+    drop(chat);
+    let chat = store.acquire(id.clone()).await?;
+    assert!(candidate(&chat).await?.is_none());
+    chat.transition_delivery(rejected, DeliveryState::Uncertain, DeliveryState::Rejected)
+        .await?;
+    assert_eq!(candidate(&chat).await?.unwrap().binding, a);
+    let (interrupted, _) = admit(&chat, &b).await?;
+    chat.settle_context_turn(
+        b.clone(),
+        interrupted,
+        context::TurnCoverage::Incomplete,
+        false,
+        None,
+    )
+    .await?;
+    drop(chat);
+    let chat = store.acquire(id.clone()).await?;
+    assert!(chat.unsettled(None).await?.is_empty());
+    assert_eq!(chat.covered(b.clone()).await?, Watermark::default());
+    assert!(candidate(&chat).await?.is_none());
+    let second = turn(&chat, &b).await?;
+    assert!(candidate(&chat).await?.is_none());
     assert!(chat
         .publish_native_head(a.clone(), first, native(&a), Some([2; 32]))
         .await
@@ -504,8 +543,9 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
         .await?;
     chat.activate(Some(b.clone()), a.clone(), RecordId::random()?)
         .await?;
-    let last = turn(&a).await?;
     assert_eq!(candidate(&chat).await?.unwrap().seal, [2; 32]);
+    let last = turn(&chat, &a).await?;
+    assert!(candidate(&chat).await?.is_none());
     assert!(chat
         .publish_native_head(a.clone(), first, native(&a), Some([1; 32]))
         .await
@@ -535,6 +575,30 @@ async fn native_heads_follow_settled_coverage_and_cannot_cross_a_local_cut() -> 
         .is_err());
     drop(chat);
     let reopened = store.acquire(id).await?;
+    assert!(candidate(&reopened).await?.is_none());
+    assert_eq!(reopened.omission().await?, first);
+    let fresh = BindingId::random()?;
+    reopened
+        .add_binding(Binding {
+            id: fresh.clone(),
+            agent_instance: "codex".into(),
+            compatibility: "test".into(),
+            native: Some(native(&fresh)),
+        })
+        .await?;
+    reopened
+        .activate(Some(a), fresh.clone(), RecordId::random()?)
+        .await?;
+    let covered = turn(&reopened, &fresh).await?;
+    reopened
+        .publish_native_head(fresh.clone(), covered, native(&fresh), Some([4; 32]))
+        .await?;
+    assert_eq!(candidate(&reopened).await?.unwrap().binding, fresh);
+    reopened.retire_for_new_input(fresh.clone()).await?;
+    assert!(reopened
+        .publish_native_head(fresh.clone(), covered, native(&fresh), Some([5; 32]))
+        .await
+        .is_err());
     assert!(candidate(&reopened).await?.is_none());
     Ok(())
 }

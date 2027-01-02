@@ -162,7 +162,6 @@ async fn run(
         .prepare(
             &lease,
             backend,
-            Watermark::default(),
             context::Input::new(&prompt, Some(&catalog)),
             false,
         )

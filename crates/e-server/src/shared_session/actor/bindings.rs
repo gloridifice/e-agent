@@ -166,7 +166,7 @@ impl Preparation {
             }
             RuntimeEventKind::StaleContinuation
                 if self.fence.launch == activation::Launch::Continue
-                    && matches!(backend, BackendId::Pi | BackendId::Codex | BackendId::Dsh) =>
+                    && self.plan.accepts_stale() =>
             {
                 return Err(super::super::continuation::StaleContinuation.into());
             }

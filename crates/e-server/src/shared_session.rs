@@ -95,6 +95,7 @@ pub(crate) const ACTIVITY_CONNECTIONS: usize = {
     activity::LOCAL_READERS + proxy
 };
 const QUEUE: usize = 32;
+const SUBSCRIPTION_QUEUE: usize = 64;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -509,12 +510,6 @@ impl Service {
                 }),
             ),
         };
-        if new
-            .as_ref()
-            .is_some_and(|plan| !plan.backend.available_for_selection())
-        {
-            anyhow::bail!(e_runtime::BackendId::OMP_OPT_IN);
-        }
         loop {
             let retiring = {
                 let mut sessions = self.0.sessions.lock().unwrap();
@@ -745,7 +740,7 @@ impl Service {
         if let Some(content) = &content {
             content.bind(client, &tx);
         }
-        let (out, mut updates) = mpsc::channel(QUEUE);
+        let (out, mut updates) = mpsc::channel(SUBSCRIPTION_QUEUE);
         let (reply, joined) = oneshot::channel();
         tx.send(Command::Join {
             client,

@@ -13,6 +13,7 @@ pub(super) struct Run {
     input: [u8; 32],
     pub input_id: Option<String>,
     answer: Option<(String, [u8; 32])>,
+    steer_attempt: Option<Attempt>,
     pub disqualified: bool,
 }
 
@@ -24,6 +25,7 @@ impl Run {
             input: continuation::hash(json!(texts)),
             input_id: None,
             answer: None,
+            steer_attempt: None,
             disqualified: false,
         }
     }
@@ -42,16 +44,49 @@ impl Run {
         }
     }
 
-    fn witness(&self, run: &Foreground) -> Option<continuation::OwnedTurn> {
+    pub(super) fn start_steer(&mut self, key: Attempt) {
+        if self.steer_attempt.replace(key).is_some() {
+            self.disqualified = true;
+        }
+    }
+
+    fn witness(
+        &self,
+        run: &Foreground,
+        steer: Option<&Steering>,
+    ) -> Option<continuation::OwnedTurn> {
         if self.disqualified || run.collaboration_reported || run.items_omitted {
             return None;
         }
+        let turn = run.native.clone()?;
+        let steer = match (self.steer_attempt, steer) {
+            (None, None) => None,
+            (Some(key), Some(steer))
+                if key == steer.key
+                    && turn == steer.native
+                    && steer.replied
+                    && continuation::qualified_steer_text(&steer.text) =>
+            {
+                let SteerEvidence::Echoed(item) = &steer.evidence else {
+                    return None;
+                };
+                Some(continuation::OwnedInput {
+                    item: item.clone(),
+                    client: client_id(key),
+                    text: continuation::hash(json!([steer.text])),
+                })
+            }
+            _ => return None,
+        };
         let (answer_id, answer) = self.answer.clone()?;
         Some(continuation::OwnedTurn {
-            turn: run.native.clone()?,
-            input_id: self.input_id.clone()?,
-            client_id: client_id(run.key),
-            input: self.input,
+            turn,
+            input: continuation::OwnedInput {
+                item: self.input_id.clone()?,
+                client: client_id(run.key),
+                text: self.input,
+            },
+            steer,
             answer_id,
             answer,
         })
@@ -135,12 +170,18 @@ impl Queue {
         });
     }
 
-    pub(super) fn settle(&self, session: &Session, run: &Foreground, eligible: bool) {
+    pub(super) fn settle(
+        &self,
+        session: &Session,
+        run: &Foreground,
+        eligible: bool,
+        steer: Option<&Steering>,
+    ) {
         let Some(proof) = &run.proof else {
             return;
         };
         let eligible = eligible && session.turn_level() == run.level;
-        let witness = eligible.then(|| proof.witness(run)).flatten();
+        let witness = eligible.then(|| proof.witness(run, steer)).flatten();
         self.epoch.send_if_modified(|slot| {
             if proof.epoch != slot.id || slot.live.is_none() {
                 return false;

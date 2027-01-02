@@ -145,3 +145,20 @@ test('full matrix preserves direction and gates independent launches separately'
   assert.ok(result.blocked.some((c) => c.id === 'spawn-pi-codex'));
   assert.ok(result.blocked.some((c) => c.id === 'limits'));
 });
+
+test('OMP is a selectable live and offline chat parent', () => {
+  const args = request();
+  args.inventory.agents.omp = args.inventory.agents.pi;
+  args.selection.routes = { omp: args.selection.routes.pi };
+  args.only = 'chat-omp';
+  const live = plan(args);
+  assert.equal(live.cases[0].id, 'chat-omp');
+  assert.equal(live.sends, 2);
+  assert.equal(live.launches, 0);
+  const manual = plan({ ...args, only: 'history-omp' });
+  assert.equal(manual.sends, 0);
+  assert.ok(manual.blocked.some((c) => c.id === 'history-omp' && /manual approval/.test(c.reason)));
+  const offline = plan({ mode: 'offline', build: 'a', suite: 'full', only: 'chat-omp,history-omp' });
+  assert.deepEqual(offline.cases.map((c) => c.id), ['chat-omp', 'history-omp']);
+  assert.equal(offline.cases[0].policy.sends[0].backend, 'omp');
+});

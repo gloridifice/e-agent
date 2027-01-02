@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "steering_reuse.rs"]
+mod steering_reuse;
+
 const INITIAL: &str = "steering initial";
 const STEER: &str = "owned steering text";
 const UNKNOWN: &str = "unconfirmed steering text";
@@ -7,6 +10,12 @@ const REJECTED: &str = "rejected steering text";
 const AFTER: &str = "after both operations";
 
 pub(super) async fn controller_steering(echo_first: bool) {
+    if let Some(root) = std::env::var_os("E_TEST_CODEX_STEERING_ROOT") {
+        if !echo_first {
+            steering_reuse::run(root.into()).await;
+        }
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("workspace");
     fs::create_dir(&cwd).unwrap();

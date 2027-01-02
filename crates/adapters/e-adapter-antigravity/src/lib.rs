@@ -12,7 +12,8 @@ mod wire;
 use std::path::{Path, PathBuf};
 
 use e_runtime::{
-    agent::ModelProvider, BackendId, LaunchRequest, RuntimeError, RuntimeErrorKind, RuntimeHandle,
+    agent::ModelProvider, BackendId, LaunchRequest, ParentContinuity, RuntimeError,
+    RuntimeErrorKind, RuntimeHandle,
 };
 
 use self::catalog::PROVIDER;
@@ -132,21 +133,33 @@ impl AntigravityFactory {
     /// launch's live permission resolver must be bounded and I/O-free.
     pub fn open_dispatch(&self, launch: LaunchRequest) -> Result<RuntimeHandle, RuntimeError> {
         self.validate_launch(&launch)?;
-        session::dispatch::spawn(self, launch)
+        session::dispatch::spawn(self, launch, session::Continuity::Standalone)
+    }
+
+    /// Open a batch-aware shared worker. Only ordinary saved parents may pass continuity.
+    pub fn open_shared_dispatch(
+        &self,
+        launch: LaunchRequest,
+        continuity: Option<ParentContinuity>,
+    ) -> Result<RuntimeHandle, RuntimeError> {
+        if launch.continuation.is_some() {
+            return Err(error(
+                RuntimeErrorKind::Rejected,
+                "Shared Antigravity requires parent continuity instead of a held load",
+            ));
+        }
+        self.validate_launch(&launch)?;
+        validate_continuation(
+            continuity
+                .as_ref()
+                .and_then(|scope| scope.resume.as_ref().map(|(target, _)| target)),
+        )?;
+        session::dispatch::spawn(self, launch, session::Continuity::Shared(continuity))
     }
 
     fn validate_launch(&self, launch: &LaunchRequest) -> Result<(), RuntimeError> {
         validate_workspace(&launch.cwd)?;
-        if launch.continuation.as_ref().is_some_and(|item| {
-            item.backend != BackendId::Antigravity
-                || item.resume_ref != item.source_id
-                || !wire::valid_id(&item.resume_ref)
-        }) {
-            return Err(error(
-                RuntimeErrorKind::Rejected,
-                "Invalid Antigravity continuation",
-            ));
-        }
+        validate_continuation(launch.continuation.as_ref())?;
         if let Some(route) = &launch.initial_route {
             if route.provider != PROVIDER
                 || !wire::valid_id(&route.model)
@@ -189,6 +202,20 @@ impl AntigravityFactory {
         }
         Ok(())
     }
+}
+
+fn validate_continuation(item: Option<&e_runtime::NativeContinuation>) -> Result<(), RuntimeError> {
+    if item.is_some_and(|item| {
+        item.backend != BackendId::Antigravity
+            || item.resume_ref != item.source_id
+            || !wire::valid_id(&item.resume_ref)
+    }) {
+        return Err(error(
+            RuntimeErrorKind::Rejected,
+            "Invalid Antigravity continuation",
+        ));
+    }
+    Ok(())
 }
 
 fn error(kind: RuntimeErrorKind, text: impl Into<String>) -> RuntimeError {

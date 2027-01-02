@@ -156,11 +156,17 @@ pub(super) struct LiveTransport {
     pub cleanup: e_agent_adapter::dispatch::Cleanup,
 }
 
+pub(super) enum Target<'a> {
+    Ephemeral(&'a str),
+    Saved(&'a str),
+    Resume(&'a str),
+}
+
 impl Transport {
     pub(super) fn open(
         exe: &Path,
         cwd: &Path,
-        session: &str,
+        target: Target<'_>,
         model: Option<&str>,
         tools: &str,
     ) -> Result<Self, RuntimeError> {
@@ -175,10 +181,20 @@ impl Transport {
             "--include-partial-messages",
             "--replay-user-messages",
             "--permission-prompt-tool=stdio",
-            "--no-session-persistence",
-            "--session-id",
-            session,
         ]);
+        match target {
+            Target::Ephemeral(session) => {
+                cmd.args(["--no-session-persistence", "--session-id", session]);
+            }
+            Target::Saved(session) => {
+                cmd.args(["--session-id", session]);
+                cmd.env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
+            }
+            Target::Resume(session) => {
+                cmd.args(["--resume", session]);
+                cmd.env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
+            }
+        }
         if tools != "default" {
             cmd.args([
                 "--safe-mode",
@@ -238,6 +254,10 @@ impl Transport {
             startup_gap: false,
             refused: Default::default(),
         })
+    }
+
+    pub(super) fn clean_startup(&self) -> bool {
+        !self.startup_gap && self.refused.is_empty()
     }
 
     pub(super) async fn recv(&mut self) -> Result<Value, RuntimeError> {
@@ -362,9 +382,11 @@ pub(super) fn classify(frame: &Value, session: &str) -> Result<FrameKind, Runtim
                 return Err(invalid());
             }
             match text(frame, "subtype").ok_or_else(invalid)? {
-                "init" | "api_retry" | "thinking_tokens" | "local_command_output" => {
-                    return Ok(Turn)
-                }
+                "init"
+                | "api_retry"
+                | "thinking_tokens"
+                | "local_command_output"
+                | "session_state_changed" => return Ok(Turn),
                 subtype => subtype,
             }
         }
@@ -407,6 +429,12 @@ async fn exchange(
                 continue;
             }
             if matches!(kind, FrameKind::Ignore | FrameKind::Cancel) {
+                if matches!(kind, FrameKind::Cancel)
+                    || (text(&frame, "type") == Some("system")
+                        && text(&frame, "subtype").is_some_and(|kind| kind.starts_with("task_")))
+                {
+                    pipe.startup_gap = true;
+                }
                 continue;
             }
             if matches!(kind, FrameKind::Response) {
@@ -416,6 +444,19 @@ async fn exchange(
                     continue;
                 }
                 return if text(response, "subtype") == Some("success") {
+                    for field in [
+                        "pending_permission_requests",
+                        "pending_user_dialog_requests",
+                    ] {
+                        if [&response[field], &response["response"][field]]
+                            .iter()
+                            .any(|value| {
+                                !value.is_null() && !value.as_array().is_some_and(Vec::is_empty)
+                            })
+                        {
+                            pipe.startup_gap = true;
+                        }
+                    }
                     Ok(response.get("response").cloned().unwrap_or(Value::Null))
                 } else {
                     Err(error(

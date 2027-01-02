@@ -28,6 +28,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "continuation.rs"]
+mod continuation;
 #[path = "dispatch.rs"]
 mod dispatch;
 #[path = "../../../e-agent/tests/support/native_reuse.rs"]
@@ -52,6 +54,13 @@ pub fn main() -> ExitCode {
         }
         Some("--profile" | "acp") => {
             peer();
+            ExitCode::SUCCESS
+        }
+        Some("--native-continuation") => {
+            let case = std::env::args()
+                .nth(2)
+                .expect("choose a DSH continuation case");
+            run(continuation::check(&case), 150);
             ExitCode::SUCCESS
         }
         Some(flag @ ("--native" | "--native-parity" | "--native-models" | "--native-tools")) => {
@@ -1397,7 +1406,7 @@ async fn tool_replay() {
 
 // Shared outcome: observe tool identity, result, answer and settlement in order
 // through the real service, whether the stdio peer replays or runs DSH itself.
-async fn observed_tool_turns(client: &mut Client, root: &Path) {
+async fn observed_read_turn(client: &mut Client, root: &Path) {
     use e_runtime::agent::ActivityState;
     let request = client.submit("probe-first").await;
     let mut tool = None;
@@ -1461,6 +1470,10 @@ async fn observed_tool_turns(client: &mut Client, root: &Path) {
     }
     assert_eq!(client.reply(request).await, None);
     client.finish("end_turn").await;
+}
+
+async fn observed_tool_turns(client: &mut Client, root: &Path) {
+    observed_read_turn(client, root).await;
     let binding = client.binding.expect("live binding after first turn");
     let request = client.submit("probe-second").await;
     assert_eq!(client.reply(request).await, None);

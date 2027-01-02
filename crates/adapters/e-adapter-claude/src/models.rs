@@ -178,12 +178,28 @@ impl Catalog {
         observation: &Value,
         selected: Option<&ModelSelection>,
     ) -> Result<ModelSelection> {
-        let (model, effort) = if has_sdk_catalog(version) {
-            let applied = &observation["applied"];
-            (model_id(applied)?, text(applied, "effort"))
+        if has_sdk_catalog(version) {
+            self.read_settings(observation, selected)
         } else {
-            (model_id(observation)?, None)
-        };
+            self.selection(model_id(observation)?, None, selected)
+        }
+    }
+
+    pub(super) fn read_settings(
+        &self,
+        observation: &Value,
+        selected: Option<&ModelSelection>,
+    ) -> Result<ModelSelection> {
+        let applied = &observation["applied"];
+        self.selection(model_id(applied)?, text(applied, "effort"), selected)
+    }
+
+    fn selection(
+        &self,
+        model: String,
+        effort: Option<&str>,
+        selected: Option<&ModelSelection>,
+    ) -> Result<ModelSelection> {
         let reasoning_effort = effort.filter(|effort| self.supports_effort(&model, effort));
         if selected.is_some_and(|route| route.model != model)
             || selected

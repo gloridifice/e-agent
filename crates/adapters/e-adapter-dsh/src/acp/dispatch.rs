@@ -64,6 +64,45 @@ struct Foreground {
     pending_end: Option<String>,
     native_end: Option<continuation::Settled>,
     output: Sha256,
+    reads: Option<ObservedReads>,
+}
+
+#[derive(Default)]
+struct ObservedReads {
+    pending: HashMap<String, continuation::Seal>,
+    settled: HashMap<String, continuation::ReadTool>,
+}
+
+impl ObservedReads {
+    fn observe(&mut self, update: &Value) -> Option<()> {
+        match update["sessionUpdate"].as_str() {
+            Some("tool_call") if update["title"] == "read" && update["status"] == "in_progress" => {
+                let id = identifier(&update["toolCallId"])?;
+                let input = continuation::read_input(&update["rawInput"])?;
+                if self.pending.insert(id.into(), input).is_some() || self.settled.contains_key(id)
+                {
+                    return None;
+                }
+            }
+            Some("tool_call_update") if update["status"] == "completed" => {
+                let id = identifier(&update["toolCallId"])?;
+                let input = self.pending.remove(id)?;
+                let result =
+                    continuation::read_output(update["content"].as_array()?.iter().map(|block| {
+                        if block["type"] == "content" && block["content"]["type"] == "text" {
+                            block["content"]["text"].as_str()
+                        } else {
+                            None
+                        }
+                    }))?;
+                self.settled
+                    .insert(id.into(), continuation::ReadTool { input, result });
+            }
+            Some("tool_call" | "tool_call_update") => return None,
+            _ => {}
+        }
+        Some(())
+    }
 }
 
 struct Setter {
@@ -630,7 +669,7 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     json!({"sessionId":&*s.session,"prompt":[acp::text_block(native)]}),
                     WRITE_LIMIT,
                 )?;
-                *s.witness.lock().expect("DSH native witness") = s
+                let advance = s
                     .head
                     .filter(|_| {
                         (guidance || s.instructions.is_empty())
@@ -639,6 +678,8 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                                 .is_some_and(|c| continuation::qualified_route(&c.current))
                     })
                     .map(|prior| continuation::Advance { id, prior, input });
+                let reads = advance.is_some().then(ObservedReads::default);
+                *s.witness.lock().expect("DSH native witness") = advance;
                 s.reverse.prepared.clear();
                 s.foreground = Some(Foreground {
                     key,
@@ -649,6 +690,7 @@ fn prompt(_: Context, lease: Lease<sdk::Prompt>, sdk::Prompt(input): sdk::Prompt
                     pending_end: None,
                     native_end: None,
                     output: Sha256::new(),
+                    reads,
                     prompt: Prompt {
                         id,
                         operation: key.operation,
@@ -891,7 +933,12 @@ fn finish_prompt(s: &mut State, step: sdk::Step, reason: &str) -> sdk::Result<Ef
         .native_end
         .take()
         .filter(|proof| {
-            reason == "end_turn" && proof.output == output && proof.tools == p.prompt.settled
+            reason == "end_turn"
+                && proof.output == output
+                && proof.tools.len() == p.prompt.settled.len()
+                && p.reads
+                    .as_ref()
+                    .is_some_and(|reads| reads.pending.is_empty() && reads.settled == proof.tools)
         })
         .map(|proof| proof.head);
     if let Some(head) = s.head {
@@ -1036,6 +1083,12 @@ fn notice(domain: Domain<'_>, view: &View<'_>, msg: Option<&Message>) -> sdk::Re
                     if let Some(text) = acp::text(&update["content"]) {
                         p.output.update(text.as_bytes());
                     }
+                }
+                if p.reads
+                    .as_mut()
+                    .is_some_and(|reads| reads.observe(update).is_none())
+                {
+                    p.reads = None;
                 }
                 let mut facts = vec![];
                 if let Some(id) = project_update(&mut p.prompt, update, &mut facts)? {

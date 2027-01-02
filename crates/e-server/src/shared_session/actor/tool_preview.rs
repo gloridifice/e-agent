@@ -548,7 +548,7 @@ mod tests {
         use crate::{
             history::{context, publish_application},
             live_transcript::LiveTranscript,
-            storage::{ArtifactId, ConversationId, LocalRecord, RecordContent, Store, Watermark},
+            storage::{ArtifactId, ConversationId, LocalRecord, RecordContent, Store},
         };
         use e_runtime::{
             agent::{AgentStatus, AttachedSession, InteractionEvent},
@@ -717,12 +717,12 @@ mod tests {
                 .file
                 .absolute_path,
         )?;
-        let handoff = context::prepare(
+        let handoff = context::prepare_for(
             &chat,
             BackendId::Pi,
-            Watermark::default(),
             chat.watermark().await?,
             context::Input::new("continue", None),
+            true,
         )
         .await?
         .unwrap();

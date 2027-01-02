@@ -11,8 +11,8 @@ pub struct NativeCandidate {
 }
 
 impl Conversation {
-    /// Select one compatible head at the reserved history boundary. The adapter still
-    /// has to verify the native state, including identity and effective workspace.
+    /// Only the last admitted user input can nominate a binding. Activation notices
+    /// can precede dispatch, and a different agent's older thread is never a fallback.
     pub async fn native_candidate(
         &self,
         agent_instance: String,
@@ -25,9 +25,11 @@ impl Conversation {
             let candidate = db
                 .sql
                 .query_row(
-                    "SELECT b.id, b.resume_ref, b.source_id, b.covered_seq, b.context_seal
+                    &format!("{} SELECT b.id, b.resume_ref, b.source_id, b.covered_seq, b.context_seal
                      FROM bindings b JOIN conversations c ON c.id = b.conversation
                      WHERE c.id = ?1 AND c.deleted = 0 AND c.delegated_task IS NULL
+                       AND b.id = (SELECT binding FROM history WHERE kind = 'user'
+                                   ORDER BY seq DESC LIMIT 1)
                        AND b.agent_instance = ?2 AND b.compatibility = ?3
                        AND b.resume_ref IS NOT NULL AND length(b.context_seal) = 32
                        AND b.covered_seq > 0 AND b.covered_seq <= ?4
@@ -40,7 +42,8 @@ impl Conversation {
                                        AND binding = b.id AND state < 4)
                        AND NOT EXISTS (SELECT 1 FROM conversation_checkpoints WHERE conversation = ?1
                                        AND covered > b.covered_seq)
-                     ORDER BY b.covered_seq DESC, b.id = c.active_binding DESC, b.rowid DESC LIMIT 1",
+                       AND NOT EXISTS (SELECT 1 FROM history WHERE seq > b.covered_seq)",
+                        super::context::SOURCE),
                     params![id, agent_instance, compatibility, through.0],
                     |row| {
                         Ok(NativeCandidate {

@@ -315,9 +315,14 @@ pub fn is_history_tool_name(name: &str) -> bool {
     .into_iter()
     .any(|tool| {
         name == tool
-            || ["mcp__e-agent__", "mcp_e-agent_", "mcp_e_agent_"]
-                .into_iter()
-                .any(|prefix| name.strip_prefix(prefix) == Some(tool))
+            || [
+                "mcp__e-agent__",
+                "mcp_e-agent_",
+                "mcp_e_agent_",
+                "mcp__e_agent_",
+            ]
+            .into_iter()
+            .any(|prefix| name.strip_prefix(prefix) == Some(tool))
     })
 }
 

@@ -7,7 +7,7 @@ use e_runtime::{
 };
 use sha2::{Digest, Sha256};
 
-use super::continuation::{unsafe_suffix, workspace_identity, StaleContinuation};
+use super::continuation::{workspace_identity, StaleContinuation};
 use crate::{
     backends::dsh::{self, continuation},
     live_transcript::{ContextReference, LiveTranscript},
@@ -157,25 +157,14 @@ impl Plan {
                 "DSH permission scope changed during startup; no input was sent"
             );
         }
-        let after = self
-            .reuse
-            .as_ref()
-            .map_or_else(Watermark::default, |saved| saved.covered);
-        let context = match crate::history::context::prepare_for(
+        let context = crate::history::context::activation(
             lease,
             BackendId::Dsh,
-            after,
+            self.reuse.is_some(),
             self.watermark,
             input,
-            true,
         )
-        .await
-        {
-            Err(error) if self.reuse.is_some() && unsafe_suffix(&error) => {
-                return Err(anyhow::Error::new(error).context(StaleContinuation));
-            }
-            result => result?,
-        };
+        .await?;
         if let Some(expected) = &self.reuse {
             match self
                 .scope
@@ -185,12 +174,7 @@ impl Plan {
                 .await
             {
                 Ok(resident) => input
-                    .check_resident(
-                        BackendId::Dsh,
-                        context.as_ref(),
-                        resident,
-                        continuation::MAX_COMBINED_BYTES,
-                    )
+                    .check_resident(resident, continuation::MAX_COMBINED_BYTES)
                     .context(StaleContinuation)?,
                 Err(continuation::Refusal::Stale) => return Err(StaleContinuation.into()),
                 Err(continuation::Refusal::Unverified) => {
@@ -212,7 +196,7 @@ impl Plan {
             );
         }
         let native =
-            (self.scope.is_some() && continuation::Scope::valid_id(&attached.id)).then(|| {
+            (self.identity.is_some() && continuation::Scope::valid_id(&attached.id)).then(|| {
                 NativeContinuation {
                     backend: BackendId::Dsh,
                     source_id: attached.id.clone(),

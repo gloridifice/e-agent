@@ -851,6 +851,17 @@ impl Conversation {
         .await
     }
 
+    pub async fn cursor_session_dir(&self) -> Result<PathBuf> {
+        self.request(|db, id| {
+            let parent = db.root.join("native-cursor");
+            root::ensure_directory(&parent)?;
+            let dir = parent.join(id.as_str());
+            root::ensure_directory(&dir)?;
+            Ok(dir)
+        })
+        .await
+    }
+
     pub async fn pi_session_dir(&self) -> Result<PathBuf> {
         self.pi_branch_dir(self.id.clone()).await
     }

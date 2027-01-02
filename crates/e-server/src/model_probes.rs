@@ -14,7 +14,6 @@ pub fn installed_agents() -> Vec<BackendId> {
     let cwd = std::env::current_dir().unwrap_or_default();
     BackendId::ALL
         .into_iter()
-        .filter(|id| id.available_for_selection())
         .filter(|&id| match id {
             BackendId::Claude => claude::cli_available(),
             BackendId::Cursor => cursor::cli_available(),

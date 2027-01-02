@@ -1766,7 +1766,7 @@ async fn lost_control_disposition_neither_replies_twice_nor_releases_input() -> 
             )],
         ))
         .await?;
-    actor.settle_control()?;
+    actor.settle_control().await?;
     actor.dispatch_queued().await?;
     assert!(
         matches!(dispatched(&mut peer).await,RuntimeCommand::Agent(AgentRequest::Input{prompt}) if prompt.plain_text() == Some("held prompt"))

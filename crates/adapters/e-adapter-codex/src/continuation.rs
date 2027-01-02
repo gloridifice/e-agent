@@ -1,5 +1,7 @@
 //! Private proof of a settled, version-qualified local paginated thread.
 mod scope;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::HashSet,
@@ -35,6 +37,7 @@ impl From<RuntimeError> for StartError {
 pub(crate) struct Head {
     revision: String,
     turns: Vec<[u8; 32]>,
+    summaries: Vec<[u8; 32]>,
     tail: Vec<OwnedTurn>,
     bytes: usize,
     route: [u8; 32],
@@ -44,11 +47,17 @@ pub(crate) struct Head {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct OwnedTurn {
     pub turn: String,
-    pub input_id: String,
-    pub client_id: String,
-    pub input: [u8; 32],
+    pub input: OwnedInput,
+    pub steer: Option<OwnedInput>,
     pub answer_id: String,
     pub answer: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OwnedInput {
+    pub item: String,
+    pub client: String,
+    pub text: [u8; 32],
 }
 
 impl Head {
@@ -128,61 +137,138 @@ fn turn_header(turn: &Value) -> Option<(&str, i64, i64)> {
         .then_some((turn_id, started, completed))
 }
 
-fn owned(turn: &Value, bytes: &mut usize) -> Option<OwnedTurn> {
-    let [user, reply] = turn["items"].as_array()?.as_slice() else {
-        // Steering, tools, reasoning and native compaction have not been qualified.
-        return None;
+fn owned(turn: &Value, summary: bool, bytes: &mut usize) -> Option<(OwnedTurn, [u8; 32])> {
+    let (user, steer, reply) = match turn["items"].as_array()?.as_slice() {
+        [user, reply] => (user, None, reply),
+        [user, steer, reply] if !summary => (user, Some(steer), reply),
+        // Tools, reasoning and native compaction are not qualified.
+        _ => return None,
     };
-    if user["type"] != "userMessage"
-        || !item_fields(user, &["clientId", "content"])
-        || !item_fields(
-            reply,
-            &[
-                "text",
-                "phase",
-                "memoryCitation",
-                "questions",
-                "delivery",
-                "moderation",
-            ],
-        )
-        || !(reply["phase"].is_null() || reply["phase"] == "final_answer")
+    if !item_fields(
+        reply,
+        &[
+            "text",
+            "phase",
+            "memoryCitation",
+            "questions",
+            "delivery",
+            "moderation",
+        ],
+    ) || !(reply["phase"].is_null() || reply["phase"] == "final_answer")
     {
         return None;
     }
-    let parts = user["content"].as_array()?;
-    if parts.is_empty() || parts.len() > 64 {
-        return None;
-    }
-    let mut texts = Vec::with_capacity(parts.len());
-    for part in parts {
-        let text = part["text"].as_str()?;
-        if part["type"] != "text"
-            || part.as_object().is_none_or(|part| part.len() != 3)
-            || !part["text_elements"].as_array().is_some_and(Vec::is_empty)
+    let input = user_input(user, bytes)?;
+    let turn_id = id(turn, "id")?;
+    let steer = if summary {
+        let metadata = &turn["metadata"];
+        if !metadata["nextCursor"].is_null()
+            || !metadata
+                .as_object()?
+                .keys()
+                .all(|key| matches!(key.as_str(), "data" | "nextCursor"))
         {
             return None;
         }
-        *bytes = bytes.saturating_add(text.len());
-        texts.push(text);
-    }
+        match metadata["data"].as_array()?.as_slice() {
+            [] => None,
+            [entry] => Some(summary_steer(entry, turn_id, bytes)?),
+            _ => return None,
+        }
+    } else {
+        match steer {
+            Some(item) => {
+                let [part] = item["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if !qualified_steer_text(part["text"].as_str()?) {
+                    return None;
+                }
+                Some(user_input(item, bytes)?)
+            }
+            None => None,
+        }
+    };
     *bytes = bytes.saturating_add(reply["text"].as_str()?.len());
-    if *bytes > MAX_HISTORY {
-        return None;
-    }
     let (answer_id, answer) = answer(reply)?;
-    let input_id = id(user, "id")?.to_owned();
-    if input_id == answer_id {
+    if *bytes > MAX_HISTORY
+        || input.item == answer_id
+        || steer.as_ref().is_some_and(|steer| {
+            steer.item == input.item || steer.item == answer_id || steer.client == input.client
+        })
+    {
         return None;
     }
-    Some(OwnedTurn {
-        turn: id(turn, "id")?.to_owned(),
-        input_id,
-        client_id: id(user, "clientId")?.to_owned(),
-        input: hash(json!(texts)),
-        answer_id,
-        answer,
+    let projection = hash(json!([user, steer, reply]));
+    Some((
+        OwnedTurn {
+            turn: turn_id.into(),
+            input,
+            steer,
+            answer_id,
+            answer,
+        },
+        projection,
+    ))
+}
+
+fn user_input(item: &Value, bytes: &mut usize) -> Option<OwnedInput> {
+    if item["type"] != "userMessage" || !item_fields(item, &["clientId", "content"]) {
+        return None;
+    }
+    let parts = item["content"].as_array()?;
+    if parts.is_empty() || parts.len() > 64 {
+        return None;
+    }
+    let texts = parts
+        .iter()
+        .map(|part| text_part(part, bytes))
+        .collect::<Option<Vec<_>>>()?;
+    Some(OwnedInput {
+        item: id(item, "id")?.into(),
+        client: id(item, "clientId")?.into(),
+        text: hash(json!(texts)),
     })
+}
+
+// On 0.178.0 summary pages put a consumed steer in metadata rather than items.
+fn summary_steer(entry: &Value, turn: &str, bytes: &mut usize) -> Option<OwnedInput> {
+    let record = &entry["record"];
+    if entry.as_object()?.len() != 4
+        || entry["turnId"] != turn
+        || entry["firstSeenOrdinal"].as_u64().is_none()
+        || record.as_object()?.len() != 4
+        || record["type"] != "steer"
+        || record["contentIndex"].as_u64() != Some(0)
+    {
+        return None;
+    }
+    let text = text_part(&record["input"], bytes)?;
+    if !qualified_steer_text(text) {
+        return None;
+    }
+    Some(OwnedInput {
+        item: id(entry, "sourceItemId")?.into(),
+        client: id(record, "clientId")?.into(),
+        text: hash(json!([text])),
+    })
+}
+
+pub(crate) fn qualified_steer_text(text: &str) -> bool {
+    // Application callback envelopes contain multiple lines and have not been qualified.
+    !text.contains(['\r', '\n'])
+}
+
+fn text_part<'a>(part: &'a Value, bytes: &mut usize) -> Option<&'a str> {
+    let text = part["text"].as_str()?;
+    if part["type"] != "text"
+        || part.as_object()?.len() != 3
+        || !part["text_elements"].as_array().is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
+    *bytes = bytes.saturating_add(text.len());
+    (*bytes <= MAX_HISTORY).then_some(text)
 }
 
 fn item_fields(item: &Value, known: &[&str]) -> bool {
@@ -203,7 +289,8 @@ fn item_fields(item: &Value, known: &[&str]) -> bool {
 struct Pages {
     revision: Option<String>,
     headers: Vec<[u8; 32]>,
-    turns: Vec<[u8; 32]>,
+    turns: Vec<([u8; 32], bool)>,
+    projections: Vec<[u8; 32]>,
     tail: Vec<OwnedTurn>,
     bytes: usize,
 }
@@ -227,6 +314,11 @@ async fn pages(
                 }),
             )
             .await?;
+        if page.get("threadId").is_some_and(|id| id != thread) {
+            return Err(crate::protocol::fault(
+                "Codex history page returned a different thread",
+            ));
+        }
         if view != "full" {
             let Some(revision) = id(&page, "itemsRevision") else {
                 return Ok(None);
@@ -243,7 +335,10 @@ async fn pages(
             let Some(header) = turn_header(turn) else {
                 return Ok(None);
             };
-            if turn["itemsView"] != view || !identifiers.insert(header.0.to_owned()) {
+            if turn["itemsView"] != view
+                || (view != "summary" && !turn["metadata"].is_null())
+                || !identifiers.insert(header.0.to_owned())
+            {
                 return Ok(None);
             }
             result.headers.push(hash(json!(header)));
@@ -253,18 +348,18 @@ async fn pages(
                 }
                 continue;
             }
-            if view == "summary"
-                && (!turn["metadata"]["data"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-                    || !turn["metadata"]["nextCursor"].is_null())
-            {
-                return Ok(None);
-            }
-            let Some(settled) = owned(turn, &mut result.bytes) else {
+            let summary = view == "summary";
+            let Some((settled, projection)) = owned(turn, summary, &mut result.bytes) else {
                 return Ok(None);
             };
-            result.turns.push(hash(json!([header, turn["items"]])));
+            let steered = settled.steer.is_some();
+            let digest = if summary && steered {
+                hash(json!([header, turn["items"], turn["metadata"]]))
+            } else {
+                hash(json!([header, turn["items"]]))
+            };
+            result.turns.push((digest, steered));
+            result.projections.push(projection);
             if view == "full" {
                 if result.tail.len() == MAX_PENDING {
                     result.tail.remove(0);
@@ -382,11 +477,27 @@ pub(crate) async fn sample(
                 && before.revision.as_ref() == Some(&revision)
                 && before.headers == full.headers
                 && full.headers == after.headers
-                && full.turns == after.turns =>
+                && full.projections == after.projections =>
         {
             Some(Head {
                 revision,
-                turns: full.turns,
+                turns: full
+                    .turns
+                    .into_iter()
+                    .zip(&after.turns)
+                    .map(|((full, steered), (summary, _))| {
+                        if steered {
+                            hash(json!([full, summary]))
+                        } else {
+                            full
+                        }
+                    })
+                    .collect(),
+                summaries: after
+                    .turns
+                    .into_iter()
+                    .map(|(summary, _)| summary)
+                    .collect(),
                 tail: full.tail,
                 bytes: full.bytes,
                 route,
@@ -415,7 +526,11 @@ pub(crate) async fn confirm_resume(
     let after = pages(wire, id, "summary").await?.ok_or(StartError::Stale)?;
     if route != expected.route
         || after.revision.as_deref() != Some(expected.revision())
-        || after.turns != expected.turns
+        || !after
+            .turns
+            .iter()
+            .map(|(digest, _)| digest)
+            .eq(&expected.summaries)
     {
         return Err(StartError::Stale);
     }

@@ -17,7 +17,6 @@ pub(super) enum ContinuationReason {
     VerifiedResume,
     NoVerifiedCandidate,
     ForcedFresh,
-    Unsupported,
     IncompatibleScope,
     StaleHead,
     UnsafeSuffix,
@@ -26,6 +25,21 @@ pub(super) enum ContinuationReason {
 }
 
 impl Registry {
+    pub(super) fn log_subscription_overflow(&self, backend: BackendId, dropped: usize) {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.log(
+            &self.dispatch_log,
+            "native-dispatch",
+            format!(
+                "{timestamp} backend={} stage=subscription reason=queue_full capacity={} dropped_peers={dropped}\n",
+                backend.name(), super::SUBSCRIPTION_QUEUE
+            ),
+        );
+    }
+
     pub(super) fn log_continuation(
         &self,
         backend: BackendId,
