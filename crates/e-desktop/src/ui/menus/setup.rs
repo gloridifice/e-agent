@@ -1,3 +1,4 @@
+use super::settings::alerts;
 use super::*;
 use crate::{desktop::Setup, i18n::Language, theme};
 use e_native_ui::components::{
@@ -93,7 +94,7 @@ impl Setup {
             tr("语言", "Language"),
             "Agents",
             tr("外观", "Appearance"),
-            tr("记忆", "Memory"),
+            tr("常规", "General"),
             tr("完成", "Finish"),
         ]
         .into_iter()
@@ -440,12 +441,25 @@ impl Desktop {
             .child(modes)
     }
 
-    fn setup_memory(&self, setup: &Setup, w: &mut Window, cx: &Cx) -> Div {
+    fn setup_general(&self, setup: &Setup, w: &mut Window, cx: &Cx) -> Div {
         use crate::ui::project_memory::{explanation, label};
         let value = setup.memory;
         column()
             .gap(px(12.))
-            .child(title(label()))
+            .child(title(tr("通知", "Notifications")))
+            .child(alerts::mode_selector(
+                setup.alert_mode,
+                |s, mode| {
+                    if let Some(setup) = &mut s.setup
+                        && !setup.saving()
+                    {
+                        setup.alert_mode = mode;
+                    }
+                },
+                w,
+                cx,
+            ))
+            .child(title(label()).mt(px(16.)))
             .child(description(explanation(), cx))
             .child(
                 Toggle::new("setup-project-memory", label(), value.unwrap_or(false))
@@ -494,6 +508,11 @@ impl Desktop {
                 Glyph::PanelLeft,
                 tr("工具与思考条目", "Tools and thinking"),
                 super::activity_mode_label(setup.compact).into(),
+            ),
+            (
+                Glyph::Radar,
+                tr("通知", "Notifications"),
+                alerts::mode_label(setup.alert_mode).into(),
             ),
             (
                 Glyph::BookOpen,
@@ -576,7 +595,7 @@ impl Desktop {
             0 => self.setup_language(w, cx),
             1 => setup.agents_page(narrow, w, cx),
             2 => self.setup_appearance(setup, narrow, w, cx),
-            3 => self.setup_memory(setup, w, cx),
+            3 => self.setup_general(setup, w, cx),
             _ => self.setup_summary(setup, cx),
         };
         let t = effects::changed("setup-page", setup.step, 160., w, cx);

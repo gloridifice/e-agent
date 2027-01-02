@@ -253,14 +253,7 @@ mod tests {
         std::fs::write(&path, legacy.to_string()).unwrap();
         let mut saved = Saved::load(&path).unwrap();
         use crate::desktop::alerts::Mode;
-        assert_eq!(
-            saved.alerts.mode,
-            if cfg!(any(windows, target_os = "macos")) {
-                Mode::System
-            } else {
-                Mode::Off
-            }
-        );
+        assert_eq!(saved.alerts.mode, Mode::Off);
         saved.alerts.mode = Mode::Sound;
         saved.alerts.volume = 35;
         saved.alerts.completed = false;

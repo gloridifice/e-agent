@@ -11,6 +11,7 @@ pub(crate) struct Setup {
     pub original_language: Language,
     pub original_theme: Preset,
     pub compact: bool,
+    pub alert_mode: alerts::Mode,
     pub memory: Option<bool>,
     initial_memory: Option<bool>,
     pub agents: AgentRegistry,
@@ -86,6 +87,7 @@ impl Desktop {
             original_language: self.language,
             original_theme: theme::selected(cx),
             compact: self.compact_tool_calls,
+            alert_mode: self.alerts.preferences.mode,
             memory: None,
             initial_memory: None,
             agents: AgentRegistry::default(),
@@ -185,6 +187,7 @@ impl Desktop {
             setup.agents = defaults;
             setup.memory = Some(memory);
             setup.compact = true;
+            setup.alert_mode = alerts::Mode::Off;
             self.preview_language(system_language(), w, cx);
             theme::apply(Preset::Ferra, cx);
             self.save_setup(cx);
@@ -209,6 +212,7 @@ impl Desktop {
         saved.theme = theme::selected(cx);
         saved.language = self.language;
         saved.compact_tool_calls = setup.compact;
+        saved.alerts.mode = setup.alert_mode;
         let changes = BackendId::ALL
             .into_iter()
             .filter_map(|id| {
@@ -255,6 +259,9 @@ impl Desktop {
         }
         let setup = self.setup.take().unwrap();
         self.menu = None;
+        if self.alerts.preferences.mode != setup.alert_mode {
+            self.alerts.configure(setup.alert_mode);
+        }
         self.set_compact_tool_calls(setup.compact, w);
         if setup.first && !self.models.is_empty() {
             self.create(self.default_dir.clone(), None, w, cx);

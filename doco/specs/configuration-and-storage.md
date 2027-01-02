@@ -72,7 +72,7 @@ The terminal stores `language` in its configuration and defaults to `en`. The De
 
 ## Desktop state
 
-Desktop Settings → General → Notifications stores `alerts` in the local layout, not the shared service configuration. Windows and macOS default to System. Linux offers Sound only and Off and defaults to Off. Each enabled mode uses the same four event switches, initially on. Changing modes retains the switches, cue and volume. Only the selected mode shows details. No delivery history or click routing tokens persist.
+Desktop Settings → General → Notifications stores `alerts` in the local layout, not the shared service configuration. Notifications default to Off on all platforms. Windows and macOS offer System and Sound only; Linux offers Sound only. Initial setup and Settings share the same mode. Each enabled mode uses the same four event switches, initially on. Changing modes retains the switches, cue and volume. Only the selected mode shows details. No delivery history or click routing tokens persist.
 
 Only an absent live `desktop-v1.json` triggers [Initial setup](interaction-and-sessions.md). Existing installations and fixtures do not open it automatically. A fresh setup starts with Chinese for a Chinese system locale or English otherwise, Ferra and Standard. An existing `[agents]` table takes precedence over launcher detection, including an explicit all-enabled policy. First-run detection only seeds choices when no such table exists. Confirmation or Skip saves the desktop state and applies changed agent switches and the project memory choice together through the shared configuration writer. Closing before confirmation does not save the first-run desktop state. A reopened setup never saves unconfirmed display previews on exit.
 

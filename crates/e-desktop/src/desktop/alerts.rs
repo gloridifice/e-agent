@@ -39,11 +39,7 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            mode: if cfg!(any(windows, target_os = "macos")) {
-                Mode::System
-            } else {
-                Mode::Off
-            },
+            mode: Mode::Off,
             completed: true,
             failed: true,
             approval: true,

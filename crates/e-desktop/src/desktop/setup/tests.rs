@@ -77,7 +77,15 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
     for _ in 0..3 {
         next(cx);
     }
-    cx.update(|cx| view.update(cx, |s, _| s.setup.as_mut().unwrap().memory = Some(false)));
+    use crate::desktop::alerts::Mode;
+    cx.update(|cx| {
+        view.update(cx, |s, _| {
+            let setup = s.setup.as_mut().unwrap();
+            assert_eq!(setup.alert_mode, Mode::Off);
+            setup.alert_mode = Mode::Sound;
+            setup.memory = Some(false);
+        })
+    });
     cx.update_window(handle, |_, w, cx| {
         view.update(cx, |s, cx| s.setup_escape(w, cx))
     })
@@ -95,6 +103,7 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
         .unwrap();
     cx.run_until_parked();
     assert!(!path.exists() && rx.is_empty());
+    cx.update(|cx| assert_eq!(view.read(cx).alerts.preferences.mode, Mode::Off));
     next(cx);
     assert!(matches!(rx.try_recv(), Ok(Command::ApplySetup(retry, false)) if retry == changes));
     tx.try_send(Event::Models(vec![route(BackendId::Codex)]))
@@ -102,6 +111,8 @@ fn initial_setup_waits_for_confirmation_and_agent_save_before_creating_a_draft(
     tx.try_send(Event::SetupSaved(Ok(false))).unwrap();
     cx.run_until_parked();
     let saved = Saved::load(&path).unwrap();
+    assert_eq!(saved.alerts.mode, Mode::Sound);
+    cx.update(|cx| assert_eq!(view.read(cx).alerts.preferences.mode, Mode::Sound));
     assert!(!saved.compact_tool_calls);
     assert!(!saved.show_activity_icons);
     assert!(

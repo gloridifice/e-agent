@@ -14,7 +14,7 @@ use yummy_gpui::kit::component::{
     input::{InputEvent, InputState},
     select::{SelectEvent, SelectItem, SelectState},
 };
-mod alerts;
+pub(super) mod alerts;
 mod appearance;
 mod display;
 mod general;

@@ -2,6 +2,45 @@ use super::*;
 use crate::desktop::alerts::{Mode, Preferences};
 use e_native_ui::components::form::{StepValue, StepperIds, stepper};
 
+pub(in crate::ui::menus) fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::System => tr("系统提示", "System"),
+        Mode::Sound => tr("仅声音提示", "Sound only"),
+        Mode::Off => tr("关闭", "Off"),
+    }
+}
+
+pub(in crate::ui::menus) fn mode_selector(
+    current: Mode,
+    select: fn(&mut Desktop, Mode),
+    w: &mut Window,
+    cx: &Cx,
+) -> Div {
+    let modes = [
+        #[cfg(any(windows, target_os = "macos"))]
+        Mode::System,
+        Mode::Sound,
+        Mode::Off,
+    ];
+    let selected = modes
+        .iter()
+        .position(|mode| *mode == current)
+        .unwrap_or(modes.len() - 1);
+    let options = Segments::settings("alert-mode", selected, w);
+    let mut tabs = options
+        .container(cx)
+        .w(rems(7.5 * modes.len() as f32))
+        .max_w_full();
+    for (i, mode) in modes.into_iter().enumerate() {
+        tabs = tabs.child(
+            options
+                .item(i, ("alert-mode-option", i), mode_label(mode), cx)
+                .on_click(click(cx, move |s, _, _| select(s, mode))),
+        );
+    }
+    tabs
+}
+
 impl Desktop {
     pub(super) fn alert_settings(
         &self,
@@ -10,28 +49,7 @@ impl Desktop {
         cx: &Cx,
     ) -> (AnyElement, Option<Div>) {
         let mut prefs = self.alerts.preferences;
-        let modes = [
-            #[cfg(any(windows, target_os = "macos"))]
-            (Mode::System, tr("系统提示", "System")),
-            (Mode::Sound, tr("仅声音提示", "Sound only")),
-            (Mode::Off, tr("关闭", "Off")),
-        ];
-        let selected = modes
-            .iter()
-            .position(|(mode, _)| *mode == prefs.mode)
-            .unwrap_or(modes.len() - 1);
-        let options = Segments::settings("alert-mode", selected, w);
-        let mut tabs = options
-            .container(cx)
-            .w(rems(7.5 * modes.len() as f32))
-            .max_w_full();
-        for (i, (mode, name)) in modes.into_iter().enumerate() {
-            tabs = tabs.child(
-                options
-                    .item(i, ("alert-mode-option", i), name, cx)
-                    .on_click(click(cx, move |s, _, _| s.alerts.configure(mode))),
-            );
-        }
+        let tabs = mode_selector(prefs.mode, |s, mode| s.alerts.configure(mode), w, cx);
         let alerts = if prefs.mode == Mode::Off {
             let (icon, title) = Group::Alerts.heading();
             property_row(label(icon, title), tabs, narrow).into_any_element()
